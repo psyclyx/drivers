@@ -54,6 +54,9 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
+#[cfg(feature = "stack")]
+pub mod fixture;
+
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -166,6 +169,15 @@ pub enum Fault {
     StuckCommand(u8),
     /// The next command on this physical endpoint completes with this status.
     CommandStatus(u8, u8),
+    /// The next control data or status TRB is preempted by another
+    /// SETUP. Queue that next transfer with [`Dwc3Model::control`].
+    /// An End Transfer on a regular endpoint before the next SETUP
+    /// is armed wedges CMDACT, as on affected hardware.
+    SetupPending,
+    /// Hold the link-state handoff busy via DSTS.DCNRD.
+    ControllerNotReady,
+    /// Report an error status for the next device generic command.
+    GenericStatus(u8),
     /// `GEVNTCOUNT` reads beyond the buffer.
     CountOverflow,
     /// The next isochronous service interval on this physical endpoint is
@@ -311,6 +323,7 @@ pub struct Dwc3Model {
     eps: [Ep; 32],
     cable: Option<Speed>,
     connected: bool,
+    setup_blocked: bool,
     connect_at: Option<Instant>,
     speed_code: u32,
     link: LinkState,
@@ -356,6 +369,7 @@ impl Dwc3Model {
             eps: [Ep::default(); 32],
             cable: None,
             connected: false,
+            setup_blocked: false,
             connect_at: None,
             speed_code: r::SPEED_SUPER,
             link: LinkState::SsDisabled,
@@ -499,6 +513,7 @@ impl Dwc3Model {
     /// Unplug: a Disconnect event; host transfers in progress are dropped.
     pub fn detach(&mut self, cx: &mut Ctx) {
         self.cable = None;
+        self.setup_blocked = false;
         self.ops.clear();
         if self.connected {
             self.connected = false;
@@ -509,6 +524,7 @@ impl Dwc3Model {
 
     /// A bus reset from the host (and Connect Done again).
     pub fn bus_reset(&mut self, cx: &mut Ctx) {
+        self.setup_blocked = false;
         self.ops.clear();
         if self.is_running() && self.cable.is_some() {
             self.do_connect(cx);
@@ -594,6 +610,18 @@ impl Dwc3Model {
         });
     }
 
+    /// Bytes collected so far by the first queued bulk IN read of `ep`.
+    /// A continuously chained external ring can have no final TRB to
+    /// complete the host request. Observing its bytes leaves it pending.
+    pub fn pending_bulk_in(&self, ep: u8) -> Option<&[u8]> {
+        self.ops.iter().find_map(|op| match op {
+            HostOp::BulkIn {
+                ep: number, got, ..
+            } if *number == ep => Some(got.as_slice()),
+            _ => None,
+        })
+    }
+
     /// The host reads one transfer from IN physical endpoint `ep`.
     pub fn bulk_in(&mut self, ep: u8) {
         self.ops.push_back(HostOp::BulkIn {
@@ -606,6 +634,9 @@ impl Dwc3Model {
     // ---- events ----------------------------------------------------------
 
     fn push_event(&mut self, bus: &mut Bus, ev: Event) {
+        if !self.bus.is_present() {
+            return;
+        }
         let lo = self.get(GEVNTADRLO.offset);
         let hi = self.get(GEVNTADRHI.offset);
         let size = self.get(GEVNTSIZ.offset) & 0xffff;
@@ -751,8 +782,21 @@ impl Dwc3Model {
         self.stats.commands += 1;
         self.commands.push((ep, kind, params));
         let mut status = 0u32;
+        if let Some(pos) = self
+            .faults
+            .iter()
+            .position(|f| matches!(f, Fault::CommandStatus(e, _) if *e == ep))
+            && let Fault::CommandStatus(_, s) = self.faults.remove(pos)
+        {
+            status = u32::from(s);
+        }
+        if ep > 1 && kind == DEPCMD_ENDTRANSFER && self.setup_blocked {
+            self.violation(format!("ep{ep}: End Transfer with incoming SETUP blocked"));
+            self.eps[i].stuck = true;
+        }
         let mut param_out = cmd.get(Depcmd::PARAM);
         match kind {
+            _ if status != 0 || self.eps[i].stuck || self.has(Fault::StuckCommand(ep)) => {}
             DEPCMD_DEPSTARTCFG => {
                 if cmd.get(Depcmd::PARAM) == 0 {
                     self.next_resource = 1;
@@ -801,6 +845,13 @@ impl Dwc3Model {
                     e.resource = self.next_resource & 0x7f;
                     self.next_resource = self.next_resource.wrapping_add(1).max(1);
                     param_out = u32::from(self.eps[i].resource);
+                    if ep == 0
+                        && self.setup_blocked
+                        && self.fetch(cx, 0).and_then(|(_, t)| t.kind())
+                            == Some(TrbType::ControlSetup)
+                    {
+                        self.setup_blocked = false;
+                    }
                     if ep > 1 && self.eps[i].stream_capable {
                         self.start_stream(cx, ep, p as u16);
                     }
@@ -848,17 +899,17 @@ impl Dwc3Model {
             DEPCMD_CLEARSTALL => self.eps[i].stalled = false,
             _ => status = 0xf,
         }
-        if let Some(pos) = self
-            .faults
-            .iter()
-            .position(|f| matches!(f, Fault::CommandStatus(e, _) if *e == ep))
-            && let Fault::CommandStatus(_, s) = self.faults.remove(pos)
+        if kind == DEPCMD_STARTTRANSFER
+            && cmd.is_set(Depcmd::CMDIOC)
+            && !self.faults.contains(&Fault::StuckCommand(ep))
         {
-            status = u32::from(s);
-            if kind == DEPCMD_STARTTRANSFER {
-                self.eps[i].started = false;
-                self.eps[i].armed = false;
-            }
+            self.ep_event(
+                cx,
+                ep,
+                EpEvent::CmdComplete,
+                status as u8,
+                (DEPCMD_STARTTRANSFER << 8) as u16,
+            );
         }
         let e = &mut self.eps[i];
         e.reg = Depcmd(0)
@@ -975,6 +1026,33 @@ impl Dwc3Model {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn preempted(&mut self, cx: &mut Ctx, ep: u8, data: bool) -> bool {
+        let Some(i) = self.faults.iter().position(|f| *f == Fault::SetupPending) else {
+            return false;
+        };
+        let Some((addr, trb)) = self.fetch(cx, ep) else {
+            return false;
+        };
+        self.faults.remove(i);
+        self.setup_blocked = true;
+        Self::retire(cx, addr, &trb, trb.length(), 2);
+        let target = &mut self.eps[usize::from(ep)];
+        target.started = false;
+        target.armed = false;
+        self.ep_event(cx, ep, EpEvent::XferComplete, 0, 0);
+        if data {
+            self.ep_event(
+                cx,
+                ep ^ 1,
+                EpEvent::XferNotReady,
+                DEPEVT_STATUS_CONTROL_STATUS,
+                0,
+            );
+        }
+        self.results.push_back(HostResult::Control(None));
+        true
+    }
+
     fn step_control(
         &mut self,
         cx: &mut Ctx,
@@ -1030,6 +1108,9 @@ impl Dwc3Model {
                     }
                     return keep(stage, got, true);
                 }
+                if self.preempted(cx, ep, true) {
+                    return None;
+                }
                 let want = usize::from(setup.length);
                 let mut off = 0usize;
                 while let Some((a, t)) = self.fetch(cx, ep) {
@@ -1076,6 +1157,9 @@ impl Dwc3Model {
                         );
                     }
                     return keep(stage, got, true);
+                }
+                if self.preempted(cx, ep, false) {
+                    return None;
                 }
                 let (a, t) = self.fetch(cx, ep).expect("checked");
                 Self::retire(cx, a, &t, 0, 0);
@@ -1612,6 +1696,7 @@ impl Dwc3Model {
                     | (soffn << 3)
                     | (u32::from(self.link.raw()) << 18)
                     | (u32::from(self.halted) << 22)
+                    | (u32::from(self.has(Fault::ControllerNotReady)) << 29)
             }
             o if o == DGCMD.offset => self.get(o) & !(1 << 10),
             o => self.get(o),
@@ -1686,7 +1771,16 @@ impl Dwc3Model {
                         self.prime(cx, (param & 0x1f) as u8);
                     }
                 }
-                self.set(o, v & !(1 << 10));
+                let mut stored = v & !(1 << 10);
+                if let Some(i) = self
+                    .faults
+                    .iter()
+                    .position(|f| matches!(f, Fault::GenericStatus(_)))
+                    && let Fault::GenericStatus(status) = self.faults.remove(i)
+                {
+                    stored |= u32::from(status & 0xf) << 12;
+                }
+                self.set(o, stored);
             }
             o if o == GCTL.offset => self.set(o, v),
             o if (r::GTXFIFOSIZ.offset..r::GTXFIFOSIZ.offset + 32 * 4).contains(&o) => {
@@ -1745,6 +1839,9 @@ impl Device for Dwc3Model {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
+        if !self.bus.is_present() {
+            return None;
+        }
         self.now = cx.now();
         let timers = self.timers(cx);
         self.wake = None;
@@ -1762,7 +1859,8 @@ impl Device for Dwc3Model {
 
     fn irq_asserted(&self) -> bool {
         let siz = self.get(GEVNTSIZ.offset);
-        (self.ev_count > 0 && siz & (1 << 31) == 0) || self.xhci.irq_asserted()
+        self.bus.is_present()
+            && ((self.ev_count > 0 && siz & (1 << 31) == 0) || self.xhci.irq_asserted())
     }
 }
 

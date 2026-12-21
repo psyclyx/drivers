@@ -189,6 +189,31 @@ fn irq_masks_until_the_batch_is_acknowledged() {
 }
 
 #[test]
+fn removal_stops_event_dma_and_deasserts_irq() {
+    for attached in [false, true] {
+        let mut w = world(ModelConfig::default());
+        let _g = bring_up(&mut w);
+        let irq = w.ev.irq_handle(w.sim.mmio());
+        w.sim.with_device(|m, cx| m.attach(Speed::High, cx.now()));
+        if attached {
+            w.sim.advance(hw::time::ms(1));
+        }
+        assert_eq!(w.sim.irq_asserted(), attached);
+        let count = w.sim.with_device(|m, _| {
+            m.vanish();
+            m.event_count()
+        });
+        assert!(!w.sim.irq_asserted());
+        w.sim.advance(hw::time::ms(10));
+        w.sim.with_device(|m, cx| {
+            m.detach(cx);
+            assert_eq!(m.event_count(), count);
+        });
+        assert_eq!(irq.take_irq(), Irq::Gone);
+    }
+}
+
+#[test]
 fn event_count_overflow_escalates() {
     let mut w = world(ModelConfig::default());
     let _g = bring_up(&mut w);

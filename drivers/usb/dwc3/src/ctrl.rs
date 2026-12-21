@@ -18,6 +18,11 @@
 
 use core::time::Duration;
 
+mod host;
+mod role;
+pub use host::count_ports;
+use role::Progress;
+
 use hw::pci::PciKey;
 use hw::time::{ms, s, us};
 use hw::wait::{self, Bound};
@@ -81,6 +86,10 @@ pub struct Timeouts {
     /// `dwc3_gadget_endpoint_stream_event()`: `nostream_work` queued
     /// 100 ms out). The endpoint's owner waits it.
     pub nostream_restart: Duration,
+    /// Host PHY sleep override to functional clock gating.
+    pub host_suspend: Duration,
+    /// DSTS.DCNRD and the pre-1.94a link-state handshake.
+    pub link_state: Bound,
 }
 
 impl Timeouts {
@@ -96,6 +105,8 @@ impl Timeouts {
         end_transfer_settle: ms(1),
         setup_phase: Bound::new(ms(500), ms(1)),
         nostream_restart: ms(100),
+        host_suspend: ms(5),
+        link_state: Bound::new(ms(50), ms(1)),
     };
 
     /// The soft-reset bound for `version` (`dwc3_core_soft_reset()`).
@@ -232,12 +243,14 @@ pub enum RoleChange {
 pub enum State {
     /// Attached; nothing touched.
     New,
-    /// `dwc3_core_init()` running.
+    /// Core initialization, a role transition or a retained suspend is in progress.
     Initializing,
     /// Core initialised, no role yet.
     Ready,
     /// Host role: the xHCI window is the caller's.
     Host,
+    /// Host transport quiesced and core ready for clock gating.
+    HostSuspended,
     /// Device role.
     Device,
     /// `dwc3_core_exit_mode()` done.
@@ -252,6 +265,7 @@ hw::staged! {
         Initializing => Reset,
         Ready => Configured,
         Host => Handoff,
+        HostSuspended => Stopped,
         Device => Running,
         Stopped => Stopped,
         Failed => Failed,
@@ -350,9 +364,18 @@ where
     if host_role {
         return Ok(());
     }
+    begin_reset(regs)?;
+    finish_reset(hal, regs, version, t).await
+}
+
+pub(crate) fn begin_reset(regs: &impl Mmio) -> Result<()> {
     let d: Dctl = regs.read(DCTL);
     if d.is_all_ones() {
         return Err(Error::Gone);
+    }
+    // A previously issued reset may still own this bit. Resume the wait.
+    if d.is_set(Dctl::CSFTRST) {
+        return Ok(());
     }
     // dwc3_gadget_dctl_write_safe(): never a link state change request.
     let d = d
@@ -360,6 +383,15 @@ where
         .without(Dctl::RUN_STOP)
         .without(Dctl::ULSTCHNGREQ);
     regs.write(DCTL, d);
+    Ok(())
+}
+
+pub(crate) async fn finish_reset(
+    hal: &(impl Sleep + Diag + ?Sized),
+    regs: &impl Mmio,
+    version: &Version,
+    t: &Timeouts,
+) -> Result<()> {
     wait::bit(
         hal,
         Wait::CoreSoftReset,
@@ -371,7 +403,7 @@ where
     )
     .await?;
     if version.needs_phy_sync_delay() {
-        hal.sleep(t.phy_sync).await;
+        wait::delay(hal, t.phy_sync).await;
     }
     Ok(())
 }
@@ -379,53 +411,74 @@ where
 /// `dwc3_enable_susphy()`: set or clear the PHY suspend enables of every
 /// port, unless a quirk forbids suspending that PHY.
 pub fn enable_susphy<M: Mmio>(regs: &M, quirks: Quirks, usb2: u8, usb3: u8, enable: bool) {
+    if valid_ports(usb2, usb3) {
+        apply_susphy(regs, quirks, usb2, usb3, enable);
+    }
+}
+
+fn valid_ports(usb2: u8, usb3: u8) -> bool {
+    usize::from(usb2) <= regs::USB2_MAX_PORTS && usize::from(usb3) <= regs::USB3_MAX_PORTS
+}
+
+fn apply_susphy(regs: &impl Mmio, quirks: Quirks, usb2: u8, usb3: u8, enable: bool) -> bool {
     for i in 0..usize::from(usb3) {
         let r = GUSB3PIPECTL.at(i, 4);
         let v: Gusb3pipectl = regs.read(r);
+        if v.is_all_ones() {
+            return false;
+        }
         let on = enable && !quirks.contains(Quirks::DIS_U3_SUSPHY);
         regs.write(r, v.with(Gusb3pipectl::SUSPHY, u32::from(on)));
     }
     for i in 0..usize::from(usb2) {
         let r = GUSB2PHYCFG.at(i, 4);
         let v: Gusb2phycfg = regs.read(r);
+        if v.is_all_ones() {
+            return false;
+        }
         let on = enable && !quirks.contains(Quirks::DIS_U2_SUSPHY);
         regs.write(r, v.with(Gusb2phycfg::SUSPHY, u32::from(on)));
     }
+    true
 }
 
-/// The xHCI extended capability walk of `dwc3_get_num_ports()`: USB 2 and
-/// USB 3 root ports from the Supported Protocol capabilities, at most 256
-/// capabilities deep. `None` if the window reads all ones.
-#[must_use]
-pub fn count_ports<M: Mmio>(xhci: &M) -> Option<(u32, u32)> {
-    const HCCPARAMS1: usize = 0x10;
-    const PROTOCOL: u32 = 2;
-    let hcc = xhci.read32(HCCPARAMS1);
-    if hcc == u32::MAX {
-        return None;
-    }
-    let mut off = ((hcc >> 16) as usize) << 2;
-    let (mut usb2, mut usb3) = (0u32, 0u32);
-    let mut budget = 256;
-    while off != 0 && budget > 0 {
-        budget -= 1;
-        let v = xhci.read32(off);
-        if v == u32::MAX {
-            return None;
+fn check_susphy(regs: &impl Mmio, quirks: Quirks, usb2: u8, usb3: u8, enable: bool) -> Result<()> {
+    for i in 0..usize::from(usb3) {
+        let v = regs.read(GUSB3PIPECTL.at(i, 4));
+        if v.is_all_ones() {
+            return Err(Error::Gone);
         }
-        if v & 0xff == PROTOCOL {
-            let major = v >> 24;
-            let count = (xhci.read32(off + 8) >> 8) & 0xff;
-            match major {
-                3 => usb3 += count,
-                0..=2 => usb2 += count,
-                _ => {}
-            }
+        if v.is_set(Gusb3pipectl::SUSPHY) != (enable && !quirks.contains(Quirks::DIS_U3_SUSPHY)) {
+            return Err(crate::Fault::Protocol.into());
         }
-        let next = ((v >> 8) & 0xff) as usize;
-        off = if next == 0 { 0 } else { off + (next << 2) };
     }
-    Some((usb2, usb3))
+    for i in 0..usize::from(usb2) {
+        let v = regs.read(GUSB2PHYCFG.at(i, 4));
+        if v.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        if v.is_set(Gusb2phycfg::SUSPHY) != (enable && !quirks.contains(Quirks::DIS_U2_SUSPHY)) {
+            return Err(crate::Fault::Protocol.into());
+        }
+    }
+    Ok(())
+}
+
+/// Update PHY suspend enables and verify hardware accepted the change.
+pub fn enable_susphy_checked(
+    regs: &impl Mmio,
+    quirks: Quirks,
+    usb2: u8,
+    usb3: u8,
+    enable: bool,
+) -> Result<()> {
+    if !valid_ports(usb2, usb3) {
+        return Err(Unsupported::Role.into());
+    }
+    if !apply_susphy(regs, quirks, usb2, usb3, enable) {
+        return Err(Error::Gone);
+    }
+    check_susphy(regs, quirks, usb2, usb3, enable)
 }
 
 /// The core: its register block, the caller's configuration, what attach
@@ -438,6 +491,7 @@ pub struct Controller<M> {
     detected: Detected,
     state: State,
     role: Option<Role>,
+    progress: Progress,
     recoveries: u32,
 }
 
@@ -474,7 +528,7 @@ impl<M: Mmio> Controller<M> {
         if version.is_ip(Ip::Dwc32) {
             p[9] = regs.read(GHWPARAMS9);
         }
-        if p[0] == u32::MAX && p[3] == u32::MAX {
+        if p[0] == u32::MAX || p[3] == u32::MAX || regs.read(GSNPSID) == u32::MAX {
             return Err(Error::Gone);
         }
         let hwparams = HwParams(p);
@@ -482,8 +536,7 @@ impl<M: Mmio> Controller<M> {
         // "Currently only DWC3 controllers that are host-only capable can
         // have more than one port."
         let (usb2, usb3) = if hwparams.mode() == HwMode::Host {
-            let (u2, u3) =
-                count_ports(&Window::new(&regs, regs::XHCI_REGS_START)).ok_or(Error::Gone)?;
+            let (u2, u3) = host::protocols(&Window::new(&regs, regs::XHCI_REGS_START))?;
             if u2 as usize > regs::USB2_MAX_PORTS || u3 as usize > regs::USB3_MAX_PORTS {
                 return Err(Error::Unsupported(Unsupported::Role));
             }
@@ -520,6 +573,7 @@ impl<M: Mmio> Controller<M> {
             detected,
             state: State::New,
             role: None,
+            progress: Progress::Idle,
             recoveries: 0,
         })
     }
@@ -677,6 +731,9 @@ impl<M: Mmio> Controller<M> {
         {
             g = g.with(Gctl::DSBLCLKGTNG, 1);
         }
+        if self.has(Quirks::DISABLE_CLK_GATING) {
+            g = g.with(Gctl::DSBLCLKGTNG, 1);
+        }
         if hw.is_fpga() {
             log!(hal, Info, "Running with FPGA optimizations");
         }
@@ -783,14 +840,25 @@ impl<M: Mmio> Controller<M> {
     /// version workarounds in `GUCTL1/2/3` and `LLUCTL`. The PHY
     /// framework's `phy_init()`/`phy_power_on()` and the ULPI bus are the
     /// caller's (before this). On failure the state is [`State::Failed`].
+    /// Keep clocks on and retry a cancelled call. Initialization resumes
+    /// an outstanding soft reset before programming the event ring.
     pub async fn init<H, M2, D>(&mut self, hal: &H, ev: &mut EventBuffer<M2, D>) -> Result<()>
     where
         H: Sleep + Diag + ?Sized,
         M2: Mmio,
         D: DmaBuffer,
     {
-        lifecycle::enter(hal, &mut self.state, State::Initializing);
+        match self.progress {
+            Progress::Idle => {
+                self.require_idle(hal)?;
+                lifecycle::enter(hal, &mut self.state, State::Initializing);
+            }
+            Progress::Init => ev.validate(&self.detected.hwparams)?,
+            _ => return Err(Invalid::WrongRole.into()),
+        }
         let r = self.init_inner(hal, ev).await;
+        self.progress = Progress::Idle;
+        self.role = None;
         let to = if r.is_ok() {
             State::Ready
         } else {
@@ -808,22 +876,24 @@ impl<M: Mmio> Controller<M> {
     {
         let d = self.detected;
         let v = d.version;
-        // dwc3_phy_setup()
-        for i in 0..usize::from(d.usb3_ports) {
-            self.ss_phy_setup(i);
+        if self.progress == Progress::Idle {
+            ev.validate(&d.hwparams)?;
+            // linux: dwc3_phy_setup.
+            for i in 0..usize::from(d.usb3_ports) {
+                self.ss_phy_setup(i);
+            }
+            for i in 0..usize::from(d.usb2_ports) {
+                self.hs_phy_setup(i);
+            }
+            self.ulpi_setup();
+            if self.role.take() != Some(Role::Host) {
+                begin_reset(&self.regs)?;
+                self.progress = Progress::Init;
+            }
         }
-        for i in 0..usize::from(d.usb2_ports) {
-            self.hs_phy_setup(i);
+        if self.progress == Progress::Init {
+            finish_reset(hal, &self.regs, &v, &self.cfg.timeouts).await?;
         }
-        self.ulpi_setup();
-        soft_reset(
-            hal,
-            &self.regs,
-            &v,
-            &self.cfg.timeouts,
-            self.role == Some(Role::Host),
-        )
-        .await?;
         self.regs.write(GUID, GUID_VALUE);
         self.setup_global_control(hal);
         let g = self.regs.read(GCTL).0;
@@ -831,6 +901,12 @@ impl<M: Mmio> Controller<M> {
             self.regs.write(GCTL, Gctl(n));
         }
         self.clocks();
+        // linux: dwc3_set_incr_burst_type
+        if let Some(burst) = self.cfg.props.incr_burst {
+            self.regs.modify(GSBUSCFG0, |b: Gsbuscfg0| {
+                b.with(Gsbuscfg0::INCRBRST, u32::from(burst.bits()))
+            });
+        }
         // dwc3_config_soc_bus()
         if let Some(info) = self.cfg.props.gsbuscfg0_reqinfo {
             self.regs.modify(GSBUSCFG0, |b: Gsbuscfg0| {
@@ -900,207 +976,10 @@ impl<M: Mmio> Controller<M> {
             self.regs
                 .modify(GUCTL3, |g: Guctl3| g.with(Guctl3::USB20_RETRY_DISABLE, 1));
         }
+        if self.regs.read(GCTL).is_all_ones() {
+            return Err(Error::Gone);
+        }
         Ok(())
-    }
-
-    /// `dwc3_set_prtcap()`: switch `GCTL.PRTCAPDIR`, first clearing the PHY
-    /// suspend enables on a DRD core whose role changes (they "should be
-    /// cleared during mode switching").
-    pub fn set_prtcap(&mut self, mode: u32, ignore_susphy: bool) {
-        let g: Gctl = self.regs.read(GCTL);
-        if self.detected.hwparams.mode() == HwMode::Drd
-            && !ignore_susphy
-            && g.get(Gctl::PRTCAPDIR) != mode
-        {
-            self.susphy(false);
-        }
-        self.regs.write(GCTL, g.with(Gctl::PRTCAPDIR, mode));
-    }
-
-    fn susphy(&self, enable: bool) {
-        enable_susphy(
-            &self.regs,
-            self.q(),
-            self.detected.usb2_ports,
-            self.detected.usb3_ports,
-            enable,
-        );
-    }
-
-    /// `dwc3_power_off_all_roothub_ports()`: clear `PORT_POWER` in every
-    /// root port's PORTSC (read-modify-write, as Linux does). Returns the
-    /// number of ports touched; 0 if the window reads all ones.
-    fn power_off_root_ports(&self) -> u32 {
-        let x = self.xhci_window();
-        let w0 = x.read32(regs::xhci::CAPLENGTH);
-        let p1 = x.read32(regs::xhci::HCSPARAMS1);
-        if w0 == u32::MAX || p1 == u32::MAX {
-            return 0;
-        }
-        let op = regs::xhci::caplength(w0);
-        let ports = regs::xhci::max_ports(p1);
-        for i in 0..ports as usize {
-            let off = op + regs::xhci::PORTSC_BASE + regs::xhci::PORTSC_STRIDE * i;
-            let v = x.read32(off);
-            x.write32(off, v & !regs::xhci::PORT_POWER);
-        }
-        ports
-    }
-
-    /// `dwc3_host_init()` minus the platform device: power the root ports
-    /// off, choose the `xhci-plat` properties, and `GUCTL3.SPLITDISABLE`
-    /// when asked (`__dwc3_set_mode()`).
-    fn host_init(&self) -> XhciHandoff {
-        let ports = self.power_off_root_ports();
-        let mut props = XhciProps::SG_TRB_CACHE_SIZE | XhciProps::WRITE_64_HI_LO;
-        if self.has(Quirks::USB3_LPM_CAPABLE) {
-            props |= XhciProps::USB3_LPM_CAPABLE;
-        }
-        if self.has(Quirks::USB2_LPM_DISABLE) {
-            props |= XhciProps::USB2_LPM_DISABLE;
-        }
-        if self
-            .detected
-            .version
-            .is_within(Ip::Dwc3, rev::ANY, rev::DWC3_300A)
-        {
-            props |= XhciProps::BROKEN_PORT_PED;
-        }
-        if self.has(Quirks::DIS_SPLIT) {
-            self.regs
-                .modify(GUCTL3, |g: Guctl3| g.with(Guctl3::SPLITDISABLE, 1));
-        }
-        XhciHandoff {
-            base: regs::XHCI_REGS_START,
-            len: regs::XHCI_REGS_END + 1,
-            props,
-            num_hc_interrupters: self.cfg.props.num_hc_interrupters.min(8),
-            ports_powered_off: ports,
-        }
-    }
-
-    /// `dwc3_core_init_mode()`: enter the role `dr_mode` gives. Host and
-    /// peripheral modes switch `PRTCAPDIR` directly; OTG (a role switch or
-    /// cable notifier) enters the default role through
-    /// [`set_role`](Self::set_role). The OTG block's ID-pin machine
-    /// (`dwc3_otg_init()`) is not implemented: an OTG core without a role
-    /// source is `Unsupported(OtgBlock)`.
-    pub async fn start<H, M2, D>(
-        &mut self,
-        hal: &H,
-        ev: &mut EventBuffer<M2, D>,
-    ) -> Result<RoleChange>
-    where
-        H: Sleep + Diag + ?Sized,
-        M2: Mmio,
-        D: DmaBuffer,
-    {
-        if !matches!(self.state, State::Ready) {
-            return Err(Invalid::WrongRole.into());
-        }
-        match self.detected.dr_mode {
-            DrMode::Peripheral => {
-                self.set_prtcap(GCTL_PRTCAP_DEVICE, false);
-                self.role = Some(Role::Device);
-                lifecycle::enter(hal, &mut self.state, State::Device);
-                Ok(RoleChange::Device)
-            }
-            DrMode::Host => {
-                self.set_prtcap(GCTL_PRTCAP_HOST, false);
-                self.role = Some(Role::Host);
-                let h = self.host_init();
-                lifecycle::enter(hal, &mut self.state, State::Host);
-                Ok(RoleChange::Host(h))
-            }
-            DrMode::Otg | DrMode::Unknown => {
-                let role_source = self.has(Quirks::USB_ROLE_SWITCH) || self.has(Quirks::EXTCON);
-                if !role_source {
-                    return Err(Unsupported::OtgBlock.into());
-                }
-                // dwc3_setup_role_switch(): the default mode.
-                let role = if self.cfg.props.role_switch_default == DrMode::Host {
-                    Role::Host
-                } else {
-                    Role::Device
-                };
-                self.set_role(hal, role, ev).await
-            }
-        }
-    }
-
-    /// `__dwc3_set_mode()`: leave the current role, reset the core on
-    /// DWC_usb3 and DWC_usb31 before 1.90a (`GCTL.CORESOFTRESET` held
-    /// [`Timeouts::mode_switch`]), switch `PRTCAPDIR`, and enter the new
-    /// role. Leaving device role assumes the caller stopped its
-    /// [`Gadget`] (`dwc3_gadget_exit()`); the event buffer is cleaned up
-    /// here and set up again on entering it.
-    pub async fn set_role<H, M2, D>(
-        &mut self,
-        hal: &H,
-        role: Role,
-        ev: &mut EventBuffer<M2, D>,
-    ) -> Result<RoleChange>
-    where
-        H: Sleep + Diag + ?Sized,
-        M2: Mmio,
-        D: DmaBuffer,
-    {
-        if self.detected.dr_mode != DrMode::Otg {
-            // dwc3_set_mode(): "if (dwc->dr_mode != USB_DR_MODE_OTG) return"
-            return Err(Unsupported::Role.into());
-        }
-        if !matches!(self.state, State::Ready | State::Host | State::Device) {
-            return Err(Invalid::WrongRole.into());
-        }
-        if self.role == Some(role) {
-            return Ok(RoleChange::Unchanged);
-        }
-        match self.role {
-            Some(Role::Host) => self.susphy(true),
-            Some(Role::Device) => ev.cleanup()?,
-            None => {}
-        }
-        if self.role.is_some() && self.detected.version.role_switch_core_reset() {
-            self.regs
-                .modify(GCTL, |g: Gctl| g.with(Gctl::CORESOFTRESET, 1));
-            // "Wait for internal clocks to synchronized."
-            hal.sleep(self.cfg.timeouts.mode_switch).await;
-            let g: Gctl = self.regs.read(GCTL);
-            if g.is_all_ones() {
-                return Err(Error::Gone);
-            }
-            self.regs.write(GCTL, g.without(Gctl::CORESOFTRESET));
-        }
-        self.set_prtcap(role.prtcap(), false);
-        self.role = Some(role);
-        Ok(match role {
-            Role::Host => {
-                let h = self.host_init();
-                lifecycle::enter(hal, &mut self.state, State::Host);
-                RoleChange::Host(h)
-            }
-            Role::Device => {
-                soft_reset(
-                    hal,
-                    &self.regs,
-                    &self.detected.version,
-                    &self.cfg.timeouts,
-                    false,
-                )
-                .await?;
-                ev.program()?;
-                lifecycle::enter(hal, &mut self.state, State::Device);
-                RoleChange::Device
-            }
-        })
-    }
-
-    /// `dwc3_xhci_plat_start()`: once the caller's xHCI driver has started
-    /// the host, let the PHYs suspend.
-    pub fn host_started(&self) {
-        if self.role == Some(Role::Host) {
-            self.susphy(true);
-        }
     }
 
     /// The gadget side, for the device role: the device registers through
@@ -1108,7 +987,7 @@ impl<M: Mmio> Controller<M> {
     /// [`gadget::EP0_MEM_BYTES`](crate::gadget::EP0_MEM_BYTES), 16-byte
     /// aligned). Touches nothing.
     pub fn gadget<M2: Mmio, D: DmaBuffer>(&self, regs: M2, ep0: D) -> Result<Gadget<M2, D>> {
-        if self.role != Some(Role::Device) {
+        if self.role != Some(Role::Device) || self.state != State::Device {
             return Err(Invalid::WrongRole.into());
         }
         Gadget::new(regs, ep0, self.gadget_info())
@@ -1131,17 +1010,11 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
-    /// `dwc3_core_exit_mode()`: drop the role ("de-assert DRVVBUS for HOST
-    /// and OTG mode" by switching `PRTCAPDIR` to device without touching
-    /// the PHY suspend bits).
-    pub fn exit<H: Diag + ?Sized>(&mut self, hal: &H) {
-        self.set_prtcap(GCTL_PRTCAP_DEVICE, true);
-        self.role = None;
-        lifecycle::enter(hal, &mut self.state, State::Stopped);
-    }
-
     /// The core soft reset on its own (`dwc3_core_soft_reset()`).
     pub async fn soft_reset<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        if self.progress != Progress::Idle {
+            return Err(Invalid::WrongRole.into());
+        }
         soft_reset(
             hal,
             &self.regs,
@@ -1201,6 +1074,8 @@ impl<M: Mmio> Controller<M> {
 
     /// Mark the controller failed (a caller that gave up).
     pub fn fail<H: Diag + ?Sized>(&mut self, hal: &H) {
+        self.progress = Progress::Idle;
+        self.role = None;
         lifecycle::enter(hal, &mut self.state, State::Failed);
     }
 

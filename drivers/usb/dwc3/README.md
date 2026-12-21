@@ -52,13 +52,19 @@ switch). QEMU has no DWC3 device model: the crate is model-only (roadmap
 `dwc3_core_setup_global_control`, `dwc3_set_power_down_clk_scale`,
 `dwc3_config_threshold`, `dwc3_core_init`, `dwc3_core_init_mode`,
 `dwc3_core_exit_mode`, `dwc3_get_properties`, `dwc3_has_imod`,
-`dwc3_check_params`, `dwc3_get_num_ports`), `gadget.c` (everything above
-except remote wakeup and PM),
+`dwc3_check_params`, `dwc3_get_num_ports`, `dwc3_set_incr_burst_type` and
+retained host `dwc3_suspend_common` / `dwc3_resume_common`),
+`gadget.c` (including `__dwc3_gadget_wakeup`, `dwc3_gadget_func_wakeup`,
+`dwc3_gadget_suspend` and `dwc3_gadget_resume`),
 `gadget.h`, `ep0.c` (all of it), `drd.c` (`dwc3_usb_role_switch_set`,
 `dwc3_setup_role_switch`, `dwc3_drd_notifier` as `set_role`; not the OTG
 block), `host.c` (`dwc3_power_off_all_roothub_ports`, `dwc3_host_init`'s
 properties, `dwc3_xhci_plat_start`, `dwc3_host_exit`), `dwc3-pci.c` and
 `dwc3-haps.c` (tables and software nodes).
+
+The mobile fixed-byte FIFO allocator follows the MSM implementation
+of `dwc3_gadget_resize_tx_fifos`. The offload commands follow
+`dwc3-msm.c`, `gsi_configure_ep` and `__dwc3_msm_ep_queue`.
 
 ### Decisions and deviations
 
@@ -88,6 +94,26 @@ properties, `dwc3_xhci_plat_start`, `dwc3_host_exit`), `dwc3-pci.c` and
   spins on (5000 reads), is a sleeping poll in `command()`; `kick`
   never waits (a No Response Update Transfer, or a Start Transfer
   collected by the next `kick`/`poll_start`).
+* **End Transfer and EP0.** The controller can wait indefinitely for
+  DMA of an incoming SETUP. [`gadget/stop.rs`](src/gadget/stop.rs)
+  implements `DWC3_EP_DELAY_STOP`. An interrupting stop requested
+  during data or status is issued after the next SETUP TRB is armed.
+  Delayed status allows configuration changes immediately.
+  `delayed_stops()` gives the pending physical endpoint mask and
+  `resume_stops` continues a dropped poll or retries a rejected command.
+  Continue dispatching endpoint events until `ep.end_pending()` is false.
+  `flush` and `disable` use silent End Transfer. Service EP0 and retry
+  on `Invalid::Ep0Phase`. Dispatch a pending End Transfer completion and
+  retry on `Invalid::CommandBusy`. The driver collects an unpolled start
+  before stopping it. A rejected or timed-out stop keeps ownership of
+  the DMA mapping. Retry a cancelled flush to finish polling and wait
+  the required settle time. An unresponsive core needs platform reset
+  before releasing memory.
+* **DMA address limits.** Controller setup checks event, control and
+  endpoint rings against `GHWPARAMS0.AWIDTH`. Each request's segments
+  are checked for full address coverage and 24-bit TRB lengths before
+  publishing its first TRB. Externally tagged addresses used by a DMA
+  bridge remain the bridge owner's responsibility.
 * **Events are read in place.** Linux copies them in its hard IRQ to a
   cache because the thread runs under another lock; here `take_irq` only
   masks and the event owner reads them, acknowledging what it consumed
@@ -148,9 +174,11 @@ src/wire/         trb, event, cmd, hwparams, threshold, isoc, fifo (pure)
 src/quirks.rs     Quirks (flags!), Properties, Board, the PCI tables, board_for
 src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller, Role/RoleChange,
                   XhciHandoff/XhciProps, soft_reset, enable_susphy, count_ports, Escalation
+src/ctrl/         host window and checked role transitions
 src/event.rs      EventBuffer, Batch, IrqHandle, Irq
 src/gadget.rs     Gadget, GadgetInfo, GadgetState (staged!), UsbState, PhyGuard, Handled, Setup,
                   Delegated, Reply, Ep0Done, Kick, IsocStart, ClearHalt, Submitted
+src/gadget/       startup, transfer stops, power and external DMA
 src/ep.rs         Endpoint<D, N>, Request, RequestShape, TrbFlags, Completion, Status, EpUpdate
 src/proofs.rs     Kani harnesses
 model/            pure-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, HostResult, pci_config
@@ -158,9 +186,9 @@ model/            pure-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, 
 
 | Context | Value | Calls |
 |---------|-------|-------|
-| control | `Controller<M>` (392 bytes) | `init`, `start`, `set_role` (`async`, `H: Sleep + Diag`); `exit`, `host_started`, `escalation` (sync) |
+| control | `Controller<M>` (464 bytes) | `init`, `start`, `set_role` (`async`, `H: Sleep + Diag`); `exit`, `host_started`, `escalation` (sync) |
 | event | `EventBuffer<M, D>`; `Gadget<M, D>` (ep0 memory inline when `D` is) | `batch` (sync); `handle`, `reply`, `connect`, `disconnect`, endpoint `enable`/`disable`/`flush`/`dequeue`/halts (`async`, `H: Hal`); `kick`, `submit`/`poll`, `poll_start` (sync, `B: Barrier`) |
-| data | `Endpoint<D, N>` (one per endpoint; 4408 bytes for `N = 16` with an inline 4 KiB ring) | `queue` (`B: Barrier`), `on_event` (no `hal`) |
+| data | `Endpoint<D, N>` (one per endpoint; 4568 bytes for `N = 16` with an inline 4 KiB ring) | `queue` (`B: Barrier`), `on_event` (no `hal`) |
 | irq | `IrqHandle<M>` (`Clone`) | `take_irq(&self) -> Irq` |
 
 Memory the caller provides: the event buffer (4096 bytes, `EVENT_BUFFERS_SIZE`),
@@ -180,15 +208,32 @@ ring per endpoint, all given back by `into_buffer`.
 | `ep::RequestShape`, `ep::TrbFlags`, `gadget::PhyGuard` | T3 | proptests of the bracket, every TRB control-word combination, isochronous shapes ignoring `zero`; unit tests of high-speed isochronous TRBs (`PCM1`), the reported frame, stream TRBs (`SID_SOFN`, `LST`, MST's `CSP`), StreamEvt priming; Kani `request_shape` (every packet size), `request_shape_isoc`, `trb_flags_rules`, `phy_guard_balanced` |
 | `wire::isoc`, `wire::fifo` | T3 | Linux's worked values; proptests (alignment, refresh never backwards, the probe decision against a model of the erratum, FIFOs inside the RAM); Kani `isoc_align_frame`, `isoc_refresh_frame`, `isoc_quirk_combo`, `isoc_pcm1`, `fifo_resize_in_ram` |
 | `quirks` | T1 | 40 Intel ids, unique; AMD, Mendocino, HAPS (class match) rows |
-| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (12: not a DWC3, gone at attach, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs), `tests/isoc.rs` (8: high-speed IN started from XferNotReady at an interval-aligned frame and refilled with Update Transfer, each request's frame, the dry-ring End Transfer; SuperSpeed OUT one packet per microframe; XferNotReady with nothing queued then `Kick::IsocStart`; five Bus Expiries, End Transfer and the restart on the next XferNotReady; a missed interval `-EXDEV`; STAR 9001202023 with the true bits 'b00, 'b01, 'b10; the wrong bits without the workaround; no halts), `tests/streams.rs` (5: IN stream found and ended by `LST`, then the next stream; refusal behind `is_last`; OUT stream; a priming host; a host that never primes and Linux's End Transfer restart; DWC_usb32 Set Endpoint Prime), `tests/fifo.rs` (3: `check_config`, the SET_CONFIGURATION clear and the resized FIFO after ep0's with one and two packets, untouched without the property). The model refuses (and the tests assert none of) isochronous Start Transfer without XferNotReady, an interval not starting `ISOCHRONOUS_FIRST`, stream ids not matching the TRBs, FIFOs outside the RAM |
-| audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; and over an isochronous IN transfer (XferNotReady start, Update Transfer refills, the dry-ring End Transfer) and a bulk stream from enable to `LST`; surprise removal at every one of the 243 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
+| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (13 tests covering a foreign controller, gone at attach, event DMA and IRQ shutdown on removal, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs), `tests/isoc.rs` (8: high-speed IN started from XferNotReady at an interval-aligned frame and refilled with Update Transfer, each request's frame, the dry-ring End Transfer; SuperSpeed OUT one packet per microframe; XferNotReady with nothing queued then `Kick::IsocStart`; five Bus Expiries, End Transfer and the restart on the next XferNotReady; a missed interval `-EXDEV`; STAR 9001202023 with the true bits 'b00, 'b01, 'b10; the wrong bits without the workaround; no halts), `tests/streams.rs` (5: IN stream found and ended by `LST`, then the next stream; refusal behind `is_last`; OUT stream; a priming host; a host that never primes and Linux's End Transfer restart; DWC_usb32 Set Endpoint Prime), `tests/fifo.rs` (3: `check_config`, the SET_CONFIGURATION clear and the resized FIFO after ep0's with one and two packets, untouched without the property). The model refuses (and the tests assert none of) isochronous Start Transfer without XferNotReady, an interval not starting `ISOCHRONOUS_FIRST`, stream ids not matching the TRBs, FIFOs outside the RAM |
+| Role changes | T1 / T2 / T3 | Nine tests in `tests/transition.rs` include cancellation during both resets, refused stores, halted-owner checks, retry, 165 handoff accesses, 17 host-only capability accesses and comparison against `xhci::regs::Portsc`. Kani checks neutral power writes and register bounds. |
+| Interrupted gadget startup | T2 | Four tests in `tests/startup.rs` resume and abort at the soft reset and all six EP0 commands. They check retained PHY guards, ring identity, late completion, DMA audits and 41 removal points. |
+| EP0 races and command lifetime | T2 | `tests/stop.rs` covers SETUP preemption of data and status, two deferred stops, late command rejection, cancellation during Run/Stop, transfer starts, interrupting and silent ends, unpolled kicks, pinned rings after timeout, external DMA commands and barrier audits |
+| DMA range and frame counter | T3 | `tests/dma.rs` checks 32/36/40/64-bit spans, oversized segments, short control replies, high DMA, SOFFN rollover and removal. Property test and `dma_endpoint_range` proof check the entire range |
+| Host and gadget PM, offload | T2 | `tests/mobile.rs` covers retained host sleep, surprise removal during PM, gadget reconnect, host-authorized wake, stuck link handoff, per-interface wake retry, reset, both interrupt routes and DMA audits |
+| Burst selection, offload fields, fixed TX FIFO arithmetic | T3 | 2 property tests in `tests/mobile.rs` and 3 Kani harnesses |
+| audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; and over an isochronous IN transfer (XferNotReady start, Update Transfer refills, the dry-ring End Transfer) and a bulk stream from enable to `LST`; surprise removal at every one of the 259 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `PresetMmio`/`ZeroMmio` + `HostDma` + `NopHal` |
-| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, gadget, fault, role, isoc, streams and fifo tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3 --lib --test gadget --test faults --test role --test isoc --test streams --test fifo`) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the driver and all integration suites (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3`) |
 
-Counts: 42 unit tests (19 proptests), 52 integration tests (12 gadget,
-7 role, 12 faults, 1 property, 3 audit, 1 send, 8 isoc, 5 streams, 3
-fifo), 1 model unit test, 21 Kani
+42 unit tests (19 proptests), 91 integration tests (12 gadget,
+7 role, 13 faults, 1 property, 3 audit, 1 send, 8 isoc, 5 streams, 3
+fifo, 10 mobile, 1 serial, 9 stop, 5 DMA, 9 transition, 4 startup),
+1 model unit test, 26 Kani
 harnesses (`scripts/kani.sh -p dwc3`).
+
+For a dual-role integration, enable the model's optional `stack` feature.
+`fixture::Memory` reserves physical pages and maps them through an
+active `iommu::lease::Lease`. Install a permission-aware `sim::DmaPages`
+snapshot from the matching stream before issuing USB traffic. Refresh
+it after restoring the translation. `fixture::Stack` runs the gadget
+and xHCI owners over the same register window, including enumeration
+and bulk transfers in each role. `fixture::REGISTERS` combines the
+two register maps for DMA and fence checks. The Exynos and MSM
+wrappers use this fixture in their `tests/dma.rs` suites.
 
 ### What the audits found (fixed, each with its test as the regression)
 
@@ -211,11 +256,15 @@ harnesses (`scripts/kani.sh -p dwc3`).
 ### Control-future sizes
 
 `tests/send.rs` (debug, `NopHal`, `ZeroMmio`/`PresetMmio`, `HostDma`):
-`Controller::init` 592 bytes, `start` 504, `set_role` 472;
-`Gadget::connect` 808, `disconnect` 1032, `handle` 712, `reply` 528,
-`enable` 488, `disable` 472, `clear_halt` 480, `dequeue` 464,
-`start_isoc` 592, `end_transfer` 456, `restart_stream` 472. `Endpoint<_, 16>`
-is 4560 bytes, `Gadget` 2616.
+`Controller::init` 592 bytes, `start` 552, `set_role` 520,
+`suspend_host` 112. `Gadget::connect` 520, `disconnect` 1032,
+`handle` 720, `reply` 528, `enable` 416, `disable` 440, `clear_halt`
+424, `dequeue` 352, `start_isoc` 512, `resume_stops` 288, `flush` 368,
+`end_transfer` 376, `restart_stream` 432, `suspend` 1088, `resume` 552,
+`remote_wakeup` 488, `function_wakeup` 504, `flush_function_wakes` 456,
+`enable_offload` 376, `start_offload` 280, `finish_offload_start` 248,
+`disable_offload` 328. `Controller` is 464 bytes, `Endpoint<_, 16>`
+4568 and `Gadget` 2816.
 
 ### Benchmarks
 
@@ -224,6 +273,17 @@ one request, the No Response Update Transfer kick with the PHY bracket, a
 16-event batch, event decode, TRB encode. Compiled in every gate; no
 numbers recorded yet.
 
+## Two serial functions
+
+[`tests/serial.rs`](tests/serial.rs) exercises the vendor serial
+interfaces used by `f_dm.c` and `f_dm1.c`. They share the same vendor
+class, subclass and protocol and use separate bulk IN and OUT endpoints.
+The model host enumerates both at full, high and SuperSpeed, including
+endpoint companions. A repeated SET_INTERFACE reactivates one pair while
+the other's OUT transfer remains posted. SET_CONFIGURATION zero drains
+both. The composite owner chooses function numbering, strings, payload
+routing and serial device bindings.
+
 ## Integrating
 
 ```text
@@ -231,7 +291,7 @@ probe:     cfg = Config::for_pci(PciKey::read_from(&pci))?  (or Config::new(Prop
            ctrl = Controller::new(bar, cfg)?; ev = EventBuffer::new(bar, dma(4096), ctrl.detected().imod_interval)?
            ctrl.init(hal, &mut ev).await?
            match ctrl.start(hal, &mut ev).await? {
-             Host(h)  => xhci over ctrl.xhci_window() with h.props; then ctrl.host_started()
+             Host(h)  => xhci over ctrl.xhci_window() with h.props; then ctrl.host_started_checked()?
              Device   => g = ctrl.gadget(bar, dma(2048))?; g.connect(hal, &mut ev).await? }
 irq:       if irq.take_irq() == Irq::Events { wake the event task }        // Overflow => ctrl.escalation(..)
 events:    for e in ev.batch(hal)? { match g.handle(hal, e).await? {
@@ -250,25 +310,78 @@ roles:     flush/disable endpoints; g.disconnect(hal, &mut ev, &mut deliver).awa
            ctrl.set_role(hal, Role::Host | Role::Device, &mut ev).await?
 ```
 
+### Role changes and cancellation
+
+Stop the old transport, synchronize interrupts and retain clocks, PHY
+votes and event mappings throughout a role change. `set_role` and
+`exit_checked` reject a running device or host before touching its
+resources. The new role becomes available after the mode, reset,
+PHY policy and event ring or host handoff have succeeded. Host port
+power writes preserve wake settings and leave pending changes for
+xHCI. `ports_powered_off` counts observed low power bits. A controller
+with no per-port switch may report fewer than the port count.
+
+An interrupted transition remains in `State::Initializing`. Retry
+`init` for an interrupted initialization, `set_role` with the pending
+`switching_to` target for an interrupted switch, or `suspend_host`
+when `suspending_host` is set. Minimum clock settling times start
+again on retry. A reset already issued is polled to completion.
+`after_reset` is for an externally reset, DMA-isolated controller.
+
+`Gadget::starting` tracks a new connection through soft reset, EP0
+commands and Run/Stop. Retry `connect` or `resume` using the same
+event ring. To cancel the connection call `disconnect`. Before
+Run/Stop this collects the active command and resets the device to
+retire the SETUP buffer without attaching. Retry an interrupted
+disconnect. Keep all DMA pinned until completion or external
+isolation, including after a command timeout.
+
+### Power and offload integration
+
+* `Properties::tx_fifo_bytes` selects fixed-budget FIFO sizing with
+  `TX_FIFO_RESIZE`. The default uses the synthesized RAM. The optional
+  `IncrBurst` and `DISABLE_CLK_GATING` properties set bus burst length
+  and force the core clock on.
+* A host suspends xHCI before `suspend_host` and restores it after
+  `resume_host`. Skip the core calls on wrappers that drive their own L2
+  handshake. `Gadget::can_retain` checks configured state, link, ep0
+  and event count for a wrapper's retained gadget path. The wrapper
+  synchronizes IRQs and external clients and protects against races.
+* For full power loss, disable gadget endpoints, `suspend` the gadget,
+  synchronize the IRQ and clean up the event buffer. Restore the core
+  and role after power-up, then `resume` the gadget. The original
+  pull-up choice determines whether it reconnects.
+* Call `set_wakeup_configured` when the configuration supports remote
+  wake. `remote_wakeup` also requires host arming. It initiates
+  Recovery with a bounded link-command handshake. Completion is an
+  event. For SuperSpeed, the composite owner checks the delegated
+  FUNCTION_SUSPEND authorization before `function_wakeup`. Requests
+  made in U3 coalesce by interface until U0. A failed device
+  notification leaves that interface queued for `flush_function_wakes`.
+* `enable_offload` configures a bulk endpoint that may be reserved from
+  the software ring allocator. An external bridge, such as
+  [MSM DBM or GSI](../dwc3-msm/README.md), owns the descriptors and any
+  additional interrupter. After synchronizing its ring, use
+  `start_offload` and `update_offload`. An interrupted start can be
+  resumed with `finish_offload_start`. Quiesce the bridge before
+  `disable_offload` and keep all mappings pinned until then.
+
 ## Known gaps
 
-* Multi-port and multi-interrupter event buffers.
-* Isochronous: a request is one service interval (Linux's model too);
-  `usb_gadget_frame_number()` (`__dwc3_gadget_get_frame`) is not exposed
-  beyond the frame each completion reports. Stream endpoints: the
+* Multiple ordinary gadget event rings. Hardware offload interrupters
+  are mapped by the corresponding bridge.
+* Isochronous requests span one service interval. `Gadget::frame` reads
+  the current 14-bit frame or microframe counter, and each completion
+  reports its own frame. On stream endpoints the
   `DWC3_EP_PENDING_REQUEST`-style deferral of requests behind `is_last`
   is the caller's (`Invalid::StreamTransfer`). The model's host is one
   transfer at a time (a front-of-queue isochronous or stream transfer
   blocks the others) and does not model stream ERDY timing.
 * The OTG block (`dwc3_otg_*`, ID-pin events); roles come from the
   caller (a role switch or cable notifier, as `usb-role-switch`/extcon).
-* `DWC3_EP_DELAY_STOP` (End Transfer while a SETUP is yet to be DMA'd
-  out is issued anyway; a command that does not complete is a timeout).
-* Hibernation, runtime PM and suspend/resume, remote wakeup and function
-  wakeup signalling, `wakeup_pending_funcs`, test-mode packet generation
-  beyond programming `DCTL.TSTCTRL`, `GDBGFIFOSPACE`, the INCRx burst
-  property, the ULPI bus, the PHY framework, clocks and resets (the
-  caller's).
-* Per-SoC glue drivers other than PCI (`dwc3-qcom`, `dwc3-imx8mp`, ...):
-  their effect is properties, which the caller supplies.
+* Hibernation, test-mode packet generation beyond programming
+  `DCTL.TSTCTRL`, `GDBGFIFOSPACE`, and the ULPI bus. The platform
+  owns the PHYs, clocks, resets and runtime PM scheduling.
+* External offload transport is modeled at the endpoint-command
+  boundary. Physical DMA bridge traffic needs hardware validation.
 * No QEMU scenario (QEMU has no DWC3); no T4.

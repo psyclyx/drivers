@@ -215,6 +215,10 @@ pub enum PowerOpt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct HwParams(pub [u32; 10]);
 
+pub(crate) const fn dma_fits(limit: u64, addr: u64, len: u32) -> bool {
+    addr <= limit && len.saturating_sub(1) as u64 <= limit - addr
+}
+
 impl HwParams {
     /// `DWC3_GHWPARAMS0_MODE(n)` (3 is treated as dual role, as Linux's
     /// `default:` does).
@@ -236,6 +240,24 @@ impl HwParams {
     pub const fn awidth(&self) -> u32 {
         (self.0[0] >> 24) & 0xff
     }
+    /// Last address reachable on the master bus. Fall back to the
+    /// 32-bit DMA aperture for missing or reserved encodings.
+    #[must_use]
+    pub const fn dma_limit(&self) -> u64 {
+        let width = self.awidth();
+        if width >= 32 && width <= 64 {
+            u64::MAX >> (64 - width)
+        } else {
+            u32::MAX as u64
+        }
+    }
+
+    /// Does a contiguous payload fit the core's address bus?
+    #[must_use]
+    pub const fn can_dma(&self, addr: u64, len: u32) -> bool {
+        dma_fits(self.dma_limit(), addr, len)
+    }
+
     /// `dwc3_mdwidth()`: MDWIDTH in bits, with DWC_usb32's extension bits
     /// from `GHWPARAMS6[9:8]` added as Linux adds them (unshifted).
     #[must_use]

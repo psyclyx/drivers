@@ -117,6 +117,16 @@ fn control_futures_are_send() {
             assert_send(&f);
             size_of_val(&f)
         }),
+        ("Gadget::resume_stops", {
+            let f = g.resume_stops(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::flush", {
+            let f = g.flush(&hal, &mut ep, &mut done);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
         ("Gadget::end_transfer", {
             let f = g.end_transfer(&hal, &mut ep);
             assert_send(&f);
@@ -124,6 +134,65 @@ fn control_futures_are_send() {
         }),
         ("Gadget::restart_stream", {
             let f = g.restart_stream(&hal, &mut ep);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Controller::suspend_host", {
+            let f = ctrl.suspend_host(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::suspend", {
+            let f = g.suspend(&hal, &mut ev, &mut deliver);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::resume", {
+            let f = g.resume(&hal, &mut ev);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::remote_wakeup", {
+            let f = g.remote_wakeup(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::function_wakeup", {
+            let f = g.function_wakeup(&hal, 2);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::flush_function_wakes", {
+            let f = g.flush_function_wakes(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::enable_offload", {
+            let f = g.enable_offload(
+                &hal,
+                dwc3::Offload {
+                    number: 2,
+                    max_packet: 512,
+                    max_burst: 1,
+                    streams: false,
+                    interrupt: 0,
+                },
+            );
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::start_offload", {
+            let f = g.start_offload(&hal, 2, 0x1000, false);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::finish_offload_start", {
+            let f = g.finish_offload_start(&hal, 3);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::disable_offload", {
+            let f = g.disable_offload(&hal, 2);
             assert_send(&f);
             size_of_val(&f)
         }),

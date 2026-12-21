@@ -40,6 +40,8 @@ hw::errors! {
         /// retry after completions are reaped (Linux leaves the request
         /// pending).
         RingFull => "endpoint ring full",
+        /// A TRB exceeds its 24-bit length field or a bus address exceeds AWIDTH.
+        DmaRange => "DWC3 DMA range out of bounds",
         /// A physical endpoint number the controller does not have.
         Endpoint(u8) => "no physical endpoint {}",
         /// The endpoint is not enabled.
@@ -66,6 +68,10 @@ hw::errors! {
         /// (`DWC3_EP_WAIT_TRANSFER_COMPLETE`; Linux leaves the request
         /// pending).
         StreamTransfer => "stream transfer still active; queue after it completes",
+        /// Remote wake is disabled, not armed or invalid in this link state.
+        Wakeup => "remote wakeup is unavailable",
+        /// Invalid external DMA endpoint, event number or transfer address.
+        Offload => "invalid offload configuration",
         /// The IN endpoints of a configuration do not each fit a packet's TX
         /// FIFO, or an endpoint's FIFO does not fit what is left
         /// (`dwc3_gadget_check_config()`, `dwc3_gadget_resize_tx_fifos()`:

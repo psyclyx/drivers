@@ -96,7 +96,7 @@
 //!   irq  = ev.irq_handle(bar0)                               // for the interrupt handler
 //!   ctrl.init(hal, &mut ev).await?                           // dwc3_core_init
 //!   match ctrl.start(hal, &mut ev).await? {                  // dwc3_core_init_mode
-//!     RoleChange::Host(h) => { xhci = xhci::Controller::new(ctrl.xhci_window(), ..)?; ..; ctrl.host_started() }
+//!     RoleChange::Host(h) => { xhci = xhci::Controller::new(ctrl.xhci_window(), ..)?; ..; ctrl.host_started_checked()? }
 //!     RoleChange::Device  => { g = ctrl.gadget(bar0, dma(2048))?; g.connect(hal, &mut ev).await? }
 //!   }
 //!
@@ -117,13 +117,47 @@
 //! role switch: g.disconnect(hal, &mut ev, &mut deliver).await?; ctrl.set_role(hal, Role::Host, &mut ev).await?
 //! ```
 //!
+//! ## Interrupted resets and role changes
+//!
+//! Quiesce the outgoing role and synchronize its interrupt before
+//! switching. Keep clocks and event DMA available throughout. Retry
+//! [`Controller::init`] after cancellation, or use
+//! [`Controller::switching_to`] to retry an interrupted role change.
+//! [`Controller::suspending_host`] identifies a suspended future that
+//! must complete before gating clocks. Use [`Controller::exit_checked`]
+//! after stopping the active owner. After an external reset and DMA
+//! isolation, [`Controller::after_reset`] permits a fresh initialization.
+//!
+//! [`Gadget::starting`] tracks a cancelled connection. Retry
+//! [`Gadget::connect`] or call [`Gadget::disconnect`] with the same
+//! event buffer. The startup owns EP0 commands until one of these calls
+//! completes. Retain EP0 memory across timeouts and cancellation.
+//!
+//! ## Power and external DMA
+//!
+//! A retained host calls [`Controller::suspend_host`] after quiescing
+//! xHCI and [`Controller::resume_host`] once clocks return. A wrapper
+//! providing its own PHY handshake may manage those registers instead.
+//! For power loss use [`Gadget::suspend`] after disabling the endpoints
+//! and [`Gadget::resume`] after reinitializing the core and event ring.
+//! [`Gadget::remote_wakeup`] requests recovery. SuperSpeed functions can
+//! defer their wake notifications with [`Gadget::function_wakeup`].
+//! [`Offload`] reserves a bulk endpoint for another DMA engine. The
+//! bridge owns that endpoint's transfer ring and any extra event rings.
+//!
+//! [`Gadget::dequeue`] defers interrupting End Transfer commands while
+//! an incoming SETUP could block them. EP0 releases the queue after it
+//! arms a new SETUP TRB. Continue delivering [`Handled::Endpoint`] events
+//! until [`Endpoint::end_pending`] clears. Keep DMA mappings pinned
+//! through a command error, timeout or cancelled future. For silent end,
+//! retry [`Gadget::flush`] or [`Gadget::disable`] until it succeeds.
+//!
 //! ## Not implemented
 //!
-//! Multi-port and multi-interrupter event buffers, the OTG block's ID-pin
-//! state machine (`dwc3_otg_*`; a role switch or the caller drives roles), hibernation
-//! and runtime PM, remote wakeup signalling, the ULPI PHY bus, the PHY
-//! framework and clocks (the caller's), `DWC3_EP_DELAY_STOP`, and the
-//! per-SoC glue drivers other than the PCI ones. See the README.
+//! Multiple ordinary gadget event rings, the OTG block's ID-pin
+//! state machine, hibernation and the ULPI PHY bus.
+//! Platform-specific clocks, PHYs and glue are separate owners. See
+//! the README.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -157,7 +191,7 @@ pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use event::{EventBuffer, Irq, IrqHandle};
 pub use gadget::{
     ClearHalt, Delegated, Ep0Done, Ep0Phase, Gadget, GadgetInfo, GadgetState, Handled, IsocStart,
-    Kick, Reply, Setup, UsbState,
+    Kick, Offload, Reply, Setup, UsbState,
 };
-pub use quirks::{Board, DrMode, Properties, Quirks};
+pub use quirks::{Board, DrMode, IncrBurst, Properties, Quirks};
 pub use wire::{CmdStatus, DepEvt, DevEvent, EpCmd, EpEvent, Event, LinkState, Trb, Version};

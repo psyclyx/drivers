@@ -323,6 +323,7 @@ pub struct Endpoint<D, const N: usize = 32> {
     mult: u8,
     streams: bool,
     bounce: u64,
+    pub(crate) dma_limit: u64,
     enq: u8,
     deq: u8,
     pub(crate) enabled: bool,
@@ -334,6 +335,7 @@ pub struct Endpoint<D, const N: usize = 32> {
     pub(crate) start_superseded: bool,
     pub(crate) update_submitted: bool,
     pub(crate) end_pending: bool,
+    pub(crate) flushing: bool,
     pub(crate) pending_clear_stall: bool,
     pub(crate) resource: u8,
     /// `dep->interval`, set at enable for the connection speed.
@@ -368,7 +370,8 @@ pub struct Endpoint<D, const N: usize = 32> {
 impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
     /// An endpoint for `desc` (bulk, interrupt or isochronous) with
     /// `max_burst` (the SuperSpeed companion's `bMaxBurst + 1`, 1
-    /// otherwise) over `ring`. Touches nothing;
+    /// otherwise, with zero accepted for an unspecified burst) over
+    /// `ring`. Touches nothing,
     /// [`Gadget::enable`](crate::gadget::Gadget::enable) configures it.
     pub fn new(ring: D, desc: EndpointDescriptor, max_burst: u8) -> Result<Self> {
         if ring.len() < RING_BYTES {
@@ -380,6 +383,13 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
         }
         if !ring.bus_addr().is_aligned(16) {
             return Err(Invalid::BufferMisaligned { align: 16 }.into());
+        }
+        if !crate::wire::hwparams::dma_fits(u64::MAX, ring.bus_addr().0, RING_BYTES as u32) {
+            return Err(Invalid::DmaRange.into());
+        }
+        let max_packet = desc.max_packet_size & 0x7ff;
+        if !(1..=1024).contains(&max_packet) || desc.address & 0x70 != 0 || max_burst > 16 {
+            return Err(Invalid::EndpointType.into());
         }
         let kind = EpType::from_attributes(desc.attributes);
         if kind == EpType::Control {
@@ -395,11 +405,12 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
             desc,
             number,
             kind,
-            max_packet: desc.max_packet_size & 0x7ff,
-            max_burst: max_burst.clamp(1, 16),
+            max_packet,
+            max_burst: max_burst.max(1),
             mult: isoc::maxp_mult(desc.max_packet_size),
             streams: false,
             bounce: 0,
+            dma_limit: u64::MAX,
             enq: 0,
             deq: 0,
             enabled: false,
@@ -408,6 +419,7 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
             start_superseded: false,
             update_submitted: false,
             end_pending: false,
+            flushing: false,
             pending_clear_stall: false,
             resource: 0,
             interval: 0,
@@ -628,6 +640,7 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
         self.start_superseded = false;
         self.update_submitted = false;
         self.end_pending = false;
+        self.flushing = false;
         self.pending_clear_stall = false;
         self.resource = 0;
         self.frame_number = 0;
@@ -646,9 +659,15 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
     /// controller sees them after [`Gadget::kick`](crate::gadget::Gadget::kick)
     /// (on an isochronous endpoint not yet started, after
     /// [`Gadget::start_isoc`](crate::gadget::Gadget::start_isoc)).
+    /// Split payloads larger than `0x00ff_ffff` bytes into segments. The
+    /// complete list is checked for 24-bit lengths and DMA reachability
+    /// before handing any TRB to the device.
     pub fn queue<B: Barrier + ?Sized>(&mut self, hal: &B, req: &Request<'_>) -> Result<()> {
         if !self.enabled {
             return Err(Invalid::NotEnabled.into());
+        }
+        if self.flushing {
+            return Err(Invalid::CommandBusy(self.number).into());
         }
         let nseg = req.segments.len();
         if nseg == 0 || nseg >= usize::from(LINK_SLOT) {
@@ -663,10 +682,16 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
         if self.stream_capable && !self.mst && self.holds_last() {
             return Err(Invalid::StreamTransfer.into());
         }
-        let total = req
-            .segments
-            .iter()
-            .fold(0u32, |a, s| a.saturating_add(s.len));
+        let mut total = 0u32;
+        for s in req.segments {
+            if s.len > crate::wire::trb::TRB_SIZE_MASK
+                || !crate::wire::hwparams::dma_fits(self.dma_limit, s.addr.0, s.len)
+            {
+                return Err(Invalid::DmaRange.into());
+            }
+            // At most 254 segments of at most 24 bits each.
+            total += s.len;
+        }
         let dir_in = self.is_in();
         let isoc = self.kind == EpType::Isochronous;
         let shape = RequestShape::for_kind(dir_in, isoc, self.max_packet, total, req.zero);
@@ -935,7 +960,7 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
     /// owner must do next is in the [`EpUpdate`]. Sync, no waiting.
     pub fn on_event<F: FnMut(Completion)>(&mut self, ev: &DepEvt, complete: &mut F) -> EpUpdate {
         let mut u = EpUpdate::default();
-        if ev.ep != self.number {
+        if ev.ep != self.number || self.flushing {
             return u;
         }
         if !self.enabled && (!self.started || ev.kind != EpEvent::CmdComplete) {
@@ -983,7 +1008,7 @@ impl<D: DmaBuffer, const N: usize> Endpoint<D, N> {
             }
             EpEvent::CmdComplete => {
                 // dwc3_gadget_endpoint_command_complete()
-                if u32::from(ev.command()) != DEPCMD_ENDTRANSFER {
+                if u32::from(ev.command()) != DEPCMD_ENDTRANSFER || !self.end_pending {
                     return u;
                 }
                 // "The END_TRANSFER command will cause the controller to

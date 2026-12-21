@@ -212,6 +212,14 @@ pub enum EpCmd {
     },
     /// `DWC3_DEPCMD_SETEPCONFIG`.
     SetEpConfig(EpConfig),
+    /// Endpoint routed to a hardware offload consumer with transfer
+    /// complete, progress and FIFO error events.
+    SetOffloadConfig {
+        /// Endpoint parameters.
+        config: EpConfig,
+        /// Event interrupter number, bits 4 through 0.
+        interrupt: u8,
+    },
     /// `DWC3_DEPCMD_SETTRANSFRESOURCE` with one resource
     /// (`DWC3_DEPXFERCFG_NUM_XFER_RES(1)`).
     SetTransferResource,
@@ -222,6 +230,11 @@ pub enum EpCmd {
         trb: u64,
         /// `DWC3_DEPCMD_PARAM(..)`.
         param: u16,
+    },
+    /// Start a chain that needs a separate command completion event.
+    StartTransferIoc {
+        /// Descriptor address.
+        trb: u64,
     },
     /// `DWC3_DEPCMD_UPDATETRANSFER` on transfer resource `resource`. For a
     /// non-isochronous endpoint it is issued as Linux does, as a "No
@@ -288,9 +301,9 @@ impl EpCmd {
     pub const fn kind(&self) -> u32 {
         match self {
             Self::StartConfig { .. } => DEPCMD_DEPSTARTCFG,
-            Self::SetEpConfig(_) => DEPCMD_SETEPCONFIG,
+            Self::SetEpConfig(_) | Self::SetOffloadConfig { .. } => DEPCMD_SETEPCONFIG,
             Self::SetTransferResource => DEPCMD_SETTRANSFRESOURCE,
-            Self::StartTransfer { .. } => DEPCMD_STARTTRANSFER,
+            Self::StartTransfer { .. } | Self::StartTransferIoc { .. } => DEPCMD_STARTTRANSFER,
             Self::UpdateTransfer { .. } => DEPCMD_UPDATETRANSFER,
             Self::EndTransfer { .. } => DEPCMD_ENDTRANSFER,
             Self::SetStall => DEPCMD_SETSTALL,
@@ -310,6 +323,18 @@ impl EpCmd {
                 cmd = cmd.with(Depcmd::PARAM, resource as u32);
             }
             Self::SetEpConfig(c) => params = c.params(),
+            Self::SetOffloadConfig { config, interrupt } => {
+                params = config.params();
+                params[1] |= depcfg::XFER_COMPLETE_EN
+                    | depcfg::XFER_IN_PROGRESS_EN
+                    | depcfg::FIFO_ERROR_EN
+                    | (interrupt as u32 & 31);
+            }
+            Self::StartTransferIoc { trb } => {
+                params[0] = (trb >> 32) as u32;
+                params[1] = trb as u32;
+                cmd = cmd.with(Depcmd::CMDIOC, 1);
+            }
             Self::SetTransferResource => params[0] = 1,
             Self::StartTransfer { trb, param } => {
                 params[0] = (trb >> 32) as u32;
@@ -425,6 +450,11 @@ pub mod dgcmd {
     pub const SET_SCRATCHPAD_ADDR_HI: u32 = 0x05;
     /// `DWC3_DGCMD_DEV_NOTIFICATION`.
     pub const DEV_NOTIFICATION: u32 = 0x07;
+    /// `DWC3_DGCMDPAR_DN_FUNC_WAKE | DWC3_DGCMDPAR_INTF_SEL`.
+    #[must_use]
+    pub const fn function_wake(interface: u8) -> u32 {
+        1 | ((interface as u32) << 4)
+    }
     /// `DWC3_DGCMD_SELECTED_FIFO_FLUSH`.
     pub const SELECTED_FIFO_FLUSH: u32 = 0x09;
     /// `DWC3_DGCMD_ALL_FIFO_FLUSH`.

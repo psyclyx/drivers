@@ -10,8 +10,8 @@
     clippy::many_single_char_names
 )]
 
-use std::cell::Cell;
-use std::time::Duration;
+use core::cell::Cell;
+use core::time::Duration;
 
 use dwc3::ctrl::{Config, Controller, Role, RoleChange, Timeouts};
 use dwc3::ep::{Completion, Endpoint, Request};
@@ -46,6 +46,8 @@ pub fn fast() -> Timeouts {
         end_transfer_settle: us(10),
         setup_phase: Bound::new(ms(2), us(100)),
         nostream_restart: ms(1),
+        host_suspend: us(50),
+        link_state: Bound::new(us(300), us(5)),
     }
 }
 
@@ -181,7 +183,7 @@ impl Function {
         }
     }
 
-    fn send(&mut self, bytes: &[u8], want: u16) -> Reply {
+    pub fn send(&mut self, bytes: &[u8], want: u16) -> Reply {
         let n = bytes.len().min(usize::from(want));
         self.reply.write_bytes(0, &bytes[..n]);
         self.reply.sync_for_device(0, n);
@@ -249,14 +251,19 @@ impl Function {
     }
 
     pub fn configure(&mut self, sim: &S, g: &mut G) {
+        self.configure_pair(sim, g, 1);
+    }
+    pub fn configure_pair(&mut self, sim: &S, g: &mut G, number: u8) {
         let mk = |addr| EndpointDescriptor {
             address: addr,
             attributes: 2,
             max_packet_size: self.mps,
             interval: 0,
         };
-        let mut i = Endpoint::new(sim.alloc(RING_BYTES, 64), mk(0x81), self.burst).expect("ep in");
-        let mut o = Endpoint::new(sim.alloc(RING_BYTES, 64), mk(0x01), self.burst).expect("ep out");
+        let mut i =
+            Endpoint::new(sim.alloc(RING_BYTES, 64), mk(0x80 | number), self.burst).expect("ep in");
+        let mut o =
+            Endpoint::new(sim.alloc(RING_BYTES, 64), mk(number), self.burst).expect("ep out");
         sim.run(g.enable(sim, &mut i)).expect("enable in");
         sim.run(g.enable(sim, &mut o)).expect("enable out");
         self.inp = Some(i);
@@ -323,12 +330,21 @@ impl Function {
     }
 }
 
+/// A single function or a composite owner for this simulated device.
+pub trait Dispatch {
+    fn dispatch(&mut self, sim: &S, g: &mut G, h: Handled);
+}
+impl Dispatch for Function {
+    fn dispatch(&mut self, sim: &S, g: &mut G, h: Handled) {
+        self.route(sim, g, h);
+    }
+}
 /// Run the host's control transfer to completion, servicing events and
 /// answering through `f`.
 pub fn control(
     w: &mut World,
     g: &mut G,
-    f: &mut Function,
+    f: &mut impl Dispatch,
     setup: SetupPacket,
     out: &[u8],
 ) -> Option<Vec<u8>> {
@@ -336,13 +352,13 @@ pub fn control(
     for _ in 0..50 {
         w.sim.tick();
         for h in events(&w.sim, g, &mut w.ev) {
-            f.route(&w.sim, g, h);
+            f.dispatch(&w.sim, g, h);
         }
         if let Some(HostResult::Control(r)) = w.sim.with_device(|m, _| m.take_result()) {
             // Let the status stage's completion and the next SETUP TRB land.
             w.sim.tick();
             for h in events(&w.sim, g, &mut w.ev) {
-                f.route(&w.sim, g, h);
+                f.dispatch(&w.sim, g, h);
             }
             return r;
         }
@@ -352,12 +368,12 @@ pub fn control(
 }
 
 /// Service events until the host's pending transfers finish.
-pub fn settle(w: &mut World, g: &mut G, f: &mut Function) -> Vec<HostResult> {
+pub fn settle(w: &mut World, g: &mut G, f: &mut impl Dispatch) -> Vec<HostResult> {
     let mut out = Vec::new();
     for _ in 0..50 {
         w.sim.tick();
         for h in events(&w.sim, g, &mut w.ev) {
-            f.route(&w.sim, g, h);
+            f.dispatch(&w.sim, g, h);
         }
         while let Some(r) = w.sim.with_device(|m, _| m.take_result()) {
             out.push(r);
@@ -365,7 +381,7 @@ pub fn settle(w: &mut World, g: &mut G, f: &mut Function) -> Vec<HostResult> {
         if w.sim.with_device(|m, _| m.pending_ops()) == 0 {
             w.sim.tick();
             for h in events(&w.sim, g, &mut w.ev) {
-                f.route(&w.sim, g, h);
+                f.dispatch(&w.sim, g, h);
             }
             return out;
         }

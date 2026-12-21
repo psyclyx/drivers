@@ -22,6 +22,27 @@ use crate::wire::trb::{
     LINK_SLOT, Trb, TrbCtrl, TrbSize, TrbType, next_slot, prev_slot, trbs_left,
 };
 
+/// A nonempty buffer beginning inside the aperture fits exactly when
+/// its last byte lies in the aperture. No wrap at the top of 64 bits.
+#[kani::proof]
+fn dma_endpoint_range() {
+    let width: u8 = kani::any();
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    let mut words = [0; 10];
+    words[0] = u32::from(width) << 24;
+    let hw = crate::wire::hwparams::HwParams(words);
+    let bits = if (32..=64).contains(&width) {
+        width
+    } else {
+        32
+    };
+    assert_eq!(
+        hw.can_dma(addr, len),
+        u128::from(addr) + u128::from(len.max(1)) <= (1u128 << bits)
+    );
+}
+
 /// `next_slot` never lands on the Link TRB and `prev_slot` undoes it.
 #[kani::proof]
 fn next_prev_inverse() {
@@ -449,4 +470,92 @@ fn request_shape_isoc() {
     } else {
         assert_eq!(s.bounce, rem != 0 || total == 0);
     }
+}
+
+/// INCRx never enables an extra fixed size. The permission for
+/// undefined-length bursts has its own bit.
+#[kani::proof]
+fn burst_and_function_fields() {
+    let n: u32 = kani::any();
+    let undefined: bool = kani::any();
+    if let Some(value) = crate::IncrBurst::new(n, undefined) {
+        let bits = value.bits();
+        assert_eq!(bits & 1 != 0, undefined);
+        if n == 1 {
+            assert_eq!(bits & 0xfe, 0);
+        } else {
+            assert_eq!(u32::from(bits & 0xfe) * 2, n);
+            assert!(n.is_power_of_two());
+        }
+    }
+    let interface: u8 = kani::any();
+    let command = crate::wire::cmd::dgcmd::function_wake(interface);
+    assert_eq!(command >> 4, u32::from(interface));
+    assert_eq!(command & 15, 1);
+}
+
+/// The fixed RAM partition cannot wrap or truncate a field.
+#[kani::proof]
+fn fixed_partition() {
+    let first: u32 = kani::any();
+    let used: u32 = kani::any();
+    let size: u32 = kani::any();
+    let limit: u32 = kani::any();
+    if let Some((reg, last)) = crate::wire::fifo::place_fixed(first, used, size, limit) {
+        assert_eq!(last, used + size);
+        assert!(last < limit);
+        assert_eq!(reg & 0xffff, size);
+        assert_eq!(reg >> 16, (first >> 16) + used);
+        assert!((reg >> 16) + size <= 0x1_0000);
+    }
+}
+
+/// The interrupter selection never changes packet size or endpoint.
+#[kani::proof]
+fn offload_command_fields() {
+    let interrupt: u8 = kani::any();
+    let cfg = EpConfig {
+        number: kani::any(),
+        kind: EpType::Bulk,
+        max_packet: kani::any(),
+        max_burst: kani::any(),
+        interval: 0,
+        superspeed: true,
+        full_speed: false,
+        streams: kani::any(),
+        action: ConfigAction::Init,
+    };
+    let config = EpCmd::SetOffloadConfig {
+        config: cfg,
+        interrupt,
+    }
+    .encode();
+    assert_eq!(config.params[0], cfg.params()[0]);
+    assert_eq!(config.params[1] & 31, u32::from(interrupt) & 31);
+    assert_eq!(config.params[1] & 0xb00, 0xb00);
+    assert_eq!((config.params[1] >> 25) & 31, u32::from(cfg.number) & 31);
+    let trb: u64 = kani::any();
+    let start = EpCmd::StartTransferIoc { trb }.encode();
+    assert_eq!(
+        (u64::from(start.params[0]) << 32) | u64::from(start.params[1]),
+        trb
+    );
+    assert!(start.cmd.is_set(Depcmd::CMDIOC));
+}
+
+/// Root-port power removal never writes one to a reset, enable, link
+/// strobe or change field. Every possible root port lies in the window.
+#[kani::proof]
+fn host_power_preserves_wake_without_replaying_status() {
+    use crate::regs::{XHCI_REGS_END, xhci as x};
+    let raw: u32 = kani::any();
+    let write = x::power_off(raw);
+    assert_eq!(
+        write & (x::PORT_POWER | 2 | 16 | (0xff << 16) | (1 << 31)),
+        0
+    );
+    assert_eq!(write & (7 << 25), raw & (7 << 25));
+    let i: u8 = kani::any();
+    let addr = x::caplength(kani::any()) + x::PORTSC_BASE + usize::from(i) * x::PORTSC_STRIDE;
+    assert!(addr + 3 <= XHCI_REGS_END);
 }

@@ -14,7 +14,13 @@ name = "dwc3_model"
 role = "model"
 model-of = "pure-dwc3"
 
+[features]
+# Real DWC3/xHCI children for embedded wrapper integration tests.
+stack = ["dep:iommu", "dep:xhci", "xhci/usb"]
+
 [dependencies]
+iommu = { workspace = true, optional = true }
+xhci = { workspace = true, optional = true }
 hw.workspace = true
 sim.workspace = true
 dwc3.workspace = true

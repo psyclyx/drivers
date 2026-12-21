@@ -622,12 +622,35 @@ pub mod xhci {
     pub const CAPLENGTH: usize = 0x0;
     /// `XHCI_HCSPARAMS1`.
     pub const HCSPARAMS1: usize = 0x4;
+    /// Capability header through HCCPARAMS2, before the operational registers.
+    pub const MIN_CAPLENGTH: usize = 0x20;
+    /// Capability flags and extended capability pointer.
+    pub const HCCPARAMS1: usize = 0x10;
+    /// Port power control present.
+    pub const PPC: u32 = 1 << 3;
+    /// Run/Stop and controller reset in USBCMD.
+    pub const BUSY: u32 = 3;
+    /// Operational USBSTS offset.
+    pub const STATUS: usize = 4;
+    /// USBSTS.HCHalted.
+    pub const HALTED: u32 = 1;
+    /// USBSTS.Controller Not Ready.
+    pub const NOT_READY: u32 = 1 << 11;
     /// `XHCI_PORTSC_BASE`: from the operational base.
     pub const PORTSC_BASE: usize = 0x400;
     /// Stride between port register sets.
     pub const PORTSC_STRIDE: usize = 0x10;
     /// `PORT_POWER` in PORTSC.
     pub const PORT_POWER: u32 = 1 << 9;
+    /// Clear power without acknowledging changes or reissuing a reset.
+    /// Keep only the neutral RO and RWS fields, with PP forced low.
+    /// linux: xhci_port_state_to_neutral, XHCI_PORT_RO and XHCI_PORT_RWS.
+    #[must_use]
+    pub const fn power_off(portsc: u32) -> u32 {
+        const RO: u32 = 1 | (1 << 3) | (15 << 10) | (1 << 30);
+        const RWS: u32 = (15 << 5) | (3 << 14) | (7 << 25);
+        portsc & (RO | RWS)
+    }
     /// `HCS_MAX_PORTS(p)`: bits 31:24 of HCSPARAMS1.
     #[must_use]
     pub const fn max_ports(hcsparams1: u32) -> u32 {

@@ -28,11 +28,18 @@
 //! | [`Gadget::restart_stream`] | `dwc3_nostream_work()` |
 //! | [`Gadget::check_config`] | `dwc3_gadget_check_config()`; the resize inside [`enable`](Gadget::enable) is `dwc3_gadget_resize_tx_fifos()` |
 
+mod offload;
+mod power;
+mod start;
+mod stop;
+pub use offload::Offload;
+use start::Startup;
+
 use hw::wait::{self, Paced};
 use hw::{Barrier, Diag, DmaBuffer, Fence, Hal, Mmio, Segment, Sleep, lifecycle, log};
 use usb::wire::ch9::{self, SetupPacket, Speed, feature, request};
 
-use crate::ctrl::{Retries, Timeouts, enable_susphy, soft_reset};
+use crate::ctrl::{Retries, Timeouts};
 use crate::ep::{Completion, Endpoint, Status};
 use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::event::EventBuffer;
@@ -118,6 +125,8 @@ pub enum GadgetState {
     Connected,
     /// Pull-up off, controller halted.
     Disconnected,
+    /// Quiesced for power loss with the previous pull-up choice saved.
+    Quiesced,
     /// A step failed or the controller left the bus.
     Failed,
 }
@@ -127,6 +136,7 @@ hw::staged! {
         New => Attached,
         Connected => Running,
         Disconnected => Stopped,
+        Quiesced => Stopped,
         Failed => Failed,
     }
 }
@@ -366,7 +376,6 @@ struct Ep0 {
     three_stage: bool,
     expect_in: bool,
     delayed_status: bool,
-    bounced: bool,
     setup_pending: bool,
     started: [bool; 2],
     resource: [u8; 2],
@@ -402,7 +411,6 @@ impl Ep0 {
             three_stage: false,
             expect_in: false,
             delayed_status: false,
-            bounced: false,
             setup_pending: false,
             started: [false; 2],
             resource: [0; 2],
@@ -438,6 +446,12 @@ pub struct Gadget<M, D> {
     connected: bool,
     softconnect: bool,
     pullups: bool,
+    /// RUN_STOP value with its PM guard still held.
+    transition: Option<bool>,
+    startup: Startup,
+    event_dma: Option<Segment>,
+    /// Suspend intent across a cancelled soft disconnect.
+    saved_pullup: Option<bool>,
     suspended: bool,
     link: LinkState,
     u1u2: u32,
@@ -452,6 +466,9 @@ pub struct Gadget<M, D> {
     guard: PhyGuard,
     wakeup_configured: bool,
     wakeup_armed: bool,
+    pending_wake: [u64; 4],
+    offload: offload::Channels,
+    stops: stop::Stops,
     self_powered: bool,
     isoch_delay: u16,
     sel: Option<SelTiming>,
@@ -483,6 +500,12 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if !mem.bus_addr().is_aligned(16) {
             return Err(Invalid::BufferMisaligned { align: 16 }.into());
         }
+        if !info
+            .hwparams
+            .can_dma(mem.bus_addr().0, EP0_MEM_BYTES as u32)
+        {
+            return Err(Invalid::DmaRange.into());
+        }
         Ok(Self {
             regs,
             mem,
@@ -496,6 +519,10 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             connected: false,
             softconnect: false,
             pullups: false,
+            transition: None,
+            startup: Startup::Idle,
+            event_dma: None,
+            saved_pullup: None,
             suspended: false,
             link: LinkState::SsDisabled,
             u1u2: 0,
@@ -510,6 +537,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             guard: PhyGuard { depth: 0, saved: 0 },
             wakeup_configured: false,
             wakeup_armed: false,
+            pending_wake: [0; 4],
+            offload: offload::Channels::default(),
+            stops: stop::Stops::default(),
             self_powered: false,
             isoch_delay: 0,
             sel: None,
@@ -613,10 +643,25 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// whether SET_FEATURE(DEVICE_REMOTE_WAKEUP) is accepted.
     pub fn set_wakeup_configured(&mut self, on: bool) {
         self.wakeup_configured = on;
+        if !on {
+            self.wakeup_armed = false;
+            self.pending_wake = [0; 4];
+        }
     }
     /// `dwc3_gadget_set_speed()`: cap the speed for the next connect.
     pub fn set_max_speed(&mut self, speed: Option<Speed>) {
         self.max_speed = speed;
+    }
+
+    /// Read the free-running low 14 (micro)frame bits, as in
+    /// `dwc3_gadget_get_frame`. Full speed advances in milliseconds,
+    /// high speed and above in 125 microsecond intervals.
+    pub fn frame(&self) -> Result<u16> {
+        let s: Dsts = self.regs.read(DSTS);
+        if s.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(s.get(Dsts::SOFFN) as u16)
     }
 
     fn q(&self) -> Quirks {
@@ -684,6 +729,13 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         ep: u8,
         cmd: EpCmd,
     ) -> Result<Submitted> {
+        if self.starting() || (ep < 32 && self.stops.busy() & bit(ep) != 0) {
+            return Err(Invalid::CommandBusy(ep).into());
+        }
+        self.publish(hal, ep, cmd)
+    }
+
+    fn publish<B: Barrier + ?Sized>(&mut self, hal: &B, ep: u8, cmd: EpCmd) -> Result<Submitted> {
         if u32::from(ep) >= self.num_eps() {
             return Err(Invalid::Endpoint(ep).into());
         }
@@ -727,7 +779,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// Collect the outstanding command on `ep`: `None` while `CMDACT` is
     /// set (or nothing is outstanding). Closes the PHY bracket.
     pub fn poll(&mut self, ep: u8) -> Option<Result<CmdDone>> {
-        if self.outstanding & bit(ep) == 0 {
+        if self.startup != Startup::Idle
+            || (self.stops.busy() | self.offload.starting) & bit(ep) != 0
+        {
+            return None;
+        }
+        self.collect(ep)
+    }
+
+    fn collect(&mut self, ep: u8) -> Option<Result<CmdDone>> {
+        if ep >= 32 || self.outstanding & bit(ep) == 0 {
             return None;
         }
         let r: Depcmd = self.regs.read(DEPCMD.at(usize::from(ep), 0x10));
@@ -801,7 +862,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             }
         };
         if silent_end {
-            hal.sleep(self.t().end_transfer_settle).await;
+            wait::delay(hal, self.t().end_transfer_settle).await;
         }
         Ok(done)
     }
@@ -814,6 +875,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         cmd: u32,
         param: u32,
     ) -> Result<()> {
+        if self.starting() {
+            return Err(Invalid::TransferInFlight.into());
+        }
+        let current = self.regs.read(DGCMD);
+        if current.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        if current.is_set(Dgcmd::CMDACT) {
+            return Err(Invalid::TransferInFlight.into());
+        }
         self.regs.write(DGCMDPAR, param);
         self.regs
             .write(DGCMD, Dgcmd(0).with(Dgcmd::CMD, cmd).with(Dgcmd::CMDACT, 1));
@@ -876,6 +947,10 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     async fn run(&mut self, hal: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
         self.guard_enter()?;
         let mut d: Dctl = self.regs.read(DCTL);
+        if d.is_all_ones() {
+            self.guard_exit()?;
+            return Err(Error::Gone);
+        }
         if self.v().is_within(Ip::Dwc3, rev::ANY, rev::DWC3_187A) {
             d = Dctl((d.0 & !crate::regs::DCTL_TRGTULST_MASK) | crate::regs::DCTL_TRGTULST_RX_DET);
         }
@@ -885,7 +960,13 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         d = d.with(Dctl::RUN_STOP, 1);
         self.program_speed();
         self.pullups = true;
+        self.transition = Some(true);
+        self.startup = Startup::Idle;
         self.dctl_write_safe(d);
+        self.wait_run(hal).await
+    }
+
+    async fn wait_run(&mut self, hal: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
         let r = wait::bit(
             hal,
             Wait::RunStop,
@@ -896,13 +977,14 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             self.t().run_stop,
         )
         .await;
+        self.transition = None;
         let g = self.guard_exit();
         r?;
         g
     }
 
     /// `dwc3_gadget_enable_irq()`.
-    fn enable_irq(&self) {
+    fn enable_irq(&self) -> Result<()> {
         let mut d = Devten(0)
             .with(Devten::EVNTOVERFLOWEN, 1)
             .with(Devten::CMDCMPLTEN, 1)
@@ -918,15 +1000,27 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             d = d.with(Devten::U3L2L1SUSPEN, 1);
         }
         self.regs.write(DEVTEN, d);
+        let observed = self.regs.read(DEVTEN);
+        if observed.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        if observed.0 & d.0 != d.0 {
+            return Err(Fault::Protocol.into());
+        }
+        Ok(())
     }
 
     /// `dwc3_gadget_enable_linksts_evts()`.
-    fn linksts_events(&self, on: bool) {
-        if self.v().is_prior(Ip::Dwc3, rev::DWC3_250A) {
-            return;
+    fn linksts_events(&self, on: bool) -> Result<()> {
+        if !self.v().is_prior(Ip::Dwc3, rev::DWC3_250A) {
+            let enable = self.regs.read(DEVTEN);
+            if enable.is_all_ones() {
+                return Err(Error::Gone);
+            }
+            self.regs
+                .write(DEVTEN, enable.with(Devten::ULSTCNGEN, u32::from(on)));
         }
-        self.regs
-            .modify(DEVTEN, |d: Devten| d.with(Devten::ULSTCNGEN, u32::from(on)));
+        Ok(())
     }
 
     /// `__dwc3_gadget_ep_enable()` for ep0/ep1 (control).
@@ -936,7 +1030,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         ep: u8,
         action: ConfigAction,
     ) -> Result<()> {
-        let cfg = EpConfig {
+        self.command(hal, ep, self.ep0_config(ep, action)).await?;
+        if self.allocated & bit(ep) == 0 {
+            self.command(hal, ep, EpCmd::SetTransferResource).await?;
+            self.allocated |= bit(ep);
+        }
+        self.enable_control(ep)
+    }
+
+    fn ep0_config(&self, ep: u8, action: ConfigAction) -> EpCmd {
+        EpCmd::SetEpConfig(EpConfig {
             number: ep,
             kind: EpType::Control,
             max_packet: self.ep0_mps,
@@ -946,15 +1049,13 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             full_speed: self.speed == Some(Speed::Full),
             streams: false,
             action,
-        };
-        self.command(hal, ep, EpCmd::SetEpConfig(cfg)).await?;
-        if self.allocated & bit(ep) == 0 {
-            self.command(hal, ep, EpCmd::SetTransferResource).await?;
-            self.allocated |= bit(ep);
-        }
+        })
+    }
+
+    fn enable_control(&mut self, ep: u8) -> Result<()> {
         if self.enabled & bit(ep) == 0 {
+            self.select_endpoints(bit(ep), true)?;
             self.enabled |= bit(ep);
-            self.regs.modify(DALEPENA, |v| v | bit(ep));
         }
         Ok(())
     }
@@ -970,7 +1071,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     }
 
     /// `__dwc3_gadget_start()`.
-    async fn gadget_start<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    fn prepare_start(&mut self) -> Result<()> {
         if self.info.imod_interval != 0 {
             self.regs
                 .write(DEV_IMOD, u32::from(self.info.imod_interval));
@@ -981,6 +1082,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         }
         // "use DCFG.NUMP as ACK TP's NUMP field".
         let rx: Grxthrcfg = self.regs.read(GRXTHRCFG);
+        if rx.is_all_ones() {
+            return Err(Error::Gone);
+        }
         let rx = if self.v().is_ip(Ip::Dwc3) {
             rx.without(Grxthrcfg::PKTCNTSEL)
         } else {
@@ -997,24 +1101,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         }
         // "Start with SuperSpeed Default"
         self.ep0_mps = 512;
-        self.start_config(hal, 0).await?;
-        self.enabled &= !0b11;
-        self.ep0 = Ep0::new();
-        self.ep0_enable(hal, 0, ConfigAction::Init).await?;
-        self.ep0_enable(hal, 1, ConfigAction::Init).await?;
-        self.ep0.phase = Ep0Phase::Setup;
-        self.ep0.bounced = false;
-        self.link = LinkState::SsDisabled;
-        self.ep0.delayed_status = false;
-        self.out_start(hal).await?;
-        self.enable_irq();
-        enable_susphy(
-            &self.regs,
-            self.q(),
-            self.info.usb2_ports,
-            self.info.usb3_ports,
-            true,
-        );
         Ok(())
     }
 
@@ -1022,17 +1108,37 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// reset a reconnect needs (DWC_usb31 1.90a programming guide 4.1.9),
     /// the event buffer, `__dwc3_gadget_start()` (`DEPSTARTCFG`, ep0/ep1,
     /// the first SETUP TRB, the event enables) and Run/Stop.
+    /// Cancellation retains any command in flight. Keep the event ring,
+    /// EP0 memory, clocks and PHY powered until this call or
+    /// [`Self::disconnect`] succeeds, or isolate DMA before recovery.
     pub async fn connect<H, M2, D2>(&mut self, hal: &H, ev: &mut EventBuffer<M2, D2>) -> Result<()>
     where
         H: Hal + ?Sized,
         M2: Mmio,
         D2: DmaBuffer,
     {
-        self.softconnect = true;
-        if self.pullups {
-            return Ok(());
+        if self.transition == Some(false)
+            || self.state == GadgetState::Failed
+            || self.startup.cancelling()
+        {
+            return Err(Invalid::WrongRole.into());
         }
-        let r = self.connect_inner(hal, ev).await;
+        self.same_ring(ev)?;
+        if !self.pullups && self.startup == Startup::Idle {
+            if self.outstanding != 0 || self.stops.busy() != 0 || self.offload.enabled != 0 {
+                return Err(Invalid::TransferInFlight.into());
+            }
+            ev.validate(&self.info.hwparams)?;
+        }
+        self.saved_pullup = None;
+        self.softconnect = true;
+        let r = if self.transition == Some(true) {
+            self.wait_run(hal).await
+        } else if self.pullups {
+            return Ok(());
+        } else {
+            self.connect_inner(hal, ev).await
+        };
         let to = if r.is_ok() {
             GadgetState::Connected
         } else {
@@ -1040,24 +1146,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         };
         lifecycle::enter(hal, &mut self.state, to);
         r
-    }
-
-    async fn connect_inner<H, M2, D2>(
-        &mut self,
-        hal: &H,
-        ev: &mut EventBuffer<M2, D2>,
-    ) -> Result<()>
-    where
-        H: Hal + ?Sized,
-        M2: Mmio,
-        D2: DmaBuffer,
-    {
-        let v = self.info.version;
-        let t = self.info.timeouts;
-        soft_reset(hal, &self.regs, &v, &t, false).await?;
-        ev.program()?;
-        self.gadget_start(hal).await?;
-        self.run(hal).await
     }
 
     /// `dwc3_gadget_pullup(0)` → `dwc3_gadget_soft_disconnect()`: finish or
@@ -1068,6 +1156,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// events and disable ep0/ep1. Every event read meanwhile is handled,
     /// and what concerns the caller goes to `deliver`. The caller flushes
     /// its own endpoints first (Linux's `dwc3_stop_active_transfers()`).
+    /// If a connect was cancelled before Run/Stop, drain its EP0 command
+    /// and reset without attaching. Retry an interrupted disconnect.
     pub async fn disconnect<H, M2, D2, F>(
         &mut self,
         hal: &H,
@@ -1080,10 +1170,41 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         D2: DmaBuffer,
         F: FnMut(Handled),
     {
+        self.same_ring(ev)?;
+        if self.startup != Startup::Idle {
+            self.softconnect = false;
+            return self.abort_start(hal, ev).await;
+        }
+        if self.stops.busy() != 0 || self.offload.enabled != 0 || self.outstanding != 0 {
+            return Err(Invalid::TransferInFlight.into());
+        }
         self.softconnect = false;
         if !self.pullups {
+            self.saved_pullup = None;
             return Ok(());
         }
+        if self.transition == Some(true) {
+            self.transition = None;
+            self.guard_exit()?;
+        }
+        if self.transition != Some(false) {
+            self.halt(hal, ev, deliver).await?;
+        }
+        self.wait_halt(hal, ev, deliver).await
+    }
+
+    async fn halt<H, M2, D2, F>(
+        &mut self,
+        hal: &H,
+        ev: &mut EventBuffer<M2, D2>,
+        deliver: &mut F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        M2: Mmio,
+        D2: DmaBuffer,
+        F: FnMut(Handled),
+    {
         self.connected = false;
         if self.ep0.delayed_status {
             self.send_delayed_status(hal).await?;
@@ -1106,8 +1227,23 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         // dwc3_gadget_run_stop(dwc, false), events acknowledged meanwhile.
         self.guard_enter()?;
         let d: Dctl = self.regs.read(DCTL);
-        self.pullups = false;
+        self.transition = Some(false);
         self.dctl_write_safe(d.without(Dctl::RUN_STOP));
+        Ok(())
+    }
+
+    async fn wait_halt<H, M2, D2, F>(
+        &mut self,
+        hal: &H,
+        ev: &mut EventBuffer<M2, D2>,
+        deliver: &mut F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        M2: Mmio,
+        D2: DmaBuffer,
+        F: FnMut(Handled),
+    {
         let mut w = Paced::start(hal, Wait::RunStop, self.t().run_stop);
         let r = loop {
             let s: Dsts = self.regs.read(DSTS);
@@ -1125,12 +1261,21 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                 break Err(e.into());
             }
         };
+        self.transition = None;
         let r = r.and(self.guard_exit());
+        if r.is_ok() {
+            self.pullups = false;
+            self.saved_pullup = None;
+            self.event_dma = None;
+        }
         // __dwc3_gadget_stop()
         self.regs.write(DEVTEN, Devten(0));
         self.max_cfg_eps = 0;
-        self.ep0_disable();
+        let r = r.and(self.ep0_disable());
         self.usb = UsbState::NotAttached;
+        self.wakeup_armed = false;
+        self.pending_wake = [0; 4];
+        self.suspended = false;
         let to = if r.is_ok() {
             GadgetState::Disconnected
         } else {
@@ -1165,13 +1310,14 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     }
 
     /// `__dwc3_gadget_ep_disable()` for ep0/ep1.
-    fn ep0_disable(&mut self) {
-        self.regs.modify(DALEPENA, |v| v & !0b11);
+    fn ep0_disable(&mut self) -> Result<()> {
+        self.select_endpoints(0b11, false)?;
         self.enabled &= !0b11;
         self.halted &= !0b11;
         self.ep0.started = [false; 2];
         self.ep0.req = None;
         self.ep0.awaiting = None;
+        Ok(())
     }
 
     // ---- events ----------------------------------------------------------
@@ -1184,6 +1330,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         match ev {
             Event::Endpoint(e) => {
                 let ep = e.ep;
+                if u32::from(ep) >= self.num_eps() {
+                    return Err(Invalid::Endpoint(ep).into());
+                }
                 if self.enabled & bit(ep) == 0 {
                     // "Handle only EPCMDCMPLT when EP disabled".
                     let ep0_done = ep <= 1 && e.kind == EpEvent::XferComplete;
@@ -1194,6 +1343,11 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                 if ep <= 1 {
                     self.ep0_event(hal, &e).await
                 } else {
+                    if e.kind == EpEvent::CmdComplete
+                        && u32::from(e.command()) == DEPCMD_ENDTRANSFER
+                    {
+                        self.end_event(hal, ep).await?;
+                    }
                     Ok(Handled::Endpoint(e))
                 }
             }
@@ -1214,13 +1368,23 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             DevEvent::Wakeup => {
                 self.suspended = false;
                 self.link = d.link_state();
+                if self.link == LinkState::U0 && self.pending_wake != [0; 4] {
+                    self.linksts_events(false)?;
+                    self.flush_function_wakes(hal).await?;
+                }
                 Ok(Handled::Resumed)
             }
             DevEvent::HibernationRequest => {
                 log!(hal, Warn, "unexpected hibernation event");
                 Ok(Handled::Nothing)
             }
-            DevEvent::LinkStatusChange => Ok(self.linksts_event(d)),
+            DevEvent::LinkStatusChange => {
+                let notice = self.linksts_event(d)?;
+                if self.link == LinkState::U0 && self.pending_wake != [0; 4] {
+                    self.flush_function_wakes(hal).await?;
+                }
+                Ok(notice)
+            }
             DevEvent::Suspend => {
                 // "It changed to be suspend event for version 2.30a and above"
                 if self.v().is_prior(Ip::Dwc3, rev::DWC3_230A) {
@@ -1256,10 +1420,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         state: LinkState,
     ) -> Result<()> {
         let newer = !self.v().is_prior(Ip::Dwc3, rev::DWC3_194A);
-        let bound = self
-            .t()
-            .run_stop
-            .with_limit(core::time::Duration::from_millis(50));
+        let bound = self.t().link_state;
         if newer {
             wait::bit(
                 hal,
@@ -1273,6 +1434,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             .await?;
         }
         let d: Dctl = self.regs.read(DCTL);
+        if d.is_all_ones() {
+            return Err(Error::Gone);
+        }
         let d = d.without(Dctl::ULSTCHNGREQ);
         self.regs.write(DCTL, d);
         self.regs
@@ -1304,7 +1468,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         self.speed = None;
         self.ep0.setup_pending = false;
         self.wakeup_armed = false;
-        self.linksts_events(false);
+        self.pending_wake = [0; 4];
+        self.linksts_events(false)?;
         self.usb = UsbState::NotAttached;
         let mut lost = None;
         self.ep0_reset_state(hal, &mut |h| lost = Some(h)).await?;
@@ -1329,7 +1494,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         self.dctl_write_safe(d.without(Dctl::TSTCTRL));
         self.ep0.test_mode = None;
         self.wakeup_armed = false;
-        self.linksts_events(false);
+        self.pending_wake = [0; 4];
+        self.linksts_events(false)?;
         // dwc3_clear_stall_all_ep()
         let usb3 = matches!(self.speed, Some(Speed::Super | Speed::SuperPlus));
         for ep in 1..32u8 {
@@ -1419,7 +1585,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     }
 
     /// `dwc3_gadget_linksts_change_interrupt()`.
-    fn linksts_event(&mut self, d: DevEvt) -> Handled {
+    fn linksts_event(&mut self, d: DevEvt) -> Result<Handled> {
         let next = d.link_state();
         let v = *self.v();
         // STAR#9000570034: a spurious U3 -> Resume without hibernation.
@@ -1428,7 +1594,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             && self.link == LinkState::U3
             && next == LinkState::Resume
         {
-            return Handled::Nothing;
+            return Ok(Handled::Nothing);
         }
         // STAR#9000446952: on <1.83a disable U1/U2 while leaving them.
         if v.is_prior(Ip::Dwc3, rev::DWC3_183A)
@@ -1448,8 +1614,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             self.dctl_write_safe(Dctl(r.0 & !mask));
         }
         let h = match next {
-            LinkState::U0 if self.wakeup_armed => {
-                self.linksts_events(false);
+            LinkState::U0 if self.wakeup_armed || self.pending_wake != [0; 4] => {
+                self.linksts_events(false)?;
                 self.suspended = false;
                 Handled::Resumed
             }
@@ -1461,7 +1627,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             _ => Handled::Nothing,
         };
         self.link = next;
-        h
+        Ok(h)
     }
 
     // ---- ep0 -------------------------------------------------------------
@@ -1516,22 +1682,18 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             return Ok(());
         }
         let trb = self.ep0_trb_addr();
-        match self
+        let d = self
             .command(hal, ep, EpCmd::StartTransfer { trb, param: 0 })
-            .await
-        {
-            Ok(d) => {
-                self.ep0.started[i] = true;
-                self.ep0.resource[i] = d.resource;
-                self.ep0.next = Next::Complete;
-                Ok(())
-            }
-            Err(Error::Device(Fault::Command { status, .. })) => {
-                log!(hal, Error, "ep0 start transfer failed: {status:?}");
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+            .await?;
+        self.control_started(ep, d.resource);
+        Ok(())
+    }
+
+    fn control_started(&mut self, ep: u8, resource: u8) {
+        let i = usize::from(ep & 1);
+        self.ep0.started[i] = true;
+        self.ep0.resource[i] = resource;
+        self.ep0.next = Next::Complete;
     }
 
     /// `dwc3_ep0_out_start()`: a SETUP TRB pointing at itself, Start
@@ -1539,7 +1701,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     async fn out_start<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let a = self.ep0_trb_addr();
         self.ep0_prepare_trb(hal, 0, a, 8, TrbType::ControlSetup, false);
-        self.ep0_start_trans(hal, 0).await
+        self.ep0_start_trans(hal, 0).await?;
+        self.resume_stops(hal).await
     }
 
     /// `dwc3_ep0_stall_and_restart()`: stall ep0, drop the request in
@@ -1578,7 +1741,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// `dwc3_ep0_end_control_data()`.
     async fn end_control_data<H: Hal + ?Sized>(&mut self, hal: &H, ep: u8) -> Result<()> {
         let i = usize::from(ep & 1);
-        if self.ep0.resource[i] == 0 && ep != 0 {
+        if !self.ep0.started[i] {
             return Ok(());
         }
         let cmd = EpCmd::EndTransfer {
@@ -1586,12 +1749,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             force: false,
             interrupt: true,
         };
-        match self.command(hal, ep, cmd).await {
-            Ok(_) => {}
-            Err(Error::Device(_)) => log!(hal, Error, "ep0 data phase end transfer failed"),
-            Err(e) => return Err(e),
-        }
+        self.command(hal, ep, cmd).await?;
         self.ep0.resource[i] = 0;
+        self.ep0.started[i] = false;
         Ok(())
     }
 
@@ -1602,7 +1762,10 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         lost: &mut impl FnMut(Handled),
     ) -> Result<()> {
         if self.ep0.phase == Ep0Phase::Setup {
-            return Ok(());
+            if self.ep0.started[0] {
+                return Ok(());
+            }
+            return self.stall_and_restart(hal, lost).await;
         }
         let dir = u8::from(self.ep0.expect_in);
         if self.ep0.phase == Ep0Phase::Data {
@@ -1620,9 +1783,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             EpEvent::XferComplete => self.ep0_xfer_complete(hal, e).await,
             EpEvent::XferNotReady => self.ep0_xfer_not_ready(hal, e).await,
             EpEvent::CmdComplete => {
-                if u32::from(e.command()) == DEPCMD_ENDTRANSFER {
-                    self.ep0.started[usize::from(e.ep & 1)] = false;
-                }
+                // End Control Data settled CMDACT and retired its resource.
+                // A later SETUP may already own this physical endpoint.
                 Ok(Handled::Nothing)
             }
             EpEvent::XferInProgress | EpEvent::RxTxFifo | EpEvent::Stream => Ok(Handled::Nothing),
@@ -1905,7 +2067,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             let l = if req.dir_in { 0 } else { mps };
             self.ep0_prepare_trb(hal, ep, bounce, l, TrbType::ControlData, false);
         } else if !req.len.is_multiple_of(mps) && ep == 0 {
-            self.ep0.bounced = true;
             let rem = req.len % mps;
             self.ep0_prepare_trb(hal, ep, req.addr, req.len, TrbType::ControlData, true);
             self.ep0_prepare_trb(hal, ep, bounce, mps - rem, TrbType::ControlData, false);
@@ -1949,6 +2110,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             return Ok(Handled::Nothing);
         };
         let trb = self.read_ep0_trb(0);
+        // A preempting SETUP leaves a bounce or ZLP tail owned by the
+        // device. XferComplete returned the entire data chain.
+        let dir = usize::from(r.dir_in);
+        if self.ep0.enq[dir] != 0 {
+            let t1 = self.read_ep0_trb(1);
+            let off = EP0_TRB + TRB_SIZE + 12;
+            self.mem.write_u32_le(off, t1.ctrl.without(TrbCtrl::HWO).0);
+            self.mem.sync_for_device(off, 4);
+            self.ep0.enq[dir] = 0;
+        }
         if trb.status() == TrbStatus::SetupPending {
             self.ep0.setup_pending = true;
             self.ep0.req = None;
@@ -1963,15 +2134,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         }
         let transferred = r.len.saturating_sub(trb.length());
         r.actual = r.actual.saturating_add(transferred);
-        let mps = u32::from(self.ep0_mps).max(1);
-        if (r.len % mps == 0 && r.len != 0 && r.zero) || self.ep0.bounced {
-            let t1 = self.read_ep0_trb(1);
-            let off = EP0_TRB + TRB_SIZE + 12;
-            self.mem.write_u32_le(off, t1.ctrl.without(TrbCtrl::HWO).0);
-            self.mem.sync_for_device(off, 4);
-            self.ep0.enq[usize::from(r.dir_in)] = 0;
-            self.ep0.bounced = false;
-        }
         self.ep0.req = Some(r);
         if e.ep & 1 == 1 && r.actual < r.len {
             let mut lost = None;
@@ -2096,6 +2258,24 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             None if self.ep0.three_stage => return Err(Invalid::Ep0Phase.into()),
             _ => {}
         }
+        if let Some(s) = seg
+            && !dir_in
+            && s.len < u32::from(self.ep0.setup.length)
+        {
+            return Err(Invalid::BufferTooSmall {
+                need: usize::from(self.ep0.setup.length),
+                have: s.len as usize,
+            }
+            .into());
+        }
+        if let Some(s) = seg
+            && !self
+                .info
+                .hwparams
+                .can_dma(s.addr.0, s.len.min(u32::from(self.ep0.setup.length)))
+        {
+            return Err(Invalid::DmaRange.into());
+        }
         self.ep0.awaiting = None;
         self.delegated_success(kind);
         self.ep0.delayed_status = false;
@@ -2145,11 +2325,31 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
 
     // ---- non-control endpoints ------------------------------------------
 
+    /// DALEPENA can legitimately be all ones on a 32-endpoint core.
+    /// Confirm removal against the read-only core ID before failing.
+    fn select_endpoints(&self, mask: u32, enabled: bool) -> Result<()> {
+        let read = || {
+            let v = self.regs.read(DALEPENA);
+            if v == u32::MAX && self.regs.read(crate::regs::GSNPSID) == u32::MAX {
+                return Err(Error::Gone);
+            }
+            Ok(v)
+        };
+        let old = read()?;
+        let next = if enabled { old | mask } else { old & !mask };
+        self.regs.write(DALEPENA, next);
+        if (read()? ^ next) & mask != 0 {
+            return Err(Fault::Protocol.into());
+        }
+        Ok(())
+    }
+
     fn check_ep<D2: DmaBuffer, const N: usize>(&self, ep: &Endpoint<D2, N>) -> Result<u8> {
         let n = ep.number();
         if n <= 1
             || u32::from(n) >= self.num_eps()
             || self.info.props.reserved_endpoints & bit(n) != 0
+            || self.offload.enabled & bit(n) != 0
         {
             return Err(Invalid::Endpoint(n).into());
         }
@@ -2176,10 +2376,21 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         ep: &mut Endpoint<D2, N>,
     ) -> Result<()> {
         let n = self.check_ep(ep)?;
+        if self.state != GadgetState::Connected || self.transition.is_some() {
+            return Err(Invalid::WrongRole.into());
+        }
         if self.enabled & bit(n) != 0 {
             return Err(Invalid::Endpoint(n).into());
         }
-        self.resize_tx_fifo(ep)?;
+        if !self
+            .info
+            .hwparams
+            .can_dma(ep.ring_addr().0, crate::wire::trb::RING_BYTES as u32)
+        {
+            return Err(Invalid::DmaRange.into());
+        }
+        ep.dma_limit = self.info.hwparams.dma_limit();
+        self.resize_tx_fifo(n, ep.kind(), ep.max_burst(), ep.mult())?;
         let cfg = EpConfig {
             number: n,
             kind: ep.kind(),
@@ -2196,10 +2407,10 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             self.command(hal, n, EpCmd::SetTransferResource).await?;
             self.allocated |= bit(n);
         }
+        self.select_endpoints(bit(n), true)?;
         self.enabled |= bit(n);
         self.halted &= !bit(n);
         self.wedged &= !bit(n);
-        self.regs.modify(DALEPENA, |v| v | bit(n));
         let bounce = self.mem.bus_addr().0 + BOUNCE as u64;
         ep.reset_ring(hal, bounce);
         ep.interval = cfg.service_interval();
@@ -2211,8 +2422,15 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         }
         let trb = ep.trb_addr(0);
         let d = self
-            .command(hal, n, EpCmd::StartTransfer { trb, param: 0 })
+            .start_command(hal, ep, EpCmd::StartTransfer { trb, param: 0 })
             .await?;
+        if d.status != CmdStatus::Ok {
+            return Err(Fault::Command {
+                ep: n,
+                status: d.status,
+            }
+            .into());
+        }
         ep.started = true;
         ep.resource = d.resource;
         if ep.stream_capable {
@@ -2232,6 +2450,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// `__dwc3_gadget_ep_disable()`: clear a stall, take the endpoint out
     /// of `DALEPENA`, end its transfer (`ForceRM`-less, no interrupt, then
     /// Linux's 1 ms) and give every request back [`Status::Shutdown`].
+    /// The same retry rules as [`Self::flush`] apply.
     pub async fn disable<H, D2, F, const N: usize>(
         &mut self,
         hal: &H,
@@ -2244,6 +2463,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         F: FnMut(Completion),
     {
         let n = self.check_ep(ep)?;
+        self.prepare_flush(hal, ep).await?;
         if self.halted & bit(n) != 0 {
             let cpi = self.clear_pending_in(n, self.superspeed());
             let r = self
@@ -2255,17 +2475,32 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                     },
                 )
                 .await;
-            if r == Err(Error::Gone) {
-                return Err(Error::Gone);
-            }
+            r?;
             self.halted &= !bit(n);
             self.wedged &= !bit(n);
         }
-        self.regs.modify(DALEPENA, |v| v & !bit(n));
+        self.select_endpoints(bit(n), false)?;
         self.flush(hal, ep, complete).await?;
         self.enabled &= !bit(n);
         ep.enabled = false;
         Ok(())
+    }
+
+    /// Retain an issued Start Transfer through timeout or cancellation,
+    /// so flush can recover the published ring's resource index.
+    async fn start_command<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+        cmd: EpCmd,
+    ) -> Result<CmdDone> {
+        let n = ep.number();
+        self.submit(hal, n, cmd)?;
+        ep.start_submitted = true;
+        let bound = self.t().ep_cmd;
+        let result = wait::until(hal, Wait::EpCommand(n), bound, || self.poll(n)).await?;
+        ep.start_submitted = false;
+        result
     }
 
     /// Collect a Start or Update Transfer [`kick`](Self::kick) left
@@ -2292,10 +2527,30 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         }
     }
 
+    async fn prepare_flush<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        let n = ep.number();
+        if ep.end_pending {
+            return Err(Invalid::CommandBusy(n).into());
+        }
+        self.settle_kick(hal, ep).await?;
+        if ep.started || ep.flushing {
+            self.check_silent_end(n)?;
+        }
+        Ok(())
+    }
+
     /// `dwc3_remove_requests()`: end the transfer (no interrupt, 1 ms
     /// settle) and give every request back [`Status::Shutdown`]. For a bus
     /// reset or disconnect ([`Handled::Reset`], [`Handled::Disconnected`])
-    /// and before [`disconnect`](Self::disconnect).
+    /// and before [`disconnect`](Self::disconnect). On [`Invalid::Ep0Phase`]
+    /// service EP0 until the next SETUP TRB is armed. On
+    /// [`Invalid::CommandBusy`] dispatch pending End Transfer completions.
+    /// Retry this operation after cancellation. Requests remain mapped
+    /// through a command failure or timeout.
     pub async fn flush<H, D2, F, const N: usize>(
         &mut self,
         hal: &H,
@@ -2308,27 +2563,14 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         F: FnMut(Completion),
     {
         let n = self.check_ep(ep)?;
-        if ep.update_submitted {
-            self.settle_kick(hal, ep).await?;
-        }
-        if ep.started && !ep.end_pending {
-            let cmd = EpCmd::EndTransfer {
-                resource: ep.resource,
-                force: false,
-                interrupt: false,
-            };
-            match self.command(hal, n, cmd).await {
-                Ok(_) => {}
-                Err(Error::Gone) => return Err(Error::Gone),
-                Err(e) => log!(hal, Error, "end transfer failed: {e}"),
-            }
+        self.prepare_flush(hal, ep).await?;
+        if ep.started || ep.flushing {
+            ep.flushing = true;
+            self.silent_end(hal, n, ep.resource, false).await?;
+            ep.flushing = false;
             ep.started = false;
             ep.resource = 0;
         }
-        ep.start_submitted = false;
-        ep.start_superseded = false;
-        ep.update_submitted = false;
-        ep.end_pending = false;
         ep.pending_request = false;
         ep.wait_transfer_complete = false;
         ep.giveback_all(Status::Shutdown, complete);
@@ -2352,6 +2594,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         let n = self.check_ep(ep)?;
         if !ep.enabled {
             return Err(Invalid::NotEnabled.into());
+        }
+        if ep.flushing {
+            return Err(Invalid::CommandBusy(n).into());
         }
         if ep.end_pending {
             // Linux sets DWC3_EP_DELAY_START; the End Transfer completion
@@ -2448,7 +2693,11 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// `dwc3_gadget_ep_dequeue()` for a started request: End Transfer with
     /// an interrupt, every started request cancelled
     /// ([`Status::ConnReset`]); they come back through
-    /// [`Endpoint::on_event`] when the End Transfer completes.
+    /// [`Endpoint::on_event`] when the End Transfer completes. While EP0
+    /// may block the command it is parked in [`Self::delayed_stops`].
+    /// After a failed or interrupted poll call [`Self::resume_stops`].
+    /// For an idle ring [`Invalid::NotStarted`] leaves the request
+    /// queued. Use [`Self::flush`] to release an idle ring.
     pub async fn dequeue<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &H,
@@ -2458,9 +2707,12 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if !ep.contains(cookie) {
             return Err(Invalid::NoSuchRequest.into());
         }
-        self.stop_transfer(hal, ep).await?;
+        self.begin_stop(hal, ep).await?;
+        if !ep.end_pending {
+            return Err(Invalid::NotStarted.into());
+        }
         ep.cancel_all(Status::ConnReset);
-        Ok(())
+        self.resume_stops(hal).await
     }
 
     /// `dwc3_stop_active_transfer(dep, false, true)`: End Transfer with an
@@ -2481,12 +2733,24 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         hal: &H,
         ep: &mut Endpoint<D2, N>,
     ) -> Result<()> {
-        self.check_ep(ep)?;
-        self.settle_kick(hal, ep).await?;
-        if !ep.started || ep.end_pending {
-            return Ok(());
+        self.begin_stop(hal, ep).await?;
+        self.resume_stops(hal).await
+    }
+
+    async fn begin_stop<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        let n = self.check_ep(ep)?;
+        if ep.flushing {
+            return Err(Invalid::CommandBusy(n).into());
         }
-        self.end_with_interrupt(hal, ep).await
+        self.settle_kick(hal, ep).await?;
+        if ep.started && !ep.end_pending {
+            self.queue_stop(ep);
+        }
+        Ok(())
     }
 
     /// `__dwc3_stop_active_transfer(dep, false, true)`: End Transfer with
@@ -2498,16 +2762,8 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         hal: &H,
         ep: &mut Endpoint<D2, N>,
     ) -> Result<()> {
-        let n = ep.number();
-        let cmd = EpCmd::EndTransfer {
-            resource: ep.resource,
-            force: false,
-            interrupt: true,
-        };
-        self.command(hal, n, cmd).await?;
-        ep.resource = 0;
-        ep.end_pending = true;
-        Ok(())
+        self.queue_stop(ep);
+        self.resume_stops(hal).await
     }
 
     // ---- isochronous -----------------------------------------------------
@@ -2571,11 +2827,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                 Some(Speed::High | Speed::Super | Speed::SuperPlus)
             )
         {
-            let s: Dsts = self.regs.read(DSTS);
-            if s.is_all_ones() {
-                return Err(Error::Gone);
-            }
-            ep.frame_number = isoc::refresh_frame(ep.frame_number, s.get(Dsts::SOFFN));
+            ep.frame_number = isoc::refresh_frame(ep.frame_number, u32::from(self.frame()?));
         }
         for i in 0..self.info.retries.isoc_start {
             let ahead = isoc::future_interval(i, b_interval);
@@ -2611,7 +2863,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             trb: ep.start_trb(),
             param: ep.frame_number as u16,
         };
-        let d = self.command_done(hal, n, cmd).await?;
+        let d = self.start_command(hal, ep, cmd).await?;
         ep.resource = d.resource;
         match d.status {
             CmdStatus::Ok => {
@@ -2646,7 +2898,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         D2: DmaBuffer,
         F: FnMut(Completion),
     {
-        let n = ep.number();
         let bounce = self.mem.bus_addr().0 + BOUNCE as u64;
         let mut last_ok = true;
         while ep.combo < 2 {
@@ -2655,7 +2906,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                 trb: bounce,
                 param: f as u16,
             };
-            let d = self.command_done(hal, n, cmd).await?;
+            let d = self.start_command(hal, ep, cmd).await?;
             ep.resource = d.resource;
             let ok = d.status == CmdStatus::Ok;
             // "Redo if some other failure beside bus-expiry is received".
@@ -2758,8 +3009,24 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if !self.has(Quirks::TX_FIFO_RESIZE) || in_eps <= self.max_cfg_eps {
             return Ok(());
         }
-        self.max_cfg_eps = in_eps;
         let (mdwidth, prior) = self.fifo_sizing();
+        if let Some(have) = self.fixed_limit(mdwidth)? {
+            let depth = self.txfifosiz0()?
+                & if self.v().is_ip(Ip::Dwc3) {
+                    fifo::TXFDEP_DWC3
+                } else {
+                    fifo::TXFDEP_DWC31
+                };
+            let single =
+                fifo::fixed_words(mdwidth, EpType::Bulk, 1, false).ok_or(Invalid::EndpointType)?;
+            let need = depth.saturating_add(in_eps.saturating_mul(single));
+            if need >= have {
+                return Err(Invalid::TxFifo { need, have }.into());
+            }
+            self.max_cfg_eps = in_eps;
+            return Ok(());
+        }
+        self.max_cfg_eps = in_eps;
         let have = fifo::ram_depth(&self.info.hwparams, self.txfifosiz0()?);
         if fifo::fits(have, mdwidth, prior, in_eps) {
             Ok(())
@@ -2809,13 +3076,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// (high-speed isochronous) or two packets (bulk at USB 2 speeds), at
     /// most [`Properties::tx_fifo_max_num`], after one packet is reserved
     /// for every IN endpoint still to come.
-    fn resize_tx_fifo<D2: DmaBuffer, const N: usize>(
-        &mut self,
-        ep: &Endpoint<D2, N>,
-    ) -> Result<()> {
-        let n = ep.number();
+    fn resize_tx_fifo(&mut self, n: u8, kind: EpType, max_burst: u8, mult: u8) -> Result<()> {
         if !self.has(Quirks::TX_FIFO_RESIZE)
-            || !ep.is_in()
+            || n & 1 == 0
             || n <= 1
             || self.fifo_resized & bit(n) != 0
         {
@@ -2824,11 +3087,22 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         let r0 = self.txfifosiz0()?;
         let ram = fifo::ram_depth(&self.info.hwparams, r0);
         let (mdwidth, prior) = self.fifo_sizing();
+        if let Some(have) = self.fixed_limit(mdwidth)? {
+            let words = fifo::fixed_words(mdwidth, kind, max_burst, self.v().is_ip(Ip::Dwc31))
+                .ok_or(Invalid::EndpointType)?;
+            let used = self.last_fifo_depth;
+            let (reg, last) = fifo::place_fixed(r0, used, words, have).ok_or(Invalid::TxFifo {
+                need: used.saturating_add(words),
+                have,
+            })?;
+            self.assign_fifo(n, reg, last);
+            return Ok(());
+        }
         let want = fifo::num_fifos(
             self.speed,
-            ep.kind(),
-            ep.max_burst(),
-            ep.mult(),
+            kind,
+            max_burst,
+            mult,
             self.info.props.tx_fifo_max_num,
         );
         let one = fifo::tx_fifo_size(mdwidth, 1, prior);
@@ -2847,11 +3121,26 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             }
             .into());
         };
+        self.assign_fifo(n, reg, last);
+        Ok(())
+    }
+
+    fn fixed_limit(&self, mdwidth: u32) -> Result<Option<u32>> {
+        let bytes = self.info.props.tx_fifo_bytes;
+        if bytes == 0 {
+            return Ok(None);
+        }
+        if mdwidth == 0 || !mdwidth.is_multiple_of(8) {
+            return Err(Invalid::TxFifo { need: 1, have: 0 }.into());
+        }
+        Ok(Some(bytes.div_ceil(mdwidth >> 3)))
+    }
+
+    fn assign_fifo(&mut self, n: u8, reg: u32, last: u32) {
         self.regs.write(GTXFIFOSIZ.at(usize::from(n >> 1), 4), reg);
         self.last_fifo_depth = last;
         self.fifo_resized |= bit(n);
         self.num_ep_resized += 1;
-        Ok(())
     }
 
     /// `__dwc3_gadget_ep_set_halt(dep, 1, protocol)`: stall the endpoint.
@@ -2884,8 +3173,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         ep: &mut Endpoint<D2, N>,
     ) -> Result<()> {
         let n = self.check_ep(ep)?;
+        self.set_halt(hal, ep, true).await?;
         self.wedged |= bit(n);
-        self.set_halt(hal, ep, true).await
+        Ok(())
     }
 
     /// `__dwc3_gadget_ep_set_halt(dep, 0, protocol)`: end the transfer
@@ -2906,10 +3196,11 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if protocol && self.wedged & bit(n) != 0 {
             return Ok(ClearHalt::Wedged);
         }
-        self.stop_transfer(hal, ep).await?;
-        ep.cancel_all(Status::Stalled);
+        self.begin_stop(hal, ep).await?;
         if ep.end_pending {
+            ep.cancel_all(Status::Stalled);
             ep.pending_clear_stall = true;
+            self.resume_stops(hal).await?;
             return Ok(ClearHalt::Pending);
         }
         self.finish_clear_halt(hal, ep).await?;

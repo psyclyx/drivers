@@ -121,6 +121,9 @@ impl<M: Mmio, D: DmaBuffer> EventBuffer<M, D> {
         if !len.is_multiple_of(4) || len > COUNT_MASK as usize || !buf.bus_addr().is_aligned(4) {
             return Err(Invalid::BufferMisaligned { align: 4 }.into());
         }
+        if !crate::wire::hwparams::dma_fits(u64::MAX, buf.bus_addr().0, len as u32) {
+            return Err(Invalid::DmaRange.into());
+        }
         Ok(Self {
             regs,
             buf,
@@ -156,21 +159,24 @@ impl<M: Mmio, D: DmaBuffer> EventBuffer<M, D> {
         self.lpos
     }
 
+    pub(crate) fn segment(&self) -> hw::Segment {
+        hw::Segment::new(self.buf.bus_addr(), self.len)
+    }
+
+    pub(crate) fn validate(&self, hw: &crate::wire::hwparams::HwParams) -> Result<()> {
+        if !hw.can_dma(self.buf.bus_addr().0, self.len) {
+            return Err(Invalid::DmaRange.into());
+        }
+        Ok(())
+    }
+
     /// `dwc3_event_buffers_setup()`: point the controller at the buffer,
     /// unmasked, and clear stale events by writing the count back.
     pub fn program(&mut self) -> Result<()> {
-        self.lpos = 0;
-        let a = self.buf.bus_addr().0;
-        self.regs.write(GEVNTADRLO, a as u32);
-        self.regs.write(GEVNTADRHI, (a >> 32) as u32);
-        self.regs
-            .write(GEVNTSIZ, Gevntsiz(0).with(Gevntsiz::SIZE, self.len));
-        let c: Gevntcount = self.regs.read(GEVNTCOUNT);
-        if c.is_all_ones() {
-            return Err(Error::Gone);
-        }
-        self.regs.write(GEVNTCOUNT, c);
-        Ok(())
+        self.configure(
+            self.buf.bus_addr().0,
+            Gevntsiz(0).with(Gevntsiz::SIZE, self.len),
+        )
     }
 
     /// `dwc3_event_buffers_cleanup()`: detach the buffer (address 0,
@@ -185,13 +191,34 @@ impl<M: Mmio, D: DmaBuffer> EventBuffer<M, D> {
         if !s.is_set(Dsts::DEVCTRLHLT) {
             return Ok(());
         }
+        self.configure(0, Gevntsiz(0).with(Gevntsiz::INTMASK, 1))
+    }
+
+    // A posted write can be lost even when a later count read succeeds.
+    // Do not hand the role over with a partial DMA address or stale mask.
+    fn configure(&mut self, address: u64, size: Gevntsiz) -> Result<()> {
+        self.regs.write(GEVNTADRLO, address as u32);
+        self.regs.write(GEVNTADRHI, (address >> 32) as u32);
+        self.regs.write(GEVNTSIZ, size);
+        let count = self.regs.read(GEVNTCOUNT);
+        if count.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        self.regs.write(GEVNTCOUNT, count);
+        let lo = self.regs.read(GEVNTADRLO);
+        let hi = self.regs.read(GEVNTADRHI);
+        let readback = self.regs.read(GEVNTSIZ);
+        if lo == u32::MAX || readback.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        if lo != address as u32
+            || hi != (address >> 32) as u32
+            || readback.get(Gevntsiz::SIZE) != size.get(Gevntsiz::SIZE)
+            || readback.is_set(Gevntsiz::INTMASK) != size.is_set(Gevntsiz::INTMASK)
+        {
+            return Err(Fault::Protocol.into());
+        }
         self.lpos = 0;
-        self.regs.write(GEVNTADRLO, 0);
-        self.regs.write(GEVNTADRHI, 0);
-        self.regs
-            .write(GEVNTSIZ, Gevntsiz(0).with(Gevntsiz::INTMASK, 1));
-        let c = self.regs.read(GEVNTCOUNT);
-        self.regs.write(GEVNTCOUNT, c);
         Ok(())
     }
 

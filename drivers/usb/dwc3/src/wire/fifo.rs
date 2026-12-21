@@ -36,6 +36,45 @@ pub const fn tx_fifo_size(mdwidth_bits: u32, mult: u32, prior_290a: bool) -> u32
     }
 }
 
+/// Mobile fixed-budget allocation, in MDWIDTH-wide words. Linux
+/// `dwc3_gadget_resize_tx_fifos` in the MSM implementation reserves
+/// six packets for large isochronous bursts and large USB 3.1 bulk
+/// bursts, three for other isochronous and bursting bulk endpoints.
+/// A zero width or a malformed bus width has no encoding.
+#[must_use]
+pub const fn fixed_words(
+    mdwidth_bits: u32,
+    kind: EpType,
+    max_burst: u8,
+    usb31: bool,
+) -> Option<u32> {
+    if mdwidth_bits == 0 || mdwidth_bits > 1024 || !mdwidth_bits.is_multiple_of(8) {
+        return None;
+    }
+    let word = mdwidth_bits >> 3;
+    let mult = match kind {
+        EpType::Isochronous if max_burst > 6 => 6,
+        EpType::Bulk if max_burst > 6 && usb31 => 6,
+        EpType::Isochronous => 3,
+        EpType::Bulk if max_burst > 1 => 3,
+        _ => 1,
+    };
+    Some(((1024 + word) * mult + word).div_ceil(word))
+}
+
+/// Place a fixed-size FIFO and update the exclusive end in words.
+/// Reserve the last byte as in the vendor RAM check. Reject truncation
+/// of either the start address or the depth field.
+#[must_use]
+pub const fn place_fixed(first: u32, used: u32, size: u32, limit: u32) -> Option<(u32, u32)> {
+    let last = used as u64 + size as u64;
+    let offset = ((first & TXFSTADDR) >> 16) as u64;
+    if size == 0 || size > TXFDEP_DWC31 || last >= limit as u64 || offset + last > 0x1_0000 {
+        return None;
+    }
+    Some((((offset as u32 + used) << 16) | size, last as u32))
+}
+
 /// `dwc3_gadget_calc_ram_depth()`: the TX RAM's depth. With a single-port
 /// RAM (`GHWPARAMS1` bit 23) it is RAM0, less where `GTXFIFOSIZ(0)` says
 /// the TX FIFOs start; otherwise RAM1. Linux's `int` cannot go below zero

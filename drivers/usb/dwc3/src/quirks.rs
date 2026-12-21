@@ -92,6 +92,8 @@ hw::flags! {
         /// Resize the TX FIFOs to the configuration's IN endpoints
         /// (`dwc3_gadget_resize_tx_fifos()`).
         TX_FIFO_RESIZE = 36, "tx-fifo-resize";
+        /// Keep the core clock running even with clock-gating synthesis.
+        DISABLE_CLK_GATING = 37, "snps,disable-clk-gating";
     }
 }
 
@@ -128,6 +130,47 @@ pub enum HsPhyInterface {
     Utmi,
     /// `"ulpi"`.
     Ulpi,
+}
+
+/// Validated `snps,incr-burst-type-adjustment`. Linux
+/// `dwc3_set_incr_burst_type` selects the largest permitted INCRx
+/// and also enables undefined-length bursts for a list of sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IncrBurst(u8);
+
+impl IncrBurst {
+    /// Encode a maximum fixed burst length in beats and the
+    /// undefined-length permission. Length one enables no fixed burst.
+    #[must_use]
+    pub const fn new(beats: u32, undefined: bool) -> Option<Self> {
+        let fixed = match beats {
+            1 => 0,
+            4 => 2,
+            8 => 4,
+            16 => 8,
+            32 => 16,
+            64 => 32,
+            128 => 64,
+            256 => 128,
+            _ => return None,
+        };
+        Some(Self(fixed | undefined as u8))
+    }
+    /// Parse a nonempty property, rejecting unknown lengths.
+    #[must_use]
+    pub fn from_sizes(beats: &[u32]) -> Option<Self> {
+        let mut max = 0;
+        for &size in beats {
+            Self::new(size, false)?;
+            max = max.max(size);
+        }
+        Self::new(max, beats.len() > 1)
+    }
+    /// GSBUSCFG0 bits 7 through 0.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
 }
 
 /// The device properties of one integration (`dwc3_get_properties()`,
@@ -191,6 +234,12 @@ pub struct Properties {
     /// `tx-fifo-max-num` (default 6): the most packets one IN endpoint's
     /// FIFO is sized for when resizing.
     pub tx_fifo_max_num: u8,
+    /// Fixed TX RAM budget supplied by a wrapper in bytes. When nonzero
+    /// and `TX_FIFO_RESIZE` is set, use the mobile fixed 1/3/6 packet
+    /// sizing rule. Zero selects the synthesized RAM budget.
+    pub tx_fifo_bytes: u32,
+    /// `snps,incr-burst-type-adjustment`, or preserve the reset value.
+    pub incr_burst: Option<IncrBurst>,
 }
 
 impl Properties {
@@ -222,6 +271,8 @@ impl Properties {
         num_hc_interrupters: 1,
         reserved_endpoints: 0,
         tx_fifo_max_num: 6,
+        tx_fifo_bytes: 0,
+        incr_burst: None,
     };
 
     /// With these quirks added.
