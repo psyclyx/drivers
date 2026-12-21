@@ -293,6 +293,8 @@ members = [
   "drivers/sound/cirrus-dsp/model",
   "drivers/display/qcom-wled",
   "drivers/display/qcom-wled/model",
+  "drivers/usb/qmp-usbdp",
+  "drivers/usb/qmp-usbdp/model",
   "drivers/sound/cs35l41",
   "drivers/sound/cs35l41/model",
   "drivers/platform/gs-mailbox",
@@ -950,6 +952,8 @@ cirrus-dsp = { package = "pure-cirrus-dsp", path = "drivers/sound/cirrus-dsp" }
 cirrus-dsp-model = { package = "pure-cirrus-dsp-model", path = "drivers/sound/cirrus-dsp/model" }
 qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }
 qcom-wled-model = { package = "pure-qcom-wled-model", path = "drivers/display/qcom-wled/model" }
+qmp-usbdp = { package = "pure-qmp-usbdp", path = "drivers/usb/qmp-usbdp" }
+qmp-usbdp-model = { package = "pure-qmp-usbdp-model", path = "drivers/usb/qmp-usbdp/model" }
 cs35l41 = { package = "pure-cs35l41", path = "drivers/sound/cs35l41" }
 cs35l41-model = { package = "pure-cs35l41-model", path = "drivers/sound/cs35l41/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
