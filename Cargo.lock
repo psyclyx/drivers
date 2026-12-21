@@ -1232,6 +1232,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-bigwave"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-exynos-bts",
+ "pure-google-bigwave-model",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-gs-slc",
+ "pure-gs-slc-model",
+ "pure-gs-ssmt",
+ "pure-gs-ssmt-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-video",
+]
+
+[[package]]
+name = "pure-google-bigwave-model"
+version = "0.1.0"
+dependencies = [
+ "pure-google-bigwave",
+ "pure-hw",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-video",
+]
+
+[[package]]
 name = "pure-google-booker"
 version = "0.1.0"
 dependencies = [

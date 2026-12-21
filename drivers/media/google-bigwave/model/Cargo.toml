@@ -1,0 +1,26 @@
+[package]
+name = "pure-google-bigwave-model"
+description = "Device model for pure-google-bigwave"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_bigwave_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-bigwave"
+
+[dependencies]
+hw.workspace = true
+smccc.workspace = true
+smccc-model.workspace = true
+sim.workspace = true
+google-bigwave.workspace = true
+video.workspace = true
+
+[lints]
+workspace = true

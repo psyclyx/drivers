@@ -301,6 +301,8 @@ members = [
   "drivers/dma/qcom-bam/model",
   "drivers/platform/gs-ssmt",
   "drivers/platform/gs-ssmt/model",
+  "drivers/media/google-bigwave",
+  "drivers/media/google-bigwave/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
@@ -662,6 +664,8 @@ qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
 gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
 gs-ssmt-model = { package = "pure-gs-ssmt-model", path = "drivers/platform/gs-ssmt/model" }
+google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google-bigwave" }
+google-bigwave-model = { package = "pure-google-bigwave-model", path = "drivers/media/google-bigwave/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }
