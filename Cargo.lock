@@ -2893,6 +2893,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-flash"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-flash-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-flash-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-flash",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-geni"
 version = "0.1.0"
 dependencies = [

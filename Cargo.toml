@@ -327,6 +327,8 @@ members = [
   "drivers/i2c/qcom-i2c-pmic/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
+  "drivers/leds/qcom-flash",
+  "drivers/leds/qcom-flash/model",
   "drivers/platform/qcom-dsprm",
   "drivers/platform/qcom-dsprm/model",
   "drivers/platform/qcom-pdr",
@@ -730,6 +732,8 @@ qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-p
 qcom-i2c-pmic-model = { package = "pure-qcom-i2c-pmic-model", path = "drivers/i2c/qcom-i2c-pmic/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
+qcom-flash = { package = "pure-qcom-flash", path = "drivers/leds/qcom-flash" }
+qcom-flash-model = { package = "pure-qcom-flash-model", path = "drivers/leds/qcom-flash/model" }
 qcom-dsprm = { package = "pure-qcom-dsprm", path = "drivers/platform/qcom-dsprm" }
 qcom-dsprm-model = { package = "pure-qcom-dsprm-model", path = "drivers/platform/qcom-dsprm/model" }
 qcom-pdr = { package = "pure-qcom-pdr", path = "drivers/platform/qcom-pdr" }
