@@ -469,6 +469,8 @@ members = [
   "drivers/interconnect/google-booker/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
+  "drivers/accel/google-edgetpu",
+  "drivers/accel/google-edgetpu/model",
   "drivers/power/qcom-pshold",
   "drivers/power/qcom-pshold/model",
   "drivers/power/qcom-lpm",
@@ -1014,6 +1016,8 @@ google-booker = { package = "pure-google-booker", path = "drivers/interconnect/g
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
+google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
+google-edgetpu-model = { package = "pure-google-edgetpu-model", path = "drivers/accel/google-edgetpu/model" }
 qcom-pshold = { package = "pure-qcom-pshold", path = "drivers/power/qcom-pshold" }
 qcom-pshold-model = { package = "pure-qcom-pshold-model", path = "drivers/power/qcom-pshold/model" }
 qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }

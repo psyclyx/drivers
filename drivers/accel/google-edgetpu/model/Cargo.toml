@@ -1,0 +1,35 @@
+[package]
+name = "pure-google-edgetpu-model"
+description = "Device model for pure-google-edgetpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_edgetpu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-edgetpu"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+google-edgetpu.workspace = true
+gcip.workspace = true
+gcip-runtime.workspace = true
+gcip-mailbox.workspace = true
+gcip-mailbox-model.workspace = true
+gsa.workspace = true
+gs-ssmt.workspace = true
+gs-ssmt-model.workspace = true
+google-gsa-model.workspace = true
+
+[dev-dependencies]
+gcip-runtime-model.workspace = true
+google-gsa.workspace = true
+
+[lints]
+workspace = true

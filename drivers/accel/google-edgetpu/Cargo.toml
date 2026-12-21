@@ -1,0 +1,47 @@
+[package]
+name = "pure-google-edgetpu"
+description = "Google Rio Edge TPU control and submission engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "google_edgetpu"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gcip.workspace = true
+gcip-runtime.workspace = true
+gcip-mailbox.workspace = true
+gsa.workspace = true
+iif.workspace = true
+gs-ssmt.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+google-edgetpu-model.workspace = true
+google-gsa.workspace = true
+google-gsa-model.workspace = true
+ipc-model.workspace = true
+gs-mailbox.workspace = true
+gcip-runtime-model.workspace = true
+gs-cooling.workspace = true
+gs-ssmt-model.workspace = true
+gcip-mailbox-model.workspace = true
+google-gxp.workspace = true
+google-gxp-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
