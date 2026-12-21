@@ -275,6 +275,8 @@ members = [
   "drivers/media/lm3644/model",
   "drivers/platform/gs-acpm",
   "drivers/platform/gs-acpm/model",
+  "drivers/i2c/i2c-acpm",
+  "drivers/i2c/i2c-acpm/model",
   "drivers/media/qcom-ppi",
   "drivers/media/qcom-ppi/model",
   "drivers/clock/gs-dvfs",
@@ -626,6 +628,8 @@ lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
 gs-acpm = { package = "pure-gs-acpm", path = "drivers/platform/gs-acpm" }
 gs-acpm-model = { package = "pure-gs-acpm-model", path = "drivers/platform/gs-acpm/model" }
+i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
+i2c-acpm-model = { package = "pure-i2c-acpm-model", path = "drivers/i2c/i2c-acpm/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
 qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
 gs-dvfs = { package = "pure-gs-dvfs", path = "drivers/clock/gs-dvfs" }

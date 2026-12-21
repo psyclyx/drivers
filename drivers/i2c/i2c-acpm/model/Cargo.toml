@@ -1,0 +1,30 @@
+[package]
+name = "pure-i2c-acpm-model"
+description = "Device model for pure-i2c-acpm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i2c_acpm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-i2c-acpm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+i2c-acpm.workspace = true
+ipc.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+gs-acpm-model.workspace = true
+
+[dev-dependencies]
+gs-acpm.workspace = true
+
+[lints]
+workspace = true

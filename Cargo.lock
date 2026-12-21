@@ -1512,6 +1512,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-i2c-acpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-acpm-model",
+ "pure-i2c-model",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-acpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-acpm",
+ "pure-i2c-model",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-i2c-designware"
 version = "0.1.0"
 dependencies = [
