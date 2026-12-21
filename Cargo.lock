@@ -1468,6 +1468,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-gsa"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-google-gsa-model",
+ "pure-gs-mailbox",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-google-gsa-model"
+version = "0.1.0"
+dependencies = [
+ "pure-google-gsa",
+ "pure-gs-mailbox",
+ "pure-gs-mailbox-model",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gpio"
 version = "0.1.0"
 dependencies = [

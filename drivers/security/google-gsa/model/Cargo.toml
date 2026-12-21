@@ -1,0 +1,27 @@
+[package]
+name = "pure-google-gsa-model"
+description = "Device model for pure-google-gsa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_gsa_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-gsa"
+
+[dependencies]
+hw.workspace = true
+gsa.workspace = true
+ipc.workspace = true
+sim.workspace = true
+google-gsa.workspace = true
+gs-mailbox.workspace = true
+gs-mailbox-model.workspace = true
+
+[lints]
+workspace = true

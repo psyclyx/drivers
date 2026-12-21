@@ -281,6 +281,8 @@ members = [
   "drivers/display/qcom-wled/model",
   "drivers/platform/gs-mailbox",
   "drivers/platform/gs-mailbox/model",
+  "drivers/security/google-gsa",
+  "drivers/security/google-gsa/model",
   "drivers/platform/qcom-ipcc",
   "drivers/platform/qcom-ipcc/model",
   "drivers/platform/qcom-smem",
@@ -748,6 +750,8 @@ qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }
 qcom-wled-model = { package = "pure-qcom-wled-model", path = "drivers/display/qcom-wled/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
 gs-mailbox-model = { package = "pure-gs-mailbox-model", path = "drivers/platform/gs-mailbox/model" }
+google-gsa = { package = "pure-google-gsa", path = "drivers/security/google-gsa" }
+google-gsa-model = { package = "pure-google-gsa-model", path = "drivers/security/google-gsa/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
