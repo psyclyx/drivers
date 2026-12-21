@@ -3461,6 +3461,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-tbn"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-google-tbn-model",
+ "pure-gpio",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi-model",
+ "pure-syna-tcm",
+ "pure-syna-tcm-model",
+ "pure-touch",
+ "pure-touch-power",
+ "pure-touch-power-model",
+]
+
+[[package]]
+name = "pure-google-tbn-model"
+version = "0.1.0"
+dependencies = [
+ "pure-google-tbn",
+ "pure-gpio",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+ "pure-touch",
+]
+
+[[package]]
 name = "pure-google-tzprot"
 version = "0.1.0"
 dependencies = [

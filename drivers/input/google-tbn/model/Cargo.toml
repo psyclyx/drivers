@@ -1,0 +1,28 @@
+[package]
+name = "pure-google-tbn-model"
+description = "Device model for pure-google-tbn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_tbn_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-tbn"
+
+[dependencies]
+hw.workspace = true
+google-tbn.workspace = true
+gpio.workspace = true
+ipc.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+touch.workspace = true
+
+[lints]
+workspace = true

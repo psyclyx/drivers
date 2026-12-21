@@ -401,6 +401,8 @@ members = [
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
   "drivers/media/qcom-tfe/model",
+  "drivers/input/google-tbn",
+  "drivers/input/google-tbn/model",
   "drivers/platform/qcom-rpm",
   "drivers/platform/qcom-rpm/model",
   "drivers/platform/aoc-channel",
@@ -1130,6 +1132,8 @@ ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
 qcom-tfe-model = { package = "pure-qcom-tfe-model", path = "drivers/media/qcom-tfe/model" }
+google-tbn = { package = "pure-google-tbn", path = "drivers/input/google-tbn" }
+google-tbn-model = { package = "pure-google-tbn-model", path = "drivers/input/google-tbn/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
 aoc-channel = { package = "pure-aoc-channel", path = "drivers/platform/aoc-channel" }
