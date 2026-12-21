@@ -435,6 +435,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-pmu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-pmu-model",
+ "pure-arm-sysreg",
+ "pure-gic",
+ "pure-gic-model",
+ "pure-hw",
+ "pure-perf",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-arm-pmu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-pmu",
+ "pure-arm-sysreg-model",
+ "pure-hw",
+ "pure-perf",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-arm-ras"
 version = "0.1.0"
 dependencies = [

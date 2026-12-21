@@ -1,0 +1,25 @@
+[package]
+name = "pure-arm-pmu-model"
+description = "Device model for pure-arm-pmu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_pmu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-arm-pmu"
+
+[dependencies]
+hw.workspace = true
+arm-sysreg-model.workspace = true
+sim.workspace = true
+arm-pmu.workspace = true
+perf.workspace = true
+
+[lints]
+workspace = true
