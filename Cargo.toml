@@ -319,6 +319,8 @@ members = [
   "drivers/clock/qcom-rpmcc/model",
   "drivers/interconnect/qcom-icc",
   "drivers/interconnect/qcom-icc/model",
+  "drivers/power/qcom-gdsc",
+  "drivers/power/qcom-gdsc/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
@@ -744,6 +746,8 @@ qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
 qcom-rpmcc-model = { package = "pure-qcom-rpmcc-model", path = "drivers/clock/qcom-rpmcc/model" }
 qcom-icc = { package = "pure-qcom-icc", path = "drivers/interconnect/qcom-icc" }
 qcom-icc-model = { package = "pure-qcom-icc-model", path = "drivers/interconnect/qcom-icc/model" }
+qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
+qcom-gdsc-model = { package = "pure-qcom-gdsc-model", path = "drivers/power/qcom-gdsc/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }
