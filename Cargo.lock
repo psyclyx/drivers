@@ -3258,6 +3258,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-csiphy"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-csiphy-model",
+ "pure-qcom-scm-model",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-csiphy-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-csiphy",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-dsi"
 version = "0.1.0"
 dependencies = [
