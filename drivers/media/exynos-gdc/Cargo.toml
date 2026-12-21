@@ -1,0 +1,38 @@
+[package]
+name = "pure-exynos-gdc"
+description = "Samsung geometric distortion correction engine and frame DMA"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_gdc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+pablo-cmdq.workspace = true
+blit.workspace = true
+s10b.workspace = true
+sbwc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-gdc-model.workspace = true
+pablo-cmdq-model.workspace = true
+exynos-g2d.workspace = true
+exynos-g2d-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
