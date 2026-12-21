@@ -4251,6 +4251,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-tpg"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-csid",
+ "pure-qcom-csid-model",
+ "pure-qcom-tpg-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tpg-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-tpg",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-tri-led"
 version = "0.1.0"
 dependencies = [

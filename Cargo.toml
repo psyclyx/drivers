@@ -327,6 +327,8 @@ members = [
   "drivers/media/qcom-csid/model",
   "drivers/media/qcom-ppi",
   "drivers/media/qcom-ppi/model",
+  "drivers/media/qcom-tpg",
+  "drivers/media/qcom-tpg/model",
   "drivers/clock/gs-dvfs",
   "drivers/clock/gs-dvfs/model",
   "drivers/platform/gs-slc",
@@ -812,6 +814,8 @@ qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
 qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
 qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
+qcom-tpg = { package = "pure-qcom-tpg", path = "drivers/media/qcom-tpg" }
+qcom-tpg-model = { package = "pure-qcom-tpg-model", path = "drivers/media/qcom-tpg/model" }
 gs-dvfs = { package = "pure-gs-dvfs", path = "drivers/clock/gs-dvfs" }
 gs-dvfs-model = { package = "pure-gs-dvfs-model", path = "drivers/clock/gs-dvfs/model" }
 gs-slc = { package = "pure-gs-slc", path = "drivers/platform/gs-slc" }
