@@ -20,19 +20,31 @@ fn bandwidth() {
     }
 }
 
+/// MiB are converted to whole kB, rounded down.
 #[kani::proof]
 fn units() {
-    let value: u32 = kani::any();
-    let bw = Vote {
-        average: value,
-        peak: value,
-    }
-    .bandwidth(OperatingPoints::DIRECT);
-    let exact = u64::from(value) << 20;
-    assert_eq!(bw.average, bw.peak);
-    assert!(bw.peak <= exact);
-    assert!(exact - bw.peak < 1000);
-    assert_eq!(bw.peak % 1000, 0);
+    let mib: u32 = kani::any();
+    let exact = u64::from(mib) << 20;
+    let bytes = crate::kilobytes(mib) * 1000;
+    assert!(bytes <= exact && exact - bytes < 1000);
+}
+
+/// Without a table both halves of a vote are converted by themselves. The
+/// conversion is proved above, so here it only has to keep its input.
+#[kani::proof]
+#[kani::stub(crate::kilobytes, unconverted)]
+fn vote_units() {
+    let vote = Vote {
+        average: kani::any(),
+        peak: kani::any(),
+    };
+    let bw = vote.bandwidth(OperatingPoints::DIRECT);
+    assert_eq!(bw.average, u64::from(vote.average) * 1000);
+    assert_eq!(bw.peak, u64::from(vote.peak) * 1000);
+}
+
+fn unconverted(mib: u32) -> u64 {
+    u64::from(mib)
 }
 #[kani::proof]
 #[kani::unwind(6)]
