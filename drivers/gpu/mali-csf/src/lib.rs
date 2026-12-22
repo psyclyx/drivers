@@ -95,7 +95,7 @@
 //! probe: rails, stage-2 filter and clocks on (README, "Power")
 //!   image = Image::parse(bytes)?
 //!   gpu   = Controller::new(mmio, memory(image.footprint()), tables, &Config::zuma_pro(timer))
-//!   gpu.start(hal, &image).await?        // CycleRails: both rails off and on, then again
+//!   gpu.start(hal, &image).await?        // CycleRails: rails off, power_lost, rails on, recover
 //!   irqs  = gpu.job_irq_handle(), gpu.mmu_irq_handle(), gpu.gpu_irq_handle()
 //!
 //! client:

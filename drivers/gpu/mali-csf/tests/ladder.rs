@@ -112,6 +112,7 @@ fn every_rung_that_fails_says_which() {
         w.heal();
         assert_eq!(w.recover(), Ok(Escalation::Done), "{injection:?}");
         works(&mut w);
+        w.clean();
     }
 }
 

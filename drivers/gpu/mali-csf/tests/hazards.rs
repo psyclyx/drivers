@@ -129,6 +129,7 @@ fn an_event_at_the_clear_is_not_lost() {
     // No tick will help.
     w.next = w.sim.now().saturating_add(ms(1000));
     assert_eq!(w.until(ms(2), found), Ok(true));
+    w.clean();
 }
 
 /// `CSG_IRQ_ACK` says "seen" before the queues are looked at.
@@ -160,6 +161,7 @@ fn events_are_acknowledged_before_the_queues_are_read() {
     };
     let (written, read) = (dma(DmaOp::Write, ack), dma(DmaOp::Read, state));
     assert!(written.unwrap() < read.unwrap(), "{written:?} {read:?}");
+    w.clean();
 }
 
 /// A lost interrupt costs time, never progress.
