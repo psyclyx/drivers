@@ -76,6 +76,20 @@ fn profile() {
     assert_eq!(b.log.len(), 0);
 }
 #[test]
+fn soc_survives_the_register() {
+    let (s, mut b, mut c) = setup();
+    for percent in 0..=100 {
+        s.run(c.set_soc(&mut b, &s, percent)).unwrap();
+        // A later owner, which has written nothing.
+        let mut next = Controller::new(CONFIG);
+        assert!(s.run(next.soc(&mut b, &s)).is_err());
+        s.run(next.start(&mut b, &s)).unwrap();
+        b.log.clear();
+        assert_eq!(s.run(next.soc(&mut b, &s)), Ok(percent));
+        assert!(!b.log.iter().any(|v| v.2));
+    }
+}
+#[test]
 fn snapshots() {
     let (s, mut b, mut c) = setup();
     let batch = s.run(c.snapshot(&mut b, &s)).unwrap();

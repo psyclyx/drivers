@@ -362,6 +362,17 @@ impl Controller {
         let value = wire::monotonic(percent).ok_or(Error::Invalid(Invalid::Soc))?;
         self.cfg.page.write(b, h, SOC, &[value]).await.map_err(bus)
     }
+    /// The SOC percentage last mirrored with [`Self::set_soc`]. It may
+    /// be an earlier owner's value. The gauge itself never updates it.
+    pub async fn soc<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+    ) -> Result<u8> {
+        self.active()?;
+        let raw = self.cfg.page.byte(b, h, SOC).await.map_err(bus)?;
+        Ok(wire::percent(raw))
+    }
     /// Read events, clearing the sticky flags with zero after all reads.
     pub async fn events<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,

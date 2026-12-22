@@ -228,3 +228,8 @@ pub const fn monotonic(percent: u8) -> Option<u8> {
         Some((percent as u16 * 255 / 100) as u8)
     }
 }
+/// Percentage for a monotonic SOC register value, the inverse of
+/// [`monotonic`].
+pub const fn percent(raw: u8) -> u8 {
+    ((raw as u16 * 100 + 127) / 255) as u8
+}

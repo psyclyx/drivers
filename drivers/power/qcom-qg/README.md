@@ -86,7 +86,8 @@ at the next alarm. A full hold can keep the displayed percentage at
 100 while the monotonic register falls. A recharge request is a hint
 for the charger owner. Check eligibility independently.
 
-Write `Report::monotonic` with `Controller::set_soc`. Retry the same
+Write `Report::monotonic` with `Controller::set_soc`. `Controller::soc`
+reads it back, for a client that only displays what the last owner left. Retry the same
 value on a bus error. Use `Report::percent` for display. Configure
 voltage and taper scaling only from the pack limits. The interpolation
 multiplies in 64 bits. This avoids signed overflow in the C taper
@@ -111,7 +112,7 @@ one-second intervals. Time estimates are for display.
 
 ## Verification
 
-62 tests and 13 Kani harnesses. T1 and T3 cover cadence, conversion,
+63 tests and 13 Kani harnesses. T1 and T3 cover cadence, conversion,
 charge scaling and SOC. T2 uses `pure-qcom-qg-model` for both ranges,
 measurement holds, sticky interrupts, signed accumulator, absent pack,
 ESR and S7 timeout, shunt cancellation, timed scaling, cycle learning, interrupted retention
