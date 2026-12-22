@@ -16,6 +16,7 @@ allocation, `iommu_ops` dispatch) is not here: it is the embedder's.
 | Implemented | Where | Linux |
 |-------------|-------|-------|
 | Arm stage-1 translations shared by SMMUv2 and SMMUv3, 4 KiB granule, mapping transactions, walk-cache retirement, TCR and MAIR | `arm/` | `drivers/iommu/io-pgtable-arm.c` |
+| `arm::tree`: the same format for GPU-sized spaces. Table pages from donated chunks, extents checked whole, opaque leaf attributes, holes allowed on unmap | `arm/tree.rs` | `io-pgtable-arm.c` under `msm_iommu.c`, `panthor_mmu.c` |
 | `Prot`: `IOMMU_READ`, `WRITE`, `CACHE`, `NOEXEC`, `MMIO`, `PRIV` with Linux's bits | `prot.rs` | `include/linux/iommu.h` |
 | `Domain`: `map(b, iova, pa, len, prot) -> Option<Flush>`, `unmap(iova, len) -> Flush`, `flushed(Flush)`, `iova_to_phys`, `page_sizes`, `iova_bits`; `Flush` an associated type | `domain.rs` | `iommu_domain_ops::map_pages`/`unmap_pages`/`iotlb_sync_map`/`iotlb_sync`/`iova_to_phys`, `pgsize_bitmap`, `geometry` |
 | `PageSizes` (`pgsize_bitmap`) with `pick` (`iommu_pgsize()`: the largest page no longer than the length and aligned to both addresses) and `granule` | `domain.rs` | `drivers/iommu/iommu.c` |
@@ -138,14 +139,15 @@ and recapture after every mapping or permission change.
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `arm::pte` | T3 | Kani `page_table_indices`, `page_table_entries`, `page_sizes_fit` and proptests cover Arm stage-1 geometry, access bits and page size choices |
+| `arm::tree` | T3 | Property test against a flat map read back by an independent walker: contents, exact page counts, refusal changes nothing, no page reused before its flush. Kani: chained pages never translate, spans tile a range |
 | `PageSizes` | T3 | Kani `page_size_choice_is_the_largest_fitting` (every set, address pair and length: the pick is a member, fits, is aligned and no larger member does), `granule_is_the_smallest`; proptests against a brute-force model; Linux's cases |
 | `Prot` | T1 | Linux's bit values |
 | The contracts | T2 | `tests/both.rs`: one generic DMA-layer routine written only against these traits (attach, map, device DMA, unmap + flush, the device faults exactly on the unmapped page with the right `Fault`, detach blocks it) runs over the SMMUv3 model and over the VT-d model with register invalidation, with `Queued` in caching mode, over the AMD IOMMU model through its command buffer (with and without `NpCache`), and the sync `submit`/`poll` path over all three queues; the VT-d queue alone refuses a write-buffer flush |
 | `lease` | T3 / T2 | Page rounding and overlap and DMA subrange properties and proofs, directional permissions, stale translation checks, rollback at pre-existing pages, failed edits, Send and cancellation at every map and unmap flush |
 | `Send` | T1 | the trait futures are in each driver's `tests/send.rs` |
 
-`scripts/kani.sh -p pure-iommu`: 8 harnesses. 38 tests (9 unit and
-property, 2 table-pool checks, 8 cross-driver, 13 lease and 6 flush and error tests).
+`scripts/kani.sh -p pure-iommu`: 10 harnesses. 43 tests (9 unit and
+property, 2 table-pool checks, 5 table-tree checks, 8 cross-driver, 13 lease and 6 flush and error tests).
 
 ## Known gaps
 
