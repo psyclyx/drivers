@@ -164,10 +164,14 @@ fn events_are_acknowledged_before_the_queues_are_read() {
     w.clean();
 }
 
-/// A lost interrupt costs time, never progress.
+/// A lost interrupt costs time, until the next tick is due, never progress.
 #[test]
 fn deadlines_find_what_interrupts_missed() {
-    let mut w = world().up();
+    let cfg = Config {
+        ping: ms(50),
+        ..config()
+    };
+    let mut w = world_with(model(), &cfg).up();
     let a = w.client(Class::Medium);
     w.inject(Injection::LoseInterrupts(Line::Job, 1000));
     w.interrupts = false;
@@ -224,7 +228,7 @@ fn translations_wait_for_the_cores() {
         core_off: us(30),
         ..config()
     };
-    let mut w = world_with(ModelConfig::default(), &cfg).up();
+    let mut w = world_with(model(), &cfg).up();
     let a = w.client(Class::Medium);
     let d = zeroed(&w.sim, PAGE);
     for n in 0..60 {
@@ -266,7 +270,7 @@ fn timers_are_never_zero() {
         core_off: core::time::Duration::ZERO,
         ..config()
     };
-    let mut w = world_with(ModelConfig::default(), &cfg).up();
+    let mut w = world_with(model(), &cfg).up();
     let a = w.client(Class::Medium);
     w.shade(a, 0, job(DATA, 1));
     w.drain();
@@ -275,7 +279,7 @@ fn timers_are_never_zero() {
         timer: Source::Cycles(850_000_000),
         ..config()
     };
-    let w = world_with(ModelConfig::default(), &cfg).up();
+    let w = world_with(model(), &cfg).up();
     let g = w.sim.with_device(|m, _| m.global());
     let off = g.poweroff.unwrap();
     assert!(off >= ms(10) && off < ms(10) + us(5), "{off:?}");
@@ -498,7 +502,7 @@ fn partitions_can_be_released() {
     let mut w = world_with(
         ModelConfig {
             pbha_allowed: 0b1001,
-            ..ModelConfig::default()
+            ..model()
         },
         &config(),
     )
@@ -777,5 +781,60 @@ fn a_late_fault_does_not_hit_the_next_owner() {
         (Phase::Running, None)
     );
     assert_eq!(w.c.space_fault(), None);
+    w.clean();
+}
+
+/// The firmware interrupts when it executes the addition to a job's sync
+/// object, and may publish how far it has read much later, or only when it is
+/// asked. No further interrupt follows.
+#[test]
+fn a_finished_job_does_not_wait_for_the_ping() {
+    for extract in [None, Some(us(0)), Some(us(30)), Some(us(500))] {
+        let mut model = model();
+        model.latency.extract = extract;
+        let mut w = world_with(model, &config()).up();
+        let c = w.client(Class::Medium);
+        for _ in 0..20 {
+            let n = w.submit(c, 0, &store(SHARED, 1));
+            let over = |w: &World| w.result(c, 0, n).is_some();
+            assert!(w.until(ms(5), over).unwrap(), "{extract:?}: {}", w.stuck());
+        }
+        w.clean();
+    }
+}
+
+/// Asking the firmware how far it has read makes it look at the group, and
+/// it may then say again that the group is idle. That must not become a
+/// conversation.
+#[test]
+fn asking_does_not_keep_the_gpu_awake() {
+    let mut m = model();
+    m.latency.extract = Some(ms(3));
+    let mut w = world_with(m, &config()).up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &store(SHARED, 1));
+    w.submit(a, 0, &wait_above(SHARED + 64, 0));
+    let n = w.submit(a, 1, &store(SHARED, 1));
+    w.until(ms(40), |_| false).unwrap();
+    assert_eq!(
+        (w.result(a, 0, 1), w.result(a, 1, n)),
+        (Some(true), Some(true))
+    );
+    assert_eq!(w.result(a, 0, 2), None);
+    assert!(w.idle, "nothing moves");
+    assert!(w.ticks < 40, "{} ticks", w.ticks);
+    w.clean();
+}
+
+/// A queue that nobody asks about still becomes idle when it is done.
+#[test]
+fn an_old_offset_does_not_make_a_group_busy() {
+    let mut w = world().up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &store(SHARED, 1));
+    // The caller does not care for the completion.
+    let client = w.clients[a].take();
+    assert!(w.until(ms(20), |w| w.idle).unwrap());
+    w.clients[a] = client;
     w.clean();
 }

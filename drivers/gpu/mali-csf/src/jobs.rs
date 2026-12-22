@@ -20,18 +20,33 @@
 //! the queue has got: that page is in the firmware's address space alone, out
 //! of the stream's reach.
 //!
+//! The two do not come together. The firmware interrupts when it executes the
+//! addition, and says how far it has read when it likes: kbase has to ring a
+//! doorbell to find out. So a job counts as soon as the addition has been
+//! read, and one that has signalled but is not confirmed is asked about.
+//! [`Controller::poll_jobs`] does all of that; its answer says when to call
+//! again.
+//!
+//! A completion says that the stream has ended, not that the CPU can see what
+//! it wrote. Results in memory that the GPU caches stay in its caches until
+//! something flushes them, and nothing here does after the stream: the flush
+//! at the start of a job is for what the job reads. A stream whose results
+//! the CPU is to read ends with a flush of its own (`CACHE_FLUSH2`, then a
+//! wait for its scoreboard entry), as with Linux.
+//!
 //! linux: `panthor_sched.c` `queue_run_job()`, `prepare_job_instrs()`,
-//! `group_sync_upd_work()`
+//! `group_sync_upd_work()`; kbase `kbase_csf_csg_update_status()`
 
 use crate::ctrl::Controller;
 use crate::error::{Error, Invalid, Result};
 use crate::fw::layout::LINE;
 use crate::iface::StreamFeatures;
-use crate::sched::{Groups, Handle, Queue};
-use crate::wire::instr::{JOB_WORDS, Job, NOP, PER_LINE};
+use crate::sched::{Groups, Handle, Phase, Queue};
+use crate::wire::instr::{JOB_SIGNALLED, JOB_WORDS, Job, NOP, PER_LINE};
 use gpu::{Observed, Point, Timeline};
+use hw::hal::Clock;
 use hw::ring::WordRing;
-use hw::{Barrier, DmaBuffer, Fence, Mmio};
+use hw::{Barrier, DmaBuffer, Fence, Instant, Mmio};
 
 /// Bytes of a sync object. It is alone in its cache lines: this side clears
 /// it before a job, the GPU writes it at the end.
@@ -57,9 +72,23 @@ pub struct Done {
     pub failed: bool,
 }
 
+/// What [`Controller::poll_jobs`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "`tick` asks for a call to Controller::tick"]
+pub struct Progress {
+    /// Jobs ended: ask [`Jobs::next_done`] until it has nothing more.
+    pub done: bool,
+    /// A job says that it is over, and the firmware has yet to confirm it.
+    /// It has been asked. Call [`Controller::tick`] now: it knows when to look
+    /// again, and says so with [`Seen::sync`](crate::sched::Seen::sync).
+    pub tick: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Record {
-    /// Position in the ring where the job ends, in words.
+    /// Position in the ring after the addition that ends the job, in words.
+    signalled: u64,
+    /// Position after the whole job.
     end: u64,
     failed: bool,
 }
@@ -75,6 +104,14 @@ pub struct Jobs<D, const J: usize> {
     records: [Record; J],
     /// The last job reported.
     told: u64,
+    /// Where the last finished job ends in the ring.
+    past: u64,
+    /// The next job has signalled, but its end has not been read as far as
+    /// anyone knows, since then.
+    behind: bool,
+    since: Option<Instant>,
+    /// When to ask the firmware again.
+    ask_at: Instant,
     registers: u8,
     scoreboards: u8,
 }
@@ -121,6 +158,10 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
             line: Timeline::new(id, 0),
             records: [Record::default(); J],
             told: 0,
+            past: 0,
+            behind: false,
+            since: None,
+            ask_at: Instant::ZERO,
             registers: registers as u8,
             scoreboards: scoreboards as u8,
         })
@@ -162,6 +203,7 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
             flush_id,
             sync: self.sync_va + at as u64,
         };
+        let signalled = self.ring.tail() + u64::from(JOB_SIGNALLED);
         let Some(mut batch) = self.ring.batch(JOB_WORDS) else {
             return Err(Invalid::RingFull.into());
         };
@@ -169,7 +211,11 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
         batch.pad_to(PER_LINE, NOP);
         let end = batch.commit().ok_or(Invalid::RingFull)?;
         let point = self.line.issue().ok_or(Invalid::RingFull)?;
-        self.records[slot] = Record { end, failed: false };
+        self.records[slot] = Record {
+            signalled,
+            end,
+            failed: false,
+        };
         // Its last user has been reported, so the GPU is done with it.
         self.sync.zero(at, 16);
         self.sync.sync_for_device(at, 16);
@@ -178,24 +224,33 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
         Ok(point)
     }
 
-    /// Look how far the queue has got. True if a job ended: then ask
-    /// [`next_done`](Self::next_done) until it has nothing more. An interrupt
-    /// is a hint to call this, and a job that matters also has a deadline.
-    pub fn poll<B: Barrier>(&mut self, b: &B, queue: &Queue<D>) -> bool {
-        let passed = queue.extract() / 8;
+    /// Look how far the queue has got. True if a job ended.
+    pub(crate) fn poll<B: Barrier>(&mut self, b: &B, queue: &Queue<D>) -> bool {
+        let read = queue.extract() / 8;
+        self.behind = false;
         let mut upto = self.line.done();
         while upto < self.line.issued() {
             let slot = ((upto + 1) % J as u64) as usize;
             let at = slot * SYNC_BYTES;
             self.sync.sync_for_cpu(at, 16);
+            if self.sync.read_u64_le(at) == 0 {
+                break;
+            }
             let r = &mut self.records[slot];
-            if r.end > passed || self.sync.read_u64_le(at) == 0 {
+            if r.signalled > read {
+                self.behind = true;
                 break;
             }
             b.fence(Fence::DmaRead);
             r.failed = self.sync.read_u32_le(at + STATUS) != 0;
-            let _released = self.ring.release(r.end);
+            self.past = r.end;
             upto += 1;
+        }
+        // What has been read can be written again. The words after the
+        // addition may still be waiting for that.
+        let _released = self.ring.release(read.min(self.past));
+        if !self.behind || upto != self.line.done() {
+            self.since = None;
         }
         matches!(self.line.observe(upto), Observed::Advanced(_))
     }
@@ -254,6 +309,55 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         let point = jobs.push(b, groups.queue_mut(group, queue)?, stream, flush_id)?;
         let tick = self.kick(b, groups, group, queue)?;
         Ok((point, tick))
+    }
+
+    /// Look which jobs have ended. This is a cheap look at memory that never
+    /// waits and works in every state of the GPU. Call it for every
+    /// queue with jobs in flight when [`Seen::sync`](crate::sched::Seen::sync)
+    /// is set, and for a group that was
+    /// [reported](crate::sched::Report::Ended) over or was detached: all it
+    /// had left has then failed. A job that matters also has a deadline,
+    /// because its stream may never end.
+    ///
+    /// linux: `queue_check_job_completion()`
+    pub fn poll_jobs<B: Barrier + Clock, const G: usize, const J: usize>(
+        &mut self,
+        b: &B,
+        groups: &Groups<D, Q, G>,
+        group: Handle,
+        queue: usize,
+        jobs: &mut Jobs<D, J>,
+    ) -> Result<Progress> {
+        let g = groups.get(group).ok_or(Invalid::Handle)?;
+        jobs.poll(b, g.queue(queue).ok_or(Invalid::Queue)?);
+        let mut tick = false;
+        if g.phase() == Phase::Over {
+            jobs.abandon();
+        } else if jobs.behind
+            && let Some(page) = g.doorbell()
+            && self.running().is_ok()
+        {
+            // At once, then after as long again as it has taken so far. A
+            // stream that signals for a job it has not finished gains nothing
+            // but a tick now and then. In between, other news make the caller
+            // look, and ringing each time could keep the answer from coming.
+            let now = b.now();
+            let since = *jobs.since.get_or_insert_with(|| {
+                jobs.ask_at = now;
+                now
+            });
+            if now >= jobs.ask_at {
+                self.fw.ring_page(b, page);
+                let wait = now.since(since).min(self.gpu.config().period);
+                jobs.ask_at = now.saturating_add(wait);
+            }
+            self.sched.look_again(jobs.ask_at);
+            tick = true;
+        }
+        Ok(Progress {
+            done: jobs.told != jobs.line.done(),
+            tick,
+        })
     }
 }
 
@@ -334,6 +438,26 @@ mod tests {
         push(&mut j, &mut q);
         q.read_up_to(4 * JOB);
         assert!(!j.poll(&hal, &q));
+    }
+
+    /// The interrupt comes from the addition. The error barrier and the
+    /// padding behind it may be read much later, and their room is not free
+    /// before.
+    #[test]
+    fn a_job_is_over_when_its_addition_was_read() {
+        let (mut j, mut q) = parts::<8>();
+        let hal = NopHal::new();
+        push(&mut j, &mut q);
+        finish(&mut j, 1, 0);
+        q.read_up_to(9 * 8);
+        assert!(!j.poll(&hal, &q) && j.behind);
+        q.read_up_to(10 * 8);
+        assert!(j.poll(&hal, &q) && !j.behind);
+        assert_eq!(told(&mut j), [(1, false)]);
+        assert_eq!(j.ring.head(), 10);
+        q.read_up_to(JOB);
+        assert!(!j.poll(&hal, &q));
+        assert_eq!(j.ring.head(), 16);
     }
 
     /// However many jobs end between two looks.

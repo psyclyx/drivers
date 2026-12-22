@@ -107,7 +107,7 @@ impl Mcu {
         if coming {
             self.bring_up(chip, cx, g, to);
         } else {
-            self.publish_extracts(chip, cx, g);
+            self.publish_extracts(chip, cx, g, true);
             self.groups[g] = Group::default();
         }
         self.write_state(chip, cx, g, to);
@@ -199,7 +199,7 @@ impl Mcu {
     /// Write the group to its suspend buffer, through L2.
     pub(super) fn save(&mut self, chip: &mut Chip, cx: &mut Ctx, g: usize) {
         let now = cx.now();
-        self.publish_extracts(chip, cx, g);
+        self.publish_extracts(chip, cx, g, true);
         self.write_status(chip, cx, g);
         let group = core::mem::take(&mut self.groups[g]);
         self.tokens += 1;

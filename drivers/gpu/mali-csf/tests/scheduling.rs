@@ -167,7 +167,7 @@ fn no_progress_ends_the_group() {
         progress: 100 << 10,
         ..config()
     };
-    let mut w = world_with(ModelConfig::default(), &cfg).up();
+    let mut w = world_with(model(), &cfg).up();
     let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
     let forever = asm::Job {
         address: DATA,

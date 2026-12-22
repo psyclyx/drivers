@@ -9,7 +9,7 @@ use mali_csf::{Config, Escalation, Rails};
 
 #[path = "../../../../drivers/gpu/mali-csf/tests/common/mod.rs"]
 mod common;
-use common::{CACHED, ModelConfig, SHARED, World, asm};
+use common::{CACHED, SHARED, World, asm, model};
 
 /// `CACHE_FLUSH2`: clean and invalidate L2, load/store and other caches.
 const EVERYTHING: u16 = 0x233;
@@ -54,7 +54,7 @@ impl Gpu for Phone {
             ..common::config()
         };
         Self {
-            w: common::world_with(ModelConfig::default(), &cfg).up(),
+            w: common::world_with(model(), &cfg).up(),
             clients: 0,
             names: Vec::new(),
         }

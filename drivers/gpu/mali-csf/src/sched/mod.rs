@@ -50,6 +50,8 @@ pub(crate) struct Scheduler<const N: usize> {
     rotate_at: Instant,
     /// When to see whether the firmware is alive.
     ping_at: Instant,
+    /// When to look again at jobs whose end is not confirmed.
+    look_at: Option<Instant>,
 }
 
 impl<const N: usize> Scheduler<N> {
@@ -60,11 +62,15 @@ impl<const N: usize> Scheduler<N> {
             seen: Seen::NOTHING,
             rotate_at: Instant::ZERO,
             ping_at: Instant::ZERO,
+            look_at: None,
         }
     }
     pub(crate) fn restarted(&mut self, now: Instant, cfg: &Config) {
         self.rotate_at = now;
         self.ping_at = now.saturating_add(cfg.ping);
+    }
+    pub(crate) fn look_again(&mut self, at: Instant) {
+        self.look_at = Some(self.look_at.map_or(at, |old| old.min(at)));
     }
     fn turn(&mut self) -> u64 {
         self.next_turn += 1;

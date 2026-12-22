@@ -233,9 +233,10 @@ fn everywhere(times: &[u64], least: usize, mut op: impl FnMut(&mut World, usize)
     assert!(most > least, "only {most} points");
 }
 
+/// The last time is that of a rotation.
 #[test]
 fn a_dropped_tick() {
-    everywhere(&[3, 7, 25], 3, |w, k| {
+    everywhere(&[3, 7, 29], 3, |w, k| {
         let f = w.c.tick(&w.sim, &mut w.g, |_, _| None);
         let r = cut(&w.sim, f, k);
         w.seen.tick = true;
@@ -500,7 +501,7 @@ fn a_dropped_recovery_gives_nothing_away() {
     let mut cfg = config();
     cfg.timeouts.group = hw::Bound::new(us(200), us(50));
     let writing = || {
-        let mut w = world_with(ModelConfig::default(), &cfg).up();
+        let mut w = world_with(model(), &cfg).up();
         let a = w.client(Class::Medium);
         let mut writes = store(SHARED, 1);
         writes.push(asm::branch(-3));

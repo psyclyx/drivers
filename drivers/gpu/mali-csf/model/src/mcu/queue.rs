@@ -148,9 +148,22 @@ impl Mcu {
         }
     }
 
-    pub(super) fn publish_extracts(&mut self, chip: &mut Chip, cx: &mut Ctx, g: usize) {
+    /// `EXTRACT` for whoever looks. `last`: the group is about to leave.
+    pub(super) fn publish_extracts(
+        &mut self,
+        chip: &mut Chip,
+        cx: &mut Ctx,
+        g: usize,
+        last: bool,
+    ) {
+        let now = cx.now();
+        let always = last || chip.cfg.latency.extract.is_none();
         for s in self.groups[g].queues.iter_mut().filter(|s| s.running) {
-            if s.published != Some(s.extract) {
+            let asked = s.publish.is_some_and(|at| at <= now);
+            if asked {
+                s.publish = None;
+            }
+            if (always || asked) && s.published != Some(s.extract) {
                 s.published = Some(s.extract);
                 Self::write64(chip, cx, at(s.output, CS_EXTRACT), s.extract);
             }
@@ -191,16 +204,16 @@ impl Mcu {
             let events = queue.run(chip, cx, space, endpoints);
             if !events.is_empty() {
                 // A fault handler finds its job by the ring position.
-                self.publish_extracts(chip, cx, g);
+                self.publish_extracts(chip, cx, g, false);
             }
             for event in events {
                 self.queue_event(chip, cx, g, q, event);
             }
         }
-        self.publish_extracts(chip, cx, g);
+        self.publish_extracts(chip, cx, g, false);
         self.watch_group(chip, cx, g);
         let group = &self.groups[g];
-        let turn = group.queues.iter().filter_map(|q| q.at).min();
+        let turn = group.queues.iter().flat_map(|q| [q.at, q.publish]).flatten().min();
         turn.into_iter().chain(self.progress_end(g)).min()
     }
 

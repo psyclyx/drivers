@@ -23,8 +23,10 @@ impl Mcu {
         }
         for g in 0..self.groups.len() {
             for q in 0..self.groups[g].queues.len() {
-                let queue = &self.groups[g].queues[q];
+                let queue = &mut self.groups[g].queues[q];
                 if queue.running && queue.doorbell != 0 && bells.contains(&queue.doorbell.into()) {
+                    // Another ring puts it off: the least helpful firmware.
+                    queue.publish = chip.cfg.latency.extract.map(|d| now + d);
                     self.take_insert(chip, cx, g, q);
                 }
                 // Any doorbell makes it look at sync objects again.

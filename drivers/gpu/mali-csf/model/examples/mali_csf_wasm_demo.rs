@@ -103,9 +103,15 @@ fn main() {
     let (point, _) = gpu
         .submit(&sim, &mut groups, group, 0, &mut jobs, stream)
         .expect("submit");
-    sim.run(gpu.tick(&sim, &mut groups, |_, _| None))
-        .expect("tick");
-    while !jobs.poll(&sim, groups.get(group).unwrap().queue(0).unwrap()) {
+    loop {
+        sim.run(gpu.tick(&sim, &mut groups, |_, _| None))
+            .expect("tick");
+        let progress = gpu
+            .poll_jobs(&sim, &groups, group, 0, &mut jobs)
+            .expect("a queue");
+        if progress.done {
+            break;
+        }
         sim.advance(us(10));
     }
     let done = jobs.next_done().expect("polled");

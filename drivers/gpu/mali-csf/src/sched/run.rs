@@ -9,7 +9,9 @@ use crate::error::{Error, Fault as Broke, Invalid, Result, Wait};
 use crate::fault;
 use crate::fw::layout::Blocks;
 use crate::heap::oom::Passes;
-use crate::iface::{self, CsConfig, CsException, CsReq, CsStatusWait, CsgEpReq, CsgReq};
+use crate::iface::{
+    self, CsConfig, CsException, CsReq, CsStatusWait, CsgEpReq, CsgReq, CsgStatusState,
+};
 use crate::iface::{CsStatusBlockedReason, blocked_reason};
 use crate::mmu::Space;
 use crate::regs::exception;
@@ -51,8 +53,10 @@ pub struct Tick {
 pub struct Seen {
     /// Call [`Controller::tick`] now.
     pub tick: bool,
-    /// Some sync object changed. Which is not said: look at the ones that
-    /// matter, and call [`Controller::wake`].
+    /// Some sync object changed, or it is known now how far a queue has got.
+    /// Which is not said: call [`Controller::poll_jobs`] for each queue with
+    /// jobs in flight, look at other objects that matter, and call
+    /// [`Controller::wake`].
     pub sync: bool,
     /// The firmware says that every group on a slot is idle.
     pub idle: bool,
@@ -243,8 +247,17 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         let saved = asked & STATE.mask() != 0 && state == CsgReq::STATE_SUSPEND;
         // Nowhere else: after a start the words are still those of whoever
         // was here before.
-        if saved || asked & STATUS.mask() != 0 {
-            self.read_queues(groups, k, i);
+        let described = saved || asked & STATUS.mask() != 0;
+        let unsure = described && self.read_queues(groups, k, i);
+        if unsure && !saved {
+            // Once per look, not per tick: the answer may be that the group
+            // is idle, which asks for a tick.
+            // linux: kbase kbase_csf_csg_update_status() rings too
+            if self.sched.look_at.is_none() {
+                self.fw.ring_page(hal, k + 1);
+                let soon = hal.now().saturating_add(self.gpu.config().period);
+                self.sched.look_again(soon);
+            }
         }
         if asked & STATE.mask() == 0 {
             return Ok(());
@@ -279,6 +292,8 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         // Last words first: they belong to this group and to no other.
         let r = self.slot_events(hal, groups, k);
         self.vacate(groups, k, i);
+        // `EXTRACT` is final for now, whatever it was before.
+        self.sched.seen.sync = true;
         r
     }
     fn vacate<const G: usize>(&mut self, groups: &mut Groups<D, Q, G>, k: usize, i: usize) {
@@ -302,13 +317,23 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         }
     }
 
-    /// Which queues of slot `k` have nothing to do, and why.
+    /// Which queues of slot `k` have nothing to do, and why. True if the
+    /// firmware calls the group idle and yet a queue seems to have unread
+    /// work: then one of the two is out of date.
     ///
-    /// linux: `cs_slot_sync_queue_state_locked()`
-    fn read_queues<const G: usize>(&self, groups: &mut Groups<D, Q, G>, k: usize, i: usize) {
+    /// linux: `cs_slot_sync_queue_state_locked()`; kbase
+    /// `group_on_slot_is_idle()`
+    fn read_queues<const G: usize>(
+        &self,
+        groups: &mut Groups<D, Q, G>,
+        k: usize,
+        i: usize,
+    ) -> bool {
         let Some(g) = groups.entries[i].as_mut() else {
-            return;
+            return false;
         };
+        let state = self.fw.get(self.csg(k).output, iface::CSG_STATUS_STATE);
+        let mut unsure = false;
         (g.idle, g.waits) = (0, [None; Q]);
         for (q, queue) in g.queues.iter().enumerate() {
             let Some(queue) = queue else { continue };
@@ -322,6 +347,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
                 blocked_reason::UNBLOCKED if queue.insert() == queue.extract() => {
                     g.idle |= 1 << q;
                 }
+                blocked_reason::UNBLOCKED => unsure |= state.is_set(CsgStatusState::IDLE),
                 blocked_reason::SYNC_WAIT => {
                     let wait: CsStatusWait = self.fw.get(out, iface::CS_STATUS_WAIT);
                     g.idle |= 1 << q;
@@ -335,6 +361,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
                 _ => {}
             }
         }
+        unsure
     }
 
     // ---- events --------------------------------------------------------------------
@@ -582,6 +609,10 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         groups: &mut Groups<D, Q, G>,
         peek: &impl Fn(u64, &SyncWait) -> Option<u64>,
     ) -> Result<Tick> {
+        if self.sched.look_at.is_some_and(|at| at <= hal.now()) {
+            self.sched.look_at = None;
+            self.sched.seen.sync = true;
+        }
         // What came before.
         self.mmu.stop_faulted(hal, &mut self.gpu).await?;
         self.settled(hal, groups).await?;
@@ -647,11 +678,14 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             }
         }
         self.deadlines(hal, plan.contended, again, rotate).await?;
-        let next = if again || plan.contended {
+        let mut next = if again || plan.contended {
             self.sched.rotate_at.min(self.sched.ping_at)
         } else {
             self.sched.ping_at
         };
+        if let Some(at) = self.sched.look_at {
+            next = next.min(at);
+        }
         Ok(Tick {
             next: if again { now } else { next },
             idle: plan.all_idle && !again,

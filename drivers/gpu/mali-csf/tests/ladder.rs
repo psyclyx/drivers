@@ -141,13 +141,7 @@ fn other_chips_and_interfaces_are_refused() {
         (id(10, 7), Unsupported::Architecture(10)),
         (id(12, 0), Unsupported::Architecture(12)),
     ] {
-        let mut w = world_with(
-            ModelConfig {
-                gpu_id,
-                ..ModelConfig::default()
-            },
-            &config(),
-        );
+        let mut w = world_with(ModelConfig { gpu_id, ..model() }, &config());
         assert_eq!(w.c.identify(&w.sim), Err(want.into()));
         assert!(probe::query::only_reads(&w.sim.records()));
         w.clean();
@@ -160,7 +154,7 @@ fn other_chips_and_interfaces_are_refused() {
     let mut w = world_with(
         ModelConfig {
             firmware,
-            ..ModelConfig::default()
+            ..model()
         },
         &config(),
     );
@@ -183,7 +177,7 @@ fn unimplemented_bits_do_no_harm() {
         let mut w = world_with(
             ModelConfig {
                 unimplemented: vec![lacking],
-                ..ModelConfig::default()
+                ..model()
             },
             &config(),
         )

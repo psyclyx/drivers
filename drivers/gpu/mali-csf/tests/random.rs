@@ -101,12 +101,14 @@ struct Run {
 }
 
 impl Run {
-    fn new(groups: u32, spaces: u32) -> Self {
+    fn new(groups: u32, spaces: u32, extract: Option<u64>) -> Self {
         let cfg = Config {
             ping: ms(20),
             ..config()
         };
-        let mut w = world_with(small(groups, spaces), &cfg).up();
+        let mut model = small(groups, spaces);
+        model.latency.extract = extract.map(us);
+        let mut w = world_with(model, &cfg).up();
         w.thorough = false;
         let mut r = Self {
             w,
@@ -504,8 +506,10 @@ proptest! {
         ops in prop::collection::vec(op(), 1..80),
         groups in 3..6u32,
         spaces in 1..5u32,
+        // How late the firmware says how far it has read.
+        extract in prop::option::of(0..1000u64),
     ) {
-        let mut r = Run::new(groups, spaces);
+        let mut r = Run::new(groups, spaces, extract);
         for op in ops {
             r.apply(op);
         }

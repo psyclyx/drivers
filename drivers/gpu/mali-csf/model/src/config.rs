@@ -22,6 +22,13 @@ pub struct Latency {
     pub firmware: Duration,
     /// Saving a group.
     pub suspend: Duration,
+    /// From a queue's user doorbell to an up-to-date `EXTRACT`. It is written
+    /// at no other time then, except when the group leaves its slot. `None`:
+    /// it always is up to date.
+    ///
+    /// linux: kbase `kbase_csf_csg_update_status()` rings "for FW to update
+    /// the Extract offset", and gives it 100 ms
+    pub extract: Option<Duration>,
 }
 
 /// What to build.
@@ -119,6 +126,7 @@ impl ModelConfig {
                 boot: ms(2),
                 firmware: us(10),
                 suspend: us(200),
+                extract: None,
             },
         }
     }

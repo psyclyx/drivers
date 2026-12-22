@@ -72,6 +72,9 @@ pub const fn sync_add64(address: u8, value: u8) -> u64 {
 
 /// Words one job takes, padding included.
 pub const JOB_WORDS: u32 = 16;
+/// How many of them have been read when a job has signalled its sync object:
+/// everything up to the addition.
+pub const JOB_SIGNALLED: u32 = 10;
 
 /// What one job runs, and what it does when it has finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +135,7 @@ mod tests {
         assert_eq!(w[4], 0x0300_0000_0001_0000);
         assert_eq!(w[5], 0x2000_5c5e_0000_0000);
         assert_eq!(w[8], 0x0300_0000_00ff_0000);
+        assert_eq!(JOB_SIGNALLED, 9 + 1);
         assert_eq!(w[9], 0x3300_5c5e_0000_0001);
         assert_eq!(w[10], 0x2f00_0000_0000_0000);
         assert!(w[11..].iter().all(|&x| x == NOP));

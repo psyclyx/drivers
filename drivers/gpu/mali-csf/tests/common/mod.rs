@@ -113,6 +113,7 @@ pub struct World {
     /// Reports of clients that are out of the list for a moment.
     pub early: Vec<(Handle, Report)>,
     pub seen: Seen,
+    pub ticks: usize,
     pub next: Instant,
     pub idle: bool,
     /// Serve interrupts? Off, only deadlines drive the driver.
@@ -124,8 +125,16 @@ pub struct World {
     pub thorough: bool,
 }
 
+/// Firmware that says how far it has read only when asked, and then takes its
+/// time.
+pub fn model() -> ModelConfig {
+    let mut model = ModelConfig::default();
+    model.latency.extract = Some(us(60));
+    model
+}
+
 pub fn world() -> World {
-    world_with(ModelConfig::default(), &config())
+    world_with(model(), &config())
 }
 
 /// A GPU with this many group slots, and address spaces for users.
@@ -137,7 +146,7 @@ pub fn small(groups: u32, spaces: u32) -> ModelConfig {
         }
         .build(),
         as_present: (2 << spaces) - 1,
-        ..ModelConfig::default()
+        ..model()
     }
 }
 
@@ -156,6 +165,7 @@ pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
         tables,
         early: Vec::new(),
         seen: Seen::default(),
+        ticks: 0,
         next: Instant::ZERO,
         idle: false,
         interrupts: true,
@@ -475,6 +485,7 @@ impl World {
                 .tick(sim, &mut self.g, |s, w| peek(sim, clients, s, w)),
         )?;
         (self.next, self.idle) = (t.next, t.idle);
+        self.ticks += 1;
         self.seen.tick = false;
         self.heard(t.seen);
         Ok(())
@@ -484,40 +495,31 @@ impl World {
         self.c.wake(&mut self.g, |s, w| peek(sim, clients, s, w))
     }
 
-    /// Collect finished jobs and reports.
+    /// Hand out reports, then finished jobs, but only if there is a reason
+    /// to look for some: the driver has to say when.
     pub fn collect(&mut self) {
+        let news = self.c.news();
+        self.heard(news);
+        let mut look = self.seen.sync;
         let mut all = core::mem::take(&mut self.early);
         while let Some(r) = self.g.report() {
             all.push(r);
         }
         for (h, report) in all {
-            let mut found = false;
-            for c in self.clients.iter_mut().flatten() {
-                if c.group == h {
-                    found = true;
-                    c.reports.push(report);
-                    match report {
-                        Report::Fault { .. } => {}
-                        Report::Ended(_) => {
-                            for (q, jobs) in c.jobs.iter_mut().enumerate() {
-                                jobs.poll(&self.sim, self.g.get(h).unwrap().queue(q).unwrap());
-                                jobs.abandon();
-                            }
-                        }
-                    }
-                }
+            look |= matches!(report, Report::Ended(_));
+            match self.clients.iter_mut().flatten().find(|c| c.group == h) {
+                Some(c) => c.reports.push(report),
+                None if self.g.get(h).is_some() => self.early.push((h, report)),
+                None => {}
             }
-            if !found && self.g.get(h).is_some() {
-                self.early.push((h, report));
-            }
+        }
+        if !look {
+            return;
         }
         for c in self.clients.iter_mut().flatten() {
             for (q, jobs) in c.jobs.iter_mut().enumerate() {
-                if let Some(g) = self.g.get(c.group)
-                    && g.fault().is_none()
-                {
-                    jobs.poll(&self.sim, g.queue(q).unwrap());
-                }
+                let r = self.c.poll_jobs(&self.sim, &self.g, c.group, q, jobs);
+                self.seen.tick |= r.unwrap().tick;
                 while let Some(d) = jobs.next_done() {
                     c.done.push((q, d.point.seqno, d.failed));
                 }
@@ -564,7 +566,9 @@ impl World {
             self.sim.advance(self.lag);
             self.feed()?;
         }
-        if core::mem::take(&mut self.seen.sync) || !self.interrupts {
+        if self.seen.sync {
+            self.collect();
+            self.seen.sync = false;
             self.seen.tick |= self.wake();
         }
         if self.seen.tick || self.sim.now() >= self.next {

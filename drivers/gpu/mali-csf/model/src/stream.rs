@@ -104,6 +104,8 @@ pub(crate) struct Queue {
     pub(crate) idle_when: u32,
     /// `EXTRACT` as the output page has it.
     pub(crate) published: Option<u64>,
+    /// When the output page will have it, if somebody rang for it.
+    pub(crate) publish: Option<Instant>,
     /// When to run next.
     pub(crate) at: Option<Instant>,
     /// Last time a job got anywhere.
