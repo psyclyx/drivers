@@ -18,7 +18,7 @@ use hw::{
 };
 use mali_csf::regs::{
     AS_LOCK_REGION_MIN_SIZE_LOG2, AsFaultStatus, AsLockaddr, AsStatus, AsTranscfg, MMU_AS_COUNT,
-    MemAttr, access_type, adrmode, as_command, exception,
+    MemAttr, MmuFeatures, access_type, adrmode, as_command, exception,
 };
 use sim::Bus;
 use std::collections::BTreeMap;
@@ -113,7 +113,7 @@ fn walk(
     seen: &mut Seen,
     mut read: impl FnMut(u64) -> Result<u64, BusFault>,
 ) -> Result<Entry, BusFault> {
-    let mut va_bits = cfg.mmu_features.get(MmuBits::VA_BITS);
+    let mut va_bits = cfg.mmu_features.get(MmuFeatures::VA_BITS);
     let ina = t.cfg.get(AsTranscfg::INA_BITS) as u32;
     if ina != 0 {
         va_bits = va_bits.min(55 - ina);
@@ -128,7 +128,7 @@ fn walk(
         let pte = read(at)?;
         let out = pte & 0x0000_ffff_ffff_f000;
         let pbha = (pte >> 59 & 0xf) as u8;
-        if out >> cfg.mmu_features.get(MmuBits::PA_BITS) != 0 && pte & 1 != 0 {
+        if out >> cfg.mmu_features.get(MmuFeatures::PA_BITS) != 0 && pte & 1 != 0 {
             return Ok(Err(exception::ADDR_SIZE_FAULT_OUT0 + level));
         }
         let table_entry = pte & 3 == 3 && level < 3;
@@ -165,8 +165,6 @@ fn walk(
     }
     unreachable!("level 3 returns")
 }
-
-use mali_csf::regs::MmuFeatures as MmuBits;
 
 fn raw_read(bus: &Bus, at: u64) -> Result<u64, BusFault> {
     let mut b = [0; 8];
@@ -234,7 +232,7 @@ impl Mmu {
         }
     }
 
-    /// Finish due commands. `cfg` has the coherency the system offers.
+    /// Finish due commands. The time of the next event, if any.
     pub(crate) fn tick(&mut self, bus: &mut Bus, now: Instant) -> Option<Instant> {
         for n in 0..self.slots.len() {
             let slot = &mut self.slots[n];

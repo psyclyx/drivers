@@ -214,7 +214,7 @@ pub enum SectionFault {
     Unclean,
     /// Not the image's bytes.
     Content,
-    /// Cached where it must not be, or the reverse.
+    /// Cached where the image asks for uncached.
     Cacheability,
     /// Not writable or not executable.
     Permission,

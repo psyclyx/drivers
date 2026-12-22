@@ -8,7 +8,7 @@
 //! never leave by themselves, and translations, failed ones included, stay
 //! until they are invalidated.
 //!
-//! [`sim`] builds the usual test world, with a CPU cache that is not
+//! [`sim()`] builds the usual test world, with a CPU cache that is not
 //! coherent either. A mistake of the driver shows twice: as a [`Violation`]
 //! and as what the chip would do.
 //!

@@ -434,3 +434,25 @@ fn lost_job_interrupts() {
     assert_ne!(w.get(World::csg_out(0)), ack, "the event is in memory");
     assert!(!w.sim.with_device(|m, _| m.vector_asserted(0)));
 }
+
+#[test]
+fn a_flushed_group_survives_a_gpu_reset() {
+    let (mut w, mut g) = running();
+    w.submit(0, &mut g, &[asm::mov48(0, SYNC), asm::mov48(2, 3)]);
+    w.drained(&g);
+    w.change(0, SUSPEND);
+    w.flush(FLUSH_ALL);
+    // The MCU dies with everything on its slots, so it is loaded again.
+    w.reset();
+    w.l2_on();
+    w.load_firmware();
+    w.enable_space(0, w.mcu.root());
+    assert!(w.boot());
+    w.init_global();
+    w.enable_space(1, g.tables.root());
+    w.push(&mut g, &[asm::sync_add(true, 0, 2, false)]);
+    w.start(0, &g, RESUME);
+    w.drained(&g);
+    assert_eq!(World::sync_value(&g, 0), 3);
+    w.clean();
+}
