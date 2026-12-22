@@ -983,12 +983,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         g
     }
 
-    /// `dwc3_gadget_enable_irq()`.
+    /// `dwc3_gadget_enable_irq()`. Linux never reads the register back.
+    /// Here the events the state machine runs on must stick. The error
+    /// reports are asked for but optional: a 3.30a in a Snapdragon 480
+    /// drops `CMDCMPLTEN` and `EVNTOVERFLOWEN`.
     fn enable_irq(&self) -> Result<()> {
-        let mut d = Devten(0)
+        let reports = Devten(0)
             .with(Devten::EVNTOVERFLOWEN, 1)
             .with(Devten::CMDCMPLTEN, 1)
-            .with(Devten::ERRTICERREN, 1)
+            .with(Devten::ERRTICERREN, 1);
+        let mut d = Devten(0)
             .with(Devten::WKUPEVTEN, 1)
             .with(Devten::CONNECTDONEEN, 1)
             .with(Devten::USBRSTEN, 1)
@@ -999,7 +1003,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if !self.v().is_prior(Ip::Dwc3, rev::DWC3_230A) {
             d = d.with(Devten::U3L2L1SUSPEN, 1);
         }
-        self.regs.write(DEVTEN, d);
+        self.regs.write(DEVTEN, Devten(d.0 | reports.0));
         let observed = self.regs.read(DEVTEN);
         if observed.is_all_ones() {
             return Err(Error::Gone);

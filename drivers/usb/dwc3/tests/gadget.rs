@@ -58,6 +58,46 @@ fn bring_up_programs_the_core() {
     );
 }
 
+/// A 3.30a in a Snapdragon 480 has no Command Complete or Event Buffer
+/// Overflow enable. Nothing depends on them.
+#[test]
+fn error_reports_are_optional_and_state_events_are_not() {
+    use dwc3::regs::Devten;
+    let without = |field: hw::Field<u32>| 0x1fff & !Devten(0).with(field, 1).0;
+    let mut w = world(ModelConfig {
+        devten: without(Devten::CMDCMPLTEN) & without(Devten::EVNTOVERFLOWEN),
+        ..ModelConfig::default()
+    });
+    let mut g = bring_up(&mut w);
+    assert_eq!(w.sim.mmio().read(DEVTEN).0 & 0xc00, 0);
+    let seen = plug(&mut w, &mut g, Speed::High);
+    assert!(seen.contains(&Handled::Reset), "{seen:?}");
+    let mut f = Function::new(&w.sim);
+    enumerate(&mut w, &mut g, &mut f);
+    assert_eq!(g.usb_state(), UsbState::Configured);
+
+    for needed in [
+        Devten::DISCONNEVTEN,
+        Devten::USBRSTEN,
+        Devten::CONNECTDONEEN,
+        Devten::WKUPEVTEN,
+    ] {
+        let mut w = world(ModelConfig {
+            devten: without(needed),
+            ..ModelConfig::default()
+        });
+        let World { sim, ctrl, ev } = &mut w;
+        sim.run(ctrl.init(&*sim, ev)).unwrap();
+        sim.run(ctrl.start(&*sim, ev)).unwrap();
+        let mem = sim.alloc(dwc3::gadget::EP0_MEM_BYTES, 64);
+        let mut g = ctrl.gadget(sim.mmio(), mem).unwrap();
+        assert_eq!(
+            sim.run(g.connect(&*sim, ev)),
+            Err(dwc3::Fault::Protocol.into())
+        );
+    }
+}
+
 #[test]
 fn high_speed_enumeration() {
     let mut w = world(ModelConfig::default());

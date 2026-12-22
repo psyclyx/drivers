@@ -128,6 +128,8 @@ pub struct ModelConfig {
     /// stream it rejected (the USB 3 rule); `false` is the host that
     /// leaves the endpoint idle, which the driver works around.
     pub host_primes_streams: bool,
+    /// `DEVTEN` bits the core implements. The others read as zero.
+    pub devten: u32,
     /// The xHCI window's model.
     pub xhci: xhci_model::ModelConfig,
 }
@@ -151,6 +153,7 @@ impl Default for ModelConfig {
             connect_latency: Duration::from_micros(100),
             isoc_frame_bits: None,
             host_primes_streams: true,
+            devten: 0x1fff,
             xhci,
         }
     }
@@ -1783,6 +1786,7 @@ impl Dwc3Model {
                 self.set(o, stored);
             }
             o if o == GCTL.offset => self.set(o, v),
+            o if o == DEVTEN.offset => self.set(o, v & self.cfg.devten),
             o if (r::GTXFIFOSIZ.offset..r::GTXFIFOSIZ.offset + 32 * 4).contains(&o) => {
                 self.check_txfifo((o - r::GTXFIFOSIZ.offset) / 4, v);
                 self.set(o, v);
