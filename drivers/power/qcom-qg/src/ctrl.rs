@@ -483,6 +483,38 @@ impl Controller {
             range.sample(v, i)
         }
     }
+    /// [`Self::average`] for a client that must not write, such as one on a
+    /// bus it can only observe. Both averages are reset until the first FIFO
+    /// after a restart is complete. Then the latest voltage and burst current
+    /// stand in. They go on changing without the hold, so read them until two
+    /// reads agree.
+    pub async fn observe<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+    ) -> Result<Sample> {
+        let range = self.active()?;
+        self.present(b, h).await?;
+        let mut bytes = [0; 4];
+        self.read(b, h, AVERAGE, &mut bytes).await?;
+        let [v0, v1, i0, i1] = bytes;
+        if let Ok(sample) = range.sample(u16::from_le_bytes([v0, v1]), u16::from_le_bytes([i0, i1]))
+        {
+            return Ok(sample);
+        }
+        // LAST_V to LAST_I in one transfer.
+        let mut last = [0; 8];
+        self.read(b, h, LAST_V, &mut last).await?;
+        for _ in 0..4 {
+            let before = last;
+            self.read(b, h, LAST_V, &mut last).await?;
+            if last == before {
+                let [v0, v1, _, _, _, _, i0, i1] = last;
+                return range.sample(u16::from_le_bytes([v0, v1]), u16::from_le_bytes([i0, i1]));
+            }
+        }
+        Err(Fault::Sample.into())
+    }
     /// S7 power-on or S3 qualified voltage and current.
     pub async fn ocv<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,

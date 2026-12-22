@@ -90,6 +90,28 @@ fn soc_survives_the_register() {
     }
 }
 #[test]
+fn observing_writes_nothing() {
+    let (s, mut b, c) = setup();
+    b.log.clear();
+    // The average current is reset, and the latest sample stands in.
+    let sample = s.run(c.observe(&mut b, &s)).unwrap();
+    assert_eq!(sample.voltage_uv, wire::voltage(20_120));
+    assert_eq!(sample.current_ua, -305_176);
+    gauge(&mut b).word(0x82, 500);
+    let sample = s.run(c.observe(&mut b, &s)).unwrap();
+    assert_eq!(sample.voltage_uv, wire::voltage(20_170));
+    assert_eq!(sample.current_ua, 152_588);
+    assert!(!b.log.iter().any(|v| v.2));
+    // Neither has been measured.
+    gauge(&mut b).word(0x82, 0x8000);
+    gauge(&mut b).word(0xc6, 0x8000);
+    assert_eq!(
+        s.run(c.observe(&mut b, &s)),
+        Err(Error::Device(Fault::Sample))
+    );
+    assert_eq!(c.state(), State::Running);
+}
+#[test]
 fn snapshots() {
     let (s, mut b, mut c) = setup();
     let batch = s.run(c.snapshot(&mut b, &s)).unwrap();
