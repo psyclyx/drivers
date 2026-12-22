@@ -184,9 +184,13 @@ fn scaled(value: u64, denom: u64, scale: u32) -> u32 {
     if denom == 0 {
         return 0;
     }
-    if let Some(n) = value.checked_mul(u64::from(scale)) {
-        return (n / denom).min(u64::from(u32::MAX)) as u32;
+    match value.checked_mul(u64::from(scale)) {
+        Some(n) => (n / denom).min(u64::from(u32::MAX)) as u32,
+        None => scaled_wide(value, denom, scale),
     }
+}
+/// [`scaled`] where the product needs more than 64 bits.
+pub(crate) fn scaled_wide(value: u64, denom: u64, scale: u32) -> u32 {
     let n = u128::from(value) * u128::from(scale);
     (n / u128::from(denom)).min(u128::from(u32::MAX)) as u32
 }
