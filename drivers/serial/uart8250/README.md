@@ -69,7 +69,7 @@ share it under the caller's lock. No DMA, so no fences.
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::divisor` | T3 | Kani: `divisor_is_round_closest` (every clock, rates up to 2^26), `divisor_for_bounds` (every rate and quirk at the 1.8432, 14.7456, 24, 48 and 200 MHz clocks: symbolic-clock division does not finish in CBMC); proptests over every clock: result in range and closest, `UART_BUG_QUOT` never leaves a zero low byte |
+| `wire::divisor` | T3 | Kani: `divisor_is_round_closest` (every clock, rates up to 2^26), `latch_values` (every divisor and `UART_BUG_QUOT`), `divisor_for_bounds` (which divisor is latched, for every clock, rate and quirk, whatever the divisions give), `ranges_and_rates` (no overflow up to 4 GHz); proptests over every clock: result in range and closest, `UART_BUG_QUOT` never leaves a zero low byte |
 | `wire::line`, `wire::irq`, `wire::status` | T3 | Kani: `lcr_roundtrip`, `iir_decode`, `status_codecs`; proptest round trips and Linux's values |
 | `regs` placement | T3 | Kani: `regs_offsets` (register `n` at `n << regshift` for every width with the stride `Controller::new` accepts); unit tests against `serial_reg.h` |
 | `quirks` | T3 | Kani: `port_table_consistent` (every `uart_config[]` row: FIFO implies `UART_CAP_FIFO` and `tx_loadsz <= fifo_size`, `PORT_*` round trip, the TXEN decision); unit tests: `UPF_*` bit numbers, `PORT_*` numbers round-trip, `uart_config[]` spot checks |
@@ -81,7 +81,7 @@ share it under the caller's lock. No DMA, so no fences.
 | Whole stack | T2+ | `uart8250_wasm_demo` under `wasmtime` |
 
 Counts: 19 unit/proptest tests in `src/`, 41 scenario/property/audit tests in
-`tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p pure-uart8250` runs 7 harnesses (about 1 min, `divisor_for_bounds` the longest).
+`tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p pure-uart8250` runs 9 harnesses.
 
 ## Performance
 
