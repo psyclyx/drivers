@@ -130,6 +130,7 @@ proptest! {
         jobs in prop::collection::vec((0..Q, prop::collection::vec(mischief(), 1..5)), 1..10),
         class in prop::sample::select(vec![Class::Low, Class::Medium, Class::High]),
         crowded in any::<bool>(),
+        hang in prop::option::of((0..10usize, 0..Q)),
     ) {
         let cfg = Config { progress: 100 << 10, ..config() };
         let model = if crowded { small(3, 1) } else { small(3, 7) };
@@ -138,6 +139,13 @@ proptest! {
         let (a, b) = (w.client(class), w.client(Class::High));
         w.heap(a, 4, 1, limits());
         for (n, (q, program)) in jobs.iter().enumerate() {
+            // A shader that never ends, if there still is a group to run it.
+            if let Some((_, q)) = hang.filter(|(at, _)| *at == n)
+                && w.group(a).fault().is_none()
+            {
+                let job = asm::Job { address: DATA, value: 0, micros: asm::Job::FOREVER, fault: 0 };
+                w.shade(a, q, job);
+            }
             // It may be over already.
             let _over = w.try_submit(a, *q, &program.concat());
             w.submit(b, 0, &signal(SHARED + 64, 1));
