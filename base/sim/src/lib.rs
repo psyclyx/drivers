@@ -23,6 +23,7 @@
 //!   while preserving the physical backing and CPU trace.
 //! * [`Bus::set_cpu_cache`] makes memory non-coherent: the CPU and device
 //!   views differ until `sync_for_device` and `sync_for_cpu`.
+//! * [`sweep`] shares the runs of an exhaustive test between the cores.
 //! * [`Interruption`] pauses a provider before or after one effect to
 //!   exercise cancellation recovery at every callback boundary.
 //!
@@ -47,6 +48,8 @@ mod interruption;
 pub use interruption::Interruption;
 pub mod pci;
 pub mod regfile;
+mod sweep;
+pub use sweep::sweep;
 pub mod trace;
 
 use std::cell::RefCell;
