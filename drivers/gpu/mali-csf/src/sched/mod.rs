@@ -8,7 +8,7 @@
 //!
 //! # Dropped futures
 //!
-//! Every request is noted in its [`OnSlot`] before the firmware is told,
+//! Every request is noted in its `OnSlot` before the firmware is told,
 //! and stays there until the answer has been acted on. So a call that finds
 //! requests from a dropped one waits for those first.
 //!
