@@ -15,11 +15,11 @@
 
 #![allow(dead_code)]
 
-use hw::ArrayMmio;
+use hw::{ArrayMmio, Mmio};
 
 use crate::bt::{BtSm, BtState, BtTiming, MAX_BT_REQUEST};
 use crate::kcs::{KcsSm, KcsState, KcsTiming, MAX_KCS_WRITE_SIZE};
-use crate::regs::{KcsStatus, RegLayout, kcs_state};
+use crate::regs::{BT_DATA, KcsStatus, RegLayout, kcs_state};
 use crate::sm::{SmResult, StartError, SystemInterface};
 use crate::wire::device_id::{BT_CAPABILITIES_LEN, DEVICE_ID_FULL_LEN, DEVICE_ID_MIN_LEN};
 use crate::wire::msg::{EncodeError, netfn_lun, split_netfn_lun};
@@ -369,40 +369,59 @@ fn bt_start_rules() {
     assert_eq!(bt().start(&big), Err(StartError::TooLong));
 }
 
-/// From any state of a loaded transaction (`PRINTME` and the reset states
-/// included), two `bt_event`s against arbitrary register contents (a data
-/// register whose length byte is bounded so the read and drain loops
-/// are), arbitrary elapsed times: never panic, and `take_result` stays
-/// within `out` and returns at least the three bytes it promises.
+/// Registers that read as anything every time, but for a data register that
+/// never says more than `most`, which bounds the read and drain loops.
+struct AnyRegs {
+    most: u8,
+}
+impl Mmio for AnyRegs {
+    fn read8(&self, offset: usize) -> u8 {
+        let v = kani::any();
+        kani::assume(offset != usize::from(BT_DATA) || v <= self.most);
+        v
+    }
+    fn write8(&self, _: usize, _: u8) {}
+    fn read16(&self, _: usize) -> u16 {
+        unreachable!()
+    }
+    fn write16(&self, _: usize, _: u16) {
+        unreachable!()
+    }
+    fn read32(&self, _: usize) -> u32 {
+        unreachable!()
+    }
+    fn write32(&self, _: usize, _: u32) {
+        unreachable!()
+    }
+}
+
+/// One `bt_event` from any state (`PRINTME` and the reset states included)
+/// against arbitrary registers, after any time: it never panics and leaves
+/// such a state, so any number of them do. `bt_result_fits` takes it from
+/// there.
 #[kani::proof]
 #[kani::unwind(10)]
 fn bt_steps_are_total() {
-    let m = ArrayMmio::<1>::new();
-    let mut b = bt();
-    let req: [u8; 3] = kani::any();
-    let len: usize = kani::any();
-    kani::assume((2..=3).contains(&len));
-    b.start(&req[..len]).unwrap();
-    b.force_state(any_bt_state());
-    let mut i = 0;
-    while i < 2 {
-        let w: u32 = kani::any();
-        // The data register (byte 1) doubles as the response length.
-        kani::assume((w >> 8) & 0xff <= 6);
-        m.set_word(0, w);
-        let t: i64 = kani::any();
-        kani::assume((0..=10_000_000).contains(&t));
-        let _ = b.event(&m, t);
-        i += 1;
-    }
+    let mut b = BtSm::any(RegLayout::DEFAULT, any_bt_state());
+    let t: i64 = kani::any();
+    kani::assume((0..=BtSm::LONGEST).contains(&t));
+    let _ = b.event(&AnyRegs { most: 6 }, t);
+    assert!(b.valid());
+}
+
+/// From any state, `take_result` stays within `out` and returns at least the
+/// three bytes it promises, or nothing if they do not fit.
+#[kani::proof]
+#[kani::unwind(10)]
+fn bt_result_fits() {
+    let mut b = BtSm::any(RegLayout::DEFAULT, any_bt_state());
     let mut out = [0u8; 8];
     let olen: usize = kani::any();
     kani::assume(olen <= 8);
     let n = b.take_result(&mut out[..olen]);
     assert!(n <= olen);
-    if olen >= 3 {
-        assert!(n >= 3);
-    }
+    assert_eq!(n >= 3, olen >= 3);
+    assert!(b.valid());
 }
 
 /// `step(now)` turns the caller's clock into Linux's elapsed-microsecond
@@ -417,7 +436,7 @@ fn elapsed_us_is_the_microseconds_between_steps() {
         Some(hw::Instant::from_nanos(last)),
         hw::Instant::from_nanos(now),
     );
-    assert!(e >= 0);
+    assert!((0..=BtSm::LONGEST).contains(&e));
     if now <= last {
         assert_eq!(e, 0);
     } else {

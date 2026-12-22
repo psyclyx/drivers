@@ -595,6 +595,40 @@ impl SystemInterface for BtSm {
     }
 }
 
+#[cfg(kani)]
+impl BtSm {
+    /// More microseconds than `elapsed_us` can return.
+    pub(crate) const LONGEST: i64 = (u64::MAX / 1000) as i64;
+
+    /// The machine in any state that use can bring about, `PrintMe` too, with
+    /// a request of up to three bytes (each more is one more write).
+    pub(crate) fn any(layout: RegLayout, state: BtState) -> Self {
+        let mut b = Self::new(layout, BtTiming::LINUX);
+        b.state = state;
+        b.set_capabilities(kani::any(), kani::any());
+        (b.seq, b.error_retries, b.nonzero_status) = (kani::any(), kani::any(), kani::any());
+        (b.write_data, b.write_count) = (kani::any(), kani::any());
+        (b.read_data, b.read_count) = (kani::any(), kani::any());
+        (b.truncated, b.timeout) = (kani::any(), kani::any());
+        // What a warning says decides nothing.
+        b.nwarnings = kani::any();
+        kani::assume(b.write_count <= 5 && b.valid());
+        b
+    }
+    /// What holds between any two steps. Only a reset lets the countdown run
+    /// below zero, and by no more than one step.
+    pub(crate) fn valid(&self) -> bool {
+        let least = match self.state {
+            BtState::Reset2 | BtState::Restart => -Self::LONGEST,
+            _ => 0,
+        };
+        self.write_count <= MAX_BT_REQUEST + 2
+            && self.read_count <= 256
+            && self.nwarnings <= WARNINGS
+            && self.timeout >= least
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
