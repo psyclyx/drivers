@@ -7,8 +7,8 @@
 //!
 //! # Changing a space that is in a slot
 //!
-//! *Adding* to it owes nothing but a prompt to look again: an entry that was
-//! invalid is never cached. Write the entries, then `UNLOCK` the range.
+//! *Adding* to it: write the entries, `LOCK` the range, `FLUSH_PT`. The new
+//! pages are in no GPU cache, but a failed translation may be remembered.
 //!
 //! *Removing* from it is one uninterruptible exchange with the hardware:
 //!
@@ -25,8 +25,8 @@
 //! a retry is always safe, and so is a reset.
 //!
 //! linux: `panthor_vm_lock_region()`, `panthor_vm_unlock_region()`; kbase
-//! `mmu_hw_do_flush()`, `apply_hw_issue_GPU2019_3901_wa()`,
-//! `kbase_mmu_hw_do_unlock()`
+//! `kbase_mmu_hw_do_flush()`, `apply_hw_issue_GPU2019_3901_wa()`,
+//! `mmu_flush_invalidate_insert_pages()`
 
 pub mod encode;
 mod space;
@@ -48,11 +48,13 @@ const STRIDE: usize = regs::MMU_AS_STRIDE;
 /// The firmware's slot, and the id of its space.
 pub(crate) const MCU: u8 = 0;
 
-/// A removal in progress.
+/// A change in progress: `region` is locked, or about to be.
 #[derive(Debug, Clone, Copy)]
 struct Edit {
     slot: u8,
     region: AsLockaddr,
+    /// Did it take pages away?
+    removal: bool,
 }
 
 /// The address space slots.
@@ -339,13 +341,41 @@ impl<M: Mmio> Mmu<M> {
         self.slots.held_by(id).map(Slot::index)
     }
 
-    /// Steps 3 to 5 of a removal, if one is open.
+    /// Step 1, if the space is in a slot.
+    async fn lock<H: Hal>(
+        &mut self,
+        hal: &H,
+        id: u64,
+        va: u64,
+        len: u64,
+        removal: bool,
+    ) -> Result<()> {
+        let Some(slot) = self.resident(id) else {
+            return Ok(());
+        };
+        let region = AsLockaddr(encode::lock_region(va, len).ok_or(Invalid::State)?);
+        self.edit = Some(Edit {
+            slot,
+            region,
+            removal,
+        });
+        self.idle(hal, slot).await?;
+        self.regs
+            .write(regs::AS_LOCKADDR.at(slot.into(), STRIDE), region);
+        self.command(hal, slot, as_command::LOCK).await
+    }
+
+    /// Steps 3 to 5, if a change is open.
     async fn finish_edit<H: Hal>(&mut self, hal: &H, gpu: &mut Gpu<M>) -> Result<()> {
         let Some(edit) = self.edit else {
             return Ok(());
         };
-        gpu.flush(hal).await?;
+        if edit.removal {
+            gpu.flush(hal).await?;
+        }
         gpu.cores_settled(hal).await?;
+        // Again, because a dropped future may not have got that far.
+        self.idle(hal, edit.slot).await?;
         self.regs
             .write(regs::AS_LOCKADDR.at(edit.slot.into(), STRIDE), edit.region);
         self.command(hal, edit.slot, as_command::FLUSH_PT).await?;
@@ -371,14 +401,8 @@ impl<M: Mmio> Mmu<M> {
         space.settle();
         let len = backing.clone().map(|e| e.len).sum();
         space.write(hal, va, backing, attributes)?;
-        if let Some(slot) = self.resident(space.id()) {
-            let region = AsLockaddr(encode::lock_region(va, len).ok_or(Invalid::State)?);
-            self.idle(hal, slot).await?;
-            self.regs
-                .write(regs::AS_LOCKADDR.at(slot.into(), STRIDE), region);
-            self.command(hal, slot, as_command::UNLOCK).await?;
-        }
-        Ok(())
+        self.lock(hal, space.id(), va, len, false).await?;
+        self.finish_edit(hal, gpu).await
     }
 
     /// Unmap whatever `va..va + len` maps. When this returns `Ok`, the GPU
@@ -396,14 +420,7 @@ impl<M: Mmio> Mmu<M> {
         space.settle();
         // Refuse a bad range before anything is locked.
         space.tree.widen(va, len).map_err(Invalid::Table)?;
-        if let Some(slot) = self.resident(space.id()) {
-            let region = AsLockaddr(encode::lock_region(va, len).ok_or(Invalid::State)?);
-            self.idle(hal, slot).await?;
-            self.edit = Some(Edit { slot, region });
-            self.regs
-                .write(regs::AS_LOCKADDR.at(slot.into(), STRIDE), region);
-            self.command(hal, slot, as_command::LOCK).await?;
-        }
+        self.lock(hal, space.id(), va, len, true).await?;
         let r = space.tree.unmap(hal, va, len);
         // Whatever came of it, the range must not stay locked.
         let r = r.map(|flush| space.owed = flush);

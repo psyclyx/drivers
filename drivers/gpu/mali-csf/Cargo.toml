@@ -22,6 +22,7 @@ gpu.workspace = true
 proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
+criterion = { version = "0.5", default-features = false }
 mali-csf-model.workspace = true
 
 [lints]
