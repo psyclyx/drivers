@@ -195,7 +195,7 @@ fn queue_state_round_trips() {
         desynced: kani::any(),
     };
     let tags = restore_tags(slots, s.outstanding);
-    assert_eq!(tags.reserved() & !tags.usable(), 0);
+    assert_eq!(tags.reserved(), s.outstanding & tags.usable());
     assert_eq!(tags.usable().count_ones(), slots);
     if s.fits(entries, slots) {
         assert!(s.consumer < entries);
