@@ -21,7 +21,7 @@ Linux: `msm_fence.c`, `dma-fence.h` (`__dma_fence_is_later`),
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `timeline` | T3 | Kani over every state and every raw value of both widths: never goes back, never passes what was issued, recognises the true value exactly, rejects stale ones. Property test against a plain count across a wrap |
-| `fault` | T0 | Plain data |
+| `fault` | T0 | Plain data. `tests/client` acts on the values two real drivers report, over their models: one client routine for both |
 
 ## Known gaps
 

@@ -3698,6 +3698,13 @@ name = "pure-gpu"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pure-adreno",
+ "pure-adreno-model",
+ "pure-hw",
+ "pure-iommu",
+ "pure-mali-csf",
+ "pure-mali-csf-model",
+ "pure-sim",
 ]
 
 [[package]]

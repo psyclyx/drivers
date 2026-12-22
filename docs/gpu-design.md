@@ -34,7 +34,7 @@ abstraction locks nobody in. A wrong one does.
 
 | Not shared | Why | Revisit when |
 |------------|-----|--------------|
-| A `Gpu`/`Queue` trait | Two implementations written at the same time prove little. `subsys/gpu/tests` runs one client routine over both drivers through a *test-local* trait, so we learn whether the shape holds without publishing it | a third driver fits the test trait unchanged |
+| A `Gpu`/`Queue` trait | Two implementations written at the same time prove little. `subsys/gpu/tests` runs one client routine over both drivers through a *test-local* trait, so we learn whether the shape holds without publishing it (section 8) | a third driver fits the test trait unchanged |
 | Scheduler | `pick -> ring`, `pick groups -> slots` and identity are different functions | never, probably |
 | VA interval map (`drm_gpuvm`) | Neither driver needs one: the page table is the truth. The embedder keeps its own map of objects | a driver needs per-mapping state |
 | Slot allocator with LRU | Only Mali uses it. Written as a standalone pure module there | amdgpu VMIDs |
@@ -109,6 +109,12 @@ broke. The steps appear in each driver's Lifecycle table and error labels.
   does. Holi has no split tables.
 * The driver never sees the SMMU driver. Invalidation goes through
   `iommu::Invalidate`; the table switch goes through the ring.
+* The microcode turns on both halves of the address space when it switches
+  tables, so the SMMU driver must point the upper one at an empty table
+  (`External::upper`). The adreno `platform` test runs both drivers together.
+* A fault that did not stall names nobody: by the time it is read the ring may
+  have moved on. Blame needs a stalled fault, which costs a reset. The
+  embedder chooses, through the SMMU's policy.
 * The GX GDSCR belongs to the GDSC owner. The driver returns the step that
   owner must do and does not write that register.
 * Recovery order: mask, capture, release a stalled SMMU fault (caller, through
@@ -119,17 +125,19 @@ broke. The steps appear in each driver's Lifecycle table and error labels.
 
 | Value | Context | Holds |
 |-------|---------|-------|
-| `Gpu<M>` | control | reset, L2, the one cache-flush channel (submit/poll) |
-| `Mmu<M>` | control | AS registers and slots; the lock, edit, flush, unlock sequence |
-| `Firmware<M, D>` | control | MCU address space, sections, global interface |
-| `Scheduler<N>` | control | which `Group` is on which slot, priorities, blocked queues; `tick(now)` returns the next deadline |
-| `Group<D, Q>`, `Queue<D>` | caller | suspend buffers, ring, input and output pages |
+| `Controller<M, D, N, Q>` | control | the parts below, which only it can combine, and which group is on which slot; `tick` returns the next deadline |
+| its `Gpu<M>` | control | reset, L2, the one cache-flush channel (submit/poll) |
+| its `Mmu<M>` | control | AS registers and slots; the lock, edit, flush, unlock sequence |
+| its `Firmware<M, D>` | control | MCU address space, sections, global interface |
+| `Groups<D, Q, G>` of `Group<D, Q>` and `Queue<D>` | caller | suspend buffers, ring, input and output pages |
+| `Jobs<D, J>` | caller, optional | the kernel's ring writer: call a stream, signal, `Timeline<u64>` |
 | `Space<D, C>` | caller | `Tree`; holds a slot only while resident |
 | `Heap<D, N>` | caller | tiler heap chunks |
 | `IrqHandle<M>` x3 | irq | JOB, MMU, GPU |
 
 * Chip facts come from a table keyed on GPU_ID, errata as a `flags!` set.
 * 4 KiB leaves only. The vendor kernel refuses larger ones on this chip.
+* Map: edit, LOCK, FLUSH_PT, also where nothing was mapped before.
 * Unmap: LOCK, edit, L2 and LSC flush, wait for shader core transitions,
   FLUSH_PT. Never FLUSH_MEM. L2 goes off before the MCU is disabled.
 * Protected mode and GPU sleep are out of the first version and refused
@@ -155,10 +163,29 @@ In order of what they catch:
    the parsers (local only, skipped when absent).
 4. **Interruption.** Cancellation at every await and removal at every access,
    for bring-up, submission, unmap, suspend and recovery.
-5. **One client over both.** `subsys/gpu/tests` maps memory, runs a stream,
-   waits, faults, recovers and checks that a bystander survives.
+5. **One client over both.** `subsys/gpu/tests/client` maps memory, runs work,
+   faults, hangs, recovers, sleeps and checks that a bystander survives.
 6. **A second reader.** A review pass by someone who has the study notes and
    the code but not the author's reasoning.
 
 What stays unknown until silicon is listed in each README, with the rung of
 the ladder that would show it.
+
+## 8. What one client over both drivers taught us
+
+The client in `subsys/gpu/tests/client` knows addresses, work, `Point`s and
+`Fault`s. That was enough to write every routine once. What the two adapters
+under it had to hide is what a common interface would have to decide:
+
+| | Adreno | Mali |
+|-|--------|------|
+| Room for work | one ring for everybody: `Full` is somebody else's work too | each client's own |
+| Who ends with a fault | one submission; the client's later work is replayed | the client's whole group |
+| Who else notices | everybody, for the length of a reset | nobody |
+| Results in the GPU's caches | the driver's fence flushes them | the stream flushes them |
+| Letting go of a space | the idle GPU rests in it: move it off first | `release_space` evicts it |
+
+None of these is arithmetic, and each is policy an embedder may want to see.
+That is the argument for keeping `subsys/gpu` a vocabulary for now. `Point` and
+`Fault` survived contact unchanged, and are what a desktop driver should
+start from.
