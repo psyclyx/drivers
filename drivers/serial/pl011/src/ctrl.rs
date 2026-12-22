@@ -12,6 +12,7 @@
 //! | [`Port::set_line`] | `pl011_set_termios` |
 //! | [`Port::break_ctl`] | `pl011_break_ctl` |
 //! | [`Port::start_tx`] / [`Port::stop_tx`] / [`Port::stop_rx`] / [`Port::enable_ms`] | the `uart_ops` of the same names |
+//! | [`Port::start_rx`] | `pl011_unthrottle_rx` |
 //! | [`Port::take_irq`], [`IrqHandle::take_irq`] | one pass of `pl011_int` |
 //! | [`Port::shutdown`] | `pl011_shutdown` (`pl011_disable_interrupts`, `pl011_disable_uart`) |
 //! | [`Port::flush`] | `pl011_console_write`'s wait for `fr_busy` to clear |
@@ -393,6 +394,14 @@ impl<M: Mmio> Port<M> {
     /// `pl011_stop_rx`: disable the receive and error interrupts.
     pub fn stop_rx(&mut self) {
         self.im = self.im.minus(Irq::RX_ALL);
+        self.regs.write(regs::IMSC, self.im);
+    }
+    /// `pl011_unthrottle_rx`: enable the receive interrupts again after
+    /// [`stop_rx`](Self::stop_rx). What the FIFO held meanwhile is still
+    /// there and raises them. Unlike Linux, which assigns the whole mask,
+    /// this leaves the other interrupts alone.
+    pub fn start_rx(&mut self) {
+        self.im = self.im.or(Irq::RX_ENABLE);
         self.regs.write(regs::IMSC, self.im);
     }
     /// `pl011_enable_ms`: enable the modem status interrupts.

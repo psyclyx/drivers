@@ -237,6 +237,12 @@ fn receives_with_trigger_timeout_and_flags() {
     assert_eq!(port.irq_mask(), Irq::MODEM);
     sim.with_device(|m, _| m.inject_rx(&[0u8; 16]));
     assert!(!sim.irq_asserted(), "receive interrupts masked");
+    // Nothing is lost by waiting, and nothing else changes.
+    port.start_rx();
+    assert_eq!(port.irq_mask(), Irq::MODEM.or(Irq::RX_ENABLE));
+    assert!(sim.irq_asserted());
+    assert!(port.take_irq().rx);
+    assert_eq!(core::iter::from_fn(|| port.get()).count(), 16);
 }
 
 #[test]
