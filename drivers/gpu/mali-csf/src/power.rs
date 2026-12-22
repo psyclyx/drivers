@@ -342,12 +342,6 @@ impl<M: Mmio> Gpu<M> {
     pub const fn saved(&self, mark: Mark) -> bool {
         self.resets == mark.resets && self.finished > mark.flushes
     }
-    /// Do the caches hold nothing from before `mark`? Then its pages may
-    /// be reused. True also when a reset threw the contents away.
-    #[must_use]
-    pub const fn forgotten(&self, mark: Mark) -> bool {
-        self.resets != mark.resets || self.finished > mark.flushes
-    }
 
     /// Start a flush, or `None` while an earlier one still runs.
     ///

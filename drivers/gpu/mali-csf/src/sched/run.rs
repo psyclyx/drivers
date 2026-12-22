@@ -960,11 +960,9 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             return Ok(());
         };
         let Some(place) = g.place else { return Ok(()) };
-        // What it wrote is in the caches. Written back later, it would land
-        // in whatever the pages are by then.
-        if g.left.is_some_and(|m| !self.gpu.forgotten(m)) {
-            self.gpu.flush(hal).await?;
-        }
+        // What the group wrote is in the caches. Written back later, it would
+        // land in whatever the pages are by then. Taking its memory out of the
+        // firmware's space flushes all of it.
         self.fw
             .free_place(hal, &mut self.gpu, &mut self.mmu, place)
             .await?;

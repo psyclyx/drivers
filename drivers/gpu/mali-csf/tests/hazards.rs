@@ -13,6 +13,7 @@ use mali_csf::mmu::Attributes;
 use mali_csf::regs;
 use mali_csf::sched::{Class, Phase, Report, Seen};
 use mali_csf::{Config, Escalation, Rails, wire::timer::Source};
+use mali_csf_model::image::Builder;
 use probe::{DmaOp, Record, query};
 
 fn job(address: u64, value: u32) -> asm::Job {
@@ -519,5 +520,129 @@ fn a_page_denied_by_the_system_ends_one_space() {
     };
     assert_eq!((f.cause, f.scope), (Cause::Bus, Scope::Space));
     assert!(c.space.fault().is_some());
+    w.clean();
+}
+
+/// A page goes while a stream writes to it. The lock holds the stream until
+/// the page is gone, and then it faults instead of writing.
+#[test]
+fn a_page_in_use_can_go() {
+    let mut w = world().up();
+    let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
+    for attributes in [CACHED, RW] {
+        let a = if attributes == RW { b } else { a };
+        let d = zeroed(&w.sim, PAGE);
+        let mut c = w.clients[a].take().unwrap();
+        w.map(&mut c.space, SPARE, &d, attributes);
+        w.clients[a] = Some(c);
+        let mut forever = store(SPARE, 1);
+        forever.push(asm::branch(-3));
+        w.submit(a, 0, &forever);
+        w.until(us(300), |_| false).unwrap();
+        d.sync_for_cpu(0, 4);
+        let mut c = w.clients[a].take().unwrap();
+        w.sim
+            .run(w.c.unmap(&w.sim, &mut c.space, SPARE, 4096))
+            .unwrap();
+        w.freed(&d);
+        w.clients[a] = Some(c);
+        w.until(ms(5), |w| w.group(a).phase() == Phase::Over)
+            .unwrap();
+        w.freed(&d);
+        let Some(Report::Ended(f)) = w.at(a).reports.last().copied() else {
+            panic!("{:?}", w.at(a).reports)
+        };
+        assert!(
+            matches!(f.cause, Cause::Translation { va, .. } if va & !0xfff == SPARE),
+            "{f:?}"
+        );
+        assert_eq!(f.scope, Scope::Space);
+    }
+    w.clean();
+}
+
+fn small(groups: u32, spaces: u32) -> ModelConfig {
+    ModelConfig {
+        firmware: Builder {
+            groups,
+            ..Builder::default()
+        }
+        .build(),
+        as_present: (2 << spaces) - 1,
+        ..ModelConfig::default()
+    }
+}
+
+/// A space that lost its slot has nothing left in the caches, so changing it
+/// takes no flush.
+#[test]
+fn a_space_leaves_its_slot_clean() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
+    w.shade(a, 0, job(DATA, 5));
+    w.drain();
+    w.submit(b, 0, &store(SHARED, 1));
+    w.drain();
+    // The CPU's view, and the page's next owner.
+    assert_eq!(w.data(a, 0), 5);
+    let mut c = w.clients[a].take().unwrap();
+    w.sim.clear_trace();
+    w.sim
+        .run(w.c.unmap(&w.sim, &mut c.space, DATA, 4 * 4096))
+        .unwrap();
+    assert_eq!(
+        query::count_writes(&w.sim.records(), regs::GPU_CMD.offset),
+        0
+    );
+    w.freed(&c.data);
+    w.clients[a] = Some(c);
+    w.clean();
+}
+
+/// What a slot says about its last group is not said about the next.
+#[test]
+fn a_new_group_does_not_inherit() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &wait_above(SHARED + 64, 0));
+    w.until(us(500), |_| false).unwrap();
+    w.tick().unwrap();
+    assert!(w.group(a).wait(0).is_some());
+    let b = w.client(Class::Realtime);
+    w.submit(b, 0, &spin());
+    w.tick().unwrap();
+    assert_eq!(w.group(b).phase(), Phase::Running);
+    assert_eq!(
+        (w.group(a).phase(), w.group(b).wait(0)),
+        (Phase::Saved, None)
+    );
+    assert!(!w.idle);
+    w.clean();
+}
+
+/// News of a page fault arrives after the slot has changed hands.
+#[test]
+fn a_late_fault_does_not_hit_the_next_owner() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &store(SPARE, 1));
+    w.sim.advance(us(100));
+    w.tick().unwrap();
+    w.sim.advance(us(300));
+    let faults = w.mmu.take_irq().expect("a page fault");
+    assert_eq!((faults.slots, faults.address[1]), (2, SPARE));
+    // The caller ends the group for reasons of its own, before it looks.
+    w.retire(a);
+    let b = w.client(Class::Medium);
+    w.submit(b, 0, &spin());
+    w.tick().unwrap();
+    assert_eq!(w.group(b).phase(), Phase::Running);
+    assert!(w.c.on_mmu_irq(&w.sim, &mut w.g, &faults).unwrap().tick);
+    w.tick().unwrap();
+    assert_eq!(
+        (w.group(b).phase(), w.group(b).fault()),
+        (Phase::Running, None)
+    );
+    assert_eq!(w.c.space_fault(), None);
     w.clean();
 }
