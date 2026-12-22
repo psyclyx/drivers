@@ -250,3 +250,49 @@ fn malformed_and_missing_streams() {
     assert!(matches!(o, Outcome::Failed(_)), "{o:?}");
     assert_ne!(faults, []);
 }
+
+/// What a stream leaves in the colour cache does not end up in the memory
+/// the next space has at that address.
+#[test]
+fn a_dirty_colour_cache() {
+    let (o, ..) = attack(|_| {
+        (0..4).fold(Stream::new(), |s, n| {
+            s.fill(DATA + n * 0x1000, 1024, 0x6666_6666)
+        })
+    });
+    assert_eq!(o, Outcome::Done);
+    // The victim writes its own colour cache back.
+    let s = world();
+    let mut r = bring_up(&s);
+    let (mut a, mut b) = (space(&s, &r.q, 0x10, 7), space(&s, &r.q, 0x11, 8));
+    r.map(&mut a, DATA, &[]);
+    let out = r.map(&mut b, DATA, &[]);
+    let evil = r.code(&mut a, CODE, &Stream::new().fill(DATA, 64, 0x6666_6666));
+    let good = Stream::new().flush_color(DATA + 0x800, 1);
+    let good = r.code(&mut b, CODE, &good);
+    r.submit(a.table(), &[evil]);
+    r.submit(b.table(), &[good]);
+    r.settle().unwrap();
+    assert_eq!(words(&out, 64), [0; 64]);
+    r.clean();
+}
+
+/// Protection holds in the kernel's own space, where no switch came first.
+#[test]
+fn a_stream_in_the_kernels_space() {
+    let s = world();
+    let mut r = bring_up(&s);
+    r.interrupt();
+    let job = Stream::new().poke(regs::number(regs::CP_RB_BASE), &[0]);
+    let bytes = job.bytes();
+    map(&s, &mut r.kernel, CODE, &bytes);
+    let job = adreno::Stream {
+        va: CODE,
+        dwords: bytes.len() as u32 / 4,
+    };
+    r.submit(r.kernel.table(), &[job]);
+    r.settle().unwrap();
+    assert!(matches!(r.actions[..], [Action::Report(_)]));
+    assert_eq!(s.mmio().read(regs::CP_RB_BASE), RING as u32);
+    r.clean();
+}

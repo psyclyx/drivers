@@ -275,7 +275,10 @@ fn a_full_ring_and_a_wrapping_number() {
     let mut last = None;
     for n in 0..6000 {
         let t = spaces[n % 2].table();
+        let mut waits = 0;
         let p = loop {
+            waits += 1;
+            assert!(waits < 10_000, "submission {n} never finds room");
             match r.q.submit(&s, &r.bell, t, &[]) {
                 Ok(p) => break p,
                 Err(e) => assert_eq!(e, adreno::Invalid::Full.into()),
@@ -292,4 +295,93 @@ fn a_full_ring_and_a_wrapping_number() {
     assert!(all.windows(2).all(|w| w[1].0.seqno == w[0].0.seqno + 1));
     assert!(all.iter().all(|o| o.1 == Outcome::Done));
     r.clean();
+}
+
+/// Registers that change behind the handler's back: `event` happens just
+/// before the first access to `offset`.
+#[derive(Clone)]
+struct Late<'a> {
+    s: &'a World,
+    offset: usize,
+    event: &'a core::cell::Cell<Option<Injection>>,
+}
+impl Late<'_> {
+    fn hit(&self, offset: usize) {
+        if offset == self.offset
+            && let Some(event) = self.event.take()
+        {
+            self.s.with_device(|m, _| m.inject(event));
+        }
+    }
+}
+impl Mmio for Late<'_> {
+    fn read32(&self, offset: usize) -> u32 {
+        self.hit(offset);
+        self.s.mmio().read32(offset)
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        self.hit(offset);
+        self.s.mmio().write32(offset, value);
+    }
+    fn read16(&self, _: usize) -> u16 {
+        unreachable!()
+    }
+    fn write16(&self, _: usize, _: u16) {
+        unreachable!()
+    }
+    fn read8(&self, _: usize) -> u8 {
+        unreachable!()
+    }
+    fn write8(&self, _: usize, _: u8) {
+        unreachable!()
+    }
+}
+
+/// 16 inside `take_irq`: a cause it did not report stays latched, also a
+/// second one of the kind it is explaining.
+#[test]
+fn a_late_cause_is_reported_next() {
+    use regs::RbbmInt0;
+    let hang = RbbmInt0(0).with(RbbmInt0::RBBM_HANG_DETECT, 1);
+    let late = [
+        (regs::RBBM_INT_CLEAR_CMD.offset, Injection::Raise(hang.0)),
+        (regs::CP_INTERRUPT_STATUS.offset, Injection::RaiseCp(2)),
+    ];
+    for (offset, event) in late {
+        let s = world();
+        let mut r = bring_up(&s);
+        r.interrupt();
+        let event = core::cell::Cell::new(Some(event));
+        let irq = windows(Late {
+            s: &s,
+            offset,
+            event: &event,
+        })
+        .irq_handle();
+        r.inject(Injection::RaiseCp(1));
+        let first = irq.take_irq().unwrap().unwrap();
+        assert!(first.causes.is_set(RbbmInt0::CP_HW_ERROR));
+        assert!(!first.causes.is_set(RbbmInt0::RBBM_HANG_DETECT));
+        assert!(s.irq_asserted(), "{offset:#x}");
+        assert!(irq.take_irq().unwrap().is_some());
+        assert!(!s.irq_asserted());
+    }
+}
+
+/// Reads of what a submission wrote are not taken ahead of the look at its
+/// fence.
+#[test]
+fn a_completion_is_fenced() {
+    use hw::Fence;
+    let s = world();
+    let mut r = bring_up(&s);
+    r.submit(r.kernel.table(), &[]);
+    s.advance(us(100));
+    s.clear_trace();
+    assert!(r.q.poll(&s).is_some());
+    let trace = s.records();
+    let read = |t: &probe::Stamped| matches!(t.record, probe::Record::Dma(d) if d.op == probe::DmaOp::Read);
+    let last = trace.iter().rposition(read).unwrap();
+    let fence = |t: &probe::Stamped| matches!(t.record, probe::Record::Fence(Fence::DmaRead));
+    assert!(trace[last..].iter().any(fence));
 }

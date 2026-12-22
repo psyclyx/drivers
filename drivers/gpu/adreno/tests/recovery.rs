@@ -343,3 +343,31 @@ fn a_cancelled_release() {
     assert_eq!(words(&old, 1), [1]);
     r.clean();
 }
+
+/// One submission faults many times. The ones behind it are not blamed.
+#[test]
+fn many_faults_have_one_culprit() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let mut a = space(&s, &r.q, 0x10, 7);
+    let bad = (1..5).fold(Stream::new(), |j, n| j.write(DATA + n * 0x1000, &[1]));
+    let bad = r.code(&mut a, CODE, &bad);
+    let good = r.code(&mut a, CODE + 0x1000, &Stream::new().nop(1));
+    let points = [
+        r.submit(a.table(), &[bad]),
+        r.submit(a.table(), &[good]),
+        r.submit(a.table(), &[good]),
+    ];
+    r.settle().unwrap();
+    assert_eq!(r.faults.len(), 4);
+    let first = r.faults[0].fault();
+    assert_eq!(
+        r.outcomes(),
+        [
+            (points[0], Outcome::Failed(first)),
+            (points[1], Outcome::Done),
+            (points[2], Outcome::Done),
+        ]
+    );
+    r.clean();
+}

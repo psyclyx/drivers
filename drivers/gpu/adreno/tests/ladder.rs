@@ -78,21 +78,25 @@ fn identify_fails_without_power_or_clock() {
 /// The low half wraps between two samples, and between two halves.
 #[test]
 fn counters_are_read_whole() {
-    let cfg = ModelConfig {
-        counter_base: 0x7_ffff_ff00,
-        ..ModelConfig::holi()
-    };
-    let s = world_with(cfg);
-    let r = bring_up(&s);
-    r.inject(Injection::CounterStep(0x100));
-    let mut last = r.gpu.sample().unwrap().total;
-    for _ in 0..5000 {
-        s.advance(us(7));
-        let now = r.gpu.sample().unwrap().total;
-        assert!(now > last && now - last < 0x4000, "{last:#x} then {now:#x}");
-        last = now;
+    // Each start puts the wrap somewhere else in the sequence of reads.
+    for start in 0..16 {
+        let s = world_with(ModelConfig {
+            counter_base: 0x7_ffff_0000 + start * 0x55,
+            ..ModelConfig::holi()
+        });
+        let r = bring_up(&s);
+        r.inject(Injection::CounterStep(0x100));
+        let mut last = r.gpu.sample().unwrap().total;
+        assert!(last < 8 << 32, "wrapped too early to tell");
+        for _ in 0..100 {
+            s.advance(us(7));
+            let now = r.gpu.sample().unwrap().total;
+            assert!(now > last && now - last < 0x4000, "{last:#x} then {now:#x}");
+            last = now;
+        }
+        assert!(last > 8 << 32);
+        r.clean();
     }
-    r.clean();
 }
 
 #[test]
@@ -281,6 +285,28 @@ fn a_closed_aperture_hangs_the_first_switch() {
     r.recover(HANG, None, |_, _| true);
     assert_eq!(r.outcomes(), [(p, Outcome::Failed(HANG))]);
     r.submit(a.table(), &[]);
+    r.settle().unwrap();
+    r.clean();
+}
+
+/// A step out of turn is refused and changes nothing.
+#[test]
+fn steps_out_of_turn() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let refused = Err(adreno::Invalid::State.into());
+    assert_eq!(r.start(), refused);
+    assert_eq!(s.run(r.gpu.power_on(&s)), refused);
+    assert_eq!(r.gpu.configure(&s), refused);
+    let kernel = r.kernel.table();
+    assert_eq!(s.run(r.gpu.boot(&s, &mut r.q, kernel)), refused);
+    let halt = s.run(r.gpu.halt(&s, StallsTerminated));
+    assert_eq!(halt.map(drop), refused);
+    assert_eq!(r.gpu.state(), State::Running);
+    r.submit(kernel, &[]);
+    // Not while something is outstanding either.
+    let busy = Err(adreno::Invalid::Busy.into());
+    assert_eq!(s.run(r.gpu.stop(&s, &mut r.q)), busy);
     r.settle().unwrap();
     r.clean();
 }

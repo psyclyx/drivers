@@ -472,3 +472,41 @@ proptest! {
         prop_assert_eq!(&r.cp.ran, &expected_runs);
     }
 }
+
+/// The packets of one submission, spelled out. The order carries the
+/// guarantees: the stream, its flush and fence, idle, and only then the
+/// shadow, and the interrupt last.
+#[test]
+fn a_submission_word_for_word() {
+    let mut r = Rig::new();
+    let stream = Stream {
+        va: 0x40_1234_5000,
+        dwords: 0x21,
+    };
+    let to = table(1);
+    r.q.submit(&r.hal, &r.bell, to, &[stream]).unwrap();
+    let wptr = r.bell.0.read32(CP_RB_WPTR.offset) as usize;
+    let have: Vec<u32> = (0..wptr)
+        .map(|i| r.q.ring.buffer().read_u32_le(i * 4))
+        .collect();
+    let want = [
+        // Unprotected: clear the counters and change the table.
+        &[0x70df_0001, 0][..],
+        &[0x4005_0e01, 1],
+        &[0x70d3_0004, 0x9000_1000, 0x0011_0000, 101, 0],
+        &[0x7046_0001, 0x31],
+        &[0x70bc_8006, 3, 0x50f, 0, 1, 1, 0],
+        &[0x70df_0001, 1],
+        // Forget the depth and the colour cache.
+        &[0x7046_0001, 0x18],
+        &[0x7046_0001, 0x19],
+        &[0x70bf_8003, 0x1234_5000, 0x40, 0x21],
+        &[0x4008_8501 | 0x0800_0000, 0xffff_f001],
+        &[0x7046_0004, 4, 0xfc00_9000, 0, 0xffff_f001],
+        &[0x7026_8000],
+        &[0x7062_0002, 0xfc00_8000, 0],
+        &[0x7046_0004, 0x8000_0004, 0xfc00_9000, 0, 0xffff_f001],
+    ]
+    .concat();
+    assert_eq!(have, want);
+}
