@@ -177,6 +177,9 @@ impl Mcu {
         if !self.groups[g].on_slot() {
             return None;
         }
+        if self.groups[g].evict.is_some_and(|at| at <= now) {
+            self.evict(chip, cx, g);
+        }
         if let Some(at) = self.groups[g].suspending {
             if at <= now {
                 self.save(chip, cx, g);
@@ -214,7 +217,8 @@ impl Mcu {
         self.watch_group(chip, cx, g);
         let group = &self.groups[g];
         let turn = group.queues.iter().flat_map(|q| [q.at, q.publish]).flatten().min();
-        turn.into_iter().chain(self.progress_end(g)).min()
+        let ends = [self.progress_end(g), group.evict];
+        turn.into_iter().chain(ends.into_iter().flatten()).min()
     }
 
     /// When the group will have made no progress for too long. A stream

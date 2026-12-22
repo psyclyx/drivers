@@ -17,7 +17,7 @@ use crate::mmu::Space;
 use crate::regs::exception;
 use crate::request::{Level, Toggle};
 use gpu::{Access, Cause, Fault, Scope};
-use hw::{Barrier, DmaBuffer, Fence, Hal, Instant, Mmio};
+use hw::{Barrier, Bound, DmaBuffer, Fence, Hal, Instant, Mmio};
 
 const STATE: Level = Level::of(CsgReq::STATE);
 const EP_CFG: Toggle = Toggle::of(CsgReq::EP_CFG);
@@ -173,6 +173,21 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         open
     }
 
+    /// How long the noted requests may take. A group that holds on to its
+    /// slot is the firmware's to deal with first.
+    fn patience(&self) -> Bound {
+        let cfg = self.gpu.config();
+        let leaving = |(k, on): (usize, &Option<OnSlot>)| {
+            on.is_some_and(|on| on.asked & STATE.mask() != 0)
+                && STATE.get(self.group_words(k).0) == CsgReq::STATE_SUSPEND
+        };
+        if self.sched.slots.iter().enumerate().any(leaving) {
+            cfg.suspend()
+        } else {
+            cfg.timeouts.group
+        }
+    }
+
     /// Have every noted request answered and act on the answers. Returns the
     /// slots that did not answer in time.
     ///
@@ -192,7 +207,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             return Ok(0);
         }
         self.fw.ring_groups(hal, waiting);
-        let bound = self.gpu.config().timeouts.group;
+        let bound = self.patience();
         let this = &*self;
         let r = this
             .fw
@@ -220,10 +235,11 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         hal: &H,
         groups: &mut Groups<D, Q, G>,
     ) -> Result<()> {
+        let bound = self.patience();
         if self.settle(hal, groups).await? != 0 {
             return Err(Error::Timeout {
                 waiting_for: Wait::GroupState,
-                timeout: hw::error::Timeout::new(self.gpu.config().timeouts.group.limit),
+                timeout: hw::error::Timeout::new(bound.limit),
             });
         }
         Ok(())
@@ -451,7 +467,13 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             let info = self.fw.get(at.output, iface::CS_FATAL_INFO);
             group.fail(what(e, info, Scope::Group));
             seen.tick = true;
-            if e.get(CsException::EXCEPTION_TYPE) == exception::CS_UNRECOVERABLE.into() {
+            // The second one is the firmware on itself.
+            // linux: kbase handle_fatal_event()
+            let kind = e.get(CsException::EXCEPTION_TYPE) as u8;
+            if matches!(
+                kind,
+                exception::CS_UNRECOVERABLE | exception::CSF_FW_INTERNAL_ERROR
+            ) {
                 broken = Some(Broke::Unrecoverable(e.raw()));
             }
         }
@@ -1042,7 +1064,17 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         hal: &H,
         groups: &mut Groups<D, Q, G>,
     ) -> Result<()> {
-        let r = self.save_slots(hal, groups).await;
+        // Groups get seconds to leave their slots. Firmware that does not
+        // answer at all has had its time.
+        // linux: kbase pings after a request that got no answer, too
+        let r = if self.sched.slots.iter().all(Option::is_none) {
+            Ok(())
+        } else {
+            match self.fw.ping(hal).await {
+                Ok(()) => self.save_slots(hal, groups).await,
+                silent => silent,
+            }
+        };
         // Whatever the firmware says to all this, finished jobs may have
         // left their results in the caches, and the reset empties them.
         self.gpu.flush(hal).await?;
@@ -1053,7 +1085,8 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         hal: &H,
         groups: &mut Groups<D, Q, G>,
     ) -> Result<()> {
-        self.mmu.stop_faulted(hal, &mut self.gpu).await?;
+        // One slot that will not be shut is no reason to give up everyone.
+        let r = self.mmu.stop_faulted(hal, &mut self.gpu).await;
         // One that does not even answer the last request cannot be saved.
         let mut stuck = self.settle(hal, groups).await?;
         for k in 0..N {
@@ -1069,13 +1102,14 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
                 }
                 if let Some(g) = self.sched.slots[k].and_then(|o| groups.entries[o.group].as_mut())
                 {
-                    g.fail(ended(Cause::Collateral, Scope::Group, 0));
+                    // The firmware is well and this group is not.
+                    g.fail(ended(Cause::Hang, Scope::Group, 0));
                 }
                 self.dismiss(groups, k, false);
             }
             self.settle(hal, groups).await?;
         }
-        Ok(())
+        r
     }
 
     /// Settle which saved groups survive what comes next, a reset or the

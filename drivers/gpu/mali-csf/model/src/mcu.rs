@@ -72,6 +72,8 @@ struct Group {
     queues: Vec<Queue>,
     /// `SUSPEND` finishes then.
     suspending: Option<Instant>,
+    /// Shaders that never end are killed then, so that it can finish.
+    evict: Option<Instant>,
     idle: bool,
     timed_out: bool,
 }

@@ -374,8 +374,12 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
     /// Bring a failed GPU back. Rails on.
     ///
     /// Groups that can still be saved are, and continue afterwards. One that
-    /// cannot ends with [`gpu::Cause::Collateral`] unless it caused the
-    /// failure. The firmware is loaded again as a whole.
+    /// does not leave its slot although the firmware answers ends with
+    /// [`gpu::Cause::Hang`]: whoever gets that again and again is the one
+    /// that forces resets. If nobody could be saved, because the firmware is
+    /// silent or a reset came in between, all of them end with
+    /// [`gpu::Cause::Collateral`], except those whose own fault was known
+    /// before. The firmware is loaded again as a whole.
     ///
     /// [`Escalation::CycleRails`] asks the caller to turn both rails off and
     /// on, with [`power_lost`](Self::power_lost) in between, and to call

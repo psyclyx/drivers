@@ -330,6 +330,9 @@ impl<M: Mmio> Gpu<M> {
             return Ok(());
         }
         let present = self.chip.ok_or(Invalid::State)?.l2;
+        // From here until it is known to be off, nothing may rely on it, not
+        // even to flush it. Whoever drops this needs a reset.
+        self.power = Power::Rails;
         self.regs.write(regs::L2_PWROFF, present);
         let regs = &self.regs;
         wait::until(hal, Wait::L2Off, self.cfg.timeouts.l2, || {

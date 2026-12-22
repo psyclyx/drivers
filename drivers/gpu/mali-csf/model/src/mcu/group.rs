@@ -96,11 +96,15 @@ impl Mcu {
             return false;
         }
         if to == CsgReq::STATE_SUSPEND {
-            // A shader that never ends cannot be saved.
-            let hung = group.queues.iter().any(Queue::hung);
-            let at = cx.now() + chip.cfg.latency.suspend;
-            if group.suspending.is_none() && !hung {
-                group.suspending = Some(at);
+            // A shader that never ends cannot be saved. What holds up the
+            // suspend is killed after the eviction time.
+            let now = cx.now();
+            if group.queues.iter().any(Queue::hung) {
+                let time = self.global.eviction;
+                group.evict = group.evict.or(time.map(|t| now + t));
+            } else {
+                let at = now + chip.cfg.latency.suspend;
+                group.suspending.get_or_insert(at);
             }
             return false;
         }
@@ -194,6 +198,22 @@ impl Mcu {
                 }
             }
         }
+    }
+
+    /// Kill whatever kept the group from being saved, and save it.
+    ///
+    /// linux: kbase `CS_FAULT_EXCEPTION_TYPE_RESOURCE_EVICTION_TIMEOUT`, a
+    /// fault, not a fatal error: the stream goes on at its next error barrier
+    pub(super) fn evict(&mut self, chip: &mut Chip, cx: &mut Ctx, g: usize) {
+        let now = cx.now();
+        for q in 0..self.groups[g].queues.len() {
+            if let Some(fault) = self.groups[g].queues[q].evict() {
+                self.queue_event(chip, cx, g, q, fault);
+            }
+        }
+        let group = &mut self.groups[g];
+        group.evict = None;
+        group.suspending = Some(now + chip.cfg.latency.suspend);
     }
 
     /// Write the group to its suspend buffer, through L2.

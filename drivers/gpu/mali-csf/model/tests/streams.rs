@@ -259,6 +259,40 @@ fn hung_shaders_time_out_and_cannot_be_suspended() {
 }
 
 #[test]
+fn what_outlives_the_eviction_time_is_killed() {
+    let (mut w, mut g) = running();
+    // 1 s, in units of 1024 ticks.
+    w.put(GLB_IN + 0x90, 24_000);
+    w.toggle(GLB_IN, GLB_OUT, 1 << 16);
+    w.ring(0);
+    let forever = Job {
+        address: DATA,
+        value: 0,
+        micros: Job::FOREVER,
+        fault: 0,
+    };
+    put_job(&mut g, 0, forever);
+    w.submit(0, &mut g, &[asm::mov48(0, DATA), asm::run_compute(0, 0)]);
+    w.sim.advance(us(1000));
+    let csg = World::csg_out(0);
+    w.state(0, SUSPEND);
+    w.ring(0);
+    assert!(!w.poll_word(csg, 7, SUSPEND, us(990_000)));
+    assert!(!raised(&w, FAULT));
+    assert!(w.poll_word(csg, 7, SUSPEND, us(20_000)));
+    // CS_FAULT, and no CS_FATAL.
+    assert!(raised(&w, FAULT) && !raised(&w, FATAL));
+    assert_eq!(w.get(World::cs_out(0) + 0x80), 0x69);
+    // It can go on.
+    w.start(0, &g, RESUME);
+    w.submit(0, &mut g, &[asm::error_barrier(), asm::nop()]);
+    w.sim.advance(us(1000));
+    assert_eq!(w.get(g.user + 0x1000), g.insert as u32);
+    w.change(0, TERMINATE);
+    w.clean();
+}
+
+#[test]
 fn an_endless_stream_is_not_noticed_but_can_be_suspended() {
     let (mut w, mut g) = running();
     let size = put_stream(&mut g, &[asm::nop(), asm::branch(-2)]);

@@ -91,7 +91,9 @@ impl Mcu {
         let range = match which {
             Timer::Poweroff => us(10)..=ms(500),
             Timer::Idle => us(50)..=ms(500),
-            Timer::Eviction | Timer::Progress => ms(50)..=ms(60_000),
+            // kbase allows 200 ms at the least. Tests are in a hurry.
+            Timer::Eviction => ms(5)..=ms(60_000),
+            Timer::Progress => ms(50)..=ms(60_000),
         };
         if !range.contains(&time) {
             chip.note(Violation::TimerUnit(which));

@@ -90,7 +90,7 @@ hw::errors! {
         ProtectedMode => "the GPU is in protected mode",
         /// The hardware reported a fault that only a reset clears.
         Bus(u32) => "GPU fault status {:#x}",
-        /// A queue hit an error only a reset clears.
+        /// A queue hit an error only a reset clears, or the firmware did.
         Unrecoverable(u32) => "unrecoverable queue error {:#x}",
         /// A group slot reports a state nobody asked for.
         GroupState(u32) => "a group slot is in state {}",

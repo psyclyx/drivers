@@ -192,6 +192,67 @@ fn no_progress_ends_the_group() {
     w.clean();
 }
 
+/// Nobody is told yet that such a shader makes no progress, but its group's
+/// turn is over. The firmware kills what holds up the suspend: that costs
+/// one job, and no reset.
+#[test]
+fn a_shader_that_will_not_leave_is_thrown_out() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
+    let forever = asm::Job {
+        address: DATA,
+        value: 1,
+        micros: asm::Job::FOREVER,
+        fault: 0,
+    };
+    let n = [
+        w.submit(a, 0, &store(SHARED, 1)),
+        w.shade(a, 0, forever),
+        w.submit(a, 0, &store(SHARED + 4, 1)),
+    ];
+    w.submit(b, 0, &store(SHARED, 1));
+    w.drain();
+    assert_eq!(
+        n.map(|n| w.result(a, 0, n)),
+        [Some(true), Some(false), Some(true)]
+    );
+    assert_eq!(w.result(b, 0, 1), Some(true));
+    let told = w.at(a).reports.clone();
+    assert!(
+        matches!(told[..], [Report::Fault { fault: f, .. }]
+            if (f.cause, f.scope) == (Cause::Hang, Scope::Work)),
+        "{told:?}"
+    );
+    assert_eq!(w.at(b).reports, []);
+    w.retire(a);
+    w.retire(b);
+    w.clean();
+}
+
+/// Should the firmware call it fatal, the group ends, and only that.
+#[test]
+fn a_fatal_eviction_ends_one_group() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
+    w.submit(a, 0, &spin());
+    w.until(ms(1), |_| false).unwrap();
+    w.submit(b, 0, &store(SHARED, 1));
+    w.inject(Injection::QueueFatal {
+        group: 0,
+        queue: 0,
+        kind: mali_csf::regs::exception::CSF_RES_EVICTION_TIMEOUT,
+    });
+    let over = |w: &World| w.group(a).phase() == Phase::Over;
+    assert_eq!(w.until(ms(20), over), Ok(true));
+    w.collect();
+    let f = ended(&mut w, a).unwrap();
+    assert_eq!((f.cause, f.scope), (Cause::Hang, Scope::Group));
+    w.drain_one(b);
+    assert_eq!(w.result(b, 0, 1), Some(true));
+    w.retire(a);
+    w.clean();
+}
+
 /// `FAULT`: one job goes wrong, the next ones do not. `FATAL`, as for an
 /// instruction that does not exist: the group ends there.
 #[test]
@@ -225,11 +286,11 @@ fn a_fault_costs_one_job() {
     w.clean();
 }
 
-/// `FATAL`: the group ends, its neighbours do not. One kind takes the whole
-/// GPU, and even then they come back.
+/// `FATAL`: the group ends, its neighbours do not. Two kinds take the
+/// whole GPU, and even then they come back.
 #[test]
 fn a_fatal_error_ends_the_group() {
-    for (kind, whole) in [(0x44, false), (0x41, true)] {
+    for (kind, whole) in [(0x44, false), (0x41, true), (0x68, true)] {
         let mut w = world().up();
         let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
         w.submit(a, 0, &spin());
@@ -321,7 +382,7 @@ fn a_heap_has_limits() {
 }
 
 /// The firmware does not answer one group. The caller hears of a device in
-/// need, and recovery ends whoever cannot be saved.
+/// need, and recovery ends whoever cannot be saved, and says who it was.
 #[test]
 fn a_group_that_does_not_answer() {
     let mut w = world().up();
@@ -338,7 +399,7 @@ fn a_group_that_does_not_answer() {
     assert!(matches!(r, Err(Error::Timeout { .. })), "{r:?}");
     assert_eq!(w.recover(), Ok(Escalation::Done));
     w.heal();
-    assert_eq!(ended(&mut w, a).unwrap().cause, Cause::Collateral);
+    assert_eq!(ended(&mut w, a).unwrap().cause, Cause::Hang);
     assert_eq!(ended(&mut w, b), None);
     w.signal(b, 64, 1);
     w.drain_one(b);

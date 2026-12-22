@@ -77,6 +77,7 @@ pub fn fast() -> Timeouts {
 
 pub fn config() -> Config {
     Config {
+        eviction: ms(5),
         timeouts: fast(),
         ..Config::zuma_pro(Source::Timestamp(24_576_000))
     }

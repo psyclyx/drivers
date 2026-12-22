@@ -202,6 +202,17 @@ impl Queue {
         self.work.iter().any(endless)
     }
 
+    /// End shaders that never do. The queue is in the error state then.
+    pub(crate) fn evict(&mut self) -> Option<Event> {
+        if !self.hung() {
+            return None;
+        }
+        self.work
+            .retain(|w| !matches!(w.kind, Kind::Compute(_)) || w.until.is_some());
+        self.error = exception::CSF_RES_EVICTION_TIMEOUT;
+        Some(Event::Fault(self.error, 0))
+    }
+
     /// Is the hardware working on a job (as opposed to waiting for the host)?
     pub(crate) fn busy(&self) -> bool {
         let working = |w: &Work| !matches!(w.kind, Kind::Tiler(_)) || !self.heap.waiting;

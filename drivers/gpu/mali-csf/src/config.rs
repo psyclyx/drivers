@@ -26,7 +26,8 @@ pub struct Timeouts {
     pub halt: Bound,
     /// `MCU_CONTROL` off. linux: `panthor_fw_stop()`
     pub mcu_off: Bound,
-    /// A group request. linux: `csgs_upd_ctx_apply_locked()`
+    /// A group request. linux: `csgs_upd_ctx_apply_locked()`. For a suspend
+    /// it comes on top of [`Config::eviction`].
     pub group: Bound,
 }
 
@@ -61,6 +62,12 @@ pub struct Config {
     pub idle: Duration,
     /// GPU cycles a group may go without progress, in units of 1024.
     pub progress: u32,
+    /// How long work may hold up a suspend before the firmware kills it. The
+    /// job fails with [`gpu::Cause::Hang`] and the group is saved after all.
+    /// The driver waits this long and [`Timeouts::group`] more, so that it is
+    /// never the first to lose patience, which would mean a reset. kbase
+    /// takes 200 ms to 60 s.
+    pub eviction: Duration,
     /// How long groups of one class run before they take turns.
     pub period: Duration,
     /// How often to check that the firmware is alive.
@@ -70,6 +77,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// How long a group may take to leave its slot with its state saved.
+    ///
+    /// linux: kbase `CSG_SUSPEND_TIMEOUT_MS`, the firmware's time and
+    /// `CSG_SUSPEND_TIMEOUT_HOST_ADDED_MS`
+    pub(crate) const fn suspend(&self) -> Bound {
+        let more = self.timeouts.group;
+        more.with_limit(self.eviction.saturating_add(more.limit))
+    }
+
     /// Zuma Pro (Pixel 9 family). `timer` is the generic timer's rate.
     #[must_use]
     pub const fn zuma_pro(timer: Source) -> Self {
@@ -81,6 +97,9 @@ impl Config {
             core_off: ms(10),
             idle: us(800),
             progress: 5 * 500 * 1024,
+            // linux: kbase CSG_SUSPEND_TIMEOUT_FIRMWARE_MS. panthor leaves
+            // the firmware's timer alone and gives up after 100 ms.
+            eviction: ms(4000),
             // linux: panthor_sched_init()
             period: ms(10),
             ping: ms(12_000),

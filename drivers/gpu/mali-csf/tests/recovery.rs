@@ -172,8 +172,88 @@ fn a_stubborn_group_goes_alone() {
         let r = w.recover();
         assert_eq!(r, Ok(Escalation::Done));
         w.heal();
+        // Whoever forces resets is known by name.
+        let reports = w.clients.iter().flatten().flat_map(|c| &c.reports);
+        for r in reports {
+            assert!(
+                matches!(r, Report::Ended(f) if f.cause == Cause::Hang),
+                "after {n}: {r:?}"
+            );
+        }
         assert!(finish(w) <= 1, "after {n}");
     }
+}
+
+/// An address space slot that hangs is no reason to lose the groups of the
+/// others.
+#[test]
+fn a_stuck_space_goes_alone() {
+    let mut w = world().up();
+    let all = [(); 3].map(|()| w.client(Class::Medium));
+    let [a, b, c] = all;
+    for i in all {
+        // Runs on, so that all three are on slots.
+        w.submit(i, 1, &spin());
+        w.submit(i, 0, &wait_above(SHARED + COUNT as u64, 0));
+        w.submit(i, 0, &store(if i == a { SPARE } else { SHARED }, 1));
+    }
+    w.until(us(500), |_| false).unwrap();
+    // The page fault has the slot shut, and that does not work.
+    let first = w.sim.with_device(|m, _| m.group(0).unwrap());
+    w.inject(Injection::StickAs(first.space));
+    w.signal(a, COUNT, 1);
+    let r = w.until(ms(5), |_| false);
+    assert!(
+        matches!(
+            r,
+            Err(Error::Timeout {
+                waiting_for: Wait::AsCommand,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert_eq!(w.recover(), Ok(Escalation::Done));
+    for i in [b, c] {
+        assert_eq!(w.at(i).reports, []);
+        w.signal(i, COUNT, 1);
+        let done = |w: &World| w.result(i, 0, 2) == Some(true);
+        assert_eq!(w.until(ms(20), done), Ok(true));
+    }
+    let told = w.at(a).reports.clone();
+    assert!(
+        matches!(told[..], [Report::Ended(f)] if matches!(f.cause, Cause::Translation { .. })),
+        "{told:?}"
+    );
+    for i in all {
+        w.retire(i);
+    }
+    w.clean();
+}
+
+/// Firmware that says nothing at all is not asked to save anybody: no group
+/// is to blame, and nobody waits for every group's time to run out.
+#[test]
+fn silent_firmware_is_not_waited_for() {
+    let cfg = Config {
+        eviction: ms(4000),
+        ..config()
+    };
+    let mut w = world_with(model(), &cfg).up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &spin());
+    w.until(ms(1), |_| false).unwrap();
+    w.inject(Injection::IgnoreGlobal(!0));
+    w.inject(Injection::IgnoreGroup { group: 0, bits: !0 });
+    w.c.give_up(&w.sim);
+    let from = w.sim.now();
+    assert!(w.recover().is_err());
+    assert!(w.sim.now().since(from) < ms(50));
+    let told = w.at(a).reports.clone();
+    assert!(
+        matches!(told[..], [Report::Ended(f)] if f.cause == Cause::Collateral),
+        "{told:?}"
+    );
 }
 
 /// A group whose state never reached memory must not run again: it would
@@ -248,7 +328,10 @@ fn a_dropped_tick() {
 fn a_dropped_suspend() {
     everywhere(&[7, 25], 8, |w, k| {
         let f = w.c.suspend(&w.sim, &mut w.g);
-        cut(&w.sim, f, k).map(Result::unwrap).is_some()
+        let done = cut(&w.sim, f, k).map(Result::unwrap).is_some();
+        // What it set off goes on: L2 may be off by the time of the recovery.
+        w.sim.advance(us(200));
+        done
     });
 }
 

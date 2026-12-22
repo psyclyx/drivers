@@ -38,7 +38,8 @@ const IDLE_EVENT: Toggle = Toggle::of(GlbReq::IDLE_EVENT);
 /// What `init_global` asks the firmware to take over.
 const CONFIGURE: Toggle = Toggle::of(GlbReq::CFG_PROGRESS_TIMER)
     .and(Toggle::of(GlbReq::CFG_ALLOC_EN))
-    .and(Toggle::of(GlbReq::CFG_PWROFF_TIMER));
+    .and(Toggle::of(GlbReq::CFG_PWROFF_TIMER))
+    .and(Toggle::of(GlbReq::CFG_EVICTION_TIMER));
 
 /// How the driver wants a range mapped for the firmware.
 const STATE: Attributes = Attributes {
@@ -335,6 +336,9 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Firmware<M, D, N, Q>
         self.set(glb.input, iface::GLB_PWROFF_TIMER_CONFIG, unit);
         self.set(glb.input, iface::GLB_PWROFF_TIMER, units(cfg.core_off));
         self.set(glb.input, iface::GLB_PROGRESS_TIMER, cfg.progress);
+        // linux: kbase set_csg_suspend_timeout()
+        self.set(glb.input, iface::GLB_EVICTION_TIMER_CONFIG, unit);
+        self.set(glb.input, iface::GLB_EVICTION_TIMER, units(cfg.eviction));
         self.set(glb.input, iface::GLB_IDLE_TIMER_CONFIG, unit);
         self.set(glb.input, iface::GLB_IDLE_TIMER, units(cfg.idle));
         let levels = GlbReq(0)
