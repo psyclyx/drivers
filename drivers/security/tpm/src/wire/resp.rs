@@ -71,6 +71,21 @@ pub struct PcrSelection {
 }
 
 impl PcrSelection {
+    /// The next selection of a response.
+    pub(crate) fn read(r: &mut RespReader<'_>) -> Result<Self, BufError> {
+        let alg = Alg(r.u16()?);
+        let size_of_select = r.u8()?;
+        let bits = r.bytes(usize::from(size_of_select))?;
+        let mut select = [0; 8];
+        for (d, s) in select.iter_mut().zip(bits) {
+            *d = *s;
+        }
+        Ok(Self {
+            alg,
+            size_of_select,
+            select,
+        })
+    }
     /// Is any PCR selected (`memchr_inv(pcr_select, 0, size)`)?
     #[inline]
     #[must_use]
@@ -99,6 +114,18 @@ pub struct Banks {
 }
 
 impl Banks {
+    /// Append the bank for `alg`. The caller has made sure there is room.
+    pub(crate) fn add(&mut self, alg: Alg) -> Result<(), AllocationError> {
+        if self.find(alg).is_some() {
+            return Err(AllocationError::DuplicateBank(alg));
+        }
+        self.banks[usize::from(self.count)] = BankInfo {
+            alg,
+            digest_size: alg.digest_size().unwrap_or(0),
+        };
+        self.count += 1;
+        Ok(())
+    }
     /// The valid banks.
     #[inline]
     #[must_use]
@@ -153,28 +180,10 @@ pub fn pcr_allocation(resp: &[u8]) -> Result<Banks, AllocationError> {
     }
     let mut banks = Banks::default();
     for _ in 0..nr_possible {
-        let alg = Alg(r.u16()?);
-        let size_of_select = r.u8()?;
-        let bits = r.bytes(usize::from(size_of_select))?;
-        let mut sel = PcrSelection {
-            alg,
-            size_of_select,
-            select: [0; 8],
-        };
-        for (d, s) in sel.select.iter_mut().zip(bits) {
-            *d = *s;
+        let sel = PcrSelection::read(&mut r)?;
+        if sel.any_selected() {
+            banks.add(sel.alg)?;
         }
-        if !sel.any_selected() {
-            continue;
-        }
-        if banks.find(alg).is_some() {
-            return Err(AllocationError::DuplicateBank(alg));
-        }
-        banks.banks[usize::from(banks.count)] = BankInfo {
-            alg,
-            digest_size: alg.digest_size().unwrap_or(0),
-        };
-        banks.count += 1;
     }
     Ok(banks)
 }
