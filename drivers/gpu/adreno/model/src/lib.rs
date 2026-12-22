@@ -27,7 +27,7 @@
 //! | 1 | aperture closed | [`Violation::ApertureClosed`]; the CP hangs |
 //! | 2 | clock tree, corner order | not modelled: clock driver |
 //! | 3 | GX switched without reset and clamps | [`Injection::GxClamped`]: [`Violation::Unpowered`], garbage |
-//! | 4 | SPTPRAC off, also after a soft reset | [`Violation::SptpracOff`], [`Violation::StartedWithoutSptprac`]; [`Injection::SptpracStuck`] |
+//! | 4 | SPTPRAC off, also after a soft reset | [`Violation::SptpracOff`], [`Violation::StartedWithoutSptprac`]; [`Injection::SptpracStuck`], [`Injection::SptpracStaysOn`] |
 //! | 5 | wrong halt register, halt left asserted | [`Violation::WrongHaltRegister`], never acknowledged; [`Violation::StartedWhileHalted`], nothing is fetched |
 //! | 6 | stalled fault before a halt | [`Violation::HaltWhileStalled`], never acknowledged; [`Violation::ResetWhileStalled`] |
 //! | 7 | SMMU state lost with CX | [`Translate::power_lost`]: [`Cause::Disabled`] on the first fetch |
@@ -57,8 +57,10 @@
 //! These are choices, not knowledge about the chip: halts survive a soft
 //! reset; `CP_INTERRUPT_STATUS` clears on read; the hang detector counts
 //! only after `CP_ME_INIT`; a kernel-only operation in a user stream raises
-//! `CP_ILLEGAL_INSTR_ERROR` and is skipped; the table switch invalidates no
-//! TLB entry ([`Mmu::switch_invalidates`]); CX loss closes the aperture.
+//! `CP_ILLEGAL_INSTR_ERROR` and is skipped; CX loss closes the aperture. The
+//! table switch writes the colour cache back under the old table, as
+//! linux-firmware's microcode does. That one also invalidates the TLB, which
+//! the model does not unless told to ([`Mmu::switch_invalidates`]).
 //! The shader core is one built-in shader and one blit that take their
 //! arguments from the 2D registers. Preemption, secure contexts and
 //! performance counters other than the first are missing.
@@ -78,7 +80,7 @@ mod translate;
 mod violation;
 
 pub use config::{Injection, ModelConfig, SecureExit, microcode};
-pub use mmu::{Cause, Fault, Mmu, Resume, Stale};
+pub use mmu::{Cause, Fault, Mmu, Record, Resume, Stale};
 pub use power::Rail;
 pub use stream::Stream;
 pub use translate::{Access, Client, Refused, Request, Translate};
@@ -754,7 +756,12 @@ impl<T: Translate> Model<T> {
             return;
         }
         if self.power.sptprac.on != on {
-            let settled = if on && self.active(Injection::SptpracStuck) {
+            let stuck = if on {
+                Injection::SptpracStuck
+            } else {
+                Injection::SptpracStaysOn
+            };
+            let settled = if self.active(stuck) {
                 Instant::from_nanos(u64::MAX)
             } else {
                 now + self.cfg.sptprac

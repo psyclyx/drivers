@@ -812,3 +812,18 @@ fn translation_does_not_survive_the_loss_of_cx() {
     assert_eq!(gpu.violations(), [refused]);
     gpu.with(|m, _| assert_eq!(m.mmu.faults[0].cause, Cause::Disabled));
 }
+
+/// Data left in the colour cache goes to the space it came from.
+#[test]
+fn a_switch_writes_the_colour_cache_back() {
+    let mut gpu = Gpu::clean();
+    let (a, b) = (gpu.space(1), gpu.space(2));
+    let size = gpu.load(a, &Stream::new().fill(DATA, 1, 7));
+    gpu.commit(&switch(a).call(IB, size));
+    gpu.run(100 * US);
+    assert_eq!(gpu.mem(a.data), 0);
+    gpu.submit(b, &Stream::new().nop(1), 2);
+    gpu.run(100 * US);
+    assert_eq!((gpu.mem(a.data), gpu.mem(b.data)), (7, 0));
+    assert_eq!(gpu.violations(), []);
+}

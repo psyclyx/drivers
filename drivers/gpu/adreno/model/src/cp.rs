@@ -776,11 +776,14 @@ impl<T: Translate> Model<T> {
             self.complain(Violation::ApertureClosed);
             return Err(Stop::Dead);
         }
-        // Not the colour cache: only the stream can flush that, and Linux
-        // too throws its contents away right after the switch.
+        // Not a complaint about the colour cache: only the stream can flush
+        // that. The microcode writes it back before it changes the table.
         if self.uche.dirty() {
             self.complain(Violation::DirtyCacheAtSwitch);
         }
+        let color = self.ccu.unwritten();
+        self.store(cx, &color, Client::Ccu, false)?;
+        self.ccu.clean();
         let ttbr0 = u64::from(p[0]) | u64::from(p[1]) << 32;
         if !self.mmu.switch_table(cx, p[3], ttbr0, p[2]) {
             return Err(Stop::Dead);

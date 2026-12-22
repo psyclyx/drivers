@@ -42,10 +42,26 @@ pub struct Fault {
     pub request: Request,
     /// Why.
     pub cause: Cause,
-    /// The live table register.
+    /// The table it happened under. For a test to know the truth by: no
+    /// register keeps this. A driver gets [`Mmu::record`].
     pub ttbr0: u64,
     /// Whether the transaction was held.
     pub stalled: bool,
+}
+
+/// A fault as the SMMU's registers tell it when they are read. The table
+/// registers are not latched with the fault, so these two are the ones in
+/// force at that moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// The refused request.
+    pub request: Request,
+    /// Whether the transaction was held.
+    pub stalled: bool,
+    /// `CB_TTBR0` now.
+    pub ttbr0: u64,
+    /// `CB_CONTEXTIDR` now.
+    pub contextidr: u32,
 }
 
 /// A translation that no longer matches the tables, and was used.
@@ -97,6 +113,7 @@ pub struct Mmu {
     /// Input address bits.
     bits: u32,
     ttbr0: Option<u64>,
+    contextidr: u32,
     leaves: BTreeMap<(Tag, u64), Leaf>,
     /// Keyed by ASID, level and the address bits above the level.
     tables: BTreeMap<(u16, u8, u64), Table>,
@@ -106,8 +123,9 @@ pub struct Mmu {
     pub stall: bool,
     /// Whether `CP_SMMU_TABLE_UPDATE` also invalidates the TLB. Off, so that
     /// entries of both tables coexist, told apart by ASID alone. Upstream
-    /// gives every table ASID 0, which suggests that the real packet does
-    /// invalidate; a driver should not need it to.
+    /// gives every table ASID 0, which needs the real packet to invalidate,
+    /// and in linux-firmware's microcode it does. A driver should not need
+    /// it to: the phone's version is unknown.
     pub switch_invalidates: bool,
     /// Every fault, oldest first.
     pub faults: Vec<Fault>,
@@ -125,6 +143,7 @@ impl Mmu {
         Self {
             bits,
             ttbr0: None,
+            contextidr: 0,
             leaves: BTreeMap::new(),
             tables: BTreeMap::new(),
             held: None,
@@ -139,6 +158,7 @@ impl Mmu {
     /// The embedder starts the SMMU with a default table.
     pub fn start(&mut self, ttbr0: u64) {
         self.ttbr0 = Some(ttbr0);
+        self.contextidr = 0;
         self.held = None;
         self.invalidate_all();
     }
@@ -146,6 +166,16 @@ impl Mmu {
     #[must_use]
     pub const fn ttbr0(&self) -> Option<u64> {
         self.ttbr0
+    }
+    /// Read the record of fault number `index` now.
+    #[must_use]
+    pub fn record(&self, index: usize) -> Option<Record> {
+        self.faults.get(index).map(|f| Record {
+            request: f.request,
+            stalled: f.stalled,
+            ttbr0: self.ttbr0.unwrap_or(0),
+            contextidr: self.contextidr,
+        })
     }
     /// `TLBIALL`.
     pub fn invalidate_all(&mut self) {
@@ -328,6 +358,7 @@ impl Translate for Mmu {
             return false;
         }
         self.ttbr0 = Some(ttbr0);
+        self.contextidr = contextidr;
         if self.switch_invalidates {
             self.invalidate_all();
         }

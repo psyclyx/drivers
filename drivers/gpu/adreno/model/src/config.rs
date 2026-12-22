@@ -93,6 +93,8 @@ pub enum Injection {
     Raise(u32),
     /// Latch these `CP_INTERRUPT_STATUS` bits and `CP_HW_ERROR` now.
     RaiseCp(u32),
+    /// SPTPRAC never reports off.
+    SptpracStaysOn,
     /// SPTPRAC never reports on.
     SptpracStuck,
     /// No bus halt is ever acknowledged.

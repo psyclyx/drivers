@@ -1,6 +1,7 @@
 //! The caches between the shader core, the render backend and memory. Both
 //! are indexed by *device virtual* address, so what they hold outlives a
-//! table switch, and neither writes anything back until told to.
+//! table switch, and neither writes anything back until told to. The switch
+//! itself tells the colour cache to.
 
 use std::collections::BTreeMap;
 
