@@ -251,7 +251,8 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.apply(p)?;
         Ok(p)
     }
-    /// Extended cycle count for the local core ordinal.
+    /// Extended cycle count for the local core ordinal. On the alternate
+    /// source it advances at the undivided rate, twice per core cycle.
     #[inline]
     pub fn cycles(&mut self, core: u8) -> Result<u64> {
         self.table()?;

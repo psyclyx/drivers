@@ -27,7 +27,8 @@ source. A rejected clear or an immediate retrigger returns
 Read cycle counters frequently enough to avoid missing a full wrap.
 The unsigned delta includes the transition from `u32::MAX` to zero.
 The reference subtracts the previous reading from `UINT_MAX` on a wrap
-and loses that cycle.
+and loses that cycle. On the alternate source the counters advance at
+the undivided rate, twice per core cycle, so halve a delta taken there.
 The L3 provider accepts peak rates in Hz and rejects oversized votes.
 Each provider's stop path restores the initial selection.
 
@@ -50,6 +51,8 @@ exercises throttle recovery. Criterion covers both hot calculations.
 
 ## Known gaps
 
-Hardware timing, interrupt routing and auxiliary mirrors need device
-validation. Older non-EPSS layouts and per-core performance control
-are outside the shared-domain interface.
+On a Holi phone the table matched the vendor kernel's, and a timed loop
+and the cycle counter confirmed switches between 300 and 1804.8 MHz with
+the PDMEM mirror. Limit interrupts, SDPM mirrors and L3 votes still need
+device validation. Older non-EPSS layouts and per-core performance
+control are outside the shared-domain interface.
