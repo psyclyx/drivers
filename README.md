@@ -85,7 +85,7 @@ Each row links to a driver or family crate and its model where available.
 |-------|-------|------|
 | clock | [`pure-exynos-cmu`](drivers/clock/exynos-cmu/) | Exynos Zuma clock management units, serial clocks and Q-channel control + [`pure-exynos-cmu-model`](drivers/clock/exynos-cmu/model/) |
 | clock | [`pure-gs-dvfs`](drivers/clock/gs-dvfs/) | Google Tensor ACPM frequency and voltage scaling with ECT and FVMAP + [`pure-gs-dvfs-model`](drivers/clock/gs-dvfs/model/) |
-| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC and DISPCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
+| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC, DISPCC and GPUCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
 | clock | [`pure-qcom-epss`](drivers/clock/qcom-epss/) | Qualcomm EPSS CPU performance domains and CPUCP L3 votes + [`pure-qcom-epss-model`](drivers/clock/qcom-epss/model/) |
 | clock | [`pure-qcom-rpmcc`](drivers/clock/qcom-rpmcc/) | Qualcomm SMD RPM clock and oscillator votes + [`pure-qcom-rpmcc-model`](drivers/clock/qcom-rpmcc/model/) |
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
@@ -313,7 +313,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
-| power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
+| power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, including the graphics domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |
 | power | [`pure-qcom-lpm`](drivers/power/qcom-lpm/) | Qualcomm low-power modes, RIMPS timers and RPM system sleep + [`pure-qcom-lpm-model`](drivers/power/qcom-lpm/model/) |
 | power | [`pure-qcom-pshold`](drivers/power/qcom-pshold/) | Qualcomm PS_HOLD and IMEM with SPMI PON system reset + [`pure-qcom-pshold-model`](drivers/power/qcom-pshold/model/) |
@@ -493,7 +493,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-regulator`](subsys/regulator/) | Voltage selector ranges, ramp times and common regulator status |
 | [`pure-rpm`](subsys/rpm/) | Qualcomm Resource Power Manager vote interface + [`pure-rpm-model`](subsys/rpm/model/) |
 | [`pure-scanout`](subsys/scanout/) | Display planes, DMA extents, crop, rotation and blending |
-| [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests and VM ownership transfers + [`pure-scm-model`](subsys/scm/model/) |
+| [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests, VM ownership transfers and the GPU SMMU aperture + [`pure-scm-model`](subsys/scm/model/) |
 | [`pure-slimbus`](subsys/slimbus/) | MIPI SLIMbus element access, channel scheduling and grouped stream control + [`pure-slimbus-model`](subsys/slimbus/model/) |
 | [`pure-smccc`](subsys/smccc/) | Arm SMCCC register interface, function IDs and architectural discovery + [`pure-smccc-model`](subsys/smccc/model/) |
 | [`pure-soundwire`](subsys/soundwire/) | MIPI SoundWire manager, peripheral register access and stream scheduling + [`pure-soundwire-model`](subsys/soundwire/model/) |
