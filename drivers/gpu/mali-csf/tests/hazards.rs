@@ -384,6 +384,32 @@ fn memory_is_free_after_detach() {
     w.clean();
 }
 
+/// The firmware saved a group on taking it off its slot, into the caches. The
+/// buffer is free as soon as the group is, whatever becomes of its space.
+#[test]
+fn a_saved_state_is_free_after_detach() {
+    let mut w = world_with(small(3, 7), &config()).up();
+    let all: Vec<_> = (0..4).map(|_| w.client(Class::Medium)).collect();
+    for &c in &all {
+        w.submit(c, 0, &spin());
+    }
+    let saved = |w: &World| {
+        all.iter()
+            .copied()
+            .find(|&c| w.group(c).phase() == Phase::Saved)
+    };
+    assert_eq!(w.until(ms(50), |w| saved(w).is_some()), Ok(true));
+    let a = saved(&w).unwrap();
+    let c = w.clients[a].take().unwrap();
+    w.sim.run(w.c.detach(&w.sim, &mut w.g, c.group)).unwrap();
+    let (state, queues) = w.g.remove(c.group).unwrap().into_buffers();
+    w.freed(&state);
+    for q in queues.into_iter().flatten() {
+        w.freed(&q.into_buffer());
+    }
+    w.clean();
+}
+
 /// Slots hold distinct priorities, also while groups of all classes push
 /// each other around.
 #[test]

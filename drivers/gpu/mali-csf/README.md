@@ -131,8 +131,8 @@ Tiers as in `ARCHITECTURE.md`. T0 holds for the whole crate.
 
 T4 (equivalence of register traces with Linux) is not claimed.
 
-* **Scenarios**: @DRIVER_TESTS@ tests here, @MODEL_TESTS@ of the model. Every one
-  ends with the model's list of violations empty.
+* **Scenarios**: 112 tests here, 94 of the model. Every scenario ends
+  by checking that the model saw no violation.
 * **Interruption** (`tests/recovery.rs`): start, tick, attach, detach, map,
   unmap, suspend, resume and recover, each dropped at every await and then
   continued. A reset and a dead firmware at every step of a workload.
@@ -149,24 +149,24 @@ T4 (equivalence of register traces with Linux) is not claimed.
 ### Hazards, seen failing
 
 Each line was checked by removing the fix and watching a test fail
-(@MUTATIONS@ mutations).
+(54 mutations).
 
 * Memory: firmware sections or interface words not cleaned; interface words or
   `EXTRACT` read from a stale CPU cache; slot 0 not enabled.
-* Caches: no flush on suspend, in recovery, on eviction, detach or release; a
+* Caches: no flush on suspend, in recovery, on eviction or release; a
   flush skipped and believed; state believed saved without one; no flush once
   the firmware is dead; a stale flush id; pages reused before the edit is over.
 * MMU: `FLUSH_MEM`; no lock; lock region of 4 KiB, or off by one; no flush on
   unmap; no invalidation on map; no wait for the cores; an interrupted edit
   forgotten; 2 MiB blocks; a retired slot given away while pinned; a faulted
-  space not shut.
+  space not shut; a detached group's memory left mapped for the firmware.
 * Power: MCU off before L2; L2 hash not enabled, or written once only; reset
   interrupt masked; no hard reset; registers or interrupts handled without
   power; protected mode not refused.
 * Requests: `JOB_IRQ` cleared after the read; `IRQ_ACK` after the queues, or
   never; toggles set to 1; `HALT` left set; group doorbell without queue bits;
   kernel doorbell without group bits; CPU signal without a doorbell; OOM
-  acknowledged before its answer.
+  acknowledged at once, or before its answer.
 * Scheduling: equal priorities, also in transit; `EXTRACT_INIT` zero; `INSERT`
   wrapped; waits off the slot never looked at; suspended instead of terminated
   after a fault; old faults, statistics or bus faults given to the wrong owner.
