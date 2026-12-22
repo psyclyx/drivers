@@ -1,4 +1,5 @@
 //! Checked extent and offset arithmetic.
+use crate::directory::{Form, Index};
 use crate::read::{Read, padded, span};
 #[kani::proof]
 fn strings() {
@@ -51,17 +52,26 @@ fn matrix_indices() {
         );
     }
 }
+/// A record that starts behind the directory and inside the block runs to
+/// the block's end. The twelve offsets that do are taken one by one.
+#[kani::proof]
+#[kani::unwind(14)]
+fn block_boundaries() {
+    let mut block = [0u8; 32];
+    for n in 20u8..32 {
+        block[16] = n;
+        let index = Index::new(&block, Read(&block[12..]), 1, Form::Narrow).unwrap();
+        let record = index.numeric(0).unwrap();
+        assert_eq!(record.0.len(), 32 - usize::from(n));
+    }
+}
+/// Any other offset is refused.
 #[kani::proof]
 #[kani::unwind(3)]
-fn block_boundaries() {
-    use crate::directory::{Form, Index};
-    let mut parent = [0u8; 32];
+fn offsets_outside_the_block() {
+    let mut block = [0u8; 32];
     let n: u32 = kani::any();
-    parent[16..20].copy_from_slice(&n.to_le_bytes());
-    let index = Index::new(&parent, Read(&parent[12..]), 1, Form::Narrow);
-    assert_eq!(index.is_ok(), (20..32).contains(&n));
-    if let Ok(i) = index {
-        let slice = i.numeric(0).unwrap();
-        assert_eq!(slice.0.len(), 32 - n as usize);
-    }
+    kani::assume(!(20..32).contains(&n));
+    block[16..20].copy_from_slice(&n.to_le_bytes());
+    assert!(Index::new(&block, Read(&block[12..]), 1, Form::Narrow).is_err());
 }
