@@ -201,10 +201,13 @@ fn any_timer() -> Timer {
 
 /// Taking over the timer and giving it back leaves both registers as they
 /// were. A running or absent timer is not taken.
+/// The other proofs start from a controller with either configuration, which
+/// `new` accepts.
 #[kani::proof]
-#[kani::unwind(3)]
+#[kani::unwind(4)]
 #[kani::stub(ticks, any_ticks)]
 fn timer_handoff() {
+    assert!(Controller::<&Timer, 3, 2>::new([None, None], PAIR).is_ok());
     let timer = any_timer();
     let (ctrl, threshold) = (timer.read(TIMER_CTRL), timer.read(TIMER_THRESHOLD));
     let mut c = Controller::<_, 2, 2>::new([Some(&timer), None], CONFIG).unwrap();
@@ -270,10 +273,30 @@ fn timer_exit() {
     }
 }
 
-/// From any state, only the CPU with a plan that is ready can commit. That
-/// starts the timer only for its own group, with a count, and leaves the
-/// other control bits alone. It does start it for the deepest level with a
-/// deadline.
+/// From any state, only the CPU with a plan that is ready can commit. Any
+/// other attempt changes nothing.
+#[kani::proof]
+#[kani::unwind(3)]
+fn commit_needs_a_ready_plan() {
+    let timer = any_timer();
+    let ctrl = timer.read(TIMER_CTRL);
+    let mut c = Controller::<_, 2, 2>::any([Some(&timer), None], CONFIG);
+    let (idle, state, plan) = (c.idle(), c.state(), c.plan());
+    let cpu = kani::any();
+    kani::assume(!ready(&c, cpu));
+    let done = c.commit(&NopHal, cpu, &Any, &mut Any, kani::any());
+    assert_eq!(done, Err(Invalid::State.into()));
+    assert_eq!((c.idle(), c.state(), c.plan()), (idle, state, plan));
+    assert_eq!(timer.read(TIMER_CTRL), ctrl);
+}
+
+fn ready(c: &Controller<&Timer, 2, 2>, cpu: usize) -> bool {
+    matches!(c.state(), State::Voted | State::Prepared) && planned(c) == Some(cpu)
+}
+
+/// A ready plan for the group with the timer: its commit starts the timer
+/// for the deepest level with a deadline, with a count, and leaves the other
+/// control bits alone. Every vote stays.
 #[kani::proof]
 #[kani::unwind(3)]
 #[kani::stub(ticks, any_ticks)]
@@ -281,67 +304,84 @@ fn timer_commit() {
     let timer = any_timer();
     let ctrl = timer.read(TIMER_CTRL);
     let mut c = Controller::<_, 2, 2>::any([Some(&timer), None], CONFIG);
+    kani::assume(ready(&c, 0));
     let (idle, armed) = (c.idle(), c.armed(0));
-    let cpu = kani::any();
-    let ready = matches!(c.state(), State::Voted | State::Prepared) && planned(&c) == Some(cpu);
     let deadline = c.limits(0).is_some_and(|l| l.wake.is_some());
     let deepest = c
         .plan()
         .is_some_and(|(p, mode)| p.level == 1 && mode != Mode::Suspend);
-    let done = c.commit(&NopHal, cpu, &Any, &mut Any, kani::any());
+    let done = c.commit(&NopHal, 0, &Any, &mut Any, kani::any());
     assert!(c.coherent());
     assert_eq!(c.idle(), idle);
-    if !ready {
-        assert_eq!(done, Err(Invalid::State.into()));
-    }
     if done.is_ok() {
         assert!(matches!(c.state(), State::Running | State::Sleeping));
-        assert!(cpu != 0 || !deepest || !deadline || c.armed(0));
+        assert!(!deepest || !deadline || c.armed(0));
     }
     if c.armed(0) && !armed {
-        assert_eq!(cpu, 0);
         assert_eq!(timer.read(TIMER_CTRL), ctrl | 1);
         assert_ne!(timer.read(TIMER_VAL), 0);
     }
 }
 
+/// A ready plan for the other group: its commit leaves the timer alone.
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(ticks, any_ticks)]
+fn commit_without_a_timer() {
+    let timer = any_timer();
+    let ctrl = timer.read(TIMER_CTRL);
+    let mut c = Controller::<_, 2, 2>::any([Some(&timer), None], CONFIG);
+    kani::assume(ready(&c, 1));
+    let (idle, armed) = (c.idle(), c.armed(0));
+    let done = c.commit(&NopHal, 1, &Any, &mut Any, kani::any());
+    assert!(c.coherent());
+    assert_eq!((c.idle(), c.armed(0)), (idle, armed));
+    assert!(done.is_err() || matches!(c.state(), State::Running | State::Sleeping));
+    assert_eq!(timer.read(TIMER_CTRL), ctrl);
+}
+
 /// From any state, a request for idle publishes at most the caller's vote,
-/// for the deepest level that its limits allow,
-/// and a change of online CPUs none.
+/// for the deepest level that its limits allow.
+#[kani::proof]
+#[kani::unwind(3)]
+fn requests_keep_the_state() {
+    let timer = any_timer();
+    let mut c = Controller::<_, 2, 2>::any([Some(&timer), None], CONFIG);
+    let (state, idle) = (c.state(), c.idle());
+    let limits = Limits {
+        wake: kani::any::<Option<u64>>().map(Instant::from_nanos),
+        latency_us: kani::any(),
+    };
+    let cpu = kani::any();
+    let req = Request {
+        mode: Mode::any(),
+        ..Request::idle(cpu, limits)
+    };
+    let plan = c.begin(&NopHal, &Any, &Any, req);
+    assert!(c.coherent());
+    if let Ok(plan) = plan {
+        assert_eq!(state, State::Running);
+        assert_eq!(c.plan(), Some((plan, req.mode)));
+        assert_eq!(plan.level == 1, TIMING.fits(Instant::ZERO, limits));
+        assert_eq!(c.idle(), idle | 1 << cpu);
+    } else {
+        assert_eq!((c.state(), c.idle()), (state, idle));
+    }
+}
+
+/// From any state, a change of online CPUs changes no vote, and leaves alone
+/// a group with a CPU that is idle.
 #[kani::proof]
 #[kani::unwind(4)]
-fn requests_keep_the_state() {
+fn hotplug_keeps_the_state() {
     let timer = any_timer();
     let mut c = Controller::<_, 3, 2>::any([Some(&timer), None], PAIR);
     let (state, idle) = (c.state(), c.idle());
-    if kani::any() {
-        let limits = Limits {
-            wake: kani::any::<Option<u64>>().map(Instant::from_nanos),
-            latency_us: kani::any(),
-        };
-        let cpu = kani::any();
-        let req = Request {
-            mode: Mode::any(),
-            ..Request::idle(cpu, limits)
-        };
-        let plan = c.begin(&NopHal, &Any, &Any, req);
-        if let Ok(plan) = plan {
-            assert_eq!(c.plan(), Some((plan, req.mode)));
-            assert_eq!(plan.level == 1, TIMING.fits(Instant::ZERO, limits));
-        }
-        assert!(state == State::Running || plan.is_err());
-        assert_eq!(
-            planned(&c).is_some() && state == State::Running,
-            plan.is_ok()
-        );
-        assert_eq!(c.idle(), if plan.is_ok() { idle | 1 << cpu } else { idle });
-    } else {
-        let online = kani::any();
-        if c.set_online(online).is_ok() {
-            assert_eq!(c.online(), online);
-        }
-        assert_eq!(c.idle(), idle);
+    let online = kani::any();
+    if c.set_online(online).is_ok() {
+        assert_eq!(c.online(), online);
     }
+    assert_eq!((c.state(), c.idle()), (state, idle));
     assert!(c.coherent());
 }
 

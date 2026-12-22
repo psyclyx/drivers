@@ -585,9 +585,19 @@ impl<'a, M: Mmio, const N: usize, const G: usize> Controller<'a, M, N, G> {
 
 #[cfg(kani)]
 impl<'a, M: Mmio, const N: usize, const G: usize> Controller<'a, M, N, G> {
-    /// The controller in any state that use can bring about.
+    /// The controller in any state that use can bring about, for a `cfg` that
+    /// [`Self::new`] accepts.
     pub(crate) fn any(regs: [Option<M>; G], cfg: Config<'a, G>) -> Self {
-        let mut c = Self::new(regs, cfg).unwrap();
+        let mut c = Self {
+            regs,
+            cfg,
+            saved: kani::any(),
+            armed: kani::any(),
+            retiring: kani::any(),
+            cpus: Tracker::new(cfg.online).unwrap(),
+            pending: None,
+            state: State::Attached,
+        };
         for cpu in 0..N {
             let wake: Option<u64> = kani::any();
             let limits = Limits {
@@ -599,7 +609,6 @@ impl<'a, M: Mmio, const N: usize, const G: usize> Controller<'a, M, N, G> {
                 kani::assume(c.cpus.enter(cpu, Vote { level, limits }));
             }
         }
-        (c.saved, c.armed, c.retiring) = (kani::any(), kani::any(), kani::any());
         if kani::any() {
             let plan = Plan {
                 cpu: kani::any(),
