@@ -132,9 +132,11 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
         &self.line
     }
 
-    /// Put a job in the ring and move `INSERT`.
-    /// [`Controller::submit`] does this and rings the doorbell.
-    pub(crate) fn push<B: Barrier>(
+    /// Put a job in the ring and move `INSERT`: for a queue whose group is
+    /// not attached yet. [`Controller::submit`] does this and more. The
+    /// commands and all they use must have reached memory before `flush_id`
+    /// was read, 0 always flushes.
+    pub fn push<B: Barrier>(
         &mut self,
         b: &B,
         queue: &mut Queue<D>,
