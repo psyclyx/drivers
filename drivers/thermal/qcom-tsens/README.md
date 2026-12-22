@@ -25,6 +25,9 @@ thermal consumer. After three unqualified readings with no consecutive
 match, `sample` returns the first value with `Quality::Unstable` and
 the thermal adapter reports a device fault.
 
+A consumer that only wants temperatures uses `Reader`. It needs no
+hand-off and never writes, so its registers can be mapped read-only.
+
 Replace IRQ handles after handback or any group reset. A queued event
 from a previous handoff is rejected. While an IRQ is queued, other
 sensors may change their thresholds. Programming the same masked
@@ -40,7 +43,7 @@ or stop. A failed handback retains the original settings for retry.
 | --- | --- | --- |
 | Signed samples and reserved bits | Threshold interrupts and stale samples | Trip masks and reading quality |
 
-20 tests cover all signed fields, one-shot masks, stale events, combined
+21 tests cover all signed fields, one-shot masks, stale events, combined
 watchdog and critical IRQs, removal at 88 access boundaries and group
 reset via the Qualcomm SCM and ARM SMCCC models. The group tests cover
 aborted, delayed and rejected resets. [IRQ tests](tests/control.rs)

@@ -7,8 +7,8 @@ use hw::{
 };
 use proptest::prelude::*;
 use qcom_tsens::{
-    Config, Controller, Error, Events, Fault, Invalid, Quality, Recovery, Sample, State, Trips,
-    Unsupported, Wait, Zero, recover,
+    Config, Controller, Error, Events, Fault, Invalid, Quality, Reader, Recovery, Sample, State,
+    Timeouts, Trips, Unsupported, Wait, Zero, recover,
     regs::{
         TSENS_TM_SN_STATUS_VALID_BIT, TSENS_TM_SN_UPPER_LOWER_THRESHOLD,
         TSENS_TM_UPPER_LOWER_INT_MASK,
@@ -16,7 +16,7 @@ use qcom_tsens::{
     wire::{decode, encode, pair},
 };
 use qcom_tsens_model::{Injection, Model, ROOT, Reset};
-use sim::{DMA_BASE, Sim, SimMmio};
+use sim::{Access, DMA_BASE, Sim, SimMmio};
 const CFG: Config = Config {
     zero: true,
     ..Config::V26
@@ -97,6 +97,28 @@ fn first_conversion_and_three_samples() {
         assert_eq!(s.run(c.sample(&s, 0)), Ok(Sample { milli, quality }));
     }
     assert_eq!(s.now(), at);
+}
+#[test]
+fn a_reader_never_writes() {
+    let s = world();
+    let view = |addr| Window::new(s.mmio(), addr);
+    let first = Timeouts::LINUX.first;
+    let r = Reader::new(&view(ROOT), view(0)).unwrap();
+    assert_eq!(r.sensors(), 0x8005);
+    s.with_device(|d, _| d.temperature(15, -2500));
+    let sample = s.run(r.sample(&s, first, 15)).unwrap();
+    assert_eq!(sample.milli, -2500);
+    assert_eq!(
+        s.run(r.sample(&s, first, 1)),
+        Err(Error::Invalid(Invalid::Sensor(1)))
+    );
+    let trace = s.trace();
+    assert!(!trace.iter().any(|a| matches!(a, Access::Write { .. })));
+    s.with_device(|d, _| d.inject(Injection::Disabled(true)));
+    assert_eq!(
+        Reader::new(&view(ROOT), view(0)).err(),
+        Some(Error::Unsupported(Unsupported::Disabled))
+    );
 }
 #[test]
 fn latch_mask_and_rearm() {

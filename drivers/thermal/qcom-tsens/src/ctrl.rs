@@ -163,12 +163,7 @@ impl<M: Mmio> Controller<M> {
         Ok(usize::from(id))
     }
     pub(crate) fn discover(&self) -> Result<u16> {
-        let ctrl = read(&self.srot, TSENS_CTRL)?;
-        let sensors = (ctrl >> 3) as u16;
-        if ctrl & TSENS_EN == 0 || sensors == 0 {
-            return Err(Error::Unsupported(Unsupported::Disabled));
-        }
-        Ok(sensors)
+        discover(&self.srot)
     }
     fn capture(&mut self) -> Result<()> {
         self.sensors = self.discover()?;
@@ -273,17 +268,7 @@ impl<M: Mmio> Controller<M> {
     /// timeout so the group owner can perform firmware recovery.
     pub async fn sample<H: Sleep + Diag + ?Sized>(&self, h: &H, id: u8) -> Result<Sample> {
         let i = self.sensor(id)?;
-        wait::bit(
-            h,
-            Wait::FirstRound,
-            &self.tm,
-            TSENS_TM_TRDY,
-            Field::bit(3),
-            true,
-            self.cfg.timeouts.first,
-        )
-        .await?;
-        Sample::read(|| read(&self.tm, TSENS_TM_SN_STATUS.at(i, 4)))
+        sample(h, &self.tm, i, self.cfg.timeouts.first).await
     }
     /// Current zero-crossing state and firmware set points.
     pub fn zero(&self) -> Result<Zero> {
@@ -397,6 +382,64 @@ impl<M: Mmio> Controller<M> {
         self.boot = None;
         enter(h, &mut self.state, State::Stopped);
         Ok(())
+    }
+}
+
+fn discover<M: Mmio>(srot: &M) -> Result<u16> {
+    let ctrl = read(srot, TSENS_CTRL)?;
+    let sensors = (ctrl >> 3) as u16;
+    if ctrl & TSENS_EN == 0 || sensors == 0 {
+        return Err(Error::Unsupported(Unsupported::Disabled));
+    }
+    Ok(sensors)
+}
+async fn sample<M: Mmio, H: Sleep + Diag + ?Sized>(
+    h: &H,
+    tm: &M,
+    i: usize,
+    first: Bound,
+) -> Result<Sample> {
+    wait::bit(
+        h,
+        Wait::FirstRound,
+        tm,
+        TSENS_TM_TRDY,
+        Field::bit(3),
+        true,
+        first,
+    )
+    .await?;
+    Sample::read(|| read(tm, TSENS_TM_SN_STATUS.at(i, 4)))
+}
+
+/// Temperatures from a controller that somebody else configures, or that
+/// runs as firmware left it. It never writes a register, so the windows
+/// can be mapped read-only.
+pub struct Reader<M> {
+    tm: M,
+    sensors: u16,
+}
+impl<M: Mmio> Reader<M> {
+    /// Find the enabled sensors.
+    pub fn new(srot: &M, tm: M) -> Result<Self> {
+        let sensors = discover(srot)?;
+        Ok(Self { tm, sensors })
+    }
+    /// Enabled hardware sensor bitmap.
+    pub const fn sensors(&self) -> u16 {
+        self.sensors
+    }
+    /// As [`Controller::sample`].
+    pub async fn sample<H: Sleep + Diag + ?Sized>(
+        &self,
+        h: &H,
+        first: Bound,
+        id: u8,
+    ) -> Result<Sample> {
+        if id >= 16 || self.sensors & (1 << id) == 0 {
+            return Err(Error::Invalid(Invalid::Sensor(id)));
+        }
+        sample(h, &self.tm, usize::from(id), first).await
     }
 }
 

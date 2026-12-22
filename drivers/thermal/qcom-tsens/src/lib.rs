@@ -32,6 +32,7 @@
 //! | handoff | `start` | tsens2xxx_hw_init |
 //! | configure | `set_trips`, `arm_critical` | tsens2xxx_set_trip_temp, tsens_tm_activate_trip_type |
 //! | sample | `sample`, `zero` | tsens2xxx_get_temp, tsens_2xxx_get_zeroc_status |
+//! | read only | `Reader` | the same, without a hand-off |
 //! | interrupt | `take_irq`, `on_irq` | tsens_tm_irq_thread, tsens_tm_critical_irq_thread |
 //! | recover | `recover` | qcom_scm_tsens_reinit |
 //! | stop | `stop` | return interrupt settings to firmware |
@@ -53,7 +54,7 @@ mod proofs;
 pub mod recovery;
 pub mod regs;
 pub mod wire;
-pub use ctrl::{Config, Controller, Detected, State, Thermometer, Timeouts};
+pub use ctrl::{Config, Controller, Detected, Reader, State, Thermometer, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use irq::{Events, Irq, IrqHandle};
 pub use recovery::{Recovery, recover};
