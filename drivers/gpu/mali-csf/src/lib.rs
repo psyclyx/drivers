@@ -43,6 +43,11 @@
 //! [`sync_for_device`](hw::DmaBuffer::sync_for_device). For its own memory the
 //! driver does that.
 //!
+//! From the start of the firmware on, the GPU may use any of it, until a
+//! reset was seen to finish, [`suspend`](Controller::suspend) is through, or
+//! the power was lost. Meanwhile a failed or interrupted driver gives nothing
+//! back and changes no page table: recover first.
+//!
 //! ## Concurrency contract
 //!
 //! No lock, atomic or interior mutability. One control context owns the

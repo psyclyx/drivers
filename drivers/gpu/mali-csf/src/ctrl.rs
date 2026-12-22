@@ -233,16 +233,39 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             State::Interrupted | State::Failed => return Err(Invalid::Failed.into()),
             _ => {}
         }
-        self.climb(hal, image).await
+        let r = self.subdue(hal).await;
+        self.climb(hal, image, r).await
     }
 
-    async fn climb<H: Hal>(&mut self, hal: &H, image: &Image<'_>) -> Result<Escalation> {
-        enter(hal, &mut self.state, State::New);
-        self.mmu.forget();
-        self.identify(hal)?;
-        if self.reset(hal).await? == Escalation::CycleRails {
+    /// The way back to a GPU that does nothing, whatever it does now. It is
+    /// [`Interrupted`](State::Interrupted) until the reset has finished: only
+    /// then are the slots empty and the memory the driver's.
+    async fn subdue<H: Hal>(&mut self, hal: &H) -> Result<Escalation> {
+        if self.gpu.busy() && self.state != State::Failed {
+            enter(hal, &mut self.state, State::Interrupted);
+        }
+        self.gpu.powered();
+        let chip = self.gpu.identify()?;
+        self.mmu.adopt(&chip)?;
+        let r = self.gpu.reset(hal).await;
+        if !self.gpu.busy() {
+            self.mmu.forget();
+        }
+        r
+    }
+
+    /// The ladder from what [`subdue`](Self::subdue) said.
+    async fn climb<H: Hal>(
+        &mut self,
+        hal: &H,
+        image: &Image<'_>,
+        subdued: Result<Escalation>,
+    ) -> Result<Escalation> {
+        if subdued.map_err(|e| self.fail(hal, e))? == Escalation::CycleRails {
+            enter(hal, &mut self.state, State::Failed);
             return Ok(Escalation::CycleRails);
         }
+        enter(hal, &mut self.state, State::Reset);
         self.power_l2(hal).await?;
         self.boot(hal, image).await?;
         self.init_global(hal).await?;
@@ -377,8 +400,13 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             hw::ignore(hal, Wait::GroupState, r);
         }
         self.seal(groups);
-        self.abandon_slots(groups);
-        self.climb(hal, image).await
+        let r = self.subdue(hal).await;
+        // Not a moment earlier: until the reset is over, groups run in their
+        // slots and use their memory.
+        if !self.gpu.busy() {
+            self.abandon_slots(groups);
+        }
+        self.climb(hal, image, r).await
     }
 
     /// Fail the GPU on purpose: the caller's own watchdog decided that
@@ -459,12 +487,12 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         r.map_err(|e| self.fail(hal, e))
     }
 
-    /// Page tables can change while the GPU works and while it has no power,
-    /// when nothing caches them. Not while it is broken but powered: nobody
-    /// knows what it still does.
+    /// Page tables can change while the GPU works, and while it does nothing
+    /// at all, when nothing caches them. In between nobody knows what it still
+    /// does.
     fn editable(&self) -> Result<()> {
         match self.state {
-            _ if self.gpu.power() == Power::Off => Ok(()),
+            _ if !self.gpu.busy() => Ok(()),
             State::Interrupted | State::Failed => Err(Invalid::Failed.into()),
             _ => Ok(()),
         }
@@ -477,15 +505,15 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
     }
 
     /// Everything the driver was given: firmware memory and table pages.
-    /// Only while the GPU cannot use it: before a start, asleep, or after
+    /// Only while the GPU cannot use it: before the firmware has started,
+    /// asleep, once a reset has finished, or after
     /// [`power_lost`](Self::power_lost).
     #[allow(clippy::result_large_err)]
     pub fn into_buffers(self) -> core::result::Result<(D, [Option<D>; 4]), Self> {
-        let quiet = matches!(self.state, State::New | State::Identified | State::Reset);
-        if quiet || self.gpu.power() == Power::Off {
-            Ok(self.fw.into_buffers())
-        } else {
+        if self.gpu.busy() {
             Err(self)
+        } else {
+            Ok(self.fw.into_buffers())
         }
     }
 

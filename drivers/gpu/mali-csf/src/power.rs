@@ -82,6 +82,8 @@ pub struct Gpu<M> {
     finished: u64,
     running: bool,
     resets: u32,
+    /// See [`busy`](Self::busy).
+    busy: bool,
 }
 
 impl<M: Mmio> Gpu<M> {
@@ -97,6 +99,7 @@ impl<M: Mmio> Gpu<M> {
             finished: 0,
             running: false,
             resets: 0,
+            busy: false,
         }
     }
 
@@ -104,6 +107,18 @@ impl<M: Mmio> Gpu<M> {
     #[must_use]
     pub const fn power(&self) -> Power {
         self.power
+    }
+    /// May the GPU still use memory it was ever told of? From the moment the
+    /// firmware is about to start until a reset was seen to finish, or the
+    /// power was lost. Being on the way to either does not count: that is
+    /// when a dropped future leaves everybody guessing.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.busy
+    }
+    /// The firmware is about to start.
+    pub(crate) const fn engage(&mut self) {
+        self.busy = true;
     }
     /// What `identify` found.
     #[must_use]
@@ -118,16 +133,19 @@ impl<M: Mmio> Gpu<M> {
         }
     }
     /// Back from a rest during which the rails stayed on: the configuration
-    /// is in place and L2 is off.
+    /// is in place and L2 is off. So are the firmware's page tables in slot
+    /// 0, which L2 will bring back to life.
     pub(crate) const fn still_configured(&mut self) {
         if matches!(self.power, Power::Rails) {
             self.power = Power::Reset;
+            self.busy = true;
         }
     }
     /// The rails are off, or are about to be: no register is touched until
     /// [`powered`](Self::powered). What the caches held is gone.
     pub const fn power_lost(&mut self) {
         self.power = Power::Off;
+        self.busy = false;
         self.caches_gone();
     }
 
@@ -202,6 +220,7 @@ impl<M: Mmio> Gpu<M> {
             }
             Err(e) => return Err(e),
         }
+        self.busy = false;
         self.regs.write(regs::GPU_IRQ_MASK, GpuIrq(0));
         self.regs.write(regs::GPU_IRQ_CLEAR, GpuIrq(!0));
         self.configure()?;

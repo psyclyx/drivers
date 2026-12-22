@@ -282,6 +282,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Firmware<M, D, N, Q>
         gpu.need(Power::L2)?;
         let loaded = self.loaded.ok_or(Invalid::State)?;
         let root = self.space.as_mut().ok_or(Invalid::State)?.key().root;
+        gpu.engage();
         mmu.enable(hal, mmu::MCU, root).await?;
         let up = JobIrq(0).with(JobIrq::GLOBAL_IF, 1);
         self.regs.write(regs::JOB_IRQ_CLEAR, up);

@@ -23,6 +23,11 @@ use sim::Ctx;
 impl Mcu {
     pub(super) fn boot(&mut self, chip: &mut Chip, cx: &mut Ctx) {
         let now = cx.now();
+        for (pa, len) in core::mem::take(&mut chip.freed) {
+            if let Some((slot, pa)) = chip.mmu.reaches(cx, pa, len) {
+                chip.note(Violation::FreedWhileMapped { slot, pa });
+            }
+        }
         let image = Image::parse(&chip.cfg.firmware).expect("the configured image is valid");
         for section in &image.sections {
             if section.flags & flags::PROTECTED != 0 {

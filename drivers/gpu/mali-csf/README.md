@@ -135,7 +135,8 @@ T4 (equivalence of register traces with Linux) is not claimed.
   by checking that the model saw no violation.
 * **Interruption** (`tests/recovery.rs`): start, tick, attach, detach, map,
   unmap, suspend, resume and recover, each dropped at every await and then
-  continued. A reset and a dead firmware at every step of a workload.
+  continued. Start, suspend, resume and recover are also dropped at every await
+  and followed by an attempt to take all memory back. A reset and a dead firmware at every step of a workload.
 * **Removal** (`tests/audit.rs`): the device disappears at every access of a
   whole life. Every run ends in `Gone`, without a panic or a hang.
 * **Audits** (`tests/audit.rs`): `probe::audit::{fences, sync}` find nothing.
@@ -156,6 +157,8 @@ Each line was checked by removing the fix and watching a test fail
 
 * Memory: firmware sections or interface words not cleaned; interface words or
   `EXTRACT` read from a stale CPU cache; slot 0 not enabled.
+* Ownership: memory given back, or page tables changed, while a dropped or hung
+  reset had not stopped the GPU.
 * Caches: no flush on suspend, in recovery, on eviction or release; a
   flush skipped and believed; state believed saved without one; no flush once
   the firmware is dead; a stale flush id; pages reused before the edit is over.

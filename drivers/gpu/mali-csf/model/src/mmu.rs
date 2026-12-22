@@ -343,6 +343,7 @@ impl Mmu {
     }
 
     /// Translate one access as the hardware does.
+    #[allow(clippy::too_many_arguments)] // An access has that many sides.
     pub(crate) fn translate(
         &mut self,
         bus: &Bus,

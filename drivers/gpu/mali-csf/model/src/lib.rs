@@ -254,11 +254,17 @@ impl Model {
 
     /// The test takes back memory it gave to the driver: say so if the GPU
     /// can still write to it.
+    ///
+    /// With L2 and the MCU off nothing can, whatever the slots say. They are
+    /// looked at again when the MCU starts.
+    /// linux: kbase does not touch them then, `mmu_register_updateable()`
     pub fn release(&mut self, cx: &mut Ctx, pa: hw::BusAddr, len: usize) {
         if let Some(line) = self.chip.mmu.caches.dirty(pa.0, len) {
             self.chip.note(Violation::FreedBeforeFlush(line));
         }
-        if let Some((slot, pa)) = self.chip.mmu.reaches(cx, pa.0, len) {
+        if self.chip.l2.off() && !self.chip.mcu_runs {
+            self.chip.freed.push((pa.0, len));
+        } else if let Some((slot, pa)) = self.chip.mmu.reaches(cx, pa.0, len) {
             self.chip.note(Violation::FreedWhileMapped { slot, pa });
         }
     }

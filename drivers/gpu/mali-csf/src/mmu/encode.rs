@@ -154,6 +154,7 @@ mod tests {
     /// other's writes; the vendor's uncached memory has no shareability.
     #[test]
     fn known_entries() {
+        use MemoryType::{Cached, Uncached};
         let encode = |memory, write, execute| {
             let pbha = 0;
             let a = Attributes {
@@ -164,7 +165,6 @@ mod tests {
             };
             a.encode().unwrap()
         };
-        use MemoryType::{Cached, Uncached};
         assert_eq!(encode(Cached, true, false), 0x0040_0000_0000_0744);
         assert_eq!(encode(Cached, false, true), 0x0000_0000_0000_07c4);
         assert_eq!(encode(Uncached, true, false), 0x0040_0000_0000_0440);

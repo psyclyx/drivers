@@ -397,3 +397,207 @@ fn a_hung_flush_is_reported() {
     // It hangs for good: whoever had left a slot since the last one is lost.
     assert!((1..=3).contains(&finish(w)));
 }
+
+// ---- what comes back, and when --------------------------------------------------
+
+/// Ways to ask for memory while nobody knows how the driver got here. All
+/// may be refused, none may give away what the GPU can still reach. True if
+/// something came back.
+const WAYS: usize = 3;
+fn take_back(mut w: World, way: usize) -> bool {
+    let state = w.c.state();
+    let mut given = false;
+    let mut clients: Vec<_> = w.clients.iter_mut().filter_map(Option::take).collect();
+    match way {
+        0 => {
+            for c in &mut clients {
+                for (va, d) in [(SHARED, &c.shared), (DATA, &c.data)] {
+                    let f = w.c.unmap(&w.sim, &mut c.space, va, d.len() as u64);
+                    if w.sim.run(f).is_ok() {
+                        w.freed(d);
+                        given = true;
+                    }
+                }
+            }
+        }
+        1 => {
+            for mut c in clients {
+                let r = w.sim.run(w.c.detach(&w.sim, &mut w.g, c.group));
+                if r.is_err() {
+                    continue;
+                }
+                let (saved, queues) = w.g.remove(c.group).unwrap().into_buffers();
+                w.freed(&saved);
+                for q in queues.into_iter().flatten() {
+                    w.freed(&q.into_buffer());
+                }
+                let r = w.sim.run(w.c.release_space(&w.sim, &w.g, &mut c.space));
+                if r.is_ok() {
+                    w.freed(&c.shared);
+                    w.freed(&c.data);
+                    for tables in c.space.into_chunks().ok().unwrap().into_iter().flatten() {
+                        w.freed(&tables);
+                    }
+                    given = true;
+                }
+            }
+        }
+        _ => {
+            let (sim, c) = (w.sim.clone(), w.c);
+            if let Ok((memory, tables)) = c.into_buffers() {
+                for d in core::iter::once(memory).chain(tables.into_iter().flatten()) {
+                    let (at, len) = (d.bus_addr(), d.len());
+                    sim.with_device(|m, cx| m.release(cx, at, len));
+                }
+                given = true;
+            }
+            let found = sim.with_device(|m, _| m.take_violations());
+            assert_eq!(found, [], "firmware memory in state {state:?}");
+            return given;
+        }
+    }
+    let found = w.sim.with_device(|m, _| m.take_violations());
+    assert_eq!(found, [], "way {way} in state {state:?}");
+    given
+}
+
+/// Cut `op` at every point it has and then ask for memory, in every way. How
+/// often it was granted and refused, by way.
+fn cut_and_take(
+    make: impl Fn() -> World,
+    op: impl Fn(&mut World, usize) -> bool,
+) -> [(usize, usize); WAYS] {
+    core::array::from_fn(|way| {
+        let (mut given, mut refused) = (0, 0);
+        for k in 1.. {
+            let mut w = make();
+            if op(&mut w, k) {
+                break;
+            }
+            if take_back(w, way) {
+                given += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        (given, refused)
+    })
+}
+
+fn cut_recovery(w: &mut World, k: usize) -> bool {
+    let bytes = w.image.clone();
+    let image = mali_csf::wire::image::Image::parse(&bytes).unwrap();
+    let f = w.c.recover(&w.sim, &mut w.g, &image);
+    cut(&w.sim, f, k).is_some()
+}
+
+/// Until the reset is over, the GPU goes on with what it did before the
+/// failure: here a group that keeps writing and cannot be saved.
+#[test]
+fn a_dropped_recovery_gives_nothing_away() {
+    // The driver gives up on the group soon, or there would be hundreds of
+    // points.
+    let mut cfg = config();
+    cfg.timeouts.group = hw::Bound::new(us(200), us(50));
+    let writing = || {
+        let mut w = world_with(ModelConfig::default(), &cfg).up();
+        let a = w.client(Class::Medium);
+        let mut writes = store(SHARED, 1);
+        writes.push(asm::branch(-3));
+        w.submit(a, 0, &writes);
+        w.until(us(500), |_| false).unwrap();
+        w.inject(Injection::IgnoreGroup { group: 0, bits: !0 });
+        w.c.give_up(&w.sim);
+        w
+    };
+    let taken = cut_and_take(writing, cut_recovery);
+    assert!(taken.iter().all(|t| t.0 > 0 && t.1 > 0), "{taken:?}");
+}
+
+/// The GPU was up without a recovery being due.
+#[test]
+fn a_dropped_start_gives_nothing_away() {
+    let booted = || {
+        let mut w = world();
+        let bytes = w.image.clone();
+        let image = mali_csf::wire::image::Image::parse(&bytes).unwrap();
+        w.c.identify(&w.sim).unwrap();
+        let r = w.sim.run(w.c.reset(&w.sim));
+        assert_eq!(r, Ok(Escalation::Done));
+        w.sim.run(w.c.power_l2(&w.sim)).unwrap();
+        w.sim.run(w.c.boot(&w.sim, &image)).unwrap();
+        w
+    };
+    let taken = cut_and_take(booted, |w, k| {
+        let bytes = w.image.clone();
+        let image = mali_csf::wire::image::Image::parse(&bytes).unwrap();
+        cut(&w.sim, w.c.start(&w.sim, &image), k).is_some()
+    });
+    // There are no groups, only the firmware's memory.
+    assert!(taken[2].0 > 0 && taken[2].1 > 0, "{taken:?}");
+}
+
+#[test]
+fn a_dropped_resume_gives_nothing_away() {
+    for rails in [Rails::Kept, Rails::Lost] {
+        let asleep = || {
+            let mut w = busy();
+            w.until(us(100), |_| false).unwrap();
+            w.suspend().unwrap();
+            w.rails(false, false);
+            w.rails(true, rails == Rails::Kept);
+            w
+        };
+        let taken = cut_and_take(asleep, |w, k| {
+            cut(&w.sim, w.c.resume(&w.sim, rails), k).is_some()
+        });
+        // With the rails kept, the firmware's slot never forgot its tables.
+        let some = rails == Rails::Lost;
+        assert!(
+            taken.iter().all(|t| (t.0 > 0) == some && t.1 > 0),
+            "{taken:?}"
+        );
+    }
+}
+
+/// And on the way down, up to the moment when L2 and the MCU are off.
+#[test]
+fn a_dropped_suspend_gives_nothing_away() {
+    for way in 0..WAYS {
+        for k in 1.. {
+            let mut w = busy();
+            w.until(us(100), |_| false).unwrap();
+            let f = w.c.suspend(&w.sim, &mut w.g);
+            let done = cut(&w.sim, f, k).is_some();
+            assert_eq!(take_back(w, way), done);
+            if done {
+                break;
+            }
+        }
+    }
+}
+
+/// Nor does a reset that never ends. Without power there is nothing left to
+/// wait for.
+#[test]
+fn a_hung_reset_gives_nothing_away() {
+    let mut w = busy();
+    w.until(us(100), |_| false).unwrap();
+    w.inject(Injection::HangReset);
+    w.c.give_up(&w.sim);
+    assert_eq!(w.recover(), Ok(Escalation::CycleRails));
+    let mut c = w.clients[0].take().unwrap();
+    let f = w.c.unmap(&w.sim, &mut c.space, DATA, PAGE as u64);
+    assert_eq!(w.sim.run(f), Err(mali_csf::Invalid::Failed.into()));
+    let mut w = World {
+        c: w.c.into_buffers().map(drop).unwrap_err(),
+        ..w
+    };
+    w.rails(false, false);
+    w.c.power_lost(&w.sim, &mut w.g);
+    w.sim
+        .run(w.c.unmap(&w.sim, &mut c.space, DATA, PAGE as u64))
+        .unwrap();
+    w.freed(&c.data);
+    assert!(w.c.into_buffers().is_ok());
+}

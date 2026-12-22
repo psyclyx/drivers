@@ -87,6 +87,8 @@ pub(crate) struct Chip {
     /// Running since then, and cycles before.
     cycles: (Option<Instant>, u64),
     pub(crate) injections: Vec<Injection>,
+    /// Memory the test took back while L2 was off.
+    pub(crate) freed: Vec<(u64, usize)>,
     /// The MCU's state as far as power sequencing cares.
     pub(crate) mcu_runs: bool,
     /// A changed `GLB_ALLOC_EN` awaits its acknowledgement.
@@ -128,6 +130,7 @@ impl Chip {
             cfg,
             rails: true,
             mmu: Mmu::new(),
+            freed: Vec::new(),
             gpu: Block::default(),
             job: Block::default(),
             l2: Domain::default(),

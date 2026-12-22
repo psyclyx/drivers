@@ -12,7 +12,6 @@ use crate::heap::oom::Passes;
 use crate::iface::{self, CsConfig, CsException, CsReq, CsStatusWait, CsgEpReq, CsgReq};
 use crate::iface::{CsStatusBlockedReason, blocked_reason};
 use crate::mmu::Space;
-use crate::power::Power;
 use crate::regs::exception;
 use crate::request::{Level, Toggle};
 use gpu::{Access, Cause, Fault, Scope};
@@ -912,8 +911,8 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
 
     /// End a group and take its memory back from the GPU. Afterwards
     /// [`Groups::remove`] returns it. If this fails or is dropped, call it
-    /// again, after a recovery if need be. It also works while the GPU has
-    /// no power.
+    /// again, after a recovery if need be. It also works while the GPU does
+    /// nothing: asleep, without power, or right after a reset.
     ///
     /// linux: `panthor_group_destroy()`, `group_release_work()`
     pub async fn detach<H: Hal, const G: usize>(
@@ -922,7 +921,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         groups: &mut Groups<D, Q, G>,
         group: Handle,
     ) -> Result<()> {
-        if self.gpu.power() != Power::Off {
+        if self.gpu.busy() {
             self.running()?;
         }
         let i = groups.index(group)?;
