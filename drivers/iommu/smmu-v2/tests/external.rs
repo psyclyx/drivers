@@ -14,7 +14,10 @@ use smmu_v2::{
     Bank, Config, Controller, Domain, DomainConfig, Error, External, Faults, Flush, ImplDef,
     Invalid, Policy, Query, Resume, Root, Route, Setup, Stall, State, Stream, Tlbi, Unsupported,
     Wait,
-    regs::{CFCFG, CFIE, FSR, GR0, HUPCF, LOCAL_HALT_REQ, RESUME, SCTLR, TLBIALL, TLBIASID},
+    regs::{
+        CFCFG, CFIE, CLIENTPD, EXIDENABLE, FAULT, FSR, GR0, HUPCF, LOCAL_HALT_REQ, RESUME, S2CR,
+        SCR0, SCTLR, TLBIALL, TLBIASID, USFCFG,
+    },
 };
 use smmu_v2_model::{
     Abort, BYTES, FIRST, GPU_BYTES, GPU_IDS, Injection, Model, Refusal, Transaction,
@@ -1073,6 +1076,12 @@ fn unimplemented_optional_bits_are_accepted() {
     for w in lists.filter(|w| w.offset != HALT) {
         model.omit(w.offset, u32::MAX);
     }
+    // Everything of sCR0 but translation on, unmatched faults and the
+    // stream format, and the shareability of every stream entry.
+    model.omit(SCR0.offset, !(CLIENTPD | USFCFG | EXIDENABLE));
+    for slot in 0..128 {
+        model.omit(S2CR.at(slot, 4).offset, 3 << 8);
+    }
     // Shareability and memory type of the bypassed second stage.
     model.omit(0x1000, 0xff00);
     // ACTLR, the sign extension and wide ASIDs, walk attributes.
@@ -1144,5 +1153,20 @@ fn bits_the_translation_depends_on_are_required() {
         );
         assert_eq!(c.state(), State::Failed);
         assert_eq!(transact(&sim, READ), Err(Refusal::Fault(Abort::Stream)));
+    }
+}
+
+/// Without these a stream nobody attached would get through.
+#[test]
+fn bits_the_isolation_depends_on_are_required() {
+    for (reg, bit) in [(SCR0.offset, USFCFG), (S2CR.at(3, 4).offset, FAULT)] {
+        let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+        let mut c = Controller::new(sim.mmio(), Config::holi_gpu(GPU_BYTES));
+        sim.with_device(|m, _| m.omit(reg, bit));
+        assert_eq!(
+            sim.run(c.start(&sim)),
+            Err(Error::Device(smmu_v2::Fault::Readback(reg)))
+        );
+        assert_eq!(c.state(), State::Failed);
     }
 }

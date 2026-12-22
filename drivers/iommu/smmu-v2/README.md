@@ -78,7 +78,9 @@ switch must not change the table geometry.
 
 For such a bank the driver insists on the register bits that select the
 table and enable translation. Hints, attributes and implementation
-defined registers may read back as anything.
+defined registers may read back as anything. `start` and `stop` follow
+the same rule for every unit: translation on, unmatched streams faulting,
+entries invalid and banks off.
 
 A device model can embed the `Model`. `transact` and `transfer`
 translate as the bus master, `switch_table` changes the table base and

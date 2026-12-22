@@ -338,7 +338,10 @@ impl<M: Mmio> Controller<M> {
         self.cfg.setup.while_halted(h, m, caps).await?;
         self.global_sync(h).await?;
         h.fence(Fence::Full);
-        write_check(m, SCR0, control)?;
+        // Translation on, unmatched streams faulting and the format of the
+        // stream entries. Linux checks none of it, and the rest is fault
+        // reporting and hints that an implementation may leave out.
+        write_need(m, SCR0, control, CLIENTPD | USFCFG | EXIDENABLE)?;
         self.cfg.setup.after_start(h, m)
     }
 
@@ -416,8 +419,8 @@ impl<M: Mmio> Controller<M> {
     }
     fn disable<H: Hal + ?Sized>(&self, h: &H, caps: Caps, bank: u8) -> Result<()> {
         let cb = self.m.window(caps.bank(bank));
-        // Only the enable bit matters to an external bank.
-        write_need(&cb, SCTLR, 0, self.need(bank, 1))?;
+        // The other bits mean nothing once translation is off.
+        write_need(&cb, SCTLR, 0, 1)?;
         let fsr = read(&cb, FSR)?;
         if fsr != 0 {
             crate::irq::resolve(h, &cb, fsr, crate::Resume::Terminate)?;
@@ -450,10 +453,13 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(None)
     }
+    /// Only the fault type and the two valid bits keep a stream out. The
+    /// shareability, ID and mask of a dead entry may read as anything.
     fn clear(&self, slot: u8) -> Result<()> {
         let i = usize::from(slot);
-        write_check(&self.m, S2CR.at(i, 4), FAULT | NSH)?;
-        write_check(&self.m, SMR.at(i, 4), 0)
+        let dead = 3 << 16 | EXIDVALID;
+        write_need(&self.m, S2CR.at(i, 4), FAULT | NSH, dead)?;
+        write_need(&self.m, SMR.at(i, 4), 0, 1 << 31)
     }
     pub(crate) fn route(&self, caps: Caps, slot: u8, stream: Stream, bank: u8) -> Result<()> {
         let i = usize::from(slot);
