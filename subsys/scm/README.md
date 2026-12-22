@@ -20,10 +20,19 @@ coordinates these transitions. Use `bridge` for shared-memory registration
 and `display` for display stream handoff. Revoke outstanding grants before
 releasing the memory or stopping the transport.
 
+`aperture::set` routes one context bank of the GPU's SMMU to the command
+processor. Without it the first page table switch faults or hangs the
+GPU. Repeat it after the SMMU or GPU loses power. If the monitor stays
+busy through the transport's own retries, the whole call is made once
+more, as the vendor GPU driver does. Success is the transport status: the
+returned words are ignored there and here. See
+`__qcom_scm_kgsl_set_smmu_aperture` in Linux `qcom_scm-smc.c`.
+
 ## Verification
 
 [T1 tests](tests/) cover descriptors, bridge requests, register access
 and multimedia arguments. The [model](model/) supplies the service
-boundary for T2 driver tests. [Eight T3 proofs](src/proofs.rs) cover
-argument bounds, VM masks, page ordering and media windows. The caller
+boundary for T2 driver tests. [Nine T3 proofs](src/proofs.rs) cover
+argument bounds, VM masks, page ordering, media windows and the aperture
+words. The aperture command has not run on hardware. The caller
 validates firmware availability and resource ownership on hardware.

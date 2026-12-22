@@ -179,3 +179,16 @@ fn stream_lists() {
         assert_eq!(r.words()[3], u64::from(vmid));
     }
 }
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn gpu_aperture() {
+    let bank: u8 = kani::any();
+    let r = crate::aperture::request(bank);
+    assert_eq!(r.command.id(), 0x0200_0c1b);
+    assert_eq!(r.arginfo(), 4);
+    assert_eq!(r.words()[0], 0xffff_0000 + u64::from(bank));
+    let i: usize = kani::any();
+    kani::assume(0 < i && i < r.words().len());
+    assert_eq!(r.words()[i], if i < 4 { 0xffff_ffff } else { 0 });
+}

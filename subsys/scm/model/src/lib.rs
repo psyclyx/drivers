@@ -1,5 +1,6 @@
 //! Scripted command transport for secure service clients.
 #![forbid(unsafe_code)]
+pub mod aperture;
 pub mod display;
 pub mod endpoint;
 use hw::BusAddr;

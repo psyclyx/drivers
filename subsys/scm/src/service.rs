@@ -51,6 +51,8 @@ pub const IOMMU_UNMAP: Command = Command(0x0200_0c13);
 pub const ASSIGN: Command = Command(0x0200_0c16);
 /// Route a list of display streams to a protection domain.
 pub const SD_CTRL: Command = Command(0x0200_0c18);
+/// Route a context bank to the GPU command processor.
+pub const CP_SMMU_APERTURE: Command = Command(0x0200_0c1b);
 /// Enable shared memory bridge.
 pub const BRIDGE_ENABLE: Command = Command(0x0200_0c1c);
 /// Delete a shared memory bridge.
