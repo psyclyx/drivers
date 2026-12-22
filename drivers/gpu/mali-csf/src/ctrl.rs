@@ -250,9 +250,9 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         let chip = self.gpu.identify()?;
         self.mmu.adopt(&chip)?;
         let r = self.gpu.reset(hal).await;
-        if !self.gpu.busy() {
-            self.mmu.forget();
-        }
+        // Finished or not, the slots start from nothing: no page table changes
+        // before a reset has finished.
+        self.mmu.forget();
         r
     }
 

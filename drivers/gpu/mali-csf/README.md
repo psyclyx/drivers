@@ -43,7 +43,19 @@ filter, and which user may do what.
   `mali_kbase_hwconfig_issues.h`, `platform/pixel/pixel_gpu_power.c`.
 
 Where the two disagree, the vendor's choice for this chip wins: L2 off before
-the MCU, no `FLUSH_MEM`, a hard reset after a failed soft one, the L2 hash.
+the MCU, no `FLUSH_MEM`, a hard reset after a failed soft one, the L2 hash, the
+firmware's eviction timer, a reset after an error the firmware reports in
+itself.
+
+### Groups that will not leave
+
+The firmware kills what holds up a suspend after `Config::eviction` (4 s, the
+vendor's), which costs one job: `CS_FAULT` with `CSF_RES_EVICTION_TIMEOUT`,
+reported as `Report::Fault` with `gpu::Cause::Hang`. The group is saved and goes
+on. The driver waits `Timeouts::group` longer than that before it asks for a
+reset. In the recovery the firmware is pinged first. If it answers, whoever still
+does not leave ends with `Cause::Hang`, and the others are saved. If it is
+silent, everyone on a slot ends with `Cause::Collateral`, at once.
 
 ## Decisions that differ from Linux
 
@@ -54,6 +66,11 @@ the MCU, no `FLUSH_MEM`, a hard reset after a failed soft one, the L2 hash.
   also makes a rotation one request instead of one per group.
 * **Recovery always flushes**, even if the firmware is dead. Finished results
   and saved groups may still be in the GPU's caches.
+* **A job is over when its addition has been read**, not when the words after
+  it have. The firmware publishes `EXTRACT` when it likes, so the driver rings
+  the queue's doorbell for it, as kbase does, and looks again. Ring space is
+  reused only once it has been read. panthor goes by the sync object alone,
+  which the streams can write.
 * **An idle group keeps its slot between rotations** if a busy group is not
   waiting for it. panthor may swap it for an idle group of a higher class.
 * **A duration of zero becomes one timer unit.** Zero means "off", and for the
@@ -107,7 +124,7 @@ firmware look once more.
 | It can | It cannot |
 |--------|-----------|
 | write any memory mapped writable in its space, sync objects included | reach another space, the firmware's memory, or its own suspend buffer and queue pages through the GPU |
-| claim that a kernel job is done, or free of error, once the firmware has read past the job's end | claim it for a job the firmware has not read, or one that was never submitted |
+| claim that a kernel job is free of error | claim that a job is done before the firmware has read its commands, or one that was never submitted |
 | withhold its own completions: a job that matters needs a deadline, then `condemn` | hold back anyone else's |
 | fault, hang, or run out of heap, and lose its group or its space for it | end a group in another space, unless it hangs the whole GPU: saved groups then survive the recovery |
 | name any address as its heap | get a chunk for it: look the address up, `Heap::answer` decides |
@@ -126,12 +143,12 @@ Tiers as in `ARCHITECTURE.md`. T0 holds for the whole crate.
 | `wire::instr`, `wire::timer` | T3 | Kani; equal to panthor's encoders and conversion |
 | `slots`, `request`, `heap::oom`, `sched::wait` | T3 | Kani; proptest against a list; equal to panthor |
 | `sched::plan` | T3 | Kani `priorities_never_meet`; proptests for soundness and against starvation; same picks as panthor's tick |
-| `jobs` | T2 | unit tests of both witnesses, wrap, reuse, abandonment |
+| `jobs` | T2 | unit tests of both witnesses, wrap, reuse, abandonment; scenarios with a late `EXTRACT` |
 | `power`, `mmu`, `fw`, `sched`, `ctrl`, `irq` | T2 | scenarios below, against `pure-mali-csf-model` |
 
 T4 (equivalence of register traces with Linux) is not claimed.
 
-* **Scenarios**: 112 tests here, 94 of the model. Every scenario ends
+* **Scenarios**: 126 tests here, 96 of the model. Every scenario ends
   by checking that the model saw no violation.
 * **Interruption** (`tests/recovery.rs`): start, tick, attach, detach, map,
   unmap, suspend, resume and recover, each dropped at every await and then
@@ -179,7 +196,15 @@ Each line was checked by removing the fix and watching a test fail
   after a fault; old faults, statistics or bus faults given to the wrong owner.
 * Units: timer unit, timer zero.
 * Jobs: completion without `EXTRACT`, `EXTRACT` without completion; a sync object
-  not cleared for its next job; a heap chunk lost by an undelivered answer.
+  not cleared for its next job; a heap chunk lost by an undelivered answer; a
+  finished job that waits for the end of its ring entry; nobody asking for
+  `EXTRACT`, looking again, or saying that a group's is final; asking so often
+  that it never comes, or that the GPU never rests.
+* Recovery: eviction timer not programmed; the host less patient than the
+  firmware; a group that forces resets not named; one hung address space slot
+  costing every group; silent firmware given seconds to save groups; an internal
+  error of the firmware taken for the group's; a group called over while it still
+  runs; a flush while L2 goes off.
 
 ### Compared with Linux
 
@@ -206,12 +231,11 @@ now, and the model reports a shader core or tiler that writes through one.
 ## Sizes and speed
 
 Futures in bytes (64-bit, test profile, 8 slots, 2 queues, 16 groups): start
-1064, recover 1104, tick 1600, suspend 664, resume 840, attach 1048, detach 848,
-map 648, unmap 680, release_space 688. `Controller` 3600, `Groups` 6080, `Space`
+1128, recover 1144, tick 1616, suspend 664, resume 856, attach 1048, detach 848,
+map 648, unmap 680, release_space 688. `Controller` 3008, `Groups` 6080, `Space`
 312. All futures are `Send` (`tests/send.rs`).
 
-`cargo bench -p pure-mali-csf` on x86_64, no device: encoding a job 4.1 ns,
-pushing one 14 ns, planning 32 groups on 8 slots 1.08 us, a lock region 2.0 ns.
+`cargo bench -p pure-mali-csf` on x86_64, no device: 14 ns to push a job.
 
 ## First run on silicon
 
@@ -244,12 +268,18 @@ bound. Keep DVFS at a low fixed step and do not suspend until the end works.
 | how a page denied by the S2MPU looks | treats it as a bus fault of one space if the GPU names it, else of the device | `boot`, user stream |
 | how much of L2 `FLUSH_PT` flushes. The model assumes it does | does not rely on it: flushes L2 first | none needed |
 | whether a queue stops until `CS_FAULT` is acknowledged | works either way | kernel group with a bad stream |
-| how soon `EXTRACT` follows what was executed | a completion waits for both, at worst until the next tick | kernel group |
+| how soon `EXTRACT` follows what was executed, and whether a doorbell always brings it | asks at once, then less and less often, at least once per `Config::period`; a completion waits for it | kernel group |
+| that a job which outlives the eviction timer is a `CS_FAULT`, as the vendor's header lists it, and that the group is saved | works with a `CS_FATAL` too, which ends the group; if it never leaves, a reset | an endless shader, once shaders run |
 | whether a successful `SYNC_ADD` clears the status beside the number | clears it itself before each job | kernel group, bad then good job |
 | whether 2 MiB pages are safe here. The vendor forbids them | never uses them | |
 
 ## Known gaps
 
+* The driver does not flush after a job. A finished job's results in memory that
+  the GPU caches are visible to the CPU only if its stream flushed them.
+* While a tick waits for a group that will not leave, up to 4.1 s with the
+  vendor's timer, groups on slots run on, but nobody hears their news: tiler
+  memory and completions wait. A shorter `Config::eviction` limits that.
 * Protected mode, GPU sleep, utilisation counters (`IPA_CONTROL`), large pages.
 * A heap chunk handed over just as its group leaves the slot may be forgotten by
   the firmware. It stays lent until the group is gone, as in Linux. Allow a few

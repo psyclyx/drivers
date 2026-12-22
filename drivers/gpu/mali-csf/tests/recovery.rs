@@ -668,8 +668,12 @@ fn a_hung_reset_gives_nothing_away() {
     let mut w = busy();
     w.until(us(100), |_| false).unwrap();
     w.inject(Injection::HangReset);
+    w.inject(Injection::IgnoreGroup { group: 0, bits: !0 });
     w.c.give_up(&w.sim);
     assert_eq!(w.recover(), Ok(Escalation::CycleRails));
+    // One group is stuck on its slot and may still write: it is not over.
+    let ended = |w: &World| w.clients.iter().flatten().any(|c| !c.reports.is_empty());
+    assert!(!ended(&w));
     let mut c = w.clients[0].take().unwrap();
     let f = w.c.unmap(&w.sim, &mut c.space, DATA, PAGE as u64);
     assert_eq!(w.sim.run(f), Err(mali_csf::Invalid::Failed.into()));
@@ -683,5 +687,8 @@ fn a_hung_reset_gives_nothing_away() {
         .run(w.c.unmap(&w.sim, &mut c.space, DATA, PAGE as u64))
         .unwrap();
     w.freed(&c.data);
+    w.clients[0] = Some(c);
+    w.collect();
+    assert!(ended(&w));
     assert!(w.c.into_buffers().is_ok());
 }
