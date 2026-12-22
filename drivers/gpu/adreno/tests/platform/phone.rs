@@ -92,6 +92,8 @@ pub(crate) struct Phone<'a> {
     bus: Vote,
     core: Vote,
     pub(crate) smmu: Smmu,
+    /// The empty table for the upper half.
+    upper: Dma,
     /// How the SMMU treats faults from the next power up on.
     pub(crate) faults: Faults,
     pub(crate) gpu: Controller<Regs>,
@@ -148,6 +150,9 @@ impl<'a> Phone<'a> {
         let at = |base| Window::new(s.mmio(), base);
         let clocks =
             |base, block| Clocks::new(at(base), qcom_cc::Config::new(block, Inputs::default()));
+        let mut upper = s.alloc(PAGE, PAGE as u64);
+        upper.zero(0, PAGE);
+        upper.sync_for_device(0, PAGE);
         let q = queue(s);
         let kernel = space(s, &q, 1, 0);
         let gpu = Controller::new(at(0), at(WRAPPER_BASE), config());
@@ -162,6 +167,7 @@ impl<'a> Phone<'a> {
             bus: Vote::new(),
             core: Vote::new(),
             smmu: Smmu::new(at(SMMU), SmmuConfig::holi_gpu(GPU_BYTES)),
+            upper,
             faults: Faults::TERMINATE,
             bell: gpu.doorbell(),
             gpu,
@@ -230,6 +236,7 @@ impl<'a> Phone<'a> {
             bank: 0,
             root: Root::new(self.kernel.tree().root(), layout.asid, tcr),
             policy: SmmuConfig::holi_gpu(GPU_BYTES).policy,
+            upper: self.upper.bus_addr().0,
         }
     }
     /// The clock driver raises the rail for the rate, the level's corner is

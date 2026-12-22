@@ -36,10 +36,13 @@ const READ: Query = Query {
     instruction: false,
 };
 const HALT: usize = 0x6000;
+/// The empty table: the first page [`unit`] takes.
+const UPPER: u64 = DMA_BASE.0;
 const NONE: [(usize, u64); 0] = [];
 
 fn unit() -> (Sim<Model>, Host) {
     let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+    assert_eq!(sim.alloc(4096, 4096).bus_addr().0, UPPER);
     let mut c = Controller::new(sim.mmio(), Config::holi_gpu(GPU_BYTES));
     sim.run(c.start(&sim)).unwrap();
     (sim, c)
@@ -73,6 +76,7 @@ fn external(d: &Space) -> External {
         bank: 0,
         root: root(d),
         policy: Config::holi_gpu(0).policy,
+        upper: UPPER,
     }
 }
 fn switch(sim: &Sim<Model>, d: &Space, tag: u32) {
@@ -821,6 +825,7 @@ fn everything(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
                 stream: GPU,
                 bank: 0,
                 policy: Config::holi_gpu(0).policy,
+                upper: UPPER,
             };
             for round in 0..2 {
                 if round == 0 {
@@ -934,6 +939,7 @@ fn control_futures_are_send() {
         bank: 0,
         root: root(&d),
         policy: Policy::DEFAULT,
+        upper: UPPER,
     };
     {
         let future = c.attach_external(&hal, &ext);
@@ -1169,4 +1175,40 @@ fn bits_the_isolation_depends_on_are_required() {
         );
         assert_eq!(c.state(), State::Failed);
     }
+}
+
+/// The command processor turns the upper half on. Nothing is there, and
+/// nothing else in memory is mistaken for its table.
+#[test]
+fn the_upper_half_is_empty_after_a_switch() {
+    let (sim, mut c) = unit();
+    let (a, _page) = process(&sim, &c, 20, 1);
+    let ext = external(&a);
+    for upper in [0, UPPER + 8, 1 << 40] {
+        let bad = External { upper, ..ext };
+        let r = sim.run(c.attach_external(&sim, &bad));
+        assert_eq!(r, Err(Invalid::Geometry.into()));
+    }
+    sim.run(c.attach_external(&sim, &ext)).unwrap();
+    let ends = [0xffff_ff80_0000_0000, 0xffff_ffc0_1234_5000, u64::MAX - 7];
+    let missing = Err(Refusal::Fault(Abort::Translation));
+    for switched in [false, true] {
+        if switched {
+            switch(&sim, &a, 1);
+        }
+        for iova in ends {
+            assert_eq!(transact(&sim, Query { iova, ..READ }), missing);
+        }
+        assert_eq!(fetch(&sim, READ), Ok(1));
+    }
+    // An entry in that page would be found: it is the table that is used.
+    let bank = 0x8000;
+    let (base, tcr) = sim.with_device(|m, _| {
+        let half = |o| u64::from(m.reg(bank + o));
+        (half(0x28) | half(0x2c) << 32, m.reg(bank + 0x30))
+    });
+    assert_eq!(base & 0xffff_ffff_f000, UPPER);
+    // T1SZ, IRGN1, ORGN1 and SH1 like the lower half, TG1 for 4 KiB.
+    assert_eq!((tcr >> 16) & 0x3f3f, tcr & 0x3f3f);
+    assert_eq!(tcr >> 30, 2);
 }

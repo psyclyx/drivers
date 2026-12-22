@@ -18,7 +18,7 @@ use smmu_v2::{
         FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, IDLE, LOCAL_HALT_REQ,
         MULTI, PAR, RESUME, S2CR, SCR0, SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR,
         TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TLBSYNC,
-        TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
+        TTBR0, TTBR1, TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
 use std::collections::BTreeMap;
@@ -323,14 +323,24 @@ impl Model {
         }
         let ttbr = self.pair(page + TTBR0.offset);
         let asid = (ttbr >> 48) as u16;
-        let bits = 64 - (self.reg(page + TCR.offset) & 63);
-        if !(25..=48).contains(&bits) || q.iova >> bits != 0 {
+        let tcr = self.reg(page + TCR.offset);
+        // The upper half has a table and a size of its own. Values nobody
+        // set do not stop the walk: it starts wherever TTBR1 points.
+        let upper = q.iova >> 48 == 0xffff && tcr & 1 << 23 == 0;
+        let (base, bits) = if upper {
+            let bits = (64 - (tcr >> 16 & 63)).clamp(25, 48);
+            (self.pair(page + TTBR1.offset), bits)
+        } else {
+            (ttbr, 64 - (tcr & 63))
+        };
+        let outside = if upper { !q.iova } else { q.iova };
+        if !(25..=48).contains(&bits) || outside >> bits != 0 {
             return Err(Abort::Translation);
         }
         if let Some(leaf) = self.tlb.iter().find(|leaf| leaf.covers(asid, q.iova)) {
             return leaf.apply(q);
         }
-        let mut table = ttbr & 0x0000_ffff_ffff_f000;
+        let mut table = base & 0x0000_ffff_ffff_f000;
         let mut shift = 12 + 9 * ((bits - 13) / 9);
         let links = self.links.iter().filter(|l| l.covers(asid, q.iova));
         if let Some(link) = links.min_by_key(|l| l.shift) {

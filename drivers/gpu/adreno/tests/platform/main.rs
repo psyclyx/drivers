@@ -203,3 +203,21 @@ fn a_hang_and_a_recovery() {
     p.down();
     p.clean();
 }
+
+/// The microcode enables the upper half of the address space with every
+/// table switch. A stream that goes there finds nothing.
+#[test]
+fn the_upper_half_of_the_address_space_is_empty() {
+    let s = world();
+    let mut p = Phone::new(&s);
+    let mut a = Process::new(&p, 9);
+    p.up();
+    let far = 0xffff_ff80_0000_1000;
+    a.submit(&mut p, &Stream::new().copy(DATA, far).write(far, &[1]));
+    a.paint(&mut p, 2);
+    assert!(p.settle());
+    assert_eq!(p.seen[0].far, far);
+    a.holds(2);
+    p.down();
+    p.clean();
+}

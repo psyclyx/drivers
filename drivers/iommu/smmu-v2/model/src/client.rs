@@ -7,7 +7,7 @@ use iommu::Access;
 use sim::Bus;
 use smmu_v2::{
     Query, Resume, Route,
-    regs::{CFCFG, CONTEXTIDR, FSR, HUPCF, SCTLR, SS, TTBR0},
+    regs::{CFCFG, CONTEXTIDR, FSR, HUPCF, SCTLR, SS, TCR, TTBR0},
 };
 
 /// One access of the master.
@@ -75,7 +75,9 @@ impl Model {
         )
     }
 
-    /// The master itself switches the table base of its bank. This
+    /// The master itself switches the table base of its bank. Like the
+    /// Adreno microcode it enables the walks of both halves with that,
+    /// whatever the driver had set. This
     /// invalidates nothing. Entries of both tables stay in the TLB, told
     /// apart by their ASIDs alone.
     ///
@@ -86,6 +88,8 @@ impl Model {
         let page = self.caps.bank(bank);
         self.put(page + TTBR0.offset, ttbr0);
         self.set(page + CONTEXTIDR.offset, contextidr);
+        let tcr = self.reg(page + TCR.offset);
+        self.set(page + TCR.offset, tcr & !(1 << 7 | 1 << 23));
     }
 
     fn sctlr(&self, bank: u8) -> u32 {

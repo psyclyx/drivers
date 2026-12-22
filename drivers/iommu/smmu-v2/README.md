@@ -71,6 +71,10 @@ switch must not change the table geometry.
 - **Recovery.** Collect the event, call `terminate_stall`, then halt
   the GPU's bus. A stalled transaction would keep the halt from
   completing. The call works after a failed or cancelled command too.
+- **The upper half.** The command processor enables the walks of both
+  halves of the address space when it switches tables, although the driver
+  had disabled the upper one. `External::upper` names an empty table for it,
+  so that an address up there faults. Linux leaves `TTBR1` without a table.
 - **Power.** `restart` declares all registers lost, starts the unit and
   attaches the bank with its first root. The tables in memory stay.
   Skip invalidations while the power is off, as the TLB starts empty.

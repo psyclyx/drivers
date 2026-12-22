@@ -73,6 +73,21 @@ pub struct External {
     pub root: Root,
     /// Bank attributes and the initial fault behaviour.
     pub policy: Policy,
+    /// Address of a zeroed page that lives as long as the attachment: the
+    /// table of the upper half of the address space, where nothing is
+    /// mapped.
+    ///
+    /// The driver disables walks for that half (`EPD1`), but the Adreno
+    /// microcode clears the bit whenever it switches tables. With `TTBR1`
+    /// left empty, as Linux leaves it, an address up there would then be
+    /// looked up in a table at physical address 0.
+    pub upper: u64,
+}
+
+/// `TCR` with the lower half's walk repeated for the upper one: size,
+/// cacheability, shareability and a 4 KiB granule.
+pub(crate) const fn mirrored(tcr: u32) -> u32 {
+    tcr | (tcr & 0x3f3f) << 16 | 2 << 30
 }
 
 /// What a live bank does with a transaction it cannot translate.
@@ -159,7 +174,9 @@ impl<M: Mmio> Controller<M> {
         let bank = ext.bank;
         let stream = ext.stream.check(caps)?;
         ext.policy.validate()?;
-        if !ext.root.fits(self.domain(bank)?) {
+        let geometry = self.domain(bank)?;
+        let upper = ext.upper.is_multiple_of(GRANULE) && ext.upper >> geometry.oas == 0;
+        if !ext.root.fits(geometry) || !upper || ext.upper == 0 {
             return Err(Invalid::Geometry.into());
         }
         if !caps.asid_free(bank, ext.root.asid(), self.cfg.asid_bits) {
@@ -171,10 +188,12 @@ impl<M: Mmio> Controller<M> {
         let (slot, None) = self.choose(caps, stream, bank)? else {
             return Err(Invalid::Overlap.into());
         };
+        let [tcr, tcr2] = ext.policy.control_words(ext.root.tcr);
         let image = Image {
             ttbr: ext.root.ttbr0,
+            upper: ext.upper,
             tag: Some(ext.root.contextidr),
-            tcr: ext.policy.control_words(ext.root.tcr),
+            tcr: [mirrored(tcr), tcr2],
             mair: ext.root.mair,
             sctlr: ext.policy.control(),
             actlr: ext.policy.actlr,

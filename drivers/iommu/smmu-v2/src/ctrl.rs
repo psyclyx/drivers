@@ -570,7 +570,7 @@ impl<M: Mmio> Controller<M> {
         write_need(&cb, TCR, image.tcr[0], tcr)?;
         let low = if self.is_external(bank) { 4095 } else { 0 };
         cb.write(TTBR0, image.ttbr);
-        cb.write(TTBR1, image.ttbr & 0xffff_0000_0000_0000);
+        cb.write(TTBR1, image.ttbr & 0xffff_0000_0000_0000 | image.upper);
         if (cb.read(TTBR0) ^ image.ttbr) & !low != 0 {
             read(&cb, TCR)?;
             return Err(Fault::Readback(TTBR0.offset).into());
@@ -615,6 +615,7 @@ impl<M: Mmio> Controller<M> {
         }
         let image = Image {
             ttbr: dom.ttbr() | u64::from(cfg.asid) << 48,
+            upper: 0,
             tag: None,
             mair: MAIR,
             tcr: policy.control_words(dom.tcr()),
@@ -805,6 +806,8 @@ impl<M: Mmio> Controller<M> {
 /// Register values of one bank.
 pub(crate) struct Image {
     pub(crate) ttbr: u64,
+    /// Table of the upper half, if anyone could enable it.
+    pub(crate) upper: u64,
     /// CONTEXTIDR, for a bank whose user looks at it.
     pub(crate) tag: Option<u32>,
     pub(crate) tcr: [u32; 2],
