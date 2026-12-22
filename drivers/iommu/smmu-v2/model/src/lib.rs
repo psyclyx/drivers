@@ -4,18 +4,21 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 mod capture;
+mod client;
 pub use capture::{CaptureError, WalkError, dma_pages};
+pub use client::{Held, Interrupted, Refusal, Transaction};
 
 use hw::BusAddr;
 use iommu::Access;
-use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
+use sim::{Bus, Ctx, Device, Presence, Width, regfile::DwordRegs};
 use smmu_v2::{
     Caps, Ids, Query, Route, Stream,
     regs::{
         ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FSR, FSYNR0,
-        GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, MULTI, PAR, RESUME, S2CR, SCR0,
-        SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR, TLBGSTATUS, TLBIALL, TLBIALLNSNH,
-        TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
+        FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, IDLE, LOCAL_HALT_REQ,
+        MULTI, PAR, RESUME, S2CR, SCR0, SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR,
+        TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TLBSYNC,
+        TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
 use std::collections::BTreeMap;
@@ -27,6 +30,15 @@ pub const IDS: Ids = Ids {
     id1: 1 << 28 | 4,
     id2: 1 << 15 | 1 << 12 | 5 << 8 | 2 << 4 | 2,
 };
+/// The layout inferred for an Adreno SMMU of 64 KiB: eight global pages
+/// and eight context banks. The number of match registers is made up.
+pub const GPU_IDS: Ids = Ids {
+    id0: 1 << 30 | 1 << 27 | 1 << 26 | 13 << 9 | 5,
+    id1: 2 << 28 | 8,
+    id2: IDS.id2,
+};
+/// Span of [`GPU_IDS`].
+pub const GPU_BYTES: usize = 0x1_0000;
 /// Span of the default layout.
 pub const BYTES: usize = 0x8000;
 /// TBU window in the simulated aperture.
@@ -40,6 +52,8 @@ pub const FIRST: u16 = 0x400;
 /// Disturbance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Injection {
+    /// Never reach the local halt.
+    LocalHalt,
     /// Hold global TLB sync.
     Global,
     /// Hold context TLB sync.
@@ -83,7 +97,11 @@ struct Leaf {
 }
 impl Leaf {
     fn covers(self, asid: u16, va: u64) -> bool {
-        self.asid == asid && self.va == va & !self.mask
+        (self.asid == asid || self.global()) && self.va == va & !self.mask
+    }
+    /// Not tagged with an ASID, as nG is clear.
+    fn global(self) -> bool {
+        self.attrs & (1 << 11) == 0
     }
     fn apply(self, q: Query) -> Result<u64, Abort> {
         if (!q.privileged && self.attrs & (1 << 6) == 0)
@@ -95,6 +113,20 @@ impl Leaf {
         Ok(self.pa | (q.iova & self.mask))
     }
 }
+/// A cached pointer to the next table. Only TLBIVAL leaves these alone.
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    asid: u16,
+    /// Address bits resolved so far.
+    va: u64,
+    shift: u32,
+    table: u64,
+}
+impl Link {
+    fn covers(self, asid: u16, va: u64) -> bool {
+        self.asid == asid && self.va == va >> self.shift
+    }
+}
 /// One non-secure SMMU instance and a translation buffer unit.
 pub struct Model {
     cfg: ModelConfig,
@@ -102,9 +134,13 @@ pub struct Model {
     presence: Presence,
     regs: BTreeMap<usize, u32>,
     tlb: Vec<Leaf>,
+    links: Vec<Link>,
     fault: Option<Injection>,
     stalled: u128,
     locked: bool,
+    lag: u32,
+    busy: u32,
+    absent: BTreeMap<usize, u32>,
     /// Ordered context resumes. True means terminate.
     pub resumed: Vec<(u8, bool)>,
     /// Fully assembled TLBI VA operands.
@@ -135,9 +171,13 @@ impl Model {
             presence: Presence::new(LOCK_BASE + 8),
             regs,
             tlb: Vec::new(),
+            links: Vec::new(),
             fault: None,
             stalled: 0,
             locked: false,
+            lag: 0,
+            absent: BTreeMap::new(),
+            busy: 0,
             resumed: Vec::new(),
             invalidations: Vec::new(),
             queries: 0,
@@ -175,6 +215,47 @@ impl Model {
     /// Release a stall injection.
     pub fn repair(&mut self) {
         self.fault = None;
+    }
+    /// Report every halt and synchronization as busy for this many looks.
+    pub fn delay(&mut self, looks: u32) {
+        self.lag = looks;
+    }
+    /// Leave `bits` of the register at `offset` unimplemented. They read
+    /// as zero and ignore writes.
+    pub fn omit(&mut self, offset: usize, bits: u32) {
+        *self.absent.entry(offset).or_default() |= bits;
+    }
+    /// Lose power and get it back. The identification stays, the TLB is
+    /// empty and translation is off. Stream entries come up undefined, so
+    /// they are valid and pass traffic through untranslated, which is the
+    /// worst a driver can overlook.
+    pub fn collapse(&mut self) {
+        let fresh = Self::new(self.cfg);
+        self.regs = fresh.regs;
+        self.set(SCR0.offset, self.reg(SCR0.offset) | CLIENTPD);
+        self.forget();
+        self.stalled = 0;
+        self.locked = false;
+        self.busy = 0;
+        for slot in 0..self.caps.slots {
+            self.firmware(slot, Stream::exact(slot.into()), Route::Bypass);
+        }
+    }
+    fn forget(&mut self) {
+        self.tlb.clear();
+        self.links.clear();
+    }
+    /// The register of the local halt, if the layout has its page.
+    fn halt_control(&self) -> Option<usize> {
+        (self.caps.pages > 6).then_some(6 * self.caps.page)
+    }
+    fn halted(&self) -> bool {
+        self.halt_control()
+            .is_some_and(|o| self.reg(o) & LOCAL_HALT_REQ != 0)
+    }
+    fn busy(&mut self, stuck: Injection) -> bool {
+        self.busy = self.busy.saturating_sub(1);
+        self.busy != 0 || self.fault == Some(stuck)
     }
     /// Raw register read without side effects.
     #[must_use]
@@ -225,13 +306,17 @@ impl Model {
         }
     }
 
-    fn walk(&mut self, cx: &Ctx, bank: u8, q: Query) -> Result<u64, Abort> {
+    fn walk(&mut self, bus: &Bus, bank: u8, q: Query) -> Result<u64, Abort> {
         if bank >= self.caps.banks {
             return Err(Abort::Stream);
         }
         if self.stalled & (1 << bank) != 0 {
             return Err(Abort::Stalled);
         }
+        self.lookup(bus, bank, q)
+    }
+    /// TLB, then walk caches, then the live table base.
+    fn lookup(&mut self, bus: &Bus, bank: u8, q: Query) -> Result<u64, Abort> {
         let page = self.caps.bank(bank);
         if self.reg(page + SCTLR.offset) & 1 == 0 {
             return Ok(q.iova);
@@ -247,8 +332,12 @@ impl Model {
         }
         let mut table = ttbr & 0x0000_ffff_ffff_f000;
         let mut shift = 12 + 9 * ((bits - 13) / 9);
+        let links = self.links.iter().filter(|l| l.covers(asid, q.iova));
+        if let Some(link) = links.min_by_key(|l| l.shift) {
+            (table, shift) = (link.table, link.shift - 9);
+        }
         loop {
-            let pte = cx.read_u64_le(BusAddr(table + 8 * ((q.iova >> shift) & 511)));
+            let pte = bus.read_u64_le(BusAddr(table + 8 * ((q.iova >> shift) & 511)));
             let pa = pte & 0x0000_ffff_ffff_f000;
             match (pte & 3, shift) {
                 (3, 12) | (1, 21 | 30) if pte & (1 << 10) != 0 => {
@@ -264,6 +353,12 @@ impl Model {
                     return leaf.apply(q);
                 }
                 (3, 21..=39) => {
+                    self.links.push(Link {
+                        asid,
+                        va: q.iova >> shift,
+                        shift,
+                        table: pa,
+                    });
                     table = pa;
                     shift -= 9;
                 }
@@ -271,40 +366,49 @@ impl Model {
             }
         }
     }
+    fn unmatched(&mut self, sid: u16) {
+        self.set(GFSR.offset, 2);
+        self.set(GFSYNR1.offset, u32::from(sid));
+    }
+    /// Record a context fault, and hold the transaction if so configured.
+    fn latch(&mut self, bank: u8, t: Transaction, fault: Abort) {
+        let q = t.query;
+        let page = self.caps.bank(bank);
+        let status = self.reg(page + FSR.offset);
+        let control = self.reg(page + SCTLR.offset);
+        if status != 0 {
+            self.set(page + FSR.offset, status | MULTI);
+        } else if control & 32 != 0 {
+            let mut fsr = if fault == Abort::Permission { 8 } else { 2 };
+            if control & CFCFG != 0 {
+                fsr |= SS;
+                self.stalled |= 1 << bank;
+            }
+            self.set(page + FSR.offset, fsr);
+            self.put(page + FAR.offset, q.iova);
+            self.set(
+                page + FSYNR0.offset,
+                u32::from(q.access == Access::Write) << 4,
+            );
+            self.set(page + FSYNR1.offset, t.client);
+            self.set(
+                self.caps.page + CBFRSYNRA.offset + usize::from(bank) * 4,
+                u32::from(q.sid),
+            );
+        }
+    }
     /// Translate with cached leaves and latch faults.
     pub fn translate(&mut self, cx: &Ctx, q: Query) -> Result<u64, Abort> {
         match self.find(q.sid) {
             Route::Bypass => Ok(q.iova),
             Route::Abort => {
-                self.set(GFSR.offset, 2);
-                self.set(GFSYNR1.offset, u32::from(q.sid));
+                self.unmatched(q.sid);
                 Err(Abort::Stream)
             }
             Route::Translate(bank) => {
                 let result = self.walk(cx, bank, q);
                 if let Err(fault @ (Abort::Permission | Abort::Translation)) = result {
-                    let page = self.caps.bank(bank);
-                    let status = self.reg(page + FSR.offset);
-                    let control = self.reg(page + SCTLR.offset);
-                    if status != 0 {
-                        self.set(page + FSR.offset, status | MULTI);
-                    } else if control & 32 != 0 {
-                        let mut fsr = if fault == Abort::Permission { 8 } else { 2 };
-                        if control & CFCFG != 0 {
-                            fsr |= SS;
-                            self.stalled |= 1 << bank;
-                        }
-                        self.set(page + FSR.offset, fsr);
-                        self.put(page + FAR.offset, q.iova);
-                        self.set(
-                            page + FSYNR0.offset,
-                            u32::from(q.access == Access::Write) << 4,
-                        );
-                        self.set(
-                            self.caps.page + CBFRSYNRA.offset + usize::from(bank) * 4,
-                            u32::from(q.sid),
-                        );
-                    }
+                    self.latch(bank, q.into(), fault);
                 }
                 result
             }
@@ -377,12 +481,16 @@ impl DwordRegs for Model {
             return 1;
         }
         if o == TLBGSTATUS.offset {
-            return u32::from(self.fault == Some(Injection::Global));
+            return self.busy(Injection::Global).into();
+        }
+        if Some(o) == self.halt_control() {
+            let idle = self.halted() && !self.busy(Injection::LocalHalt);
+            return self.reg(o) & !IDLE | if idle { IDLE } else { 0 };
         }
         if (self.caps.bank(0)..self.caps.bank(self.caps.banks)).contains(&o) {
             let r = o % self.caps.page;
             if r == TLBSTATUS.offset {
-                return u32::from(self.fault == Some(Injection::Context));
+                return self.busy(Injection::Context).into();
             }
             if r == ATSR.offset {
                 return u32::from(self.fault == Some(Injection::Ats));
@@ -395,6 +503,7 @@ impl DwordRegs for Model {
             self.fault = None;
             return;
         }
+        let value = value & !self.absent.get(&o).copied().unwrap_or(0);
         if o == GFSR.offset {
             self.set(o, self.reg(o) & !value);
             return;
@@ -406,7 +515,10 @@ impl DwordRegs for Model {
         let old = self.reg(o);
         self.set(o, value);
         if o == TLBIALLNSNH.offset {
-            self.tlb.clear();
+            self.forget();
+        }
+        if o == TLBGSYNC.offset || Some(o) == self.halt_control() {
+            self.busy = self.lag + 1;
         }
         if o == TBU_BASE + SID_HALT.offset {
             self.set(
@@ -425,18 +537,26 @@ impl DwordRegs for Model {
         let bank = ((page - self.caps.bank(0)) / self.caps.page) as u8;
         if reg == RESUME.offset {
             self.stalled &= !(1 << bank);
+            self.set(page + FSR.offset, self.reg(page + FSR.offset) & !SS);
             self.resumed.push((bank, value != 0));
         } else if reg == FSR.offset {
-            self.set(o, old & !value);
+            // Only RESUME ends a stall.
+            self.set(o, old & !(value & !SS));
+        } else if reg == TLBSYNC.offset {
+            self.busy = self.lag + 1;
         } else if reg == TLBIASID.offset {
-            self.tlb.retain(|l| l.asid != value as u16);
+            self.tlb.retain(|l| l.global() || l.asid != value as u16);
+            self.links.retain(|l| l.asid != value as u16);
         } else if reg == TLBIALL.offset {
-            self.tlb.clear();
+            self.forget();
         } else if reg == TLBIVA.offset + 4 || reg == TLBIVAL.offset + 4 {
             let op = self.pair(o - 4);
             self.invalidations.push(op);
-            self.tlb
-                .retain(|l| !l.covers((op >> 48) as u16, (op << 16) >> 4));
+            let (asid, va) = ((op >> 48) as u16, (op << 16) >> 4);
+            self.tlb.retain(|l| !l.covers(asid, va));
+            if reg == TLBIVA.offset + 4 {
+                self.links.retain(|l| !l.covers(asid, va));
+            }
         } else if reg == ATS1PR.offset + 4 {
             let query = Query {
                 sid: 0,
