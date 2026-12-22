@@ -11,6 +11,7 @@ const RESET: u32 = EVENT + 0x60;
 const HOST: u32 = EVENT + 0x50;
 const INFO: u32 = EVENT + 0x78;
 const PROJECT: u32 = EVENT + 0x9a;
+const ENGINEERING: u32 = 0x7f_ff80;
 const SWRST: u32 = 0x3f0fe;
 const TRIM: u32 = 0x1f64e;
 const BOOT: u32 = 0x3f10d;
@@ -52,6 +53,12 @@ impl<B: Spi + ?Sized, H: Sleep + Diag + ?Sized> Link<'_, B, H> {
     async fn reset(&mut self) -> Result<()> {
         self.write(SWRST, &[0x69]).await?;
         hw::wait::delay(self.h, self.cfg.timeouts.reset).await;
+        Ok(())
+    }
+    // nvt_eng_reset.
+    pub(crate) async fn engineering(&mut self) -> Result<()> {
+        self.write(ENGINEERING, &[0x5a]).await?;
+        hw::wait::delay(self.h, self.cfg.timeouts.release).await;
         Ok(())
     }
     pub(crate) async fn identify(&mut self) -> Result<()> {

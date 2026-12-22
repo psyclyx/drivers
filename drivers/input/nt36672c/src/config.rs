@@ -4,6 +4,8 @@ use hw::{Bound, time::ms};
 /// Controller settling intervals and polling bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
+    /// From the engineering reset to the release of the reset line.
+    pub release: Duration,
     /// Bootloader reset delay.
     pub reset: Duration,
     /// Delay before another chip identification attempt.
@@ -25,6 +27,7 @@ pub struct Timeouts {
 impl Timeouts {
     /// Vendor Linux timings.
     pub const LINUX: Self = Self {
+        release: ms(1),
         reset: ms(5),
         trim: ms(10),
         start: ms(5),

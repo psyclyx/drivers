@@ -50,6 +50,23 @@ fn boot(data: &[u8]) {
 }
 
 #[test]
+fn engineering_reset_before_release() {
+    let data = image();
+    let fw = Firmware::parse(&data).unwrap();
+    let (s, mut spi, mut c) = setup(fw.version());
+    s.run_within(ms(200), async {
+        c.hold(&mut spi, &s).await.unwrap();
+        assert_eq!(c.state(), State::Attached);
+        c.start(&mut spi, &s, &fw).await.unwrap();
+    })
+    .unwrap();
+    // nvt_eng_reset, then the page of the bootloader reset.
+    let wanted: [&[u8]; 3] = [&[0xff, 0xff, 0xff], &[0x80, 0x5a], &[0xff, 7, 0xe1]];
+    let sent = spi.bus.messages.iter().map(|m| &m.1[..]);
+    assert!(sent.take(3).eq(wanted));
+}
+
+#[test]
 fn partitions_and_crc() {
     let data = image();
     let fw = Firmware::parse(&data).unwrap();

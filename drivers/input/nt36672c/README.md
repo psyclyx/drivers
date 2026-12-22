@@ -9,8 +9,9 @@ and explicit ESD and watchdog reports.
 
 The caller supplies trusted firmware, the SPI client and reset timing.
 `Firmware::parse` checks the footer, version pair, overlay table and
-SRAM ranges, then recomputes the ILM and DLM CRCs. Call `start` after
-reset or `adopt` for an existing application. `Config::LINUX` supplies
+SRAM ranges, then recomputes the ILM and DLM CRCs. After power on, call `hold` with the reset
+line asserted, release the line and call `start`. Call `start` alone after
+any other reset, or `adopt` for an existing application. `Config::LINUX` supplies
 bounded waits and retry counts, including two additional downloads
 after a boot timeout. The final failure retains the controller's CRC
 diagnostics in `boot_crc`. Only the display owner may call

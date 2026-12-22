@@ -144,6 +144,25 @@ impl Controller {
         );
         r
     }
+    /// Stop the controller while its reset line is still asserted. Release
+    /// the line afterwards and call [`Self::start`]. Nothing answers here,
+    /// so a missing controller goes unnoticed until then.
+    /// linux: nvt_power_control.
+    pub async fn hold<B: Spi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        spi: &mut B,
+        h: &H,
+    ) -> Result<()> {
+        let r = Link {
+            client: self.client,
+            cfg: &self.cfg,
+            spi,
+            h,
+        }
+        .engineering()
+        .await;
+        self.finish(h, r, State::Attached)
+    }
     /// Reset, identify, download, program both CRC banks and check firmware.
     pub async fn start<B: Spi + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
