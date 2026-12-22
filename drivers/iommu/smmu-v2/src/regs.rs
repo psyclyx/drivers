@@ -139,6 +139,10 @@ pub const EXIDENABLE: u32 = 1 << 3;
 pub const EXIDVALID: u32 = 1 << 10;
 /// Normal entry valid.
 pub const SMR_VALID: u32 = 1 << 31;
+/// S2CR route type field.
+pub const TYPE: u32 = 3 << 16;
+/// S2CR bypass route.
+pub const BYPASS: u32 = 1 << 16;
 /// S2CR fault route.
 pub const FAULT: u32 = 2 << 16;
 /// Non-shareable bypass.
@@ -170,12 +174,29 @@ pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
 }
 
 pub(crate) fn write_check(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
+    write_check_bits(m, r, value, u32::MAX)
+}
+
+/// Write everything, but insist only on `required`.
+pub(crate) fn write_check_bits(
+    m: &impl Mmio,
+    r: Reg<u32>,
+    value: u32,
+    required: u32,
+) -> Result<()> {
     m.write(r, value);
-    if read(m, r)? != value {
+    if (read(m, r)? ^ value) & required != 0 {
         return Err(crate::Fault::Readback(r.offset).into());
     }
     Ok(())
 }
+
+/// Implementations may fix these. SM4350 ignores the top address byte
+/// (TBI0 and TBI1) whatever it is told, and has no ASIDPNE hint. Neither
+/// changes what a context can reach.
+pub(crate) const TCR2_CHECK: u32 = !(3 << 5);
+/// See [`TCR2_CHECK`].
+pub(crate) const SCTLR_CHECK: u32 = !(1 << 12);
 
 /// Pending faults of a context.
 pub(crate) fn faults(cb: &impl Mmio) -> Result<u32> {

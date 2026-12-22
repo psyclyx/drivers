@@ -2,12 +2,12 @@
 use crate::{
     Caps, Error, Fault, Ids, Invalid, Mapping, Policy, Result, Route, Stream, Unsupported, Wait,
     regs::{
-        ACTLR, ATS1PR, ATSR, CBA2R, CBAR, CLIENTPD, DUMMY, EXIDENABLE, EXIDVALID, FAULT, GFSR, ID0,
-        ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR, TCR, TCR2, TLBGSTATUS, TLBGSYNC,
-        TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID, TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0, TTBR1,
-        USFCFG,
+        ACTLR, ATS1PR, ATSR, BYPASS, CBA2R, CBAR, CLIENTPD, DUMMY, EXIDENABLE, EXIDVALID, FAULT,
+        GFSR, ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR, SMR_VALID, TCR, TCR2,
+        TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID, TLBIVAL, TLBSTATUS,
+        TLBSYNC, TTBR0, TTBR1, TYPE, USFCFG,
     },
-    regs::{faults, read, write_check},
+    regs::{SCTLR_CHECK, TCR2_CHECK, faults, read, write_check, write_check_bits},
     wire,
 };
 use hw::{
@@ -139,6 +139,9 @@ pub struct Controller<M> {
     managed: [u64; 4],
     pub(crate) active: u128,
     pub(crate) routes: u64,
+    /// The hypervisor ignores S2CR writes that ask for a fault and turns
+    /// a bypass into one.
+    trapped: bool,
 }
 impl<M: Mmio> Controller<M> {
     /// Construct without touching MMIO.
@@ -151,6 +154,7 @@ impl<M: Mmio> Controller<M> {
             managed: [0; 4],
             active: 0,
             routes: 0,
+            trapped: false,
         }
     }
     /// Current lifecycle state.
@@ -256,7 +260,27 @@ impl<M: Mmio> Controller<M> {
         );
         r
     }
-    async fn init<H: Hal + ?Sized>(&self, h: &H, caps: Caps) -> Result<()> {
+    /// Whether S2CR writes go through a Qualcomm hypervisor that rewrites
+    /// them. Tried on the last unused entry, where the route is moot.
+    ///
+    /// linux: arm-smmu-qcom.c, qcom_smmu_cfg_probe.
+    fn trapped(&self, caps: Caps) -> Result<bool> {
+        for i in (0..usize::from(caps.slots)).rev() {
+            let s2cr = S2CR.at(i, 4);
+            let valid = if caps.extended {
+                read(&self.m, s2cr)? & EXIDVALID != 0
+            } else {
+                self.m.read(SMR.at(i, 4)) & SMR_VALID != 0
+            };
+            if !valid {
+                self.m.write(s2cr, BYPASS | 0xff);
+                return Ok(read(&self.m, s2cr)? & TYPE != BYPASS);
+            }
+        }
+        Ok(false)
+    }
+    async fn init<H: Hal + ?Sized>(&mut self, h: &H, caps: Caps) -> Result<()> {
+        self.trapped = self.trapped(caps)?;
         let m = &self.m;
         let prev = read(m, SCR0)?;
         if self.cfg.preserve {
@@ -292,7 +316,9 @@ impl<M: Mmio> Controller<M> {
         }
         self.global_sync(h).await?;
         h.fence(Fence::Full);
-        write_check(m, SCR0, control)
+        // Isolation depends on these. Fault reporting and broadcast hints
+        // may be missing: SM4350 drops GCFGFRE and GCFGFIE.
+        write_check_bits(m, SCR0, control, CLIENTPD | USFCFG | EXIDENABLE)
     }
 
     async fn synchronize<H: Hal + ?Sized>(
@@ -403,7 +429,15 @@ impl<M: Mmio> Controller<M> {
     }
     fn clear(&self, slot: u8) -> Result<()> {
         let i = usize::from(slot);
-        write_check(&self.m, S2CR.at(i, 4), FAULT | NSH)?;
+        if self.trapped {
+            // linux: arm-smmu-qcom.c, qcom_smmu_write_s2cr.
+            self.m.write(S2CR.at(i, 4), BYPASS | NSH);
+            if read(&self.m, S2CR.at(i, 4))? & TYPE != FAULT {
+                return Err(Fault::Readback(S2CR.at(i, 4).offset).into());
+            }
+        } else {
+            write_check(&self.m, S2CR.at(i, 4), FAULT | NSH)?;
+        }
         write_check(&self.m, SMR.at(i, 4), 0)
     }
     fn route(&self, caps: Caps, slot: u8, stream: Stream, bank: u8) -> Result<()> {
@@ -466,9 +500,9 @@ impl<M: Mmio> Controller<M> {
         let ttbr = cb.read(TTBR0);
         let control = read(&cb, SCTLR)?;
         if ttbr != image.ttbr
-            || control != image.sctlr
+            || (control ^ image.sctlr) & SCTLR_CHECK != 0
             || read(&cb, TCR)? != image.tcr[0]
-            || read(&cb, TCR2)? != image.tcr[1]
+            || (read(&cb, TCR2)? ^ image.tcr[1]) & TCR2_CHECK != 0
             || (if let Some(a) = image.actlr {
                 read(&cb, ACTLR)? != a
             } else {
@@ -493,7 +527,7 @@ impl<M: Mmio> Controller<M> {
         write_check(&gr1, CBA2R.at(i, 4), 1)?;
         write_check(&gr1, CBAR.at(i, 4), 1 << 16 | 15 << 12 | NSH)?;
         // TCR2 first. On v2 its contents determine the interpretation of TCR.
-        write_check(&cb, TCR2, image.tcr[1])?;
+        write_check_bits(&cb, TCR2, image.tcr[1], TCR2_CHECK)?;
         write_check(&cb, TCR, image.tcr[0])?;
         cb.write(TTBR0, image.ttbr);
         cb.write(TTBR1, image.ttbr & 0xffff_0000_0000_0000);
@@ -508,7 +542,7 @@ impl<M: Mmio> Controller<M> {
         }
         self.flush(h, caps, bank, None).await?;
         h.fence(Fence::DmaWrite);
-        write_check(&cb, SCTLR, image.sctlr)
+        write_check_bits(&cb, SCTLR, image.sctlr, SCTLR_CHECK)
     }
     /// Route one match key with explicit per-context attributes.
     /// A bank can serve several keys with the same domain and attributes.

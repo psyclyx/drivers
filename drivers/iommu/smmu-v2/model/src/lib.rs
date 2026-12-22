@@ -14,7 +14,7 @@ use smmu_v2::{
     regs::{
         ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FSR, FSYNR0,
         GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, MULTI, PAR, RESUME, S2CR, SCR0,
-        SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR, TLBGSTATUS, TLBIALL, TLBIALLNSNH,
+        SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBIALL, TLBIALLNSNH,
         TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
@@ -105,6 +105,8 @@ pub struct Model {
     fault: Option<Injection>,
     stalled: u128,
     locked: bool,
+    /// A Qualcomm hypervisor between the kernel and the registers.
+    trapped: bool,
     /// Ordered context resumes. True means terminate.
     pub resumed: Vec<(u8, bool)>,
     /// Fully assembled TLBI VA operands.
@@ -138,10 +140,18 @@ impl Model {
             fault: None,
             stalled: 0,
             locked: false,
+            trapped: false,
             resumed: Vec::new(),
             invalidations: Vec::new(),
             queries: 0,
         }
+    }
+    /// Behave like SM4350 under its hypervisor. SCR0 has no configuration
+    /// fault reports, SCTLR no ASIDPNE, and TCR2 always ignores the top
+    /// byte. Writes of a fault route are dropped, and a bypass route
+    /// becomes a fault route.
+    pub fn trap(&mut self) {
+        self.trapped = true;
     }
     /// Seed an existing route before handoff.
     pub fn firmware(&mut self, slot: u8, stream: Stream, route: Route) {
@@ -385,6 +395,9 @@ impl DwordRegs for Model {
             if r == FSR.offset {
                 return self.reg(o) | 2 << 9;
             }
+            if r == TCR2.offset && self.trapped {
+                return self.reg(o) | 3 << 5;
+            }
             if r == TLBSTATUS.offset {
                 return u32::from(self.fault == Some(Injection::Context));
             }
@@ -408,6 +421,13 @@ impl DwordRegs for Model {
             return;
         }
         let old = self.reg(o);
+        let routes = S2CR.offset..S2CR.offset + 4 * usize::from(self.caps.slots);
+        let value = match (self.trapped, value >> 16 & 3) {
+            (true, _) if o == SCR0.offset => value & !0x30,
+            (true, 1) if routes.contains(&o) => value & !(3 << 16) | 2 << 16,
+            (true, 2) if routes.contains(&o) => return,
+            _ => value,
+        };
         self.set(o, value);
         if o == TLBIALLNSNH.offset {
             self.tlb.clear();
@@ -425,6 +445,9 @@ impl DwordRegs for Model {
             return;
         }
         let reg = o % self.caps.page;
+        if reg == SCTLR.offset && self.trapped {
+            self.set(o, value & !(1 << 12));
+        }
         let page = o - reg;
         let bank = ((page - self.caps.bank(0)) / self.caps.page) as u8;
         if reg == RESUME.offset {

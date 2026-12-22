@@ -122,6 +122,49 @@ fn handoff_and_reclaim() {
     assert!(c.lookup(QUERY.sid).unwrap().is_none());
     assert_eq!(c.mapping(6).unwrap().unwrap().route, Route::Bypass);
 }
+/// The same life under a hypervisor that rewrites routes. A bypass must
+/// never become visible, not even on the entry used to find out.
+#[test]
+fn trapped_routes() {
+    for full in [false, true] {
+        let mut model = Model::default();
+        model.trap();
+        model.firmware(2, STREAM, Route::Translate(1));
+        for slot in (3..8).filter(|_| full) {
+            model.firmware(slot, Stream::exact(slot.into()), Route::Translate(0));
+        }
+        let (sim, mut c) = setup(model, Config::v500(BYTES));
+        assert_eq!(sim.mmio().read(SCR0) & 0x30, 0);
+        let d = tables(&sim, &c, 2);
+        assert_eq!(translate(&sim, QUERY), Ok(QUERY.iova));
+        sim.run(c.release_firmware(&sim, 2)).unwrap();
+        assert_eq!(translate(&sim, QUERY), Err(Abort::Stream));
+        sim.run(c.attach(&sim, STREAM, &d, POLICY)).unwrap();
+        assert_eq!(translate(&sim, QUERY), Err(Abort::Translation));
+        // Sharing compares registers that do not read as written.
+        if !full {
+            let other = Stream::exact(81);
+            sim.run(c.attach(&sim, other, &d, POLICY)).unwrap();
+            sim.run(c.detach(&sim, other)).unwrap();
+        }
+        sim.run(c.stop(&sim)).unwrap();
+        assert_eq!(translate(&sim, QUERY), Err(Abort::Stream));
+    }
+}
+
+/// Without the bits isolation rests on there is no point in going on.
+#[test]
+fn unmatched_streams_must_fault() {
+    let mut model = Model::default();
+    model.inject(Injection::Reject(SCR0.offset));
+    let sim = Sim::new(model, DMA_BASE);
+    let mut c = Controller::new(sim.mmio(), Config::v500(BYTES));
+    assert_eq!(
+        sim.run(c.start(&sim)),
+        Err(Fault::Readback(SCR0.offset).into())
+    );
+}
+
 #[test]
 fn failed_firmware_reclaim_tracks_only_the_retiring_bank_until_stop() {
     for (shared, drop_control) in [(false, true), (false, false), (true, false)] {

@@ -61,11 +61,11 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Twenty tests cover extended IDs, handoff, wildcard ACTLR selection,
+Twenty-two tests cover extended IDs, handoff, wildcard ACTLR selection,
 retargeting and sharing,
 empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
-faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
-the translation and fault path with removal at 147 MMIO boundaries.
+faults, a hypervisor that rewrites routes, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
+the translation and fault path with removal at 150 MMIO boundaries.
 WASI runs a translated read through the same table bytes as the
 hardware model, then faults after unmap. Kani checks wildcard
 intersection, geometry, ACTLR agreement and VA operand packing. Criterion covers those two
@@ -78,6 +78,9 @@ for detach and 488 for stop.
 This implementation covers stream matching and non-secure stage 1.
 Stream indexing, stage 2, nested translation, AArch32 formats and
 performance/debug buses are outside that path. The model caches
-leaf translations. It has no speculative hardware walker. Clock
-and power sequencing, firmware ownership, bus ordering and timings
-still need validation on silicon.
+leaf translations. It has no speculative hardware walker.
+
+Handoff, route reclaim, attach, mapping and detach have run on an
+SM4350 (Snapdragon 480) with its hypervisor in place, for one USB
+controller. TBUs, stalls, cold reset and power sequencing still need
+validation on silicon.
