@@ -1,7 +1,7 @@
 //! More groups than slots and address spaces, doing everything at once and
 //! being interrupted by everything, against an oracle that only counts.
 
-#![allow(clippy::many_single_char_names)] // Groups are a, b and c.
+#![allow(clippy::many_single_char_names, clippy::needless_range_loop)] // Groups are a, b and c.
 
 mod common;
 
@@ -95,6 +95,7 @@ struct Run {
     signals: [u64; 64],
     next: usize,
     lost: usize,
+    unflushed: bool,
     /// The firmware has died, and perhaps nobody has noticed.
     dying: bool,
 }
@@ -113,11 +114,12 @@ impl Run {
             signals: [0; 64],
             next: 0,
             lost: 0,
+            unflushed: false,
             dying: false,
         };
         for n in 0..CLIENTS {
             let c = r.w.client([Class::Low, Class::Medium, Class::High][n % 3]);
-            r.w.heap(c, 4, 1, limits());
+            r.w.heap(c, 8, 1, limits());
             r.all.push(Expected::default());
             r.all[c].jobs[0].push((false, Some(true)));
         }
@@ -129,8 +131,10 @@ impl Run {
         let end = self.w.sim.now().saturating_add(us(limit));
         loop {
             let left = end.since(self.w.sim.now());
-            match self.w.until(left, &done) {
-                Ok(r) => return r,
+            match self.w.until(left.min(ms(5)), &done) {
+                Ok(true) => return true,
+                Ok(false) if left <= ms(5) => return false,
+                Ok(false) => self.settle_debts(),
                 Err(e) => self.revive(e),
             }
         }
@@ -149,7 +153,10 @@ impl Run {
     /// The caller answers for signals that will never come: whoever waits
     /// may go on. One that did come does no harm.
     fn settle_debts(&mut self) {
-        for i in (0..CLIENTS).filter(|&i| self.w.clients[i].is_some()).collect::<Vec<_>>() {
+        for i in (0..CLIENTS)
+            .filter(|&i| self.w.clients[i].is_some())
+            .collect::<Vec<_>>()
+        {
             let over = self
                 .w
                 .at(i)
@@ -171,7 +178,14 @@ impl Run {
     }
 
     /// Submit, waiting for room if there is none. False if the group is over.
-    fn submit(&mut self, i: usize, q: usize, program: &[u64], adds: bool, works: impl Into<Option<bool>>) -> bool {
+    fn submit(
+        &mut self,
+        i: usize,
+        q: usize,
+        program: &[u64],
+        adds: bool,
+        works: impl Into<Option<bool>>,
+    ) -> bool {
         loop {
             match self.w.try_submit(i, q, program) {
                 Ok(_) => {
@@ -255,6 +269,7 @@ impl Run {
             Op::Render(c, n) => {
                 // Up to four chunks there are, more fails the job.
                 self.all[c].chunks += n;
+                // A few may be lost when the group is moved.
                 let works = (self.all[c].chunks <= 4).then_some(true);
                 self.submit(c, 0, &render(n), false, works);
             }
@@ -303,7 +318,10 @@ impl Run {
                 }
                 self.w.rails(false, false);
                 self.w.rails(true, rails == Rails::Kept);
-                assert_eq!(self.w.resume(rails), Ok(Escalation::Done));
+                match self.w.resume(rails) {
+                    Ok(e) => assert_eq!(e, Escalation::Done),
+                    Err(e) => self.revive(e),
+                }
             }
             Op::Reset => {
                 self.w.c.give_up(&self.w.sim);
@@ -317,7 +335,9 @@ impl Run {
             Op::LoseInterrupt(line) => {
                 self.w.inject(Injection::LoseInterrupts(line, 1));
                 // The end of a flush: then nobody can say who was saved.
+                // What jobs left in the caches goes with it.
                 self.lost += usize::from(line == Line::Gpu);
+                self.unflushed |= line == Line::Gpu;
             }
             Op::Run(n) => {
                 self.until(n, |_| false);
@@ -337,7 +357,8 @@ impl Run {
         self.take_page(c, &d);
         if n.and_then(|n| self.w.result(c, q, n)) == Some(true) {
             d.sync_for_cpu(128, 4);
-            assert_eq!(d.read_u32_le(128), value);
+            let found = d.read_u32_le(128);
+            assert!(found == value || self.unflushed, "{found} {value}");
         }
     }
     fn take_page(&mut self, c: usize, d: &Dma) {
@@ -375,7 +396,10 @@ impl Run {
         }
         let _group = self.w.g.remove(old.group).unwrap();
         loop {
-            let f = self.w.c.release_space(&self.w.sim, &self.w.g, &mut old.space);
+            let f = self
+                .w
+                .c
+                .release_space(&self.w.sim, &self.w.g, &mut old.space);
             match self.w.sim.run(f) {
                 Ok(()) => break,
                 Err(e) => self.revive_without(e),
@@ -388,7 +412,7 @@ impl Run {
         self.dying = false;
         assert_eq!(self.w.client(class), c);
         self.all[c] = Expected::default();
-        self.w.heap(c, 4, 1, limits());
+        self.w.heap(c, 8, 1, limits());
         self.all[c].jobs[0].push((false, Some(true)));
     }
 
@@ -418,7 +442,7 @@ impl Run {
             for (d, &(adds, works)) in told.iter().zip(&e.jobs[q]) {
                 // The one or the other, unless the group ended before.
                 let right = works.is_none_or(|w| w != d.2);
-                assert!(right || (d.2 && end.is_some()), "job {} of {q}", d.1);
+                assert!(right || (d.2 && end.is_some()), "{i}: job {} of {q}", d.1);
                 counted += u32::from(adds && !d.2);
             }
             let at = COUNT * (1 + q);
@@ -440,6 +464,7 @@ impl Run {
         self.until(25_000, |_| false);
         self.settle_debts();
         assert!(self.until(1_000_000, World::drained), "{}", self.w.stuck());
+        self.w.heal();
         for c in 0..CLIENTS {
             self.unmap(c);
         }
@@ -459,7 +484,8 @@ impl Run {
                 && !ended
             {
                 client.data.sync_for_cpu(0, 4);
-                assert_eq!(client.data.read_u32_le(0), value);
+                let found = client.data.read_u32_le(0);
+                assert!(found == value || self.unflushed, "{found} {value}");
             }
         }
         self.w.clean();

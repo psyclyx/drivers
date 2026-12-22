@@ -369,7 +369,12 @@ impl Mmu {
             entry
         };
         let truth = walk(&tables, page, cfg, &mut Vec::new(), |at| raw_read(bus, at));
-        if truth != Ok(entry) {
+        // A page that was not there and still is not may be remembered with
+        // the level at which the walk ended then: a neighbour's new table
+        // changes that, and nobody flushes for it.
+        // linux: kbase `mmu_flush_invalidate_insert_pages()` takes the
+        // range of the new pages only.
+        if truth != Ok(entry) && !(matches!(truth, Ok(Err(_))) && entry.is_err()) {
             self.note(Violation::StaleTranslation { slot: n, va: page });
         }
         let fault = match entry {

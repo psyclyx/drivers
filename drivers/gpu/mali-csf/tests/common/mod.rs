@@ -108,6 +108,10 @@ pub struct World {
     pub gpu: GpuIrqHandle<SimMmio<Model>>,
     pub clients: Vec<Option<Client>>,
     pub common: Dma,
+    /// Where page tables are or were, 16 pages each.
+    pub tables: Vec<u64>,
+    /// Reports of clients that are out of the list for a moment.
+    pub early: Vec<(Handle, Report)>,
     pub seen: Seen,
     pub next: Instant,
     pub idle: bool,
@@ -140,7 +144,8 @@ pub fn small(groups: u32, spaces: u32) -> ModelConfig {
 pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
     let image = model.firmware.clone();
     let sim = mali_csf_model::sim(model);
-    let c = controller(&sim, sim.mmio(), &image, cfg);
+    let mut tables = Vec::new();
+    let c = controller(&sim, sim.mmio(), &image, cfg, &mut tables);
     World {
         job: c.job_irq_handle(),
         mmu: c.mmu_irq_handle(),
@@ -148,6 +153,8 @@ pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
         g: Groups::new(),
         common: zeroed(&sim, PAGE),
         clients: Vec::new(),
+        tables,
+        early: Vec::new(),
         seen: Seen::default(),
         next: Instant::ZERO,
         idle: false,
@@ -160,14 +167,17 @@ pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
     }
 }
 
-pub fn controller<M: hw::Mmio + Clone>(sim: &S, regs: M, image: &[u8], cfg: &Config) -> Ctrl<M> {
+pub fn controller<M: hw::Mmio + Clone>(
+    sim: &S,
+    regs: M,
+    image: &[u8],
+    cfg: &Config,
+    tables: &mut Vec<u64>,
+) -> Ctrl<M> {
     let need = Image::parse(image).unwrap().footprint() as usize;
-    Controller::new(
-        regs,
-        sim.alloc(need, PAGE as u64),
-        sim.alloc(16 * PAGE, PAGE as u64),
-        cfg,
-    )
+    let own = sim.alloc(16 * PAGE, PAGE as u64);
+    tables.push(own.bus_addr().0);
+    Controller::new(regs, sim.alloc(need, PAGE as u64), own, cfg)
 }
 
 pub fn zeroed(sim: &S, len: usize) -> Dma {
@@ -259,6 +269,7 @@ impl World {
 
     pub fn space(&mut self) -> Space<Dma, 4> {
         let tables = self.sim.alloc(16 * PAGE, PAGE as u64);
+        self.tables.push(tables.bus_addr().0);
         self.c.new_space(tables).map_err(|(e, _)| e).unwrap()
     }
     pub fn map(&mut self, s: &mut Space<Dma, 4>, va: u64, d: &Dma, a: Attributes) {
@@ -475,9 +486,15 @@ impl World {
 
     /// Collect finished jobs and reports.
     pub fn collect(&mut self) {
-        while let Some((h, report)) = self.g.report() {
+        let mut all = core::mem::take(&mut self.early);
+        while let Some(r) = self.g.report() {
+            all.push(r);
+        }
+        for (h, report) in all {
+            let mut found = false;
             for c in self.clients.iter_mut().flatten() {
                 if c.group == h {
+                    found = true;
                     c.reports.push(report);
                     match report {
                         Report::Fault { .. } => {}
@@ -489,6 +506,9 @@ impl World {
                         }
                     }
                 }
+            }
+            if !found && self.g.get(h).is_some() {
+                self.early.push((h, report));
             }
         }
         for c in self.clients.iter_mut().flatten() {

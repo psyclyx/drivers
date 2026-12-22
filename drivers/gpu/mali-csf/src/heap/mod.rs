@@ -7,6 +7,11 @@
 //! belongs to the GPU until the group is gone and its caches were flushed:
 //! then [`Heap::reclaim`].
 //!
+//! The firmware does not say when it has taken a chunk. One that arrives while
+//! the group leaves its slot may be forgotten there: the firmware asks again
+//! afterwards, and the first stays lent. Linux has the same leak. Allow for a
+//! few chunks more than the streams need.
+//!
 //! linux: `panthor_heap.c`; kbase `mali_kbase_csf_tiler_heap.c`
 
 pub mod oom;

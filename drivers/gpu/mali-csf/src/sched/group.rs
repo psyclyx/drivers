@@ -95,10 +95,11 @@ impl<D: DmaBuffer> Queue<D> {
     pub fn extract(&self) -> u64 {
         shared::get(&self.pages, iface::CS_USER_OUTPUT_PAGE, iface::CS_EXTRACT)
     }
-    /// Submit everything up to `end`: for a producer inside the kernel. The
-    /// commands reach memory first.
+    /// Submit everything up to `end`, in bytes since the beginning: for a
+    /// producer inside the kernel. The commands, already synced, reach memory
+    /// first. Then [`Controller::kick`](crate::Controller::kick).
     #[inline]
-    pub(crate) fn publish<B: Barrier>(&mut self, b: &B, end: u64) {
+    pub fn publish<B: Barrier>(&mut self, b: &B, end: u64) {
         b.fence(Fence::DmaWrite);
         shared::set(&mut self.pages, 0, iface::CS_INSERT, end);
     }
@@ -454,7 +455,8 @@ impl<D: DmaBuffer, const Q: usize, const G: usize> Groups<D, Q, G> {
     pub fn get(&self, handle: Handle) -> Option<&Group<D, Q>> {
         self.entries[self.index(handle).ok()?].as_ref()
     }
-    pub(crate) fn queue_mut(&mut self, handle: Handle, queue: usize) -> Result<&mut Queue<D>> {
+    /// One queue of a group, to [`publish`](Queue::publish) to.
+    pub fn queue_mut(&mut self, handle: Handle, queue: usize) -> Result<&mut Queue<D>> {
         let i = self.index(handle)?;
         self.entries[i]
             .as_mut()
