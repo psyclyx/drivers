@@ -317,11 +317,21 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-adreno-model",
+ "pure-clock",
  "pure-gpu",
  "pure-hw",
  "pure-iommu",
  "pure-probe",
+ "pure-qcom-cc",
+ "pure-qcom-cc-model",
+ "pure-qcom-gdsc",
+ "pure-qcom-gdsc-model",
+ "pure-regulator",
+ "pure-scm",
+ "pure-scm-model",
  "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
 ]
 
 [[package]]
