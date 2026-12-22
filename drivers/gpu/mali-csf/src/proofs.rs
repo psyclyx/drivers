@@ -1,9 +1,11 @@
 //! Kani proofs of the pure parts. Run with `scripts/kani.sh -p mali-csf`.
 
-use crate::fw::layout::{Broken, discover};
+use crate::fw::layout::{Blocks, Layout, locate, separate};
 use crate::heap::oom::{Answer, Limits, Passes, answer, chunk_pointer};
+use crate::iface;
 use crate::mmu::encode::{Attributes, MemoryType, lock_region, transcfg};
 use crate::request::{Level, Toggle};
+use crate::sched::plan::{Candidate, Class, MAX_PRIORITY, priorities};
 use crate::sched::{Condition, SyncWait};
 use crate::slots::{Acquire, Slots};
 use crate::wire::image;
@@ -190,10 +192,10 @@ fn image_entry() {
     }
 }
 
-/// Whatever the firmware writes, every block the driver will touch lies in
-/// the shared section and is aligned.
+/// Whatever the firmware writes, only the section is read, and every block
+/// the driver will touch lies in it and is aligned.
 #[kani::proof]
-#[kani::unwind(5)]
+#[kani::unwind(4)]
 fn interface_discovery() {
     let size: u32 = kani::any();
     kani::assume(size <= 1 << 28);
@@ -201,22 +203,44 @@ fn interface_discovery() {
         assert!(at % 4 == 0 && at < size && size - at >= 4);
         kani::any()
     };
-    match discover::<1, 1>(size, read) {
-        Ok(l) => {
-            let host = [l.glb.input, l.csg[0].input, l.cs[0][0].input];
-            let firmware = [l.glb.output, l.csg[0].output, l.cs[0][0].output];
-            for at in host.into_iter().chain(firmware) {
-                assert!(at % 8 == 0 && at < size);
-            }
-            for h in host {
-                for f in firmware {
-                    assert!(h / 128 != f / 128);
-                }
-            }
-            assert!(l.suspend_size != 0);
+    if let Ok(l) = locate::<1, 1>(size, read) {
+        for b in [l.glb, l.csg[0], l.cs[0][0]] {
+            assert!(b.input % 8 == 0 && b.input < size);
+            assert!(b.output % 8 == 0 && b.output < size);
         }
-        Err(Broken::Uneven) => {}
-        Err(_) => {}
+        assert!(l.suspend_size != 0);
+    }
+}
+
+/// Wherever the blocks lie, an accepted layout has no line that both the
+/// host and the firmware write.
+#[kani::proof]
+#[kani::unwind(5)]
+fn interface_lines() {
+    let block = || {
+        let b = Blocks {
+            input: kani::any(),
+            output: kani::any(),
+        };
+        kani::assume(b.input < 1 << 28 && b.output < 1 << 28);
+        b
+    };
+    let l = Layout::<1, 1> {
+        version: iface::GlbVersion(1),
+        groups: 1,
+        queues: 1,
+        features: iface::StreamFeatures(0),
+        suspend_size: 1,
+        glb: block(),
+        csg: [block()],
+        cs: [[block()]],
+    };
+    if separate(&l).is_ok() {
+        for h in [l.glb.input, l.csg[0].input, l.cs[0][0].input] {
+            for f in [l.glb.output, l.csg[0].output, l.cs[0][0].output] {
+                assert!(h / 128 != f / 128);
+            }
+        }
     }
 }
 
@@ -290,5 +314,43 @@ fn sync_waits() {
             wait(Condition::Above).over(seen),
             wait(Condition::Above).over(noise)
         );
+    }
+}
+
+/// Priorities fall with rank, and none is one that another group still
+/// holds: slots change one at a time, and two groups must never share one.
+#[kani::proof]
+#[kani::unwind(6)]
+fn priorities_never_meet() {
+    let on = |slot: u8| {
+        let p: u8 = kani::any();
+        kani::assume(p <= MAX_PRIORITY);
+        kani::any::<bool>().then_some((slot, p))
+    };
+    let groups: [Candidate; 4] = core::array::from_fn(|i| Candidate {
+        class: Class::Medium,
+        space: 0,
+        on: on(i as u8),
+        idle: false,
+        usable: true,
+        turn: 0,
+    });
+    for i in 0..4 {
+        for k in 0..i {
+            if let (Some(a), Some(b)) = (groups[i].on, groups[k].on) {
+                kani::assume(a.1 != b.1);
+            }
+        }
+    }
+    // Any three of the four, in any order.
+    let order: [usize; 3] = kani::any();
+    kani::assume(order.iter().all(|&i| i < 4));
+    kani::assume(order[0] != order[1] && order[0] != order[2] && order[1] != order[2]);
+    let given = priorities::<3>(&groups, &order.map(Some));
+    assert!(given[0] <= MAX_PRIORITY && given[0] > given[1] && given[1] > given[2]);
+    for rank in 0..3 {
+        for (i, g) in groups.iter().enumerate() {
+            assert!(i == order[rank] || g.on.is_none_or(|(_, p)| p != given[rank]));
+        }
     }
 }

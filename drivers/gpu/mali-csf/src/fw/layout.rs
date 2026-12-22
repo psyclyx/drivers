@@ -123,6 +123,16 @@ pub fn discover<const N: usize, const Q: usize>(
     size: u32,
     read: impl Fn(u32) -> u32,
 ) -> Result<Layout<N, Q>, Broken> {
+    let layout = locate(size, read)?;
+    separate(&layout)?;
+    Ok(layout)
+}
+
+/// Find every block; each lies in the section and is aligned.
+pub(crate) fn locate<const N: usize, const Q: usize>(
+    size: u32,
+    read: impl Fn(u32) -> u32,
+) -> Result<Layout<N, Q>, Broken> {
     const { assert!(N > 0 && N <= iface::MAX_CSGS && Q > 0 && Q <= iface::MAX_CS_PER_CSG) };
     let start = iface::CSF_MCU_SHARED_REGION_START;
     let control = |at: u32, len: u32| {
@@ -209,12 +219,11 @@ pub fn discover<const N: usize, const Q: usize>(
     if out.suspend_size == 0 || out.suspend_size > MAX_SUSPEND {
         return Err(Broken::SuspendSize(out.suspend_size));
     }
-    separate(&out)?;
     Ok(out)
 }
 
 /// No line is written by the host and by the firmware.
-fn separate<const N: usize, const Q: usize>(l: &Layout<N, Q>) -> Result<(), Broken> {
+pub(crate) fn separate<const N: usize, const Q: usize>(l: &Layout<N, Q>) -> Result<(), Broken> {
     let used = || {
         let groups = &l.csg[..l.groups.into()];
         let queues = l.cs[..l.groups.into()]

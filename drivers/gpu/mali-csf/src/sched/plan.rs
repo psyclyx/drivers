@@ -199,7 +199,7 @@ pub fn plan<const N: usize>(
 /// it has if the others fit around it, which spares a request. Both work as
 /// long as at most half the values are taken, which is true of every chip up
 /// to 8 slots. Beyond that this is what Linux does, sharing for a moment.
-fn priorities<const N: usize>(groups: &[Candidate], order: &[Option<usize>]) -> [u8; N] {
+pub(crate) fn priorities<const N: usize>(groups: &[Candidate], order: &[Option<usize>]) -> [u8; N] {
     let mut out: [u8; N] = core::array::from_fn(|rank| MAX_PRIORITY.saturating_sub(rank as u8));
     let taken = groups.iter().filter_map(|g| g.on);
     let mut free = taken.fold(u16::MAX, |f, (_, p)| f & !(1 << p));
