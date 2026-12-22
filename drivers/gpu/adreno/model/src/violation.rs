@@ -88,8 +88,8 @@ pub enum Violation {
     /// The CP was told to switch tables, but the secure world has not
     /// routed the context bank to it.
     ApertureClosed,
-    /// The table was switched while the cache still held unwritten data of
-    /// the old one.
+    /// The table was switched while the shader cache still held unwritten
+    /// data of the old one.
     DirtyCacheAtSwitch,
     /// User commands ran with the previous table's data still cached.
     CacheNotInvalidated,

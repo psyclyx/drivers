@@ -776,7 +776,9 @@ impl<T: Translate> Model<T> {
             self.complain(Violation::ApertureClosed);
             return Err(Stop::Dead);
         }
-        if self.uche.dirty() || self.ccu.dirty() {
+        // Not the colour cache: only the stream can flush that, and Linux
+        // too throws its contents away right after the switch.
+        if self.uche.dirty() {
             self.complain(Violation::DirtyCacheAtSwitch);
         }
         let ttbr0 = u64::from(p[0]) | u64::from(p[1]) << 32;
