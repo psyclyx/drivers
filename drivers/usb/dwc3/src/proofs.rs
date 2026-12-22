@@ -456,19 +456,24 @@ fn trb_flags_rules() {
     );
 }
 
-/// On an isochronous endpoint `zero` adds no TRB; OUT alignment still does.
+/// On an isochronous endpoint `zero` adds no TRB; OUT alignment still does,
+/// and fills the last packet. For any packet size and any length, given the
+/// remainder: dividing by an unknown size is slow, and [`request_shape`]
+/// has the division at every usual size.
 #[kani::proof]
 fn request_shape_isoc() {
     let dir_in: bool = kani::any();
-    let total = u32::from(kani::any::<u16>());
     let mps: u16 = kani::any();
-    kani::assume((1..=1024).contains(&mps));
-    let s = RequestShape::for_kind(dir_in, true, mps, total, kani::any());
-    let rem = total % u32::from(mps);
+    let (total, rem): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(rem < u32::from(mps) && rem <= total);
+    let s = RequestShape::with_rem(dir_in, true, mps, total, rem, kani::any());
     if dir_in {
-        assert!(!s.bounce && s.normal);
+        assert!(!s.bounce && s.normal && s.bounce_len == 0);
     } else {
+        assert_eq!(s.normal, total != 0);
         assert_eq!(s.bounce, rem != 0 || total == 0);
+        let last = if s.bounce { u32::from(mps) } else { 0 };
+        assert_eq!(rem + s.bounce_len, last);
     }
 }
 

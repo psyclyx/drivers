@@ -151,15 +151,29 @@ impl RequestShape {
     /// `zero` is ignored).
     #[must_use]
     pub const fn for_kind(dir_in: bool, isoc: bool, mps: u16, total: u32, zero: bool) -> Self {
-        let mps = mps as u32;
-        let rem = if mps == 0 { 0 } else { total % mps };
+        let rem = if mps == 0 { 0 } else { total % mps as u32 };
+        Self::with_rem(dir_in, isoc, mps, total, rem, zero)
+    }
+    /// The shape, given the bytes left over after the last whole packet.
+    pub(crate) const fn with_rem(
+        dir_in: bool,
+        isoc: bool,
+        mps: u16,
+        total: u32,
+        rem: u32,
+        zero: bool,
+    ) -> Self {
         let extra = (total != 0 && zero && rem == 0 && !isoc) || (!dir_in && rem != 0);
         let normal = dir_in || total != 0;
         let bounce = extra || (!dir_in && total == 0);
         Self {
             normal,
             bounce,
-            bounce_len: if dir_in || !bounce { 0 } else { mps - rem },
+            bounce_len: if dir_in || !bounce {
+                0
+            } else {
+                mps as u32 - rem
+            },
         }
     }
     /// TRBs for a request of `nseg` segments.
