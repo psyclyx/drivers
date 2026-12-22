@@ -11,6 +11,7 @@ use crate::setup::{CSR_CLONE_CLEAR, CSR_CLONE_SET, csr_detected, csr_is_fake};
 use bt_hci::Quirks;
 use bt_hci::wire::PacketType;
 use bt_hci::wire::rp::LocalVersion;
+use hw::ByteSource;
 
 /// An event of up to 6 bytes split at any point reassembles to itself,
 /// and the reassembler is empty afterwards.
@@ -44,33 +45,53 @@ fn event_any_split() {
     assert_eq!(r.pending(), 0);
 }
 
-/// Any 10 bytes, fed as two transfers of 5, into a 6-byte ACL reassembler:
-/// nothing is read past a transfer, pending never exceeds the buffer, and
-/// a complete frame is exactly header plus announced length (the
-/// proptests run the same property over long streams and every split).
+/// One piece of a packet of any kind but a command, from any state between
+/// two pieces, out of a transfer of any length and content: it reads inside
+/// the transfer, takes at least a byte, and leaves a state that is valid
+/// again. So over any stream, however it is split, the 8-byte buffer never
+/// overflows and a complete frame is exactly header and announced payload.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(9)]
 fn acl_never_overflows() {
-    let b: [u8; 10] = kani::any();
-    let mut r: Reassembler<6> = Reassembler::new(PacketType::Acl);
-    for t in 0..2 {
-        let mut off = 5 * t;
-        let end = off + 5;
-        for _ in 0..3 {
-            if off >= end {
-                break;
-            }
-            let (n, f) = r.feed(&b[..], off, end - off);
-            assert!(n <= end - off);
-            off += n;
-            assert!(r.pending() <= 6);
-            if f == Fed::Complete {
-                let fr = r.frame().unwrap();
-                let dlen = usize::from(u16::from_le_bytes([fr[2], fr[3]]));
-                assert_eq!(fr.len(), 4 + dlen);
-                r.consume();
-            }
+    let kind = match kani::any::<u8>() {
+        0 => PacketType::Event,
+        1 => PacketType::Acl,
+        2 => PacketType::Sco,
+        _ => PacketType::Iso,
+    };
+    let mut r: Reassembler<8> = Reassembler::any(kind);
+    let (off, len): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(len > 0);
+    let Some(end) = off.checked_add(len) else {
+        return;
+    };
+    let before = r.pending();
+    match r.take(&AnyBytes(end), off, len) {
+        Some(n) => {
+            assert!(n >= 1 && n <= len && r.pending() == before + n);
+            assert!(r.is_valid());
         }
+        None => {
+            r.reset();
+            assert!(r.is_valid());
+        }
+    }
+    if let Some(frame) = r.frame() {
+        let payload = kind.payload_len(frame).unwrap();
+        assert_eq!(frame.len(), kind.header_len() + payload);
+    }
+}
+
+/// This many bytes, any at all.
+struct AnyBytes(usize);
+
+impl ByteSource for AnyBytes {
+    fn len(&self) -> usize {
+        self.0
+    }
+    fn read_into(&self, offset: usize, dst: &mut [u8]) {
+        assert!(offset <= self.0 && dst.len() <= self.0 - offset);
+        dst.fill_with(kani::any);
     }
 }
 
