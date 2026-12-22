@@ -15,3 +15,14 @@ pub fn div_ceil(n: u64, d: u64) -> u64 {
     kani::assume(multiple.is_some_and(|m| m >= n && m - n < d));
     q
 }
+
+/// `u32::div_ceil`, likewise.
+#[must_use]
+pub fn div_ceil_u32(n: u32, d: u32) -> u32 {
+    assert!(d != 0);
+    let (n, d) = (u64::from(n), u64::from(d));
+    let q: u32 = kani::any();
+    let multiple = u64::from(q) * d;
+    kani::assume(multiple >= n && multiple - n < d);
+    q
+}

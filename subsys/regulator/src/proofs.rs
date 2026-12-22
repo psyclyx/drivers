@@ -60,7 +60,7 @@ fn restrictions_preserve_selectors() {
 /// Enough whole µs to cross the span at any slew rate, and none to spare.
 /// The µs are read from where [`in_nanos`] puts them.
 #[kani::proof]
-#[kani::stub(u32::div_ceil, div_ceil)]
+#[kani::stub(u32::div_ceil, hw::stubs::div_ceil_u32)]
 #[kani::stub(hw::time::us, in_nanos)]
 fn ramp_rounds_up_for_either_direction() {
     let (from, to, rate): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
@@ -180,15 +180,4 @@ fn unconfirmed_intervals_keep_the_longest() {
     assert_eq!(pending.pending(), !a.is_zero() || !b.is_zero());
     assert!(pending.unconfirmed >= a && pending.unconfirmed >= b);
     assert!(pending.unconfirmed == a || pending.unconfirmed == b);
-}
-
-/// `u32::div_ceil` by its definition, as [`hw::stubs::div_ceil`] is for
-/// `u64`: the one `q` whose multiple of `d` lies in `n..n + d`.
-fn div_ceil(n: u32, d: u32) -> u32 {
-    assert!(d != 0);
-    let (n, d) = (u64::from(n), u64::from(d));
-    let q: u32 = kani::any();
-    let multiple = u64::from(q) * d;
-    kani::assume(multiple >= n && multiple - n < d);
-    q
 }

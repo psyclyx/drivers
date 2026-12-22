@@ -341,7 +341,7 @@ fn bsizepkt_exact() {
 /// descriptors to cover every byte and none to spare.
 #[kani::proof]
 #[kani::unwind(3)]
-#[kani::stub(u32::div_ceil, div_ceil)]
+#[kani::stub(u32::div_ceil, hw::stubs::div_ceil_u32)]
 fn descriptors_cover_segments() {
     let (len, limit): (u32, u32) = (kani::any(), kani::any());
     let n = data_descriptors_needed([Segment::new(BusAddr(0), len)].into_iter(), limit);
@@ -443,15 +443,4 @@ fn sfp_media_is_consistent() {
     if m.module_plugged && flags & 0x03 != 0 {
         assert!(m.media == MediaType::InternalSerdes && !m.sgmii_active);
     }
-}
-
-/// `u32::div_ceil` by its definition, as [`hw::stubs::div_ceil`] is for
-/// `u64`: the one `q` whose multiple of `d` lies in `n..n + d`.
-fn div_ceil(n: u32, d: u32) -> u32 {
-    assert!(d != 0);
-    let (n, d) = (u64::from(n), u64::from(d));
-    let q: u32 = kani::any();
-    let multiple = u64::from(q) * d;
-    kani::assume(multiple >= n && multiple - n < d);
-    q
 }
