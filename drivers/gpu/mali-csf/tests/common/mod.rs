@@ -16,6 +16,7 @@ use mali_csf::wire::image::Image;
 use mali_csf::wire::timer::Source;
 use mali_csf::{Config, Controller, Error, Escalation, Rails, Timeouts};
 use mali_csf::{GpuIrqHandle, JobIrqHandle, MmuIrqHandle};
+use mali_csf_model::image::Builder;
 #[allow(unused_imports)]
 pub use mali_csf_model::{Injection, Line, Model, ModelConfig, Violation, asm};
 use sim::{Sim, SimDma, SimMmio};
@@ -118,6 +119,19 @@ pub struct World {
 
 pub fn world() -> World {
     world_with(ModelConfig::default(), &config())
+}
+
+/// A GPU with this many group slots, and address spaces for users.
+pub fn small(groups: u32, spaces: u32) -> ModelConfig {
+    ModelConfig {
+        firmware: Builder {
+            groups,
+            ..Builder::default()
+        }
+        .build(),
+        as_present: (2 << spaces) - 1,
+        ..ModelConfig::default()
+    }
 }
 
 pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
@@ -372,7 +386,7 @@ impl World {
     /// and set its context up as a user driver would.
     pub fn heap(&mut self, i: usize, total: usize, ready: u32, limits: Limits) {
         let mut c = self.clients[i].take().unwrap();
-        let mut context = zeroed(&self.sim, PAGE);
+        let context = zeroed(&self.sim, PAGE);
         self.map(&mut c.space, CONTEXT, &context, RW);
         context.sync_for_device(0, 8);
         let mut heap = Heap::new(context, CONTEXT, CHUNK, limits)
@@ -462,7 +476,7 @@ impl World {
                 if c.group == h {
                     c.reports.push(report);
                     match report {
-                        Report::Fault { queue, at, .. } => c.jobs[usize::from(queue)].on_fault(at),
+                        Report::Fault { .. } => {}
                         Report::Ended(_) => {
                             for (q, jobs) in c.jobs.iter_mut().enumerate() {
                                 jobs.poll(&self.sim, self.g.get(h).unwrap().queue(q).unwrap());

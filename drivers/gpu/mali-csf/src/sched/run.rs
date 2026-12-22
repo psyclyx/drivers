@@ -432,11 +432,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         if events & FAULT.mask() != 0 {
             let e: CsException = self.fw.get(at.output, iface::CS_FAULT);
             let info = self.fw.get(at.output, iface::CS_FAULT_INFO);
-            // Before the acknowledgement lets the queue go on.
-            let at = group.queues[q]
-                .as_ref()
-                .map_or(0, super::group::Queue::extract);
-            group.warnings[q] = Some((what(e, info, Scope::Work), at));
+            group.warnings[q] = Some(what(e, info, Scope::Work));
             *ring |= 1 << q;
         }
         if events & PROTECTED.mask() != 0 {

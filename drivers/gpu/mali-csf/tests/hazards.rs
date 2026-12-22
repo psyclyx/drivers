@@ -1,6 +1,8 @@
 //! One test per hazard of the hardware. Each was seen to fail with its fix
 //! taken out (listed in the README).
 
+#![allow(clippy::many_single_char_names)] // Groups are a, b and c.
+
 mod common;
 
 use common::*;
@@ -13,7 +15,6 @@ use mali_csf::mmu::Attributes;
 use mali_csf::regs;
 use mali_csf::sched::{Class, Phase, Report, Seen};
 use mali_csf::{Config, Escalation, Fault, Rails, wire::timer::Source};
-use mali_csf_model::image::Builder;
 use probe::{DmaOp, Record, query};
 
 fn job(address: u64, value: u32) -> asm::Job {
@@ -570,18 +571,6 @@ fn a_page_in_use_can_go() {
         assert_eq!(f.scope, Scope::Space);
     }
     w.clean();
-}
-
-fn small(groups: u32, spaces: u32) -> ModelConfig {
-    ModelConfig {
-        firmware: Builder {
-            groups,
-            ..Builder::default()
-        }
-        .build(),
-        as_present: (2 << spaces) - 1,
-        ..ModelConfig::default()
-    }
 }
 
 /// A space that lost its slot has nothing left in the caches, so changing it

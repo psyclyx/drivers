@@ -214,8 +214,8 @@ pub struct Group<D, const Q: usize> {
     /// Queues whose tiler heap ran out.
     pub(super) oom: u32,
     pub(super) fault: Option<Fault>,
-    /// By queue, with how far it had read.
-    pub(super) warnings: [Option<(Fault, u64)>; Q],
+    /// By queue.
+    pub(super) warnings: [Option<Fault>; Q],
     /// `fault` has not been reported yet.
     pub(super) news: bool,
     /// When it last left a slot, and whether the state it saved then has
@@ -382,9 +382,6 @@ pub enum Report {
         queue: u8,
         /// What happened.
         fault: Fault,
-        /// How far the queue had read, as [`Queue::extract`] counts: tells
-        /// which submission it was.
-        at: u64,
     },
 }
 
@@ -474,9 +471,9 @@ impl<D: DmaBuffer, const Q: usize, const G: usize> Groups<D, Q, G> {
                 continue;
             };
             for (queue, warning) in g.warnings.iter_mut().enumerate() {
-                if let Some((fault, at)) = warning.take() {
+                if let Some(fault) = warning.take() {
                     let queue = queue as u8;
-                    return Some((handle, Report::Fault { queue, fault, at }));
+                    return Some((handle, Report::Fault { queue, fault }));
                 }
             }
             // Once it is off its slot: before that it may still write.

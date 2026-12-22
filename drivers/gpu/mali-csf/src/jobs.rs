@@ -7,13 +7,18 @@
 //! then add 1 to a sync object. The ring is in the group's address space,
 //! read-only there if the caller maps it so.
 //!
+//! Every job in flight has a sync object of its own, unlike in Linux, which
+//! has one per queue. The error state that the addition stores beside the
+//! number is then about this job and no other, however late anyone looks. By
+//! the time `CS_FAULT` reaches the host the queue may be jobs further on.
+//!
 //! # What a completion is worth
 //!
-//! The sync object must be writable through the group's address space, and
-//! any stream in that space can write what it likes there. So the number in
-//! it is a claim. It counts only up to what was issued, never backwards, and
-//! only as far as the firmware's own `EXTRACT` says the queue has got: that
-//! page is in the firmware's address space alone, out of the stream's reach.
+//! The sync objects must be writable through the group's address space, and
+//! any stream in that space can write what it likes there. So what they say
+//! is a claim. It counts only as far as the firmware's own `EXTRACT` says
+//! the queue has got: that page is in the firmware's address space alone, out
+//! of the stream's reach.
 //!
 //! linux: `panthor_sched.c` `queue_run_job()`, `prepare_job_instrs()`,
 //! `group_sync_upd_work()`
@@ -28,8 +33,9 @@ use gpu::{Observed, Point, Timeline};
 use hw::ring::WordRing;
 use hw::{Barrier, DmaBuffer, Fence, Mmio};
 
-/// Bytes the sync object takes. It is alone in its cache lines, because the
-/// GPU writes it whenever it likes.
+/// Bytes of a sync object. It is alone in its cache lines: this side clears
+/// it before a job, the GPU writes it at the end.
+/// linux: `struct panthor_syncobj_64b`
 pub const SYNC_BYTES: usize = LINE as usize;
 const STATUS: usize = 8;
 
@@ -75,8 +81,9 @@ pub struct Jobs<D, const J: usize> {
 
 impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
     /// A ring of `size` bytes in `ring`, the same size as its [`Queue`]'s.
-    /// `sync` is [`SYNC_BYTES`] long, aligned to as much and mapped uncached
-    /// at `sync_va` in the group's space. `id` names the timeline.
+    /// `sync` has [`SYNC_BYTES`] for each of the `J` jobs, is aligned to as
+    /// much and mapped uncached at `sync_va` in the group's space. `id` names
+    /// the timeline.
     pub fn new(
         ring: D,
         size: u32,
@@ -96,15 +103,15 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
             && size >= 0x1000
             && ring.len() >= size as usize
             && ring.bus_addr().is_aligned(0x1000)
-            && sync.len() >= SYNC_BYTES
+            && sync.len() >= J * SYNC_BYTES
             && sync.bus_addr().is_aligned(line)
             && sync_va.is_multiple_of(line)
             && sync_va >> 48 == 0;
         if !good {
             return Err((Invalid::Queue.into(), ring, sync));
         }
-        sync.zero(0, SYNC_BYTES);
-        sync.sync_for_device(0, SYNC_BYTES);
+        sync.zero(0, J * SYNC_BYTES);
+        sync.sync_for_device(0, J * SYNC_BYTES);
         let ring =
             WordRing::new(ring, size / 8, 0x1000).unwrap_or_else(|_| unreachable!("checked above"));
         Ok(Self {
@@ -145,11 +152,13 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
         if self.line.issued() - self.told >= J as u64 {
             return Err(Invalid::RingFull.into());
         }
+        let slot = ((self.line.issued() + 1) % J as u64) as usize;
+        let at = slot * SYNC_BYTES;
         let job = Job {
             stream: stream.va,
             len: stream.len,
             flush_id,
-            sync: self.sync_va,
+            sync: self.sync_va + at as u64,
         };
         let Some(mut batch) = self.ring.batch(JOB_WORDS) else {
             return Err(Invalid::RingFull.into());
@@ -158,54 +167,35 @@ impl<D: DmaBuffer, const J: usize> Jobs<D, J> {
         batch.pad_to(PER_LINE, NOP);
         let end = batch.commit().ok_or(Invalid::RingFull)?;
         let point = self.line.issue().ok_or(Invalid::RingFull)?;
-        self.records[(point.seqno % J as u64) as usize] = Record { end, failed: false };
+        self.records[slot] = Record { end, failed: false };
+        // Its last user has been reported, so the GPU is done with it.
+        self.sync.zero(at, 16);
+        self.sync.sync_for_device(at, 16);
         // INSERT counts bytes and never wraps.
         self.ring.publish(b, |tail| queue.publish(b, tail * 8));
         Ok(point)
     }
 
-    /// The firmware reported a fault in this queue `at` a place: it is that
-    /// job's. Pass on [`Report::Fault`](crate::sched::Report::Fault).
-    ///
-    /// linux: `cs_slot_process_fault_event_locked()`
-    pub fn on_fault(&mut self, at: u64) {
-        let at = at / 8;
-        for n in self.line.done() + 1..=self.line.issued() {
-            let r = &mut self.records[(n % J as u64) as usize];
-            if at < r.end {
-                r.failed = true;
-                break;
-            }
-        }
-    }
-
-    /// Look how far the queue has got. Then ask [`next_done`](Self::next_done)
-    /// until it has nothing more. An interrupt is a hint to call this, and a
-    /// job that matters also has a deadline.
-    pub fn poll<B: Barrier>(&mut self, b: &B, queue: &Queue<D>) -> Observed {
-        self.sync.sync_for_cpu(0, 16);
-        let claim = self.sync.read_u64_le(0);
-        b.fence(Fence::DmaRead);
-        let status = self.sync.read_u32_le(STATUS);
-        if claim > self.line.issued() {
-            return Observed::Implausible;
-        }
+    /// Look how far the queue has got. True if a job ended: then ask
+    /// [`next_done`](Self::next_done) until it has nothing more. An interrupt
+    /// is a hint to call this, and a job that matters also has a deadline.
+    pub fn poll<B: Barrier>(&mut self, b: &B, queue: &Queue<D>) -> bool {
         let passed = queue.extract() / 8;
         let mut upto = self.line.done();
-        while upto < claim && self.records[((upto + 1) % J as u64) as usize].end <= passed {
+        while upto < self.line.issued() {
+            let slot = ((upto + 1) % J as u64) as usize;
+            let at = slot * SYNC_BYTES;
+            self.sync.sync_for_cpu(at, 16);
+            let r = &mut self.records[slot];
+            if r.end > passed || self.sync.read_u64_le(at) == 0 {
+                break;
+            }
+            b.fence(Fence::DmaRead);
+            r.failed = self.sync.read_u32_le(at + STATUS) != 0;
+            let _released = self.ring.release(r.end);
             upto += 1;
         }
-        let seen = self.line.observe(if claim < upto { claim } else { upto });
-        if let Observed::Advanced(n) = seen {
-            let r = &mut self.records[(n % J as u64) as usize];
-            // The status is that of the last addition.
-            r.failed |= status != 0 && n == claim;
-            let _released = self.ring.release(r.end);
-        }
-        if claim < self.line.done() {
-            return Observed::Implausible;
-        }
-        seen
+        matches!(self.line.observe(upto), Observed::Advanced(_))
     }
 
     /// The next finished job, oldest first, each exactly once.
@@ -271,8 +261,9 @@ mod tests {
     use hw::BusAddr;
     use hw::NopHal;
     use hw::dma::HostDma;
+    use std::vec::Vec;
 
-    type Mem = HostDma<std::vec::Vec<u8>>;
+    type Mem = HostDma<Vec<u8>>;
     const JOB: u64 = JOB_WORDS as u64 * 8;
 
     fn dma(len: usize, at: u64) -> Mem {
@@ -287,7 +278,7 @@ mod tests {
         let jobs = Jobs::new(
             dma(4096, 0x10_0000),
             4096,
-            dma(128, 0x20_0000),
+            dma(J * SYNC_BYTES, 0x20_0000),
             0x7000_0000,
             3,
             features(96, 8),
@@ -302,9 +293,17 @@ mod tests {
     fn push<const J: usize>(j: &mut Jobs<Mem, J>, q: &mut Queue<Mem>) -> u64 {
         j.push(&NopHal::new(), q, STREAM, 0).unwrap().seqno
     }
+    /// The GPU adds 1 to the object of job `n`.
     fn finish<const J: usize>(j: &mut Jobs<Mem, J>, n: u64, status: u32) {
-        j.sync.write_u64_le(0, n);
-        j.sync.write_u32_le(STATUS, status);
+        let at = (n % J as u64) as usize * SYNC_BYTES;
+        let old = j.sync.read_u64_le(at);
+        j.sync.write_u64_le(at, old + 1);
+        j.sync.write_u32_le(at + STATUS, status);
+    }
+    fn told<const J: usize>(j: &mut Jobs<Mem, J>) -> Vec<(u64, bool)> {
+        core::iter::from_fn(|| j.next_done())
+            .map(|d| (d.point.seqno, d.failed))
+            .collect()
     }
 
     #[test]
@@ -315,57 +314,38 @@ mod tests {
             assert_eq!(push(&mut j, &mut q), n);
         }
         assert_eq!(q.insert(), 3 * JOB);
-        assert_eq!(j.poll(&hal, &q), Observed::Unchanged);
-        // A stream writes the number itself: nothing has been read yet.
-        finish(&mut j, 3, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Unchanged);
-        assert_eq!(j.next_done(), None);
-        // The queue has read two jobs, but only claims one.
-        finish(&mut j, 1, 0);
-        q.read_up_to(2 * JOB);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(1));
-        finish(&mut j, 3, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(2));
-        q.read_up_to(3 * JOB);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(3));
-        let told: std::vec::Vec<_> = core::iter::from_fn(|| j.next_done()).collect();
-        assert_eq!(told.len(), 3);
-        for (d, n) in told.iter().zip(1..) {
-            assert_eq!((d.point.seqno, d.failed), (n, false));
+        assert!(!j.poll(&hal, &q));
+        // A stream writes the objects itself: nothing has been read yet.
+        for n in 1..=3 {
+            finish(&mut j, n, 0);
         }
-    }
-
-    #[test]
-    fn nonsense_changes_nothing() {
-        let (mut j, mut q) = parts::<8>();
-        let hal = NopHal::new();
-        push(&mut j, &mut q);
-        push(&mut j, &mut q);
+        assert!(!j.poll(&hal, &q));
+        assert_eq!(told(&mut j), []);
         q.read_up_to(2 * JOB);
-        finish(&mut j, u64::MAX, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Implausible);
-        finish(&mut j, 2, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(2));
-        finish(&mut j, 1, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Implausible);
-        assert_eq!(j.timeline().done(), 2);
+        assert!(j.poll(&hal, &q));
+        assert_eq!(told(&mut j), [(1, false), (2, false)]);
+        q.read_up_to(3 * JOB);
+        assert!(j.poll(&hal, &q));
+        assert!(!j.poll(&hal, &q));
+        assert_eq!(told(&mut j), [(3, false)]);
+        // Read, but not finished.
+        push(&mut j, &mut q);
+        q.read_up_to(4 * JOB);
+        assert!(!j.poll(&hal, &q));
     }
 
+    /// However many jobs end between two looks.
     #[test]
-    fn a_fault_belongs_to_the_job_being_read() {
+    fn an_error_belongs_to_its_own_job() {
         let (mut j, mut q) = parts::<8>();
-        let hal = NopHal::new();
-        for _ in 0..3 {
+        for n in 1..=5 {
             push(&mut j, &mut q);
+            finish(&mut j, n, u32::from(n == 2 || n == 4));
         }
-        j.on_fault(JOB + 5 * 8);
-        q.read_up_to(3 * JOB);
-        finish(&mut j, 3, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(3));
-        let failed: std::vec::Vec<_> = core::iter::from_fn(|| j.next_done())
-            .map(|d| d.failed)
-            .collect();
-        assert_eq!(failed, [false, true, false]);
+        q.read_up_to(5 * JOB);
+        assert!(j.poll(&NopHal::new(), &q));
+        let want = [(1, false), (2, true), (3, false), (4, true), (5, false)];
+        assert_eq!(told(&mut j), want);
     }
 
     #[test]
@@ -378,15 +358,14 @@ mod tests {
         assert_eq!(j.push(&hal, &mut q, STREAM, 0), full);
         q.read_up_to(JOB);
         finish(&mut j, 1, 0);
-        assert_eq!(j.poll(&hal, &q), Observed::Advanced(1));
+        assert!(j.poll(&hal, &q));
         // Room is made by telling, so that no record is overwritten.
         assert_eq!(j.push(&hal, &mut q, STREAM, 0), full);
-        assert!(!j.next_done().unwrap().failed);
+        assert_eq!(told(&mut j), [(1, false)]);
         push(&mut j, &mut q);
         j.abandon();
-        assert!(j.next_done().unwrap().failed);
-        assert!(j.next_done().unwrap().failed);
-        assert_eq!(j.next_done(), None);
+        assert_eq!(told(&mut j), [(2, true), (3, true)]);
+        assert!(!j.poll(&hal, &q));
     }
 
     #[test]
@@ -402,8 +381,8 @@ mod tests {
         for n in 1..200u64 {
             q.read_up_to(n * JOB);
             finish(&mut j, n, 0);
-            assert_eq!(j.poll(&hal, &q), Observed::Advanced(n));
-            assert_eq!(j.next_done().unwrap().point.seqno, n);
+            assert!(j.poll(&hal, &q));
+            assert_eq!(told(&mut j), [(n, false)]);
             assert_eq!(push(&mut j, &mut q), n + 31);
             assert_eq!(q.insert(), (n + 31) * JOB);
         }
@@ -411,16 +390,18 @@ mod tests {
 
     #[test]
     fn unsuitable_parts_come_back() {
-        let make = |ring: usize, size, sync_at, va, f| {
-            Jobs::<_, 4>::new(dma(ring, 0x10_0000), size, dma(128, sync_at), va, 0, f).is_ok()
+        let make = |ring: usize, size, sync: (usize, u64), va, f| {
+            let sync = dma(sync.0, sync.1);
+            Jobs::<_, 4>::new(dma(ring, 0x10_0000), size, sync, va, 0, f).is_ok()
         };
         let f = features(96, 8);
-        assert!(make(4096, 4096, 0x2000, 0x1000, f));
-        assert!(!make(4096, 8192, 0x2000, 0x1000, f));
-        assert!(!make(8192, 6144, 0x2000, 0x1000, f));
-        assert!(!make(4096, 4096, 0x2040, 0x1000, f));
-        assert!(!make(4096, 4096, 0x2000, 0x1040, f));
-        assert!(!make(4096, 4096, 0x2000, 0x1000, features(2, 8)));
-        assert!(!make(4096, 4096, 0x2000, 0x1000, features(96, 0)));
+        assert!(make(4096, 4096, (512, 0x2000), 0x1000, f));
+        assert!(!make(4096, 4096, (511, 0x2000), 0x1000, f));
+        assert!(!make(4096, 8192, (512, 0x2000), 0x1000, f));
+        assert!(!make(8192, 6144, (512, 0x2000), 0x1000, f));
+        assert!(!make(4096, 4096, (512, 0x2040), 0x1000, f));
+        assert!(!make(4096, 4096, (512, 0x2000), 0x1040, f));
+        assert!(!make(4096, 4096, (512, 0x2000), 0x1000, features(2, 8)));
+        assert!(!make(4096, 4096, (512, 0x2000), 0x1000, features(96, 0)));
     }
 }
