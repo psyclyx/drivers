@@ -407,8 +407,8 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
     /// Map `backing`, in order, from `va`. Nothing changes if any of the
     /// range is mapped already or table pages run short.
     ///
-    /// A dropped future may or may not have mapped the range.
-    /// [`unmap`](Self::unmap) tolerates both.
+    /// If the device failed or the future was dropped, the range may be mapped
+    /// or not. [`unmap`](Self::unmap) tolerates both.
     #[allow(clippy::too_many_arguments)]
     pub async fn map<H: Hal, T: DmaBuffer, const C: usize>(
         &mut self,

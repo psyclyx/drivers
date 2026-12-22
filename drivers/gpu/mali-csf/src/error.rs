@@ -57,6 +57,8 @@ hw::errors! {
         SpaceBusy => "the address space is in use",
         /// A handle that names no group, or no longer.
         Handle => "stale group handle",
+        /// The group has ended, see its report. Remove it.
+        GroupOver => "the group has ended",
         /// No room for another group.
         Groups => "too many groups",
         /// Queue parameters the hardware cannot take.

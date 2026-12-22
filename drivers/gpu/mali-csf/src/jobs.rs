@@ -245,7 +245,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
     ) -> Result<(Point, bool)> {
         self.running()?;
         if groups.get(group).is_some_and(|g| g.fault().is_some()) {
-            return Err(Invalid::Handle.into());
+            return Err(Invalid::GroupOver.into());
         }
         b.fence(Fence::DmaWrite);
         let flush_id = self.latest_flush();
