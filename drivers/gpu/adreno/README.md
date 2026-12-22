@@ -62,19 +62,37 @@ Power up:
    at the right moments: the SMMU aperture (`APERTURE`) before the microcode
    runs, the zap image (`ZAP_PAS`) after.
 
-Interrupts: serve the **SMMU first**, pass each fault that did not stall to
-`Queue::accuse`, then `IrqHandle::take_irq`, then `Queue::poll` until `None`.
-`take_irq` clears the causes before it returns, so what arrives later raises
-the line again. Look at the `Watchdog` after each submission and each poll,
-and at the time it returns.
+Interrupts: serve the **SMMU first**, then `IrqHandle::take_irq`, then
+`Queue::poll` until `None`. `take_irq` clears the causes before it returns, so
+what arrives later raises the line again. A page fault that did not stall is
+for your log only; the GPU carries on and so does the queue.
+
+Look at the `Watchdog` after each submission and each poll, and at the time it
+returns. Poll before you look, then too: a completion whose interrupt was lost
+is found that way, and is not taken for a hang.
 
 Memory: every space needs an ASID of its own, from 0, 1 and 9 to 255; the
 SMMU's other banks own 2 to 8. An idle GPU still sits in the last space it
 ran. To retire that space, first submit an empty job in the kernel's.
 Unmapped memory is free when the SMMU has completed the returned request
-(`Space::release` waits for it). Streams write back the colour and depth caches
-themselves: the next submission discards what is left there. The shader cache
-is written back by the driver.
+(`Space::release` waits for it).
+
+Caches: the driver writes back the shader cache after every submission. The
+colour and depth caches are the stream's job, as in Linux. Lines it leaves
+there are lost if the next submission is in the same space. If it is in
+another, the table switch writes them back first, under the **old** table, so
+possibly long after the job was reported done:
+
+* a range unmapped by then gives a late page fault;
+* a range mapped to something else by then is overwritten, which damages only
+  the space that left the lines;
+* no other space's memory can be reached, but if faults **stall**, the late
+  one stalls during the next space's submission, and that one fails as
+  collateral.
+
+To use an address again for other memory within one space, the stream that uses
+it next has to invalidate the shader cache (`CACHE_INVALIDATE`). The driver
+does so only at a change of space.
 
 Power down: `stop`, `halt`, set `RetainGx::BIT` in the GX switch's register
 (its owner does this, not the GPU driver), `power_off`, then bus vote, clocks,
@@ -86,9 +104,9 @@ Recovery, also after a failed or cancelled step:
 | --- | --- | --- |
 | 1 | driver | `abort`: mask, stop the CP, capture |
 | 2 | SMMU | terminate a stalled transaction (`terminate_stall`). Say so with `StallsTerminated`. Otherwise the bus never drains |
-| 3 | driver | `halt`, `power_off`. Timeouts of the halt are noted and passed over |
+| 3 | driver | `halt`, `power_off`. After an `abort` their timeouts are noted and passed over |
 | 4 | embedder | cut GX **and** CX, call `power_lost` |
-| 5 | driver | `Queue::settle(cause, ttbr0)`: finished ones are done, the running one failed |
+| 5 | driver | `Queue::settle(cause, ttbr0)`: finished ones are done, the running one failed. Give `ttbr0` only for a fault that stalled |
 | 6 | embedder | power up, SMMU, `start` |
 | 7 | driver | `Queue::replay(keep)`: the rest, in order, under their old numbers. `keep` refuses those whose space has gone |
 
@@ -103,8 +121,11 @@ privilege. It can:
 
 * occupy the GPU for one second (`Patience::LINUX`: 250 ms and three
   extensions), and cost the submissions behind it a replay;
-* read the ring, the fence page and the microcode, so it sees stream
-  addresses and the pace of others;
+* read the ring, the fence page and the microcode, so it sees the pace of
+  others, their stream addresses, and the table addresses, ASIDs and tags of
+  their spaces;
+* leave dirty colour or depth lines behind, with the effects described under
+  "Caches" above;
 * spoil the fence word. That can delay the report of a finished submission
   until the next one ends or the watchdog acts. It cannot fail or fake it;
 * raise fence interrupts at will. Limit the rate at the interrupt controller
@@ -113,8 +134,11 @@ privilege. It can:
 * read what the previous stream left in on-chip memory (GMEM) and in shader
   registers. Linux does not clear them either.
 
-If a stream faults without stalling, the GPU runs on. The space is certain, the
-submission is not: `accuse` blames the oldest one of that space.
+A fault that does not stall has no known culprit. The SMMU's `ttbr0` and
+`contextidr` are those of the moment the record is read, and the GPU may have
+switched since, so they are a hint. The driver blames nobody: the job carries
+on and completes. An embedder that wants certainty turns stalling on. The GPU
+then stands still at the access until the recovery above.
 
 ## Differences from Linux
 
@@ -140,6 +164,7 @@ That harness is not in the repository.
 | The live table is not stored in memory | both | a stream could overwrite it; the SMMU knows it |
 | No counter snapshots around a submission | upstream | no users |
 | Fence, idle, shadow, then the fence **again** with the interrupt | both | Linux interrupts before the shadow moves. A handler that wants both would find one missing and nothing would wake it again |
+| `CP_WAIT_MEM_WRITES` before each fence, always | both | the vendor has it only when faults stall, upstream never. It also puts the interrupt after the shadow's write |
 | Extra `CP_SET_PROTECTED_MODE 1` after leaving secure mode | upstream | streams in the kernel's own space never pass through a switch |
 | No soft reset; a new start needs a power cut | upstream | the vendor's normal path |
 | The second-level stream's queued words are not added in `progress` | upstream | register not in the map; it only makes a hang verdict slightly less generous |
@@ -148,20 +173,20 @@ That harness is not in the repository.
 
 | Check | Evidence |
 | --- | --- |
-| T1 properties and unit tests | 26 in `src/`, including a list-based model of the queue and one submission word by word |
-| T2 model | `ladder` 14, `hazards` 14, `hostile` 13, `recovery` 7, `random` 1, `audit` 3 |
+| T1 properties and unit tests | 27 in `src/`, including a list-based model of the queue and one submission word by word |
+| T2 model | `ladder` 14, `hazards` 14, `hostile` 17, `recovery` 8, `random` 1, `audit` 4 |
 | T2 with the real drivers around it | `platform` 6: clock controllers, power switches, SMMU and secure call are the repository's own drivers over their models, in one register window. Power cycles, every speed under load, unmapping, a fault with and without stalling, a hang. Eleven mistakes in the embedder's order each fail it |
-| Miri | the 26 unit tests, four cases per property; the model tests are too slow for it |
+| Miri | the 27 unit tests, four cases per property; the model tests are too slow for it |
 | T3 Kani | 6 harnesses: header parity (both packet types), user streams never privileged, protection spans, speed bins, a full queue fits in the ring |
-| Random work | 24 seeds of 150 steps over three spaces with maps, unmaps, new spaces, faults, hangs and dead processes, against an oracle of memory contents and completion order |
+| Random work | 24 seeds of 150 steps over three spaces with maps, unmaps, new spaces, faults, hangs and dead processes, against an oracle of memory contents and completion order. Each stray write is reported exactly once and costs nobody a job |
 | Recovery | a spurious one at 160 moments of a five-job chain: no job runs twice, at most one fails |
 | Cancellation | every await of `start`, `stop`, `halt`, `power_off`; one of `release` |
 | Surprise removal | every one of 512 register accesses of a path with work, a hang and its recovery ends in `Gone` |
 | Audits | no missing fence, no missing cache maintenance on that path |
 | Linux tables | `GPU_REF_DIR` set: clock gating and protection against the C sources |
 | Real microcode | `GPU_FW_DIR` set: linux-firmware's `a630_sqe.fw` is accepted |
-| Control futures | `Send`; debug sizes 528 B `start`, 248 B `stop`, 488 B `halt`, 120 B `release` |
-| Bench | 62 ns for submit and poll, 85 ns with a change of space (host, mocked registers) |
+| Control futures | `Send`; debug sizes 536 B `start`, 248 B `stop`, 488 B `halt`, 120 B `release` |
+| Bench | 59 ns for submit and poll, 78 ns with a change of space (host, mocked registers) |
 
 The last two tests skip, and say so, without those variables.
 
@@ -186,10 +211,14 @@ failed:
 | Unknown bin taken as 0 (20) | `an_unknown_bin_is_refused` |
 | Only the fence, only the shadow, implausible fence values | `forged_fences`, `a_spoiled_fence_does_not_fail_a_finished_submission` |
 | Interrupt before the shadow | `an_event_during_the_handler_is_not_lost` |
-| Caches: shader cache not flushed or not invalidated, colour cache kept | `an_ordinary_day`, `a_dirty_colour_cache` |
-| Depth cache kept, no idle before the shadow | `a_submission_word_for_word` only: the model has no depth cache and no overlap to show the effect |
+| Shader cache not flushed or not invalidated | `an_ordinary_day` |
+| Colour or depth cache kept, no idle before the shadow, no wait for memory writes before the fence | `a_submission_word_for_word` only: the model shows no effect of these |
 | Guilty job replayed, finished job replayed, dead space replayed, new work ahead of old | `at_every_moment`, `a_space_that_is_gone`, `a_recovery_that_fails_at_first` |
-| Blame spreading to later jobs | `many_faults_have_one_culprit` |
+| Blame for a fault that did not stall | `a_late_fault_convicts_nobody`, `a_late_write_back`, `writes_to_the_globals`, `random_work_matches_the_oracle` |
+| Lost completion interrupt taken for a hang | `a_lost_interrupt_is_not_a_hang`, `a_spoiled_fence_is_not_forgotten` |
+| Watchdog names a submission that is already settled | `a_settled_culprit_does_not_run` |
+| Removal read from a register a stream can fill with ones | `an_address_of_all_ones_is_not_removal`; no check at all: `looking_at_nothing` |
+| Shader power-off timeout fatal after an abort, or passed over without one | `shader_power_that_stays_on` |
 | Any fence or cache maintenance missing | `clean_path`, `a_completion_is_fenced` |
 | Settings checked by reading them back | `unimplemented_bits_are_tolerated` |
 
@@ -221,11 +250,18 @@ way down, and a power cut before the next attempt.
 | user stream that writes a value | | value in memory | the space's own mappings, or cache maintenance |
 | two levels up and down | rail before clock | the same job still works | clock tree; the GPU has no part in it |
 
-UNCONFIRMED. The step in brackets would show it.
+Confirmed in linux-firmware's microcode (`a630_sqe.fw`, by disassembly). The
+version on the phone is unknown, so watch for them there too:
 
-* `CP_WHERE_AM_I` stores the pointer of what was executed and not of what was
+* `CP_WHERE_AM_I` stores the pointer of what was consumed, not of what was
   prefetched (user stream: a completion before the data). Upstream relies on
   it for ring space only; here it also proves completion.
+* The table switch writes the colour and depth caches back under the old table.
+* The table switch flushes the TLB. The driver does not rely on it:
+  `Space::release` waits for an invalidation of its own.
+
+UNCONFIRMED. The step in brackets would show it.
+
 * `CP_WAIT_FOR_IDLE` also covers the memory write of a preceding
   `CACHE_FLUSH_TS`. If not, an honest completion waits for the
   fence as before, but a forged one could come before the caches are written
@@ -238,7 +274,6 @@ UNCONFIRMED. The step in brackets would show it.
   either way (`boot` after a recovery).
 * No hang interrupt comes before `CP_ME_INIT` completes (`boot`). The driver
   has its own bound.
-* Whether the table switch flushes the TLB. The driver assumes it does not.
 * Whether SMMU state survives a loss of CX. Assume it does not.
 * The reason for the vendor's quirk to write the protected range only once
   per boot of the phone (second `configure`).
