@@ -149,13 +149,7 @@ impl Mcu {
     }
 
     /// `EXTRACT` for whoever looks. `last`: the group is about to leave.
-    pub(super) fn publish_extracts(
-        &mut self,
-        chip: &mut Chip,
-        cx: &mut Ctx,
-        g: usize,
-        last: bool,
-    ) {
+    pub(super) fn publish_extracts(&mut self, chip: &mut Chip, cx: &mut Ctx, g: usize, last: bool) {
         let now = cx.now();
         let always = last || chip.cfg.latency.extract.is_none();
         for s in self.groups[g].queues.iter_mut().filter(|s| s.running) {
@@ -216,7 +210,12 @@ impl Mcu {
         self.publish_extracts(chip, cx, g, false);
         self.watch_group(chip, cx, g);
         let group = &self.groups[g];
-        let turn = group.queues.iter().flat_map(|q| [q.at, q.publish]).flatten().min();
+        let turn = group
+            .queues
+            .iter()
+            .flat_map(|q| [q.at, q.publish])
+            .flatten()
+            .min();
         let ends = [self.progress_end(g), group.evict];
         turn.into_iter().chain(ends.into_iter().flatten()).min()
     }
