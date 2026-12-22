@@ -356,6 +356,21 @@ impl<'a> Reef<'a> {
     /// signature, `file_size`, every module and block inside the file,
     /// block sizes a multiple of four, block types known.
     pub fn parse(payload: &'a [u8]) -> Result<Self, ImageError> {
+        let r = Self::header(payload)?;
+        // Walk every module and block once.
+        let mut rest = r.body;
+        for _ in 0..r.num_modules {
+            let ((_, mut b), next) = split_module(rest)?;
+            while let Some(x) = next_block(&mut b)? {
+                let _ = x;
+            }
+            rest = next;
+        }
+        Ok(r)
+    }
+
+    /// The header alone, with the modules still unchecked.
+    pub(crate) fn header(payload: &'a [u8]) -> Result<Self, ImageError> {
         need("Reef header", payload, 0, REEF_HDR_SIZE)?;
         if payload[..4] != REEF_SIG {
             return Err(ImageError::BadMagic {
@@ -371,22 +386,11 @@ impl<'a> Reef<'a> {
                 have: payload.len(),
             });
         }
-        let r = Self {
+        Ok(Self {
             num_modules: u32_at(payload, 8),
             abi: u32_at(payload, 12),
             body: &payload[REEF_HDR_SIZE..],
-        };
-        // Walk every module and block once.
-        let mut rest = r.body;
-        for _ in 0..r.num_modules {
-            let (blocks, next) = split_module(rest)?;
-            let mut b = blocks;
-            while let Some(x) = next_block(&mut b)? {
-                let _ = x;
-            }
-            rest = next;
-        }
-        Ok(r)
+        })
     }
 
     /// The modules: `(type, blocks)` with type `SOF_FW_BASE` (0) or
@@ -400,24 +404,28 @@ impl<'a> Reef<'a> {
     }
 }
 
-/// Split one module header off `rest`: its blocks region (bounded by
-/// `num_blocks` blocks) and what follows it.
-fn split_module(rest: &[u8]) -> Result<(BlocksOf<'_>, &[u8]), ImageError> {
+/// A module's type and its blocks.
+type Module<'a> = (u32, BlocksOf<'a>);
+
+/// Split one module off `rest`: its type, its blocks region (bounded by
+/// `num_blocks` blocks) and what follows it. Like [`next_block`] it checks
+/// before it reads, so a walk made of the two stays in bounds from wherever
+/// it starts; the proofs take one step at a time.
+fn split_module(rest: &[u8]) -> Result<(Module<'_>, &[u8]), ImageError> {
     need("module header", rest, 0, REEF_SUB_HDR_SIZE)?;
+    let ty = u32_at(rest, 0);
     let size = u32_at(rest, 4) as usize;
     let num_blocks = u32_at(rest, 8);
     need("module", rest, REEF_SUB_HDR_SIZE, size)?;
     let body = &rest[REEF_SUB_HDR_SIZE..REEF_SUB_HDR_SIZE + size];
-    Ok((
-        BlocksOf {
-            rest: body,
-            left: num_blocks,
-        },
-        &rest[REEF_SUB_HDR_SIZE + size..],
-    ))
+    let blocks = BlocksOf {
+        rest: body,
+        left: num_blocks,
+    };
+    Ok(((ty, blocks), &rest[REEF_SUB_HDR_SIZE + size..]))
 }
 
-fn next_block<'a>(b: &mut BlocksOf<'a>) -> Result<Option<Block<'a>>, ImageError> {
+pub(crate) fn next_block<'a>(b: &mut BlocksOf<'a>) -> Result<Option<Block<'a>>, ImageError> {
     loop {
         if b.left == 0 {
             return Ok(None);
@@ -455,29 +463,28 @@ fn next_block<'a>(b: &mut BlocksOf<'a>) -> Result<Option<Block<'a>>, ImageError>
 /// The modules of a validated [`Reef`].
 #[derive(Debug, Clone)]
 pub struct Modules<'a> {
-    rest: &'a [u8],
-    left: u32,
+    pub(crate) rest: &'a [u8],
+    pub(crate) left: u32,
 }
 
 impl<'a> Iterator for Modules<'a> {
-    type Item = (u32, BlocksOf<'a>);
+    type Item = Module<'a>;
     fn next(&mut self) -> Option<Self::Item> {
         if self.left == 0 {
             return None;
         }
         self.left -= 1;
-        let ty = u32_at(self.rest, 0);
-        let (blocks, rest) = split_module(self.rest).ok()?;
+        let (module, rest) = split_module(self.rest).ok()?;
         self.rest = rest;
-        Some((ty, blocks))
+        Some(module)
     }
 }
 
 /// The blocks of one module.
 #[derive(Debug, Clone)]
 pub struct BlocksOf<'a> {
-    rest: &'a [u8],
-    left: u32,
+    pub(crate) rest: &'a [u8],
+    pub(crate) left: u32,
 }
 
 impl<'a> Iterator for BlocksOf<'a> {
@@ -1135,6 +1142,38 @@ mod tests {
             let _ = Ipc4Image::parse(&bytes, off, 1).map(|i| i.modules().count());
             let _ = Image::parse(&bytes, ImageKind::Ipc3, 0);
             let _ = Image::parse(&bytes, ImageKind::Ipc4, off);
+        }
+
+        /// What was built is what the walk finds, but for the empty blocks.
+        /// With any byte changed a file that still parses has all the
+        /// modules it promises, and no more data than its length.
+        #[test]
+        fn reef_walks_find_every_block(
+            modules in proptest::collection::vec(
+                proptest::collection::vec((0u32..15, any::<u32>(), 0usize..4), 0..4), 0..4),
+            at in any::<prop::sample::Index>(),
+            v in any::<u8>(),
+        ) {
+            let bytes = [0x5a; 12];
+            let with_data: Vec<Vec<_>> = modules.iter()
+                .map(|m| m.iter().map(|&(ty, off, n)| (ty, off, &bytes[..n * 4])).collect())
+                .collect();
+            let mut f = reef(&with_data.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            let found: Vec<Vec<_>> = Reef::parse(&f).unwrap().modules()
+                .map(|(_, b)| b.map(|b| (b.offset, b.data)).collect())
+                .collect();
+            let built: Vec<Vec<_>> = with_data.iter()
+                .map(|m| m.iter().filter(|b| !b.2.is_empty()).map(|b| (b.1, b.2)).collect())
+                .collect();
+            prop_assert_eq!(found, built);
+
+            let at = at.index(f.len());
+            f[at] = v;
+            if let Ok(r) = Reef::parse(&f) {
+                prop_assert_eq!(r.modules().count(), r.num_modules as usize);
+                let data: usize = r.modules().flat_map(|(_, b)| b).map(|b| b.data.len()).sum();
+                prop_assert!(data <= f.len());
+            }
         }
 
         #[test]
