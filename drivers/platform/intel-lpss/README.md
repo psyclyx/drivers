@@ -120,7 +120,7 @@ T0 (forbid unsafe, pedantic clippy clean, `wasm32-unknown-unknown` and
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| `wire::clock::rational_best_approximation` | T3 | Kani `rational_within_limits` (6-bit fractions, 4-bit limits: within the limits, non-zero denominator, exact when it fits); proptest `rational_is_a_best_approximation` (no fraction within the limits is strictly closer, by brute force), `exact_fractions_are_found` |
+| `wire::clock::rational_best_approximation` | T3 | Kani, one step from any place in the expansion, so for expansions of any length: `rational_within_limits` (8-bit numbers and limits: within the limits, non-zero denominator, `d` shrinks), `rational_exact_numerator`, `rational_exact_denominator` (6-bit numbers: exact when it fits), `rational_ends_at_zero`; proptest `rational_is_a_best_approximation` (no fraction within the limits is strictly closer, by brute force), `exact_fractions_are_found` |
 | `wire::clock::set_rate`, `Divider` | T3 | Kani `divider_fields` (M and N round-trip, gate bits kept); proptest `divider_limits` (fields, never faster than the input, pass-through at or above it, within 0.1 % of the rate times the prescale); unit tests (115200 baud from 120 MHz exactly, the 1 kHz prescale) |
 | `wire::ltr` | T3 | Kani `ltr_encoding` (every register value and tolerance: only REQ/SCALE/VALUE touched, the reported tolerance never above the asked one and within a unit of it); proptest `ltr_round_trip` |
 | `wire::Function` | T3 | Kani `function_types` |
@@ -141,7 +141,7 @@ clock set/enable/read for I2C (7 accesses), UART and SPI: always `Gone` or
 the clean result with no lost read), `send` 1. Model unit tests: 1.
 **25 tests** in all.
 
-* Kani: `scripts/kani.sh -p pure-intel-lpss` → **4 harnesses, 4 verified,
+* Kani: `scripts/kani.sh -p pure-intel-lpss` → **7 harnesses, 7 verified,
   0 failures**.
 * The sweep shaped `init`: the LTR cache read reports `Gone` when either
   register reads all ones (the reserved bits read zero on a present
