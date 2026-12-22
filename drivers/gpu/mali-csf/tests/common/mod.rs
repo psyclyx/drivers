@@ -115,6 +115,9 @@ pub struct World {
     pub interrupts: bool,
     /// How long the embedder takes from an interrupt to its answer.
     pub lag: Duration,
+    /// Have the model look for ways to every buffer that comes back, which
+    /// takes long, or only to those the GPU caches.
+    pub thorough: bool,
 }
 
 pub fn world() -> World {
@@ -150,6 +153,7 @@ pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
         idle: false,
         interrupts: true,
         lag: Duration::ZERO,
+        thorough: true,
         sim,
         c,
         image,
@@ -649,12 +653,14 @@ impl World {
         self.sim
             .run(self.c.release_space(&self.sim, &self.g, &mut c.space))
             .unwrap();
-        self.freed(&state);
-        for q in queues.into_iter().flatten() {
-            self.freed(&q.into_buffer());
-        }
         self.freed(&c.data);
-        self.freed(&c.shared);
+        if self.thorough {
+            self.freed(&state);
+            self.freed(&c.shared);
+            for q in queues.into_iter().flatten() {
+                self.freed(&q.into_buffer());
+            }
+        }
         c
     }
     /// The GPU must have nothing left to do with this memory.

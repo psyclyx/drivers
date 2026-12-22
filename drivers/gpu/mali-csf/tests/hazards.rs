@@ -548,7 +548,9 @@ fn a_page_in_use_can_go() {
         };
         // Back to the instruction after the constants.
         let first = if attributes == RW { 2 } else { 1 };
-        forever.push(asm::branch(first - forever.len() as i16 - 1));
+        forever.push(asm::branch(
+            first - i16::try_from(forever.len()).unwrap() - 1,
+        ));
         w.submit(a, 0, &forever);
         w.until(us(300), |_| false).unwrap();
         d.sync_for_cpu(0, 4);

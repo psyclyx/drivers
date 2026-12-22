@@ -1009,6 +1009,17 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         hal: &H,
         groups: &mut Groups<D, Q, G>,
     ) -> Result<()> {
+        let r = self.save_slots(hal, groups).await;
+        // Whatever the firmware says to all this, finished jobs may have
+        // left their results in the caches, and the reset empties them.
+        self.gpu.flush(hal).await?;
+        r
+    }
+    async fn save_slots<H: Hal, const G: usize>(
+        &mut self,
+        hal: &H,
+        groups: &mut Groups<D, Q, G>,
+    ) -> Result<()> {
         self.mmu.stop_faulted(hal, &mut self.gpu).await?;
         // One that does not even answer the last request cannot be saved.
         let mut stuck = self.settle(hal, groups).await?;
@@ -1031,7 +1042,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             }
             self.settle(hal, groups).await?;
         }
-        self.gpu.flush(hal).await
+        Ok(())
     }
 
     /// Settle which saved groups survive what comes next, a reset or the
