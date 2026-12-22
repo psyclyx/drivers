@@ -58,17 +58,23 @@ pub fn try_frame_interval(f: &Frame, interval: u32) -> u32 {
     }
 }
 
+/// The area that only one of two sizes covers, laid corner on corner:
+/// of each, the strip beside the overlap and the one below it.
+pub(crate) fn size_distance(a: (u16, u16), b: (u16, u16)) -> u64 {
+    let (w, h) = (a.0.min(b.0), a.1.min(b.1));
+    let area = |w: u16, h: u16| u64::from(w) * u64::from(h);
+    let outside = |s: (u16, u16)| area(s.0 - w, s.1) + area(w, s.1 - h);
+    outside(a) + outside(b)
+}
+
 /// `uvc_v4l2_try_format`'s nearest size: the frame whose area differs
 /// least from `width × height` (the non-overlapping regions), the first
 /// of equals; stops at an exact match. `None` for no frames.
 #[must_use]
 pub fn closest_frame(frames: &[Frame], width: u16, height: u16) -> Option<usize> {
-    let (rw, rh) = (u64::from(width), u64::from(height));
     let mut best: Option<(usize, u64)> = None;
     for (i, f) in frames.iter().enumerate() {
-        let (w, h) = (u64::from(f.width), u64::from(f.height));
-        let overlap = w.min(rw) * h.min(rh);
-        let d = w * h + rw * rh - 2 * overlap;
+        let d = size_distance((f.width, f.height), (width, height));
         if best.is_none_or(|(_, b)| d < b) {
             best = Some((i, d));
         }
@@ -388,6 +394,14 @@ mod tests {
             sorted.sort_unstable();
             let fs = Frame::new(1, 1, 1, sorted.len() as u8, &sorted);
             prop_assert_eq!(try_frame_interval(&fs, want).abs_diff(want), min_d);
+        }
+
+        /// The distance is what Linux computes: `w*h + rw*rh - 2*d`.
+        #[test]
+        fn size_distance_is_linux_s(a: (u16, u16), b: (u16, u16)) {
+            let area = |w: u16, h: u16| u64::from(w) * u64::from(h);
+            let d = area(a.0.min(b.0), a.1.min(b.1));
+            prop_assert_eq!(size_distance(a, b), area(a.0, a.1) + area(b.0, b.1) - 2 * d);
         }
 
         #[test]

@@ -9,7 +9,7 @@ use usb::wire::ch9::{EndpointDescriptor, Speed};
 use crate::function::status_interval;
 use crate::negotiate::{
     UVC_MAX_PACKETS, closest_frame, estimate_bandwidth, packets_per_urb, select_altsetting,
-    try_frame_interval,
+    size_distance, try_frame_interval,
 };
 use crate::quirks::UvcQuirks;
 use crate::streaming::{AltSetting, Frame, uncompressed_size};
@@ -181,30 +181,35 @@ fn try_interval_continuous_in_range() {
     assert!(got >= min && got <= max);
 }
 
-// The nearest frame over two symbolic sizes minimises the distance
-/// (sizes below 64: the distance is 64-bit products, costly in CBMC).
+/// Of three frames at any distances, the nearest is chosen, and the first
+/// of equals. The distance itself is proved below; here it is any number
+/// that depends on the frame's size.
 #[kani::proof]
 #[kani::unwind(5)]
+#[kani::stub(size_distance, any_distance)]
 fn closest_frame_minimal() {
-    let mut fr = [Frame::new(1, 0, 0, 1, &[1]); 2];
+    let mut fr = [Frame::new(1, 0, 0, 1, &[1]); 3];
     for f in &mut fr {
-        f.width = kani::any();
-        f.height = kani::any();
-        kani::assume(f.width < 64 && f.height < 64);
+        (f.width, f.height) = (kani::any(), kani::any());
     }
-    let (w, h): (u16, u16) = (kani::any(), kani::any());
-    kani::assume(w < 64 && h < 64);
-    let d = |f: &Frame| {
-        let (fw, fh, rw, rh) = (
-            u64::from(f.width),
-            u64::from(f.height),
-            u64::from(w),
-            u64::from(h),
-        );
-        fw * fh + rw * rh - 2 * fw.min(rw) * fh.min(rh)
-    };
-    let i = closest_frame(&fr, w, h).unwrap();
-    assert!(fr.iter().all(|f| d(&fr[i]) <= d(f)));
+    let d = |i: usize| any_distance((fr[i].width, fr[i].height), (0, 0));
+    let i = closest_frame(&fr, 0, 0).unwrap();
+    for j in 0..3 {
+        assert!(d(i) < d(j) || (d(i) == d(j) && i <= j));
+    }
+}
+
+fn any_distance(size: (u16, u16), _: (u16, u16)) -> u64 {
+    u64::from(size.0) << 16 | u64::from(size.1)
+}
+
+/// For any two sizes the distance does not overflow, and it is zero for
+/// equal sizes only (or empty ones).
+#[kani::proof]
+fn size_distance_total() {
+    let (a, b): ((u16, u16), (u16, u16)) = (kani::any(), kani::any());
+    let empty = |s: (u16, u16)| s.0 == 0 || s.1 == 0;
+    assert_eq!(size_distance(a, b) == 0, a == b || (empty(a) && empty(b)));
 }
 
 /// The altsetting chosen is the smallest that carries the bandwidth.
