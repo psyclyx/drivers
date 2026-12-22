@@ -6,6 +6,19 @@ hw::regs! {
         GDSCR: u32 = 0x0, unordered;
     }
 }
+hw::regs! {
+    /// Companion words of one domain, each at its own offset.
+    pub map COMPANION {
+        /// The whole word at a [`crate::Layout`] offset.
+        WORD: u32 = 0x0, unordered;
+    }
+}
+/// Block reset, in each of the three graphics reset words.
+pub const BCR_BLK_ARES: u32 = 1;
+/// Isolate the graphics memory's outputs, in the domain word.
+pub const GMEM_CLAMP_IO: u32 = 1;
+/// Reset the graphics memory's always-on logic, in the domain word.
+pub const GMEM_RESET: u32 = 1 << 4;
 /// Observed power state.
 pub const PWR_ON: u32 = 1 << 31;
 /// Clock disable wait count.

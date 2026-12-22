@@ -6,6 +6,8 @@ hw::errors! {
         On => "Power rail to turn on",
         /// Domain to collapse.
         Off => "Domain to collapse",
+        /// Shared domain to lose every vote.
+        Collapse => "Shared domain to lose every vote",
     }
     /// Request errors.
     pub enum Invalid {

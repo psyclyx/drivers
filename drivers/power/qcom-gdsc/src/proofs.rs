@@ -27,3 +27,26 @@ fn inherited() {
     assert_eq!(before.clock_wait, after.clock_wait);
     assert!(!after.hardware);
 }
+/// Only a core with every companion released counts as running.
+#[kani::proof]
+fn graphics_core_open() {
+    let gdscr: u32 = kani::any();
+    let resets: [u32; 3] = kani::any();
+    let domain: u32 = kani::any();
+    let running = crate::layout::open(gdscr, resets, domain);
+    if running {
+        assert!(Status::decode(gdscr).powered && Status::decode(gdscr).requested);
+        assert!(resets.iter().all(|r| r & 1 == 0));
+        assert!(domain & 0x11 == 0);
+    }
+    // Unrelated bits never matter.
+    let noise: u32 = kani::any();
+    assert_eq!(
+        running,
+        crate::layout::open(
+            gdscr ^ (noise & 0x7fff_fffe),
+            resets.map(|r| r ^ (noise & !1)),
+            domain ^ (noise & !0x11)
+        )
+    );
+}
