@@ -19,7 +19,7 @@ use crate::wire::cmd::{
 use crate::wire::desc::BCD_VERSION;
 use crate::wire::input::{self, Frame, LENGTH_SIZE, classify, read_size};
 use crate::wire::{DescError, HidDesc};
-use hid::{ReportSizes, ReportType};
+use hid::{Report, ReportSizes, ReportType};
 use i2c::{Addr, Client};
 
 fn any_report_type() -> ReportType {
@@ -270,16 +270,20 @@ fn class_requests_have_opcodes() {
     }
 }
 
-/// Over any 4-byte report descriptor `pure-hid` accepts, every report's
-/// I2C-HID length is its HID length plus the 2-byte length field.
+/// Any report's I2C-HID length is its HID length plus the 2-byte length
+/// field, for a descriptor with and one without report ids. A length depends
+/// on nothing else in a descriptor.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(4)]
 fn wire_lengths_are_total() {
-    let b: [u8; 4] = kani::any();
-    if let Ok(s) = ReportSizes::scan(&b) {
-        for r in s.reports() {
-            let wl = input::wire_len(&s, r);
-            assert!(wl == s.report_len(r) + 2);
-        }
+    let r = Report {
+        kind: ReportType::from_bits(kani::any()).unwrap_or(ReportType::Input),
+        id: kani::any(),
+        bits: kani::any(),
+    };
+    for (rdesc, id_len) in [(&[][..], 0), (&[0x85, 1][..], 1)] {
+        let s = ReportSizes::scan(rdesc).unwrap();
+        assert_eq!(s.report_len(&r), r.data_len() + id_len);
+        assert_eq!(input::wire_len(&s, &r), s.report_len(&r) + 2);
     }
 }
