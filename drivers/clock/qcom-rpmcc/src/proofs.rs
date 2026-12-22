@@ -11,7 +11,7 @@ fn bindings() {
 /// One consumer's rate is voted in kHz, rounded up, on its own side and on
 /// the active one.
 #[kani::proof]
-#[kani::stub(u64::div_ceil, div_ceil)]
+#[kani::stub(u64::div_ceil, hw::stubs::div_ceil)]
 fn rates_round_up() {
     let hz = u64::from(kani::any::<u32>());
     kani::assume(hz > 0);
@@ -43,14 +43,4 @@ fn rates() {
 fn unrounded(n: u64, d: u64) -> u64 {
     assert_eq!(d, 1000);
     n
-}
-
-/// `u64::div_ceil` by its definition: the one multiple of `d` in `n..n + d`,
-/// divided. Solvers are slow at finding a quotient and quick at checking one.
-fn div_ceil(n: u64, d: u64) -> u64 {
-    assert!(d != 0 && n <= u64::MAX - d);
-    let q: u64 = kani::any();
-    let multiple = q.checked_mul(d);
-    kani::assume(multiple.is_some_and(|m| m >= n && m - n < d));
-    q
 }

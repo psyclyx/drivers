@@ -100,6 +100,8 @@ pub mod wait;
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(kani)]
+pub mod stubs;
 
 /// The device name `hw`'s own tests of `errors!`, `staged!` and `log!` see as
 /// `crate::DEVICE`.

@@ -338,7 +338,7 @@ fn ctx_levels() {
 /// winning, as `clamp_t()`), and away from the bounds it is the smallest
 /// multiple at or above the request.
 #[kani::proof]
-#[kani::stub(u64::div_ceil, div_ceil)]
+#[kani::stub(u64::div_ceil, hw::stubs::div_ceil)]
 fn ctx_entries() {
     use crate::ctx::entries_for;
     use crate::wire::bs::CtxCaps;
@@ -441,14 +441,4 @@ fn ctx_arena_is_disjoint() {
     } else if (k as usize) + 1 < KINDS {
         assert_eq!(p.first_page(CtxKind::ALL[k as usize + 1], 0), end);
     }
-}
-
-/// `u64::div_ceil` by its definition: the one multiple of `d` in `n..n + d`,
-/// divided. Solvers are slow at finding a quotient and quick at checking one.
-fn div_ceil(n: u64, d: u64) -> u64 {
-    assert!(d != 0 && n <= u64::MAX - d);
-    let q: u64 = kani::any();
-    let multiple = q.checked_mul(d);
-    kani::assume(multiple.is_some_and(|m| m >= n && m - n < d));
-    q
 }
