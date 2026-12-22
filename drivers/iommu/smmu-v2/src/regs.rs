@@ -147,6 +147,8 @@ pub const BYPASS: u32 = 1 << 16;
 pub const FAULT: u32 = 2 << 16;
 /// Non-shareable bypass.
 pub const NSH: u32 = 3 << 8;
+/// Return an abort for a faulting access.
+pub const CFRE: u32 = 1 << 5;
 /// Stall transactions.
 pub const CFCFG: u32 = 1 << 7;
 /// Report context IRQ.

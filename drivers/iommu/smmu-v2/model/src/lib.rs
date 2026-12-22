@@ -12,10 +12,10 @@ use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use smmu_v2::{
     Caps, Ids, Query, Route, Stream,
     regs::{
-        ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FSR, FSYNR0,
-        GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, MULTI, PAR, RESUME, S2CR, SCR0,
-        SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBIALL, TLBIALLNSNH,
-        TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
+        ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CFRE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FSR,
+        FSYNR0, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, MULTI, PAR, RESUME, S2CR,
+        SCR0, SCTLR, SID_HALT, SMR, SMR_VALID, SS, TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBIALL,
+        TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TTBR0, TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
 use std::collections::BTreeMap;
@@ -298,7 +298,7 @@ impl Model {
                     let control = self.reg(page + SCTLR.offset);
                     if status != 0 {
                         self.set(page + FSR.offset, status | MULTI);
-                    } else if control & 32 != 0 {
+                    } else {
                         let mut fsr = if fault == Abort::Permission { 8 } else { 2 };
                         if control & CFCFG != 0 {
                             fsr |= SS;
@@ -320,14 +320,27 @@ impl Model {
             }
         }
     }
+    fn hides(&self, sid: u16) -> bool {
+        let Route::Translate(bank) = self.find(sid) else {
+            return false;
+        };
+        self.reg(self.caps.bank(bank) + SCTLR.offset) & CFRE == 0
+    }
     /// Execute one DMA operation, splitting at granule boundaries.
     pub fn dma(&mut self, cx: &mut Ctx, mut q: Query, mut data: &mut [u8]) -> Result<(), Abort> {
         while !data.is_empty() {
             let n = data.len().min(4096 - (q.iova as usize & 4095));
-            let pa = BusAddr(self.translate(cx, q)?);
-            match q.access {
-                Access::Read => cx.read(pa, &mut data[..n]),
-                Access::Write => cx.write(pa, &data[..n]),
+            match (self.translate(cx, q), q.access) {
+                (Ok(pa), Access::Read) => cx.read(BusAddr(pa), &mut data[..n]),
+                (Ok(pa), Access::Write) => cx.write(BusAddr(pa), &data[..n]),
+                // The context records the fault but hides it from the
+                // master.
+                (Err(Abort::Translation | Abort::Permission), access) if self.hides(q.sid) => {
+                    if access == Access::Read {
+                        data[..n].fill(0);
+                    }
+                }
+                (Err(e), _) => return Err(e),
             }
             q.iova = q.iova.wrapping_add(n as u64);
             data = &mut data[n..];

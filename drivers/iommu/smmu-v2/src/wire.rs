@@ -2,7 +2,7 @@
 //! linux: arm_smmu_device_cfg_probe, arm_smmu_init_context_bank.
 use crate::{
     Error, Fault, Invalid, Result, Unsupported,
-    regs::{CFCFG, CFIE, EXIDVALID, SMR_VALID},
+    regs::{CFCFG, CFIE, CFRE, EXIDVALID, SMR_VALID},
 };
 use iommu::arm::{DomainConfig, Tcr};
 
@@ -250,6 +250,12 @@ pub struct Policy {
     pub walk: Walk,
     /// Cacheable outer-shareable DMA transactions.
     pub coherent: bool,
+    /// Answer a refused access with a bus error. Without it reads return
+    /// zero and writes vanish, for masters that do not survive an error.
+    /// The fault is recorded either way.
+    ///
+    /// linux (Qualcomm): DOMAIN_ATTR_FAULT_MODEL_NO_CFRE.
+    pub abort: bool,
     /// Hold the faulting transaction until a resume.
     pub stall: bool,
     /// Permit hits under a pending fault.
@@ -262,6 +268,7 @@ impl Policy {
         actlr: None,
         walk: Walk::Normal,
         coherent: false,
+        abort: true,
         stall: false,
         hit_under_fault: false,
     };
@@ -303,7 +310,10 @@ impl Policy {
     /// linux: arm_smmu_write_context_bank.
     #[must_use]
     pub const fn control(self) -> u32 {
-        let mut v = 1 << 12 | CFIE | 1 << 5 | 1 << 2 | 1 << 1 | 1;
+        let mut v = 1 << 12 | CFIE | 1 << 2 | 1 << 1 | 1;
+        if self.abort {
+            v |= CFRE;
+        }
         if self.stall {
             v |= CFCFG;
         }

@@ -61,10 +61,11 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Twenty-two tests cover extended IDs, handoff, wildcard ACTLR selection,
-retargeting and sharing,
-empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
-faults, a hypervisor that rewrites routes, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
+Twenty-three tests cover extended IDs, handoff, wildcard ACTLR selection,
+retargeting and sharing, empty-root publication before initial mapping,
+translation caching, VA and bank invalidations, standard ATS, faults with
+and without a bus error, a hypervisor that rewrites routes, TBU ownership,
+recovery, cancellation and snapshot permissions. The audit repeats
 the translation and fault path with removal at 150 MMIO boundaries.
 WASI runs a translated read through the same table bytes as the
 hardware model, then faults after unmap. Kani checks wildcard

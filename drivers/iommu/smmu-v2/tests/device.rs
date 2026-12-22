@@ -1,6 +1,6 @@
 //! Live stream routing, DMA and recovery through the simulated register bus.
 use hw::{
-    BusAddr, Mmio, NopHal,
+    BusAddr, DmaBuffer, Mmio, NopHal,
     dma::HostDma,
     testing::ZeroMmio,
     time::{ms, us},
@@ -149,6 +149,38 @@ fn trapped_routes() {
         }
         sim.run(c.stop(&sim)).unwrap();
         assert_eq!(translate(&sim, QUERY), Err(Abort::Stream));
+    }
+}
+
+/// A master that cannot take a bus error is confined all the same.
+#[test]
+fn hidden_faults_still_confine_and_report() {
+    let (sim, mut c) = setup(Model::default(), Config::v500(BYTES));
+    let d = tables(&sim, &c, 1);
+    let quiet = Policy {
+        abort: false,
+        ..Policy::DEFAULT
+    };
+    sim.run(c.attach(&sim, STREAM, &d, quiet)).unwrap();
+    let mut secret = sim.alloc(4096, 4096);
+    secret.write_bytes(0, &[7; 16]);
+    let q = Query {
+        iova: secret.bus_addr().0,
+        ..QUERY
+    };
+    for access in [Access::Read, Access::Write] {
+        let mut data = [9; 16];
+        let done = sim.with_device(|m, cx| m.dma(cx, Query { access, ..q }, &mut data));
+        assert_eq!(done, Ok(()));
+        if access == Access::Read {
+            assert_eq!(data, [0; 16]);
+        }
+        assert_eq!(secret.read_u8(0), 7);
+        assert!(sim.irq_asserted());
+        let e = c.irq_handle().unwrap().take_irq(1).unwrap().unwrap();
+        assert_eq!(e.address, q.iova);
+        c.on_irq(&sim, e, Resume::Terminate).unwrap();
+        assert!(!sim.irq_asserted());
     }
 }
 
