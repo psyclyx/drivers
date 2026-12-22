@@ -62,11 +62,12 @@ step nostd   inshell "cargo build $nostd_pkgs $harness_pkgs --target x86_64-unkn
 if [[ -z "$crate" ]]; then
   step aarch64 inshell "cargo build $harness_pkgs --target aarch64-unknown-none"
 fi
-
 if (( ! fast )); then
-  # Docs build alongside Kani (separate target dirs); warnings fail the gate.
-  s_doc=$(date +%s); mkdir -p target/logs; doc_log=$(mktemp target/logs/doc.XXXXXX)
-  ( inshell "RUSTDOCFLAGS='-D warnings' cargo doc $pkgs --no-deps" > "$doc_log" 2>&1 ) & doc_pid=$!
+  # Only the warnings matter here. Rendering takes half an hour: every rustdoc
+  # rewrites the search index they all share, one at a time. `--check` is not
+  # stable yet, so it gets a target dir of its own.
+  step docs    inshell "RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS='-D warnings -Zunstable-options --check' cargo doc $pkgs --no-deps --target-dir target/doc-check"
+
   fail=0
   if [[ -x "$HOME/.cargo/bin/cargo-kani" ]]; then
     # Kani: skip crates whose sources (and their path deps') match the last
@@ -74,7 +75,7 @@ if (( ! fast )); then
     # core busy most of the time, so the pool counts running processes, not
     # crates: another crate starts while there is a core for it. The ones that
     # took longest last time go first, so none is left to finish alone.
-    mkdir -p target/kani/logs target/kani/stamps
+    mkdir -p target/logs target/kani/logs target/kani/stamps
     s=$(date +%s)
     fp_file=$(mktemp target/logs/kani-fp.XXXXXX)
     inshell "scripts/kani-fingerprint.sh $(echo $nostd_crates)" > "$fp_file"
@@ -102,7 +103,7 @@ if (( ! fast )); then
     echo "==> kani (${#todo[@]} to prove, $cached unchanged since last pass; $cores cores)"
     for c in "${todo[@]}"; do
       # One of ours always runs, however busy others keep the machine.
-      while running=$(( $(jobs -rp | grep -cvx "$doc_pid" || true) ))
+      while running=$(jobs -rp | wc -l)
         (( running >= par )) || { (( running > 0 )) && full; }; do sleep 0.5; done
       (
         if nice scripts/kani.sh --package "$c" > "target/kani/logs/$c.log" 2>&1; then
@@ -118,20 +119,13 @@ if (( ! fast )); then
         fi
       ) &
     done
-    # Wait for every Kani job (the doc job is waited on separately below).
     # Failures are in the file: most jobs are long gone, and their exit
     # status with them.
-    for p in $(jobs -rp); do
-      [[ "$p" == "$doc_pid" ]] || wait "$p" || true
-    done
+    wait
     [[ ! -s "$fp_file.failed" ]] || { fail=1; echo "    NOT PROVED: $(sort "$fp_file.failed" | xargs)"; }
     echo "    ($(( $(date +%s) - s ))s)"
   else
     echo "(kani not installed; run scripts/kani-setup.sh)"
-  fi
-  echo "==> docs"
-  if wait "$doc_pid"; then echo "    ($(( $(date +%s) - s_doc ))s, alongside kani)"; else
-    fail=1; grep -E '^(warning|error)' -A6 "$doc_log" | head -40; echo "DOCS FAILED"
   fi
   (( fail )) && { echo "GATE FAILED"; exit 1; }
 fi
