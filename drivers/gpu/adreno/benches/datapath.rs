@@ -9,7 +9,7 @@ use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use hw::time::Instant;
 use hw::{Barrier, BusAddr, Clock, Diag, DmaBuffer, Fence, Mmio, Sleep, dma::HostDma};
 use std::cell::Cell;
-use std::future::{Ready, ready};
+use std::future::{Future, Ready, ready};
 use std::time::Duration;
 
 /// Everything the GPU would answer with: the ring index last written, the
@@ -96,10 +96,10 @@ impl Diag for Host {}
 
 struct Yes;
 impl SecureWorld for Yes {
-    fn open_aperture(&mut self) -> Ready<Result<(), Refused>> {
+    fn open_aperture(&mut self) -> impl Future<Output = Result<(), Refused>> {
         ready(Ok(()))
     }
-    fn load_zap(&mut self) -> Ready<Result<SecureExit, Refused>> {
+    fn load_zap(&mut self) -> impl Future<Output = Result<SecureExit, Refused>> {
         ready(Ok(SecureExit::ZapLoaded))
     }
 }

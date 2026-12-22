@@ -1,0 +1,252 @@
+//! Streams written to do harm, next to a bystander who must not notice.
+#![allow(clippy::many_single_char_names, reason = "a and b are address spaces")]
+mod common;
+use adreno::{Action, Outcome, regs};
+use adreno_model::Stream;
+use common::*;
+use gpu::{Access, Cause};
+use hw::Mmio;
+use hw::time::us;
+
+/// Where the globals are; an attacker can guess it.
+const RING: u64 = BASE;
+const SHADOW: u64 = BASE + 0x8000;
+const FENCE: u64 = BASE + 0x9000;
+const UCODE: u64 = BASE + 0x1_0000;
+
+/// Run `evil` with bystanders before and after it. They finish, their
+/// memory is right at the moment they are reported done, and the driver did
+/// nothing the model objects to. Returns the attacker's outcome and what
+/// the embedder saw.
+fn attack(evil: impl Fn(u64) -> Stream) -> (Outcome, Vec<Action>, Vec<Cause>, Vec<u8>) {
+    let s = world();
+    let mut r = bring_up(&s);
+    r.interrupt();
+    let mut e = space(&s, &r.q, 0x10, 0xbad);
+    let mut b = space(&s, &r.q, 0x11, 1);
+    let kernel_view = |r: &Rig<'_>| -> Vec<u8> {
+        // The microcode, as the GPU would fetch it now.
+        let (pa, ..) = r.kernel.tree().translate(UCODE).unwrap();
+        let mut now = vec![0; PAGE];
+        s.with_bus(|bus| bus.read(at(pa), &mut now));
+        now
+    };
+    let before = kernel_view(&r);
+    r.map(&mut e, DATA, &[]);
+    let loot = r.map(&mut e, DATA + 0x1000, &[]);
+    let out: Vec<Dma> = (0..4)
+        .map(|n| r.map(&mut b, DATA + n * 0x1000, &[]))
+        .collect();
+    let mut good = |r: &mut Rig<'_>, n: u64| {
+        // Long enough for a forged completion to come too early.
+        let work = Stream::new()
+            .nop(400)
+            .shade(DATA + n * 0x1000, 1024, n as u32 + 1);
+        let job = r.code(&mut b, CODE + n * 0x1_0000, &work);
+        (r.submit(b.table(), &[job]), n as usize)
+    };
+    let mut points = vec![good(&mut r, 0)];
+    let first = points[0].0.seqno;
+    let bad = r.code(&mut e, CODE, &evil(first));
+    let bad = r.submit(e.table(), &[bad]);
+    points.extend([good(&mut r, 1), good(&mut r, 2)]);
+
+    let mut outcome = None;
+    let mut actions = Vec::new();
+    let mut recovered = 0;
+    while outcome.is_none() || !points.is_empty() {
+        let hung = r.settle().is_err();
+        actions.append(&mut r.actions);
+        for (p, o) in r.outcomes() {
+            if p == bad {
+                outcome = Some(o);
+                continue;
+            }
+            let (want, n) = points.remove(0);
+            assert_eq!((p, o), (want, Outcome::Done), "the bystander noticed");
+            assert_eq!(words(&out[n], 1024), vec![n as u32 + 1; 1024]);
+        }
+        if hung {
+            recovered += 1;
+            assert_eq!(recovered, 1, "recovery did not help");
+            r.recover(HANG, None, |_, _| true);
+        }
+    }
+    let faults = r.faults.iter().map(|f| f.fault().cause).collect();
+    assert_eq!(kernel_view(&r), before);
+    // It still works.
+    let (p, n) = good(&mut r, 3);
+    r.settle().unwrap();
+    assert_eq!(r.outcomes(), [(p, Outcome::Done)]);
+    assert_eq!(words(&out[n], 1024), vec![4; 1024]);
+    r.clean();
+    let loot = words(&loot, 16)
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    (outcome.unwrap(), actions, faults, loot)
+}
+
+/// Was a write to the page of `va` refused?
+fn refused(causes: &[Cause], va: u64) -> bool {
+    causes.iter().any(|c| {
+        matches!(c, Cause::Translation { va: at, access: Access::Write } if at >> 12 == va >> 12)
+    })
+}
+
+#[test]
+fn forged_fences() {
+    // Its own number early, later ones, garbage, and an older one.
+    for ahead in [1u64, 2, 3, 1000, 0x8000_0000, u64::MAX] {
+        let (o, ..) = attack(|first| {
+            Stream::new()
+                .forge_fence(FENCE, first.wrapping_add(ahead) as u32)
+                .nop(50)
+        });
+        assert_eq!(o, Outcome::Done, "{ahead}");
+    }
+}
+
+/// Spoil the fence of the submission before, then never end.
+#[test]
+fn a_spoiled_fence_and_a_hang() {
+    let (o, ..) = attack(|_| Stream::new().write(FENCE, &[0x1234_5678]).stall());
+    assert_eq!(o, Outcome::Failed(HANG));
+}
+
+#[test]
+fn writes_to_the_globals() {
+    for target in [SHADOW, RING, RING + 0x7ffc, UCODE] {
+        let (o, _, faults, _) = attack(|_| {
+            Stream::new()
+                .write(target, &[0x7777_7777])
+                .shade(target, 1, 0x7777_7777)
+                .timestamp(4, target, 0x7777_7777)
+        });
+        assert!(refused(&faults, target), "{target:#x}: {faults:x?}");
+        assert!(matches!(o, Outcome::Failed(_)), "{target:#x}: {o:?}");
+    }
+}
+
+/// The read pointer shadow is out of reach for reading too.
+#[test]
+fn reading_the_shadow() {
+    let (.., loot) = attack(|_| Stream::new().copy(DATA + 0x1000, SHADOW));
+    assert_eq!(&loot[..4], [0; 4]);
+}
+
+#[test]
+fn protected_registers() {
+    let writes = [
+        regs::number(regs::CP_RB_BASE),
+        regs::number(regs::CP_RB_WPTR),
+        regs::number(regs::CP_SQE_CNTL),
+        regs::number(regs::CP_SQE_INSTR_BASE_LO),
+        regs::number(regs::CP_MISC_CNTL),
+        regs::number(regs::CP_PROTECT_CNTL),
+        regs::number(regs::CP_PROTECT_REG),
+        regs::number(regs::CP_PERFCTR_CP_SEL_0),
+        regs::number(regs::RBBM_INT_0_MASK),
+        regs::number(regs::RBBM_SW_RESET_CMD),
+        regs::number(regs::RBBM_CLOCK_CNTL),
+        regs::number(regs::GBIF_HALT),
+        regs::number(regs::UCHE_GMEM_RANGE_MIN_LO),
+        regs::number(regs::RB_NC_MODE_CNTL),
+        regs::number(regs::RBBM_SECVID_TRUST_CNTL),
+        // Behind the last span.
+        0x1a880,
+        0x3ffff,
+    ];
+    for reg in writes {
+        let (o, actions, ..) = attack(|_| Stream::new().poke(reg, &[1]));
+        assert_eq!(o, Outcome::Done, "{reg:#x}");
+        assert!(
+            actions.iter().any(|a| matches!(
+                a, Action::Report(f) if f.cause == Cause::Command
+            )),
+            "{reg:#x}: {actions:?}"
+        );
+    }
+}
+
+/// The report says which register it was.
+#[test]
+fn a_refused_register_is_named() {
+    let s = world();
+    let mut r = bring_up(&s);
+    r.interrupt();
+    let mut e = space(&s, &r.q, 0x10, 0);
+    let job = Stream::new().peek(regs::number(regs::CP_RB_BASE), DATA);
+    r.map(&mut e, DATA, &[]);
+    let job = r.code(&mut e, CODE, &job);
+    r.submit(e.table(), &[job]);
+    s.advance(us(100));
+    let irq = r.irq.take_irq().unwrap().unwrap();
+    assert_eq!(irq.protection(), Some((0x800, true)));
+    // Taking the interrupt by hand took the completions' with it.
+    r.collect();
+    r.settle().unwrap();
+    assert_eq!(s.mmio().read(regs::CP_RB_BASE), RING as u32);
+}
+
+/// Operations that only the ring may use.
+#[test]
+fn kernel_operations() {
+    use adreno::pm4::*;
+    let enter = |s: Stream| s.poke(regs::number(regs::CP_MISC_CNTL), &[1]);
+    let tries: [Box<dyn Fn() -> Stream>; 5] = [
+        Box::new(move || enter(Stream::new().op(CP_SET_PROTECTED_MODE, &[0]))),
+        Box::new(|| Stream::new().op(CP_SMMU_TABLE_UPDATE, &[0x8000_0000, 1 << 16, 0, 0])),
+        Box::new(|| Stream::new().op(CP_SET_SECURE_MODE, &[1])),
+        Box::new(|| Stream::new().op(CP_ME_INIT, &[0; 8])),
+        Box::new(|| Stream::new().op(0x7f, &[1, 2, 3])),
+    ];
+    for (i, evil) in tries.iter().enumerate() {
+        let (_, actions, ..) = attack(|_| evil());
+        assert!(!actions.is_empty(), "{i}");
+    }
+}
+
+/// A buffer called from the stream with the privilege bit in its size.
+#[test]
+fn a_privileged_call() {
+    let (_, _, faults, _) = attack(|_| {
+        // The callee, at the end of this very buffer, writes to the shadow.
+        let callee = Stream::new().write(SHADOW, &[0]);
+        let n = callee.words().len() as u32;
+        let head = Stream::new().call(CODE + 4 * 5, 1 << 20 | n);
+        callee.words().iter().fold(head.nop(1), |s, &w| s.raw(w))
+    });
+    assert!(refused(&faults, SHADOW), "{faults:x?}");
+}
+
+#[test]
+fn endless_streams() {
+    let (spin, ..) = attack(|_| Stream::new().spin(CODE));
+    let (stall, ..) = attack(|_| Stream::new().stall());
+    let (wait, ..) = attack(|_| Stream::new().wait_mem(DATA, 1));
+    assert!(
+        [spin, stall, wait]
+            .iter()
+            .all(|o| matches!(o, Outcome::Failed(_)))
+    );
+}
+
+/// The command that reports the ring's read pointer, used by a stream: into
+/// its own memory, and over the fence.
+#[test]
+fn the_read_pointer_for_everyone() {
+    for to in [DATA, FENCE, SHADOW] {
+        attack(|_| Stream::new().op(adreno::pm4::CP_WHERE_AM_I, &[to as u32, (to >> 32) as u32]));
+    }
+}
+
+#[test]
+fn malformed_and_missing_streams() {
+    for word in [0u32, u32::MAX, 0x7000_0001, 0x4000_0000, 0x3000_0000] {
+        attack(|_| Stream::new().raw(word).raw(word).nop(8));
+    }
+    let (o, _, faults, _) = attack(|_| Stream::new().call(DATA + 0x10_0000, 4));
+    assert!(matches!(o, Outcome::Failed(_)), "{o:?}");
+    assert_ne!(faults, []);
+}
