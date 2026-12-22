@@ -231,19 +231,16 @@ fn wqe_segments_roundtrip() {
 }
 
 /// Init-segment timeouts: the value scaled by its unit (ms, s, min, h;
-/// the third unit bit ignored), without overflow.
+/// the third unit bit ignored), without overflow. Each unit is taken by
+/// itself, so that the solver multiplies by a constant.
 #[kani::proof]
 fn iseg_timeouts() {
-    let w: u32 = kani::any();
-    let unit: u64 = match (w >> 29) & 3 {
-        0 => 1,
-        1 => 1000,
-        2 => 60_000,
-        _ => 3_600_000,
-    };
-    let ms = iseg_timeout_ms(w);
-    assert!(ms == u64::from(w & 0xf_ffff) * unit);
-    assert!(ms <= 0xf_ffff * 3_600_000);
+    for (code, unit) in [(0, 1), (1, 1000), (2, 60_000), (3, 3_600_000)] {
+        let w = kani::any::<u32>() & !(3 << 29) | code << 29;
+        let ms = iseg_timeout_ms(w);
+        assert!(ms == u64::from(w & 0xf_ffff) * unit);
+        assert!(ms <= 0xf_ffff * 3_600_000);
+    }
 }
 
 /// A page request never asks back more than 50000 pages at once, and
