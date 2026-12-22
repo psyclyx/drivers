@@ -7,10 +7,10 @@
 //! linux: `panthor_sched.c` `prepare_job_instrs()`
 
 /// Do nothing. Also what a ring is padded with.
-pub const NOP: u64 = 0;
+pub(crate) const NOP: u64 = 0;
 /// Instructions in a cache line. The prefetcher wants a job to end on one.
 /// linux: `NUM_INSTRS_PER_CACHE_LINE`
-pub const PER_LINE: u32 = 8;
+pub(crate) const PER_LINE: u32 = 8;
 
 const fn op(code: u8) -> u64 {
     (code as u64) << 56
@@ -19,21 +19,21 @@ const fn op(code: u8) -> u64 {
 /// Load a 48-bit value into registers `reg` and `reg + 1`.
 #[inline]
 #[must_use]
-pub const fn mov48(reg: u8, value: u64) -> u64 {
+pub(crate) const fn mov48(reg: u8, value: u64) -> u64 {
     op(1) | (reg as u64) << 48 | (value & 0xffff_ffff_ffff)
 }
 
 /// Load a 32-bit value into register `reg`.
 #[inline]
 #[must_use]
-pub const fn mov32(reg: u8, value: u32) -> u64 {
+pub(crate) const fn mov32(reg: u8, value: u32) -> u64 {
     op(2) | (reg as u64) << 48 | value as u64
 }
 
 /// Wait for every scoreboard entry in `entries`.
 #[inline]
 #[must_use]
-pub const fn wait(entries: u16) -> u64 {
+pub(crate) const fn wait(entries: u16) -> u64 {
     op(3) | (entries as u64) << 16
 }
 
@@ -41,7 +41,7 @@ pub const fn wait(entries: u16) -> u64 {
 /// pair), then come back.
 #[inline]
 #[must_use]
-pub const fn call(address: u8, length: u8) -> u64 {
+pub(crate) const fn call(address: u8, length: u8) -> u64 {
     op(32) | (address as u64) << 40 | (length as u64) << 32
 }
 
@@ -50,14 +50,14 @@ pub const fn call(address: u8, length: u8) -> u64 {
 /// `flush_id` has already happened.
 #[inline]
 #[must_use]
-pub const fn flush_all(flush_id: u8) -> u64 {
+pub(crate) const fn flush_all(flush_id: u8) -> u64 {
     op(36) | (flush_id as u64) << 40 | 0x233
 }
 
 /// Stop an earlier error from failing what follows.
 #[inline]
 #[must_use]
-pub const fn error_barrier() -> u64 {
+pub(crate) const fn error_barrier() -> u64 {
     op(47)
 }
 
@@ -66,19 +66,19 @@ pub const fn error_barrier() -> u64 {
 /// error state beside it.
 #[inline]
 #[must_use]
-pub const fn sync_add64(address: u8, value: u8) -> u64 {
+pub(crate) const fn sync_add64(address: u8, value: u8) -> u64 {
     op(51) | (address as u64) << 40 | (value as u64) << 32 | 1
 }
 
 /// Words one job takes, padding included.
-pub const JOB_WORDS: u32 = 16;
+pub(crate) const JOB_WORDS: u32 = 16;
 /// How many of them have been read when a job has signalled its sync object:
 /// everything up to the addition.
-pub const JOB_SIGNALLED: u32 = 10;
+pub(crate) const JOB_SIGNALLED: u32 = 10;
 
 /// What one job runs, and what it does when it has finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Job {
+pub(crate) struct Job {
     /// Address of the stream in the group's space.
     pub stream: u64,
     /// Its length in bytes.
@@ -95,7 +95,7 @@ impl Job {
     /// `scoreboards` scoreboard entries. The top four registers are used.
     /// `registers` is at least 4 and `scoreboards` at most 16.
     #[must_use]
-    pub const fn encode(&self, registers: u8, scoreboards: u8) -> [u64; JOB_WORDS as usize] {
+    pub(crate) const fn encode(&self, registers: u8, scoreboards: u8) -> [u64; JOB_WORDS as usize] {
         let addr = registers - 4;
         let val = addr + 2;
         let all = ((1u32 << scoreboards) - 1) as u16;

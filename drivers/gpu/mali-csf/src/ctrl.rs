@@ -112,7 +112,9 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
     pub const fn space_slots(&self) -> u32 {
         self.mmu.count()
     }
-    /// The number for a job's `flush_id`: see [`Gpu::latest_flush`].
+    /// The number of the latest flush, for a job's `flush_id`. Read it after
+    /// the CPU's last write to what the job uses. While it cannot be read
+    /// this is 0, which always flushes.
     #[inline]
     #[must_use]
     pub fn latest_flush(&self) -> u32 {

@@ -14,12 +14,12 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`], [`iface`] | register map, and the words shared with the firmware |
-//! | [`wire`] | firmware image parser, instruction encoders, timer units |
-//! | [`chip`] | which GPU this is, and its errata |
-//! | [`power`] | reset, L2, the one cache-flush channel |
-//! | [`mmu`], [`slots`] | address spaces and the hardware slots they share |
-//! | [`fw`], [`request`] | firmware loading, its interface, requests and their answers |
-//! | [`sched`] | who runs ([`sched::plan`], pure) and making it so |
+//! | [`wire`] | firmware image parser, timer units; inside, instruction encoders |
+//! | `chip` | which GPU this is, and its errata |
+//! | `power` | reset, L2, the one cache-flush channel |
+//! | [`mmu`], `slots` | address spaces and the hardware slots they share |
+//! | [`fw`], `request` | firmware loading, its interface, requests and their answers |
+//! | [`sched`] | who runs (`plan`, pure) and making it so |
 //! | [`heap`] | tiler memory |
 //! | [`jobs`] | optional: a queue that the kernel fills |
 //!
@@ -115,12 +115,13 @@
 //!
 //! control loop, on an interrupt, a `tick` flag, or at Tick::next at the latest:
 //!   seen = gpu.on_*_irq(..)?
-//!   seen.sync   -> look at completions (jobs.poll, next_done), gpu.wake(..)
+//!   seen.sync   -> gpu.poll_jobs(..)? for each queue with jobs, jobs.next_done(); gpu.wake(..)
 //!   seen.memory -> while let Some(o) = gpu.out_of_memory(&groups): heap.answer, gpu.answer(..)
 //!                  (false: heap.put_back)
 //!   seen.tick   -> Tick { next, idle, seen } = gpu.tick(hal, &mut groups, peek).await?
-//!   groups.report() -> a group ended, with its gpu::Fault: jobs.abandon, tell the client
-//!   gpu.space_fault() -> (id, fault): space.fail(fault)
+//!   groups.report() -> Fault: one submission went wrong
+//!                      Ended: gpu.poll_jobs(..) once more fails what is left; tell the client.
+//!                      With Scope::Space also space.fail(fault)
 //!
 //! a CPU wrote a sync object: gpu.signalled(..)
 //! any Err other than Invalid or Unsupported: gpu.recover(hal, &mut groups, &image).await
@@ -138,7 +139,7 @@ pub const DEVICE: &str = "mali-csf";
 #[cfg(test)]
 extern crate std;
 
-pub mod chip;
+mod chip;
 mod config;
 mod ctrl;
 mod error;
@@ -149,15 +150,15 @@ pub mod iface;
 mod irq;
 pub mod jobs;
 pub mod mmu;
-pub mod power;
+mod power;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
-pub mod request;
+mod request;
 pub mod sched;
-pub mod slots;
+mod slots;
 pub mod wire;
-pub use chip::Chip;
+pub use chip::{Chip, Errata};
 pub use config::{Config, Timeouts};
 pub use ctrl::{Controller, Rails, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};

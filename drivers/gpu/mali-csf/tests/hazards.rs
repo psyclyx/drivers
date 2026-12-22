@@ -780,7 +780,7 @@ fn a_late_fault_does_not_hit_the_next_owner() {
         (w.group(b).phase(), w.group(b).fault()),
         (Phase::Running, None)
     );
-    assert_eq!(w.c.space_fault(), None);
+    assert_eq!(w.g.report(), None);
     w.clean();
 }
 

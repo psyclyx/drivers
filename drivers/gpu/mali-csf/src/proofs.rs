@@ -100,7 +100,7 @@ fn levels() {
     let w = l.set(word, value);
     assert_eq!(l.get(w), value);
     assert_eq!(w & !l.mask(), word & !l.mask());
-    assert_eq!(l.reached(w, ack), l.get(ack) == value);
+    assert_eq!((w ^ ack) & l.mask() == 0, l.get(ack) == value);
 }
 
 /// A chunk is only handed out within the limits, and only for counters that

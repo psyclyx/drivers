@@ -1,7 +1,7 @@
 //! Which groups run, and getting them on and off their slots.
 //!
 //! The firmware has a few group slots and runs whatever is on them. This
-//! module decides who that is ([`plan`], a pure function) and carries the
+//! module decides who that is (`plan`, a pure function) and carries the
 //! decision out in two rounds: first groups leave and priorities change,
 //! then, once the firmware has confirmed that, others take their place. A
 //! slot is never asked for two things at once.
@@ -15,7 +15,7 @@
 //! linux: `panthor_sched.c`; kbase `mali_kbase_csf_scheduler.c`
 
 mod group;
-pub mod plan;
+pub(crate) mod plan;
 mod run;
 mod wait;
 pub use group::{Endpoints, Group, Groups, Handle, Phase, Queue, Report};

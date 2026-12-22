@@ -223,8 +223,8 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         Ok(self.news())
     }
 
-    /// Address spaces faulted. Their groups end at the next tick. Each
-    /// fault is reported by [`space_fault`](Self::space_fault).
+    /// Address spaces faulted. Their groups end at the next tick, and each
+    /// one's report says why.
     pub fn on_mmu_irq<H: Diag, const G: usize>(
         &mut self,
         hal: &H,
@@ -267,19 +267,13 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
             // linux: kbase kbase_mmu_report_mcu_as_fault_and_reset()
             return Err(self.fail(hal, Broke::Bus(fault.code as u32).into()));
         }
-        if let Some(id) = self.mmu.faulted(slot, root, fault) {
+        if let Some(id) = self.mmu.faulted(slot, root) {
             groups.fail_space(id, fault);
         }
         Ok(Seen {
             tick: true,
             ..Seen::default()
         })
-    }
-
-    /// The next fault of an address space, by its id. Give it to
-    /// [`Space::fail`](crate::mmu::Space::fail).
-    pub fn space_fault(&mut self) -> Option<(u64, Fault)> {
-        self.mmu.report()
     }
 
     /// Bus faults, and the ends of flushes and resets, which need nothing

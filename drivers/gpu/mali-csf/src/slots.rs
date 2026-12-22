@@ -15,12 +15,12 @@
 //!
 //! Between `Vacant` and `Vacant` a slot always has an owner, because until it
 //! is cleared the hardware may still hold that owner's state.
-//! [`Slots::held_by`] answers "might it?", [`Slots::lookup`] "is it usable?".
+//! [`Slots::held_by`] answers "might it?", [`Slots::acquire`] "is it usable?".
 
 /// A slot as it was when handed out. Using one after the slot has changed
 /// hands is refused, not misdirected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Slot {
+pub(crate) struct Slot {
     index: u8,
     generation: u32,
 }
@@ -29,14 +29,14 @@ impl Slot {
     /// The hardware index.
     #[inline(always)]
     #[must_use]
-    pub const fn index(self) -> u8 {
+    pub(crate) const fn index(self) -> u8 {
         self.index
     }
 }
 
 /// What the caller must do to have its owner in a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Acquire {
+pub(crate) enum Acquire {
     /// Already there and programmed.
     Hit(Slot),
     /// Reserved for the owner. Program it, then call [`Slots::programmed`].
@@ -67,7 +67,7 @@ struct Entry {
 
 /// Up to `N` slots, of which the hardware has those in a mask.
 #[derive(Debug, Clone)]
-pub struct Slots<const N: usize> {
+pub(crate) struct Slots<const N: usize> {
     entries: [Entry; N],
     present: u32,
     clock: u64,
@@ -76,7 +76,7 @@ pub struct Slots<const N: usize> {
 impl<const N: usize> Slots<N> {
     /// Every slot in `present` vacant. Bits at or above `N` are ignored.
     #[must_use]
-    pub const fn new(present: u32) -> Self {
+    pub(crate) const fn new(present: u32) -> Self {
         const { assert!(N > 0 && N <= 32) };
         Self {
             entries: [Entry {
@@ -93,7 +93,7 @@ impl<const N: usize> Slots<N> {
 
     /// How many slots there are.
     #[must_use]
-    pub const fn count(&self) -> u32 {
+    pub(crate) const fn count(&self) -> u32 {
         self.present.count_ones()
     }
 
@@ -117,7 +117,7 @@ impl<const N: usize> Slots<N> {
     /// Find `owner` a slot. An interrupted clear comes first, because until
     /// it is finished that slot serves nobody. A pinned slot is never
     /// offered, whatever its state.
-    pub fn acquire(&mut self, owner: u64) -> Acquire {
+    pub(crate) fn acquire(&mut self, owner: u64) -> Acquire {
         let mine = |s: State| move |e: &Entry| e.state == s && e.owner == owner;
         if let Some(i) = self.find(mine(State::Live)) {
             return Acquire::Hit(self.slot(i));
@@ -153,7 +153,7 @@ impl<const N: usize> Slots<N> {
 
     /// The hardware now holds what `slot` was reserved for.
     #[must_use]
-    pub fn programmed(&mut self, slot: Slot) -> bool {
+    pub(crate) fn programmed(&mut self, slot: Slot) -> bool {
         self.clock += 1;
         let now = self.clock;
         match self.entry(slot) {
@@ -167,7 +167,7 @@ impl<const N: usize> Slots<N> {
 
     /// Keep `slot` from being evicted, once per call.
     #[must_use]
-    pub fn pin(&mut self, slot: Slot) -> bool {
+    pub(crate) fn pin(&mut self, slot: Slot) -> bool {
         match self.entry(slot) {
             Some(e) if e.state == State::Live => {
                 e.pins += 1;
@@ -180,7 +180,7 @@ impl<const N: usize> Slots<N> {
     /// Undo one [`pin`](Self::pin). The last one makes the slot the most
     /// recently used.
     #[must_use]
-    pub fn unpin(&mut self, slot: Slot) -> bool {
+    pub(crate) fn unpin(&mut self, slot: Slot) -> bool {
         self.clock += 1;
         let now = self.clock;
         match self.entry(slot) {
@@ -196,7 +196,7 @@ impl<const N: usize> Slots<N> {
     /// Take `slot` from its owner. It must be cleared next. While it is
     /// pinned it cannot be [`vacated`](Self::vacated).
     #[must_use]
-    pub fn retire(&mut self, slot: Slot) -> bool {
+    pub(crate) fn retire(&mut self, slot: Slot) -> bool {
         match self.entry(slot) {
             Some(e) if e.state != State::Vacant => {
                 e.state = State::Retiring;
@@ -209,7 +209,7 @@ impl<const N: usize> Slots<N> {
     /// The hardware no longer holds anything in `slot`. Every copy of it
     /// goes stale.
     #[must_use]
-    pub fn vacated(&mut self, slot: Slot) -> bool {
+    pub(crate) fn vacated(&mut self, slot: Slot) -> bool {
         match self.entry(slot) {
             Some(e) if e.state == State::Retiring && e.pins == 0 => {
                 e.state = State::Vacant;
@@ -222,7 +222,7 @@ impl<const N: usize> Slots<N> {
 
     /// A device reset cleared every slot at once, and stopped whoever
     /// pinned them.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for e in &mut self.entries {
             (e.state, e.pins) = (State::Vacant, 0);
             e.generation = e.generation.wrapping_add(1);
@@ -230,8 +230,9 @@ impl<const N: usize> Slots<N> {
     }
 
     /// The programmed slot of `owner`.
+    #[cfg(any(test, kani))]
     #[must_use]
-    pub fn lookup(&self, owner: u64) -> Option<Slot> {
+    pub(crate) fn lookup(&self, owner: u64) -> Option<Slot> {
         self.find(|e| e.state == State::Live && e.owner == owner)
             .map(|i| self.slot(i))
     }
@@ -239,14 +240,14 @@ impl<const N: usize> Slots<N> {
     /// The slot in which the hardware may hold anything of `owner`:
     /// programmed, half programmed or half cleared.
     #[must_use]
-    pub fn held_by(&self, owner: u64) -> Option<Slot> {
+    pub(crate) fn held_by(&self, owner: u64) -> Option<Slot> {
         self.find(|e| e.state != State::Vacant && e.owner == owner)
             .map(|i| self.slot(i))
     }
 
     /// How often `slot` is pinned.
     #[must_use]
-    pub fn pins(&self, slot: Slot) -> u32 {
+    pub(crate) fn pins(&self, slot: Slot) -> u32 {
         match self.entries.get(usize::from(slot.index)) {
             Some(e) if e.generation == slot.generation => e.pins,
             _ => 0,
@@ -255,7 +256,7 @@ impl<const N: usize> Slots<N> {
 
     /// Who hardware slot `index` is programmed for.
     #[must_use]
-    pub fn owner(&self, index: u8) -> Option<(u64, Slot)> {
+    pub(crate) fn owner(&self, index: u8) -> Option<(u64, Slot)> {
         let i = usize::from(index);
         let e = self.entries.get(i)?;
         (e.state == State::Live).then(|| (e.owner, self.slot(i)))

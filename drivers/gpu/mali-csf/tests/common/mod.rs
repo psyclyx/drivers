@@ -469,13 +469,6 @@ impl World {
             };
             self.heard(s);
         }
-        while let Some((id, fault)) = self.c.space_fault() {
-            for c in self.clients.iter_mut().flatten() {
-                if c.space.id() == id {
-                    c.space.fail(fault);
-                }
-            }
-        }
         Ok(())
     }
 
@@ -509,7 +502,14 @@ impl World {
         for (h, report) in all {
             look |= matches!(report, Report::Ended(_));
             match self.clients.iter_mut().flatten().find(|c| c.group == h) {
-                Some(c) => c.reports.push(report),
+                Some(c) => {
+                    c.reports.push(report);
+                    if let Report::Ended(f) = report
+                        && f.scope == gpu::Scope::Space
+                    {
+                        c.space.fail(f);
+                    }
+                }
                 None if self.g.get(h).is_some() => self.early.push((h, report)),
                 None => {}
             }

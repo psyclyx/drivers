@@ -374,7 +374,9 @@ pub struct Handle {
 /// News about a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
-    /// The group is over. Nothing it had submitted will finish any more.
+    /// The group is over. Nothing it had submitted will finish any more. A
+    /// fault of [`gpu::Scope::Space`] ended every group in the space, and
+    /// [`Space::fail`](crate::mmu::Space::fail) keeps new ones out.
     Ended(Fault),
     /// One submission of this queue went wrong. The queue continues after
     /// its next error barrier.

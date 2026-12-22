@@ -1,4 +1,4 @@
-//! [`Firmware`]: the program that runs the command streams.
+//! `Firmware`: the program that runs the command streams.
 //!
 //! An Arm core inside the GPU, the MCU, runs it out of ordinary memory
 //! through address space slot 0. The driver loads the image, starts the
@@ -10,9 +10,9 @@
 //! the firmware needs of each queue group. It is divided into equal
 //! *places*, one per group.
 
-pub mod layout;
+pub(crate) mod layout;
 pub(crate) mod shared;
-pub use layout::{Broken, Layout};
+pub use layout::{Blocks, Broken, Layout};
 
 use crate::config::Config;
 use crate::error::{Error, Fault, Invalid, Result, Wait};
@@ -25,7 +25,6 @@ use crate::wire::image::{Image, Section, SectionFlags};
 use crate::wire::timer;
 use hw::{Barrier, Diag, DmaBuffer, Fence, Hal, Mmio, Reg, Sleep, wait};
 use iommu::arm::tree::Extent;
-use layout::Blocks;
 
 const PAGE: u64 = 0x1000;
 /// Bytes of a queue's input and output pages together.
@@ -67,7 +66,7 @@ struct Loaded {
 /// `N` group slots and `Q` queues per group are the most the driver keeps
 /// track of. Fewer than the firmware offers is fine.
 #[derive(Debug)]
-pub struct Firmware<M, D, const N: usize, const Q: usize> {
+pub(crate) struct Firmware<M, D, const N: usize, const Q: usize> {
     regs: M,
     cfg: Config,
     memory: D,
@@ -95,7 +94,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Firmware<M, D, N, Q>
 
     /// The interface, once the firmware has come up.
     #[must_use]
-    pub const fn layout(&self) -> Option<&Layout<N, Q>> {
+    pub(crate) const fn layout(&self) -> Option<&Layout<N, Q>> {
         self.layout.as_ref()
     }
     pub(crate) fn iface(&self) -> Result<&Layout<N, Q>> {
@@ -104,7 +103,7 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Firmware<M, D, N, Q>
 
     /// Donate table pages for the firmware's address space. Before the chip
     /// is known, and for an unsuitable chunk, it comes back.
-    pub fn give_tables(&mut self, chunk: D) -> core::result::Result<(), D> {
+    pub(crate) fn give_tables(&mut self, chunk: D) -> core::result::Result<(), D> {
         match &mut self.space {
             Some(space) => space.give(chunk),
             None => Err(chunk),

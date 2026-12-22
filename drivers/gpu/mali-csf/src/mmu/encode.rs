@@ -2,9 +2,9 @@
 
 /// Smallest region a LOCK covers on arch 11, as a power of two (32 KiB).
 /// linux: `AS_LOCK_REGION_MIN_SIZE`
-pub const LOCK_MIN_LOG2: u32 = 15;
+pub(crate) const LOCK_MIN_LOG2: u32 = 15;
 /// Largest, as a power of two. linux: kbase `KBASE_LOCK_REGION_MAX_SIZE_LOG2`
-pub const LOCK_MAX_LOG2: u32 = 48;
+pub(crate) const LOCK_MAX_LOG2: u32 = 48;
 
 /// The `LOCKADDR` value that covers `va..va + len`: the smallest naturally
 /// aligned power of two around it, its base in the high bits and its log2
@@ -13,7 +13,7 @@ pub const LOCK_MAX_LOG2: u32 = 48;
 /// linux: `panthor_mmu.c` `pack_region_range()`; kbase `lock_region()`
 #[inline]
 #[must_use]
-pub const fn lock_region(va: u64, len: u64) -> Option<u64> {
+pub(crate) const fn lock_region(va: u64, len: u64) -> Option<u64> {
     if len == 0 {
         return None;
     }
@@ -33,7 +33,7 @@ pub const fn lock_region(va: u64, len: u64) -> Option<u64> {
 }
 
 /// The memory types this driver uses. The number is the attribute index in
-/// a page-table entry and the byte in [`MEMATTR`], so the register and the
+/// a page-table entry and the byte in `MEMATTR`, so the register and the
 /// entries cannot disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -53,7 +53,7 @@ const WB: u8 = 2 << 6 | 3 << 2 | 0b11;
 
 /// The `MEMATTR` register: one byte per attribute index. Unused indexes are
 /// non-cacheable, which is correct for any memory, only slow.
-pub const MEMATTR: u64 = u64::from_le_bytes([NC, WB, NC, NC, NC, NC, NC, NC]);
+pub(crate) const MEMATTR: u64 = u64::from_le_bytes([NC, WB, NC, NC, NC, NC, NC, NC]);
 
 /// Access flag. Hardware does not set it, so it is always set here.
 const AF: u64 = 1 << 10;
@@ -126,7 +126,7 @@ impl Attributes {
 /// linux: `panthor_vm_active()`. kbase leaves the input width out.
 #[inline]
 #[must_use]
-pub const fn transcfg(va_bits: u8) -> Option<u64> {
+pub(crate) const fn transcfg(va_bits: u8) -> Option<u64> {
     if va_bits < 25 || va_bits > 48 {
         return None;
     }

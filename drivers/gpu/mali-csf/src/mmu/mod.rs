@@ -1,6 +1,6 @@
 //! Address spaces of the GPU.
 //!
-//! [`Mmu`] owns the hardware: a few slots, of which slot 0 is the
+//! `Mmu` owns the hardware: a few slots, of which slot 0 is the
 //! firmware's, and one command at a time on each. A [`Space`] is the
 //! caller's. It sits in a slot while groups in it run, and stays there
 //! afterwards until someone else needs the slot.
@@ -28,7 +28,7 @@
 //! `kbase_mmu_hw_do_flush()`, `apply_hw_issue_GPU2019_3901_wa()`,
 //! `mmu_flush_invalidate_insert_pages()`
 
-pub mod encode;
+pub(crate) mod encode;
 mod space;
 pub use encode::{Attributes, MemoryType};
 pub use space::Space;
@@ -40,7 +40,6 @@ use crate::error::{Error, Invalid, Result, Wait};
 use crate::power::{Gpu, Power};
 use crate::regs::{self, AsLockaddr, AsStatus, AsTranscfg, MmuIrq, adrmode, as_command};
 use crate::slots::{Acquire, Slot, Slots};
-use gpu::Fault;
 use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, Sleep, wait};
 use iommu::arm::tree::Extent;
 
@@ -59,7 +58,7 @@ struct Edit {
 
 /// The address space slots.
 #[derive(Debug)]
-pub struct Mmu<M> {
+pub(crate) struct Mmu<M> {
     regs: M,
     t: Timeouts,
     slots: Slots<{ regs::MMU_AS_COUNT }>,
@@ -69,8 +68,6 @@ pub struct Mmu<M> {
     faulted: u16,
     /// The table each slot was last pointed at.
     roots: [u64; regs::MMU_AS_COUNT],
-    /// Faults the caller has not heard of, by slot.
-    news: [Option<(u64, Fault)>; regs::MMU_AS_COUNT],
     edit: Option<Edit>,
     next_id: u64,
     transcfg: AsTranscfg,
@@ -87,7 +84,6 @@ impl<M: Mmio> Mmu<M> {
             enabled: 0,
             faulted: 0,
             roots: [0; regs::MMU_AS_COUNT],
-            news: [None; regs::MMU_AS_COUNT],
             edit: None,
             next_id: 1,
             transcfg: AsTranscfg(0),
@@ -110,7 +106,7 @@ impl<M: Mmio> Mmu<M> {
 
     /// How many spaces can be in use at the same moment.
     #[must_use]
-    pub const fn count(&self) -> u32 {
+    pub(crate) const fn count(&self) -> u32 {
         self.slots.count()
     }
 
@@ -300,19 +296,14 @@ impl<M: Mmio> Mmu<M> {
     /// `root` is the table the slot used at the time. The slot may have
     /// changed hands since, and its new owner has done nothing wrong. The
     /// old one is off its slot, and will fault again if it still would.
-    pub(crate) fn faulted(&mut self, slot: u8, root: u64, fault: Fault) -> Option<u64> {
+    pub(crate) fn faulted(&mut self, slot: u8, root: u64) -> Option<u64> {
         let (owner, slot) = self.slots.owner(slot)?;
         if self.roots[usize::from(slot.index())] != root {
             return None;
         }
-        self.news[usize::from(slot.index())] = Some((owner, fault));
         self.faulted |= 1 << slot.index();
         self.enabled &= !(1 << slot.index());
         self.slots.retire(slot).then_some(owner)
-    }
-    /// The next fault nobody has heard of, with the id of its space.
-    pub(crate) fn report(&mut self) -> Option<(u64, Fault)> {
-        self.news.iter_mut().find_map(Option::take)
     }
     /// Enable the interrupt again for every slot that should have it. The
     /// top half turned all of them off.

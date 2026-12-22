@@ -17,7 +17,7 @@ use hw::Reg;
 
 /// No two writers may share this many bytes. The largest line an arm64
 /// system may have. linux: `ARCH_DMA_MINALIGN`
-pub const LINE: u32 = 128;
+pub(crate) const LINE: u32 = 128;
 
 /// Why the interface was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,7 @@ const fn lines_meet(a: (u32, u32), b: (u32, u32)) -> bool {
 
 /// Read and check the interface of a shared section of `size` bytes.
 /// `read` returns the word at an offset, a multiple of four below `size`.
-pub fn discover<const N: usize, const Q: usize>(
+pub(crate) fn discover<const N: usize, const Q: usize>(
     size: u32,
     read: impl Fn(u32) -> u32,
 ) -> Result<Layout<N, Q>, Broken> {

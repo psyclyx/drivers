@@ -18,7 +18,7 @@ use hw::{Diag, Mmio, Sleep, wait};
 
 /// What the driver may do with the registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Power {
+pub(crate) enum Power {
     /// Nothing. An access could hang the bus.
     Off,
     /// The rails are up. Nothing else is known.
@@ -42,7 +42,7 @@ pub enum Escalation {
 
 /// A moment in the life of the caches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mark {
+pub(crate) struct Mark {
     flushes: u64,
     resets: u32,
 }
@@ -50,7 +50,7 @@ pub struct Mark {
 /// A running flush.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "poll it to its end"]
-pub struct Flushing(u64);
+pub(crate) struct Flushing(u64);
 
 /// Configuration registers as the reset left them, with this driver's
 /// changes. Captured once and written after every reset.
@@ -71,7 +71,7 @@ const CLEANED: GpuIrq = GpuIrq(1 << 17);
 
 /// Reset, L2 and caches.
 #[derive(Debug)]
-pub struct Gpu<M> {
+pub(crate) struct Gpu<M> {
     pub(crate) regs: M,
     cfg: Config,
     power: Power,
@@ -88,7 +88,7 @@ pub struct Gpu<M> {
 
 impl<M: Mmio> Gpu<M> {
     /// Touches nothing.
-    pub const fn new(regs: M, cfg: &Config) -> Self {
+    pub(crate) const fn new(regs: M, cfg: &Config) -> Self {
         Self {
             regs,
             cfg: *cfg,
@@ -105,7 +105,7 @@ impl<M: Mmio> Gpu<M> {
 
     /// What may be touched.
     #[must_use]
-    pub const fn power(&self) -> Power {
+    pub(crate) const fn power(&self) -> Power {
         self.power
     }
     /// May the GPU still use memory it was ever told of? From the moment the
@@ -113,7 +113,7 @@ impl<M: Mmio> Gpu<M> {
     /// power was lost. Being on the way to either does not count: that is
     /// when a dropped future leaves everybody guessing.
     #[must_use]
-    pub const fn busy(&self) -> bool {
+    pub(crate) const fn busy(&self) -> bool {
         self.busy
     }
     /// The firmware is about to start.
@@ -122,12 +122,12 @@ impl<M: Mmio> Gpu<M> {
     }
     /// What `identify` found.
     #[must_use]
-    pub const fn chip(&self) -> Option<&Chip> {
+    pub(crate) const fn chip(&self) -> Option<&Chip> {
         self.chip.as_ref()
     }
 
     /// The caller has turned the rails on. Registers may be used.
-    pub const fn powered(&mut self) {
+    pub(crate) const fn powered(&mut self) {
         if matches!(self.power, Power::Off) {
             self.power = Power::Rails;
         }
@@ -143,7 +143,7 @@ impl<M: Mmio> Gpu<M> {
     }
     /// The rails are off, or are about to be: no register is touched until
     /// [`powered`](Self::powered). What the caches held is gone.
-    pub const fn power_lost(&mut self) {
+    pub(crate) const fn power_lost(&mut self) {
         self.power = Power::Off;
         self.busy = false;
         self.caches_gone();
@@ -165,7 +165,7 @@ impl<M: Mmio> Gpu<M> {
     }
 
     /// Read who the GPU is. Changes nothing on it.
-    pub fn identify(&mut self) -> Result<Chip> {
+    pub(crate) fn identify(&mut self) -> Result<Chip> {
         self.need(Power::Rails)?;
         let chip = Chip::read(&self.regs)?;
         self.chip = Some(chip);
@@ -193,7 +193,7 @@ impl<M: Mmio> Gpu<M> {
     ///
     /// linux: kbase `kbase_pm_do_reset()`, `kbase_pm_init_hw()`;
     /// `panthor_gpu_soft_reset()` stops at the first step.
-    pub async fn reset<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Escalation> {
+    pub(crate) async fn reset<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Escalation> {
         self.need(Power::Rails)?;
         // Whatever comes of this, L2 and its contents no longer count.
         self.power = Power::Rails;
@@ -294,7 +294,7 @@ impl<M: Mmio> Gpu<M> {
     ///
     /// linux: kbase `kbase_pm_l2_config_override()`;
     /// `panthor_gpu_l2_config_set()`, `panthor_gpu_l2_power_on()`
-    pub async fn l2_on<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub(crate) async fn l2_on<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.need(Power::Reset)?;
         if self.power == Power::L2 {
             return Ok(());
@@ -324,7 +324,7 @@ impl<M: Mmio> Gpu<M> {
     /// hold survives. A failure needs a reset.
     ///
     /// linux: `panthor_gpu_l2_power_off()`; kbase `wait_for_l2_power_off()`
-    pub async fn l2_off<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub(crate) async fn l2_off<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.need(Power::Reset)?;
         if self.power == Power::Reset {
             return Ok(());
@@ -353,7 +353,7 @@ impl<M: Mmio> Gpu<M> {
     /// Remember now. Data the GPU wrote before is [`saved`](Self::saved)
     /// once a later flush has finished.
     #[must_use]
-    pub const fn mark(&self) -> Mark {
+    pub(crate) const fn mark(&self) -> Mark {
         Mark {
             flushes: self.started,
             resets: self.resets,
@@ -361,14 +361,14 @@ impl<M: Mmio> Gpu<M> {
     }
     /// Has everything written before `mark` reached memory?
     #[must_use]
-    pub const fn saved(&self, mark: Mark) -> bool {
+    pub(crate) const fn saved(&self, mark: Mark) -> bool {
         self.resets == mark.resets && self.finished > mark.flushes
     }
 
     /// Start a flush, or `None` while an earlier one still runs.
     ///
     /// linux: `panthor_gpu_flush_caches()`
-    pub fn flush_submit(&mut self) -> Result<Option<Flushing>> {
+    pub(crate) fn flush_submit(&mut self) -> Result<Option<Flushing>> {
         self.need(Power::L2)?;
         if self.running && !self.flush_collect()? {
             return Ok(None);
@@ -384,7 +384,7 @@ impl<M: Mmio> Gpu<M> {
     }
 
     /// Has it finished? The interrupt is a hint to look.
-    pub fn flush_poll(&mut self, flush: &Flushing) -> Result<bool> {
+    pub(crate) fn flush_poll(&mut self, flush: Flushing) -> Result<bool> {
         self.need(Power::L2)?;
         if self.running {
             self.flush_collect()?;
@@ -408,7 +408,7 @@ impl<M: Mmio> Gpu<M> {
 
     /// Flush, start to end. With L2 off there is nothing to flush. A
     /// timeout means the channel is stuck and needs a reset.
-    pub async fn flush<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub(crate) async fn flush<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.need(Power::Rails)?;
         if self.power < Power::L2 {
             return Ok(());
@@ -417,7 +417,7 @@ impl<M: Mmio> Gpu<M> {
         // One left running by a dropped future started too early to count.
         let mine =
             wait::until(hal, Wait::Flush, bound, || self.flush_submit().transpose()).await??;
-        wait::until(hal, Wait::Flush, bound, || match self.flush_poll(&mine) {
+        wait::until(hal, Wait::Flush, bound, || match self.flush_poll(mine) {
             Ok(done) => done.then_some(Ok(())),
             Err(e) => Some(Err(e)),
         })
@@ -428,7 +428,7 @@ impl<M: Mmio> Gpu<M> {
     /// the page tables must not meet (GPU2019_3901).
     ///
     /// linux: kbase `apply_hw_issue_GPU2019_3901_wa()`
-    pub async fn cores_settled<H: Sleep + Diag>(&self, hal: &H) -> Result<()> {
+    pub(crate) async fn cores_settled<H: Sleep + Diag>(&self, hal: &H) -> Result<()> {
         self.need(Power::L2)?;
         let regs = &self.regs;
         wait::until(
@@ -444,12 +444,10 @@ impl<M: Mmio> Gpu<M> {
         .await?
     }
 
-    /// The number of the latest flush, for a job's `flush_id`. Read it after
-    /// the CPU's last write to what the job uses. While it cannot be read
-    /// this is 0, which always flushes.
+    /// See [`Controller::latest_flush`](crate::Controller::latest_flush).
     #[inline]
     #[must_use]
-    pub fn latest_flush(&self) -> u32 {
+    pub(crate) fn latest_flush(&self) -> u32 {
         if self.power < Power::L2 {
             return 0;
         }

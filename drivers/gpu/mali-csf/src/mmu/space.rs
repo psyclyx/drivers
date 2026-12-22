@@ -13,7 +13,7 @@ use iommu::arm::tree::{Extent, Flush, Layout, Tree};
 const TABLE_ATTRS: u64 = 1 << 10;
 
 /// Page tables and what is known about them. Whether a hardware slot
-/// currently points here is the [`Mmu`](super::Mmu)'s business.
+/// currently points here is the `Mmu`'s business.
 ///
 /// `D` holds table pages, in up to `C` chunks.
 #[derive(Debug)]
@@ -77,8 +77,9 @@ impl<D: DmaBuffer, const C: usize> Space<D, C> {
     pub const fn fault(&self) -> Option<&Fault> {
         self.fault.as_ref()
     }
-    /// Record a fault the driver reported for this space. New groups in it
-    /// are refused from then on. The first fault is kept.
+    /// Record the fault that ended a group in this space, if its scope is
+    /// [`gpu::Scope::Space`]. New groups are refused from then on. The first
+    /// fault is kept.
     pub const fn fail(&mut self, fault: Fault) {
         if self.fault.is_none() {
             self.fault = Some(fault);

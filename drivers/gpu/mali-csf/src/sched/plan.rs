@@ -27,11 +27,11 @@ pub enum Class {
 
 /// The highest slot priority. Slots hold distinct ones: equal priorities can
 /// deadlock the firmware. linux: `MAX_CSG_PRIO`
-pub const MAX_PRIORITY: u8 = 15;
+pub(crate) const MAX_PRIORITY: u8 = 15;
 
 /// What the planner needs to know about a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Candidate {
+pub(crate) struct Candidate {
     /// Its class.
     pub class: Class,
     /// Its address space. Groups of one space share an MMU slot.
@@ -48,7 +48,7 @@ pub struct Candidate {
 
 /// What to do with one slot before anything new starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Before {
+pub(crate) enum Before {
     /// Leave it.
     Keep,
     /// Save the group and free the slot.
@@ -61,7 +61,7 @@ pub enum Before {
 
 /// A group to put on a slot afterwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Start {
+pub(crate) struct Start {
     /// Index among the candidates.
     pub candidate: usize,
     /// The priority it runs at.
@@ -70,7 +70,7 @@ pub struct Start {
 
 /// The decision, in the two rounds it must be carried out in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Plan<const N: usize> {
+pub(crate) struct Plan<const N: usize> {
     /// First round, by slot.
     pub before: [Before; N],
     /// Second round, by slot, once the first has been acknowledged.
@@ -88,7 +88,7 @@ pub struct Plan<const N: usize> {
 /// share. `rotate` is a turn of the clock; without it only real-time groups
 /// may push others out.
 #[must_use]
-pub fn plan<const N: usize>(
+pub(crate) fn plan<const N: usize>(
     groups: &[Candidate],
     slots: u8,
     spaces: usize,
@@ -225,7 +225,7 @@ impl<const N: usize> Plan<N> {
     /// The groups that go to the back of their class, and their new
     /// [`Candidate::turn`], given the next unused number. Uses at most one
     /// number per class.
-    pub fn rotated<'a>(
+    pub(crate) fn rotated<'a>(
         &'a self,
         groups: &'a [Candidate],
         next: u64,

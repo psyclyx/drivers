@@ -73,13 +73,13 @@ const PRODUCTS: &[Product] = &[
 ];
 
 /// The architecture this driver knows.
-pub const ARCHITECTURE: u32 = 11;
+pub(crate) const ARCHITECTURE: u32 = 11;
 
 /// The name and errata of a `GPU_ID`. A revision without a row has the
 /// errata of the newest one before it.
 ///
 /// linux: kbase `kbase_hw_get_issues_for_new_id()`
-pub fn lookup(id: GpuId) -> core::result::Result<(&'static str, Errata), Unsupported> {
+pub(crate) fn lookup(id: GpuId) -> core::result::Result<(&'static str, Errata), Unsupported> {
     let arch = id.get(GpuId::ARCH_MAJOR);
     if arch != ARCHITECTURE {
         return Err(Unsupported::Architecture(arch));
