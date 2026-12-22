@@ -33,15 +33,51 @@ fn threshold() {
     }
 }
 
+/// The highest input a code can stand for, in microvolts.
+const MAX_PIN_UV: i64 = 2_125_886;
+
+/// A code stands for zero to 2.13 V, and a negative one for zero.
 #[kani::proof]
-fn cp_thermometer() {
+fn pin_voltage() {
+    let code: u16 = kani::any();
+    let uv = crate::scale::Divider::pin_uv(code);
+    assert!((0..=MAX_PIN_UV).contains(&uv));
+    assert!(code <= 0x7fff || uv == 0);
+}
+
+/// That voltage is what an input without a prescale reads, and what the
+/// thermometer starts from.
+#[kani::proof]
+#[kani::stub(crate::scale::Divider::pin_uv, unscaled)]
+#[kani::stub(crate::scale::smb1398, pin_only)]
+fn pin_voltage_is_used() {
     use crate::scale::{Divider, Temperature};
     let code: u16 = kani::any();
-    let t = Temperature::Smb1398.convert(code, Divider::UNITY).unwrap();
+    let uv = Ok(i32::from(code));
+    assert_eq!(Divider::UNITY.voltage(code), uv);
+    assert_eq!(Temperature::Smb1398.convert(code, Divider::UNITY), uv);
+}
+
+fn unscaled(code: u16) -> i64 {
+    i64::from(code)
+}
+
+fn pin_only(pin_uv: i64, divider: crate::scale::Divider) -> crate::Result<i32> {
+    assert_eq!(divider, crate::scale::Divider::UNITY);
+    Ok(pin_uv as i32)
+}
+
+/// From any such voltage comes a temperature in range, one unit of it for
+/// every 3.4 uV, rounded down.
+#[kani::proof]
+fn cp_thermometer() {
+    use crate::scale::{Divider, smb1398};
+    let uv = i64::from(kani::any::<u32>());
+    kani::assume(uv <= MAX_PIN_UV);
+    let t = smb1398(uv, Divider::UNITY).unwrap();
     assert!((-268_235..=360_000).contains(&t));
-    let uv = Divider::UNITY.voltage(code).unwrap();
-    let low = (t + 268_235) * 340;
-    assert!(low <= uv * 100 && low + 340 > uv * 100);
+    let low = (i64::from(t) + 268_235) * 340;
+    assert!(low <= uv * 100 && uv * 100 - low < 340);
 }
 
 #[kani::proof]
@@ -122,26 +158,40 @@ fn trip_flags() {
     }
 }
 
+/// A hot trip is a low code and a cold trip a high one, each there exactly
+/// when it was asked for. Every pair is taken by itself, so that the solver
+/// sees constants.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(9)]
 fn thermal_polarity() {
-    use crate::ntc::{Scale, Trips};
-    let cold: bool = kani::any();
-    let hot: bool = kani::any();
-    let timer: u8 = kani::any();
-    for (scale, lo, hi) in [(Scale::Tm5, 5240, 24_908), (Scale::Tm7Linux, 3115, 14_096)] {
-        let trips = Trips {
-            cold: cold.then_some(-10_000),
-            hot: hot.then_some(60_000),
-            interval: timer,
-            scale,
-        };
-        let result = trips.window();
-        assert_eq!(result.is_ok(), timer < 4 && (cold || hot));
-        if let Ok(window) = result {
-            assert_eq!(window.interval, timer);
-            assert_eq!(window.low, hot.then_some(lo));
-            assert_eq!(window.high, cold.then_some(hi));
+    trip_pairs(crate::ntc::Scale::Tm5, 24_908, 5240);
+}
+
+/// The same on the ratiometric scale.
+#[kani::proof]
+#[kani::unwind(9)]
+fn thermal_polarity_tm7() {
+    trip_pairs(crate::ntc::Scale::Tm7Linux, 14_096, 3115);
+}
+
+fn trip_pairs(scale: crate::ntc::Scale, high: u16, low: u16) {
+    let interval: u8 = kani::any();
+    for cold in 0..2 {
+        for hot in 0..2 {
+            let (cold, hot) = (cold == 1, hot == 1);
+            let trips = crate::ntc::Trips {
+                cold: if cold { Some(-10_000) } else { None },
+                hot: if hot { Some(60_000) } else { None },
+                interval,
+                scale,
+            };
+            let result = trips.window();
+            assert_eq!(result.is_ok(), interval < 4 && (cold || hot));
+            if let Ok(window) = result {
+                assert_eq!(window.interval, interval);
+                assert_eq!(window.low, hot.then_some(low));
+                assert_eq!(window.high, cold.then_some(high));
+            }
         }
     }
 }

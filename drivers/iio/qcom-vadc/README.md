@@ -77,7 +77,7 @@ use `Thermometer` directly and need no comparator bank.
 
 ## Verification
 
-34 tests and seven Kani harnesses. T1 and T3 exercise acquisition fields,
+34 tests and ten Kani harnesses. T1 and T3 exercise acquisition fields,
 range checks, scaling, negative currents, interpolation and inverse
 conversions. T2 uses `pure-qcom-vadc-model` to check local and remote
 conversions, stalled requests, faults, comparator ownership and cleanup
