@@ -112,6 +112,8 @@ pub struct World {
     pub idle: bool,
     /// Serve interrupts? Off, only deadlines drive the driver.
     pub interrupts: bool,
+    /// How long the embedder takes from an interrupt to its answer.
+    pub lag: Duration,
 }
 
 pub fn world() -> World {
@@ -133,6 +135,7 @@ pub fn world_with(model: ModelConfig, cfg: &Config) -> World {
         next: Instant::ZERO,
         idle: false,
         interrupts: true,
+        lag: Duration::ZERO,
         sim,
         c,
         image,
@@ -520,6 +523,7 @@ impl World {
             self.take_interrupts()?;
         }
         if self.seen.memory || !self.interrupts {
+            self.sim.advance(self.lag);
             self.feed()?;
         }
         if core::mem::take(&mut self.seen.sync) || !self.interrupts {

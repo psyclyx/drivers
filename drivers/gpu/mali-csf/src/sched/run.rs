@@ -651,10 +651,6 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
                 self.sched.next_turn = turn + 1;
             }
         }
-        // A sync object may have changed between the moment the firmware
-        // looked and the moment the group was off its slot. Nobody would
-        // look again.
-        again |= self.wake(groups, peek);
         self.deadlines(hal, plan.contended, again, rotate).await?;
         let next = if again || plan.contended {
             self.sched.rotate_at.min(self.sched.ping_at)

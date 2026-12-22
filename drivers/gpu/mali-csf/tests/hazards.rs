@@ -12,7 +12,7 @@ use mali_csf::iface;
 use mali_csf::mmu::Attributes;
 use mali_csf::regs;
 use mali_csf::sched::{Class, Phase, Report, Seen};
-use mali_csf::{Config, Escalation, Rails, wire::timer::Source};
+use mali_csf::{Config, Escalation, Fault, Rails, wire::timer::Source};
 use mali_csf_model::image::Builder;
 use probe::{DmaOp, Record, query};
 
@@ -407,6 +407,7 @@ fn priorities_are_distinct() {
 #[test]
 fn a_heap_grows_by_fresh_chunks() {
     let mut w = world().up();
+    w.lag = us(100);
     let a = w.client(Class::Medium);
     let limits = Limits {
         chunks: 6,
@@ -535,8 +536,18 @@ fn a_page_in_use_can_go() {
         let mut c = w.clients[a].take().unwrap();
         w.map(&mut c.space, SPARE, &d, attributes);
         w.clients[a] = Some(c);
-        let mut forever = store(SPARE, 1);
-        forever.push(asm::branch(-3));
+        let mut forever = if attributes == RW {
+            signal(SPARE, 1)
+        } else {
+            let shader = job(SPARE, 7).bytes();
+            let d = &mut w.at(a).shared;
+            d.write_bytes(0x100, &shader);
+            d.sync_for_device(0x100, 64);
+            compute(SHARED + 0x100)
+        };
+        // Back to the instruction after the constants.
+        let first = if attributes == RW { 2 } else { 1 };
+        forever.push(asm::branch(first - forever.len() as i16 - 1));
         w.submit(a, 0, &forever);
         w.until(us(300), |_| false).unwrap();
         d.sync_for_cpu(0, 4);
@@ -596,6 +607,109 @@ fn a_space_leaves_its_slot_clean() {
     );
     w.freed(&c.data);
     w.clients[a] = Some(c);
+    w.clean();
+}
+
+/// The space leaves its slot with its data, whoever comes next.
+#[test]
+fn an_evicted_space_has_no_dirty_lines() {
+    let mut w = world_with(small(3, 1), &config()).up();
+    // It has no jobs, so nothing but the driver flushes when it gets on.
+    let b = w.client(Class::Low);
+    let a = w.client(Class::Medium);
+    w.shade(a, 0, job(DATA, 5));
+    let moved = |w: &World| w.group(a).phase() == Phase::Saved;
+    assert_eq!(w.until(ms(50), moved), Ok(true));
+    assert_eq!(w.group(b).phase(), Phase::Running);
+    assert_eq!(w.result(a, 0, 1), Some(true));
+    assert_eq!(w.data(a, 0), 5);
+    let mut c = w.clients[a].take().unwrap();
+    w.sim
+        .run(w.c.unmap(&w.sim, &mut c.space, DATA, 4 * 4096))
+        .unwrap();
+    w.freed(&c.data);
+    w.clients[a] = Some(c);
+    w.clean();
+}
+
+/// Adding pages to a space that is in use tells the hardware to look again.
+#[test]
+fn new_pages_are_announced() {
+    let mut w = world().up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &spin());
+    w.until(us(300), |_| false).unwrap();
+    let d = zeroed(&w.sim, PAGE);
+    let mut c = w.clients[a].take().unwrap();
+    w.sim.clear_trace();
+    w.map(&mut c.space, SPARE, &d, RW);
+    w.clients[a] = Some(c);
+    let trace = w.sim.records();
+    let reg = |r: hw::Reg<u32>| query::writes(&trace, r.at(1, 0x40).offset).map(|w| w.1);
+    let commands: Vec<_> = reg(regs::AS_COMMAND).collect();
+    let (lock, flush_pt) = (regs::as_command::LOCK, regs::as_command::FLUSH_PT);
+    assert_eq!(commands, [lock.into(), flush_pt.into()]);
+    let entry = query::rfind(
+        &trace,
+        |r| matches!(r, Record::Dma(d) if d.op == DmaOp::SyncForDevice),
+    );
+    let locked = query::find_write(&trace, regs::AS_COMMAND.at(1, 0x40).offset, |_| true);
+    assert!(entry < locked);
+    w.clean();
+}
+
+/// A slot that faulted is shut before anything else is asked of the
+/// firmware: what still runs through it fails instead of waiting.
+#[test]
+fn a_faulted_space_is_shut_first() {
+    let mut w = world().up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &store(SPARE, 1));
+    w.sim.advance(us(100));
+    w.tick().unwrap();
+    w.sim.advance(us(300));
+    w.sim.clear_trace();
+    w.take_interrupts().unwrap();
+    w.tick().unwrap();
+    let trace = w.sim.records();
+    let shut = query::find_write(&trace, regs::AS_COMMAND.at(1, 0x40).offset, |_| true);
+    let request = 0xe000 + 0x3000 + iface::CSG_REQ.offset;
+    let asked = query::find(&trace, |r| {
+        matches!(r, Record::Dma(d) if d.op == DmaOp::Write && d.offset == request
+            && d.value.unwrap() & 7 == u64::from(iface::CsgReq::STATE_TERMINATE))
+    });
+    assert!(shut.unwrap() < asked.unwrap());
+    let mode = query::writes(&trace, regs::AS_TRANSCFG.at(1, 0x40).offset).next();
+    assert_eq!(mode.unwrap().1, 1);
+    w.collect();
+    let Some(Report::Ended(f)) = w.at(a).reports.last().copied() else {
+        panic!("no report")
+    };
+    assert!(
+        matches!(f.cause, Cause::Translation { va: SPARE, .. }),
+        "{f:?}"
+    );
+    w.retire(a);
+    w.clean();
+}
+
+/// A stream may ask for protected mode. Nobody here grants it.
+#[test]
+fn protected_mode_is_refused() {
+    let mut w = world().up();
+    let (a, b) = (w.client(Class::Medium), w.client(Class::Medium));
+    w.submit(a, 0, &[asm::protected_region()]);
+    let n = w.submit(b, 0, &store(SHARED, 1));
+    let over = |w: &World| w.group(a).phase() == Phase::Over;
+    assert_eq!(w.until(ms(5), over), Ok(true));
+    w.drain();
+    assert_eq!(w.result(a, 0, 1), Some(false));
+    assert_eq!(w.result(b, 0, n), Some(true));
+    // The hardware entering it by itself is another matter.
+    w.inject(Injection::GpuIrq(1 << 1));
+    let r = w.until(ms(1), |_| false);
+    assert_eq!(r, Err(Fault::ProtectedMode.into()));
+    assert_eq!(w.recover(), Ok(Escalation::Done));
     w.clean();
 }
 
