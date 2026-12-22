@@ -1,6 +1,7 @@
 //! Recovery at every moment, and cancellation at every await.
+#![allow(clippy::many_single_char_names, reason = "as in the other test files")]
 mod common;
-use adreno::{Invalid, Outcome, StallsTerminated, State};
+use adreno::{Error, Invalid, Outcome, StallsTerminated, State, Verdict, Wait};
 use adreno_model::{Injection, Model, Resume, Stream, Violation};
 use common::*;
 use core::future::{Future, poll_fn};
@@ -140,7 +141,7 @@ fn one_hang_after_another() {
     }
     let mut recoveries = 0;
     while let Err(seqno) = r.settle() {
-        assert_eq!(Some(seqno), r.q.running());
+        assert_eq!(Some(seqno), r.q.running(&s));
         r.recover(HANG, None, |_, _| true);
         recoveries += 1;
     }
@@ -344,30 +345,67 @@ fn a_cancelled_release() {
     r.clean();
 }
 
-/// One submission faults many times. The ones behind it are not blamed.
+/// After a replay the job at the head of the ring is the replayed one, not
+/// the culprit, although nobody has collected that yet. The watchdog gives
+/// it a time of its own.
 #[test]
-fn many_faults_have_one_culprit() {
+fn a_settled_culprit_does_not_run() {
     let s = world();
     let mut r = bring_up(&s);
     let mut a = space(&s, &r.q, 0x10, 7);
-    let bad = (1..5).fold(Stream::new(), |j, n| j.write(DATA + n * 0x1000, &[1]));
-    let bad = r.code(&mut a, CODE, &bad);
-    let good = r.code(&mut a, CODE + 0x1000, &Stream::new().nop(1));
-    let points = [
-        r.submit(a.table(), &[bad]),
-        r.submit(a.table(), &[good]),
-        r.submit(a.table(), &[good]),
-    ];
+    let hang = r.code(&mut a, CODE, &Stream::new().stall());
+    let next = r.code(&mut a, CODE + 0x1000, &Stream::new().nop(4000));
+    let hang = r.submit(a.table(), &[hang]);
+    let next = r.submit(a.table(), &[next]);
+    assert_eq!(r.settle(), Err(hang.seqno));
+    r.gpu.abort(&s, &mut r.q).unwrap();
+    assert_eq!(r.q.running(&s), None);
+    r.down();
+    r.q.settle(&s, HANG, None).unwrap();
+    power_up(&s, r.kernel.table());
+    r.start().unwrap();
+    assert_eq!(r.q.running(&s), None);
+    r.q.replay(&s, &r.bell, |_, _| true).unwrap();
+    // Between `replay` and `poll`.
+    assert_eq!(r.q.running(&s), Some(next.seqno));
+    let gpu = &r.gpu;
+    let look = r.dog.look(s.now(), r.q.running(&s), || gpu.progress());
+    assert_eq!(look, Ok(Verdict::Wait(s.now() + config().patience.period)));
     r.settle().unwrap();
-    assert_eq!(r.faults.len(), 4);
-    let first = r.faults[0].fault();
     assert_eq!(
         r.outcomes(),
-        [
-            (points[0], Outcome::Failed(first)),
-            (points[1], Outcome::Done),
-            (points[2], Outcome::Done),
-        ]
+        [(hang, Outcome::Failed(HANG)), (next, Outcome::Done)]
     );
+    r.clean();
+}
+
+/// The shader core never reports off. After an abort the power is cut all
+/// the same. After an orderly stop that is an error, and an abort helps.
+#[test]
+fn shader_power_that_stays_on() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let mut c = Chain::new(&mut r);
+    c.link(&mut r, Stream::stall);
+    c.link(&mut r, |j| j);
+    r.settle().unwrap_err();
+    r.inject(Injection::SptpracStaysOn);
+    r.recover(HANG, None, |_, _| true);
+    r.settle().unwrap();
+    let all = r.outcomes();
+    assert_eq!(c.check(&all), 1);
+    assert!(s.events().iter().any(|e| e.contains("ShaderOff")));
+
+    s.run(r.gpu.stop(&s, &mut r.q)).unwrap();
+    let retain = s.run(r.gpu.halt(&s, StallsTerminated)).unwrap();
+    let e = s.run(r.gpu.power_off(&s, retain)).unwrap_err();
+    let waiting_for = Wait::ShaderOff;
+    assert!(
+        matches!(e, Error::Timeout { waiting_for: w, .. } if w == waiting_for),
+        "{e}"
+    );
+    rescue(&mut r);
+    r.submit(r.kernel.table(), &[]);
+    r.settle().unwrap();
     r.clean();
 }

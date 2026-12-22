@@ -118,24 +118,22 @@ fn unmapped_memory_is_out_of_reach() {
     p.clean();
 }
 
-/// Without stalling the GPU goes on: the job that strayed fails, the others
-/// do not notice.
+/// Without stalling the GPU goes on. Both jobs end, and the fault is
+/// reported for what it is. The SMMU's table registers may have moved on by
+/// then, so nothing is made of them.
 #[test]
-fn a_fault_costs_one_job() {
+fn a_fault_stops_nobody() {
     let s = world();
     let mut p = Phone::new(&s);
     let (mut a, mut b) = (Process::new(&p, 9), Process::new(&p, 10));
     p.up();
-    let bad = a.submit(&mut p, &Stream::new().shade(HOLE, 4, 1).nop(200));
-    assert!(p.settle());
+    let bad = a.submit(&mut p, &Stream::new().shade(HOLE, 4, 1));
     let good = b.paint(&mut p, 5);
     assert!(p.settle());
+    assert_eq!(p.outcomes(), [(bad, Outcome::Done), (good, Outcome::Done)]);
     let fault = p.seen[0];
-    assert_eq!((fault.far, fault.contextidr), (HOLE, 9));
-    assert_eq!(
-        p.outcomes(),
-        [(bad, Outcome::Failed(fault.fault())), (good, Outcome::Done)]
-    );
+    assert!(!fault.is_stalled());
+    assert_eq!(fault.far, HOLE);
     assert_eq!(fault.fault().scope, Scope::Work);
     let cause = Cause::Translation {
         va: HOLE,

@@ -8,6 +8,8 @@ use hw::Reg;
 
 /// `CP_NOP`.
 pub const CP_NOP: u8 = 0x10;
+/// `CP_WAIT_MEM_WRITES`.
+pub const CP_WAIT_MEM_WRITES: u8 = 0x12;
 /// `CP_WAIT_FOR_IDLE`.
 pub const CP_WAIT_FOR_IDLE: u8 = 0x26;
 /// `CP_WAIT_REG_MEM`.
@@ -95,12 +97,20 @@ pub const fn event(event: u32) -> [u32; 2] {
 }
 
 /// Flush the caches, then store `value` at `va`, and raise an interrupt if
-/// `irq`.
+/// `irq`. First wait until the command processor's own memory writes have
+/// landed.
+///
+/// Without that wait, and with page faults held by the SMMU, the processor
+/// may run operations out of order and raise the interrupt over and over
+/// (vendor `adreno_ringbuffer_addcmds()`, which leaves the wait out where
+/// faults are not held). Here it also puts the interrupt after the ring's
+/// read pointer, which is such a write.
 #[inline]
 #[must_use]
-pub const fn fence(va: u64, value: u32, irq: bool) -> [u32; 5] {
+pub const fn fence(va: u64, value: u32, irq: bool) -> [u32; 6] {
     let irq = if irq { EVENT_IRQ } else { 0 };
     [
+        type7(CP_WAIT_MEM_WRITES, 0),
         type7(CP_EVENT_WRITE, 4),
         CACHE_FLUSH_TS | irq,
         lo(va),
@@ -211,6 +221,7 @@ mod tests {
         for (op, n, want) in [
             (CP_NOP, 1, 0x7010_0001),
             (CP_WAIT_FOR_IDLE, 0, 0x7026_8000),
+            (CP_WAIT_MEM_WRITES, 0, 0x7092_8000),
             (CP_WAIT_REG_MEM, 6, 0x70bc_8006),
             (CP_INDIRECT_BUFFER, 3, 0x70bf_8003),
             (CP_EVENT_WRITE, 1, 0x7046_0001),

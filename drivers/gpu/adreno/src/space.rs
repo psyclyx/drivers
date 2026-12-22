@@ -181,7 +181,13 @@ impl<D: DmaBuffer, const C: usize> Space<D, C> {
     }
 
     /// Map `backing` at `va`. Ready for work submitted afterwards; an empty
-    /// entry is never cached, so nothing has to be invalidated.
+    /// entry is never cached, so nothing in the TLB has to be invalidated.
+    ///
+    /// The shader cache is another matter. It is indexed by address, and a
+    /// submission in the space that ran last does not empty it. If something
+    /// else was mapped at `va` before, the first stream to read there has to
+    /// invalidate the cache itself (event `CACHE_INVALIDATE`), or it may see
+    /// the old contents. A change of space invalidates it.
     ///
     /// `prot` may have `READ`, `WRITE` and `NOEXEC`.
     pub fn map<B: Barrier + ?Sized>(
@@ -209,7 +215,9 @@ impl<D: DmaBuffer, const C: usize> Space<D, C> {
     /// [`flushed`](Self::flushed).
     ///
     /// Work in flight that still uses the range faults. That is the
-    /// caller's to avoid.
+    /// caller's to avoid. A finished stream that left data for the range in
+    /// the colour or depth cache makes the GPU fault too, at the next change
+    /// of space. That is the stream's own mistake.
     pub fn unmap<B: Barrier + ?Sized>(
         &mut self,
         b: &B,

@@ -311,7 +311,6 @@ impl<'a> Phone<'a> {
                 recover = true;
                 break;
             }
-            self.q.accuse(fault.ttbr0, fault.fault());
             self.smmu.on_irq(self.s, e, Resume::Terminate).unwrap();
         }
         if let Some(irq) = self.gpu.irq_handle().take_irq().unwrap() {
@@ -332,13 +331,16 @@ impl<'a> Phone<'a> {
                 return false;
             }
             let gpu = &self.gpu;
-            let running = self.q.running();
+            let running = self.q.running(self.s);
             match self
                 .dog
                 .look(self.s.now(), running, || gpu.progress())
                 .unwrap()
             {
-                Verdict::Idle => return true,
+                Verdict::Idle => {
+                    self.collect();
+                    return true;
+                }
                 Verdict::Hung(_) => return false,
                 Verdict::Wait(_) => self.s.advance(us(20)),
             }

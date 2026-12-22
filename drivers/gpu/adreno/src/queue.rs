@@ -123,8 +123,6 @@ struct Record<const S: usize> {
     table: Table,
     streams: [Stream; S],
     count: u8,
-    /// A fault seen while it ran on.
-    fault: Option<Fault>,
     stage: Stage,
 }
 
@@ -161,7 +159,7 @@ const NOWHERE: Table = Table { ttbr0: 0, tag: 0 };
 /// Words one submission takes at most.
 #[must_use]
 pub const fn words(streams: usize) -> usize {
-    20 + 4 + 4 * streams + 2 + 5 + 1 + 3 + 5
+    20 + 4 + 4 * streams + 2 + 6 + 1 + 3 + 6
 }
 
 impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
@@ -380,7 +378,6 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             table,
             streams: kept,
             count: streams.len() as u8,
-            fault: None,
             stage: Stage::Queued,
         });
         self.len += 1;
@@ -461,8 +458,16 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         matches!(self.record(i).stage, Stage::Emitted { end } if end <= self.ring.head())
     }
 
+    /// Do both witnesses say that record `i` has ended?
+    fn finished(&self, i: usize) -> bool {
+        self.live && self.passed(i) && self.record(i).seqno <= self.claimed
+    }
+
     /// The oldest submission, if it has finished. Call until `None`. After
     /// that everything a finished submission wrote may be read.
+    ///
+    /// Data that a stream left in the colour or depth cache is not written
+    /// yet. See the README.
     #[inline]
     pub fn poll<B: Barrier + ?Sized>(&mut self, b: &B) -> Option<Completion> {
         if self.len == 0 {
@@ -474,9 +479,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         let r = *self.record(0);
         let outcome = match r.stage {
             Stage::Settled(outcome) => outcome,
-            Stage::Emitted { .. } if self.live && self.passed(0) && r.seqno <= self.claimed => {
-                r.fault.map_or(Outcome::Done, Outcome::Failed)
-            }
+            Stage::Emitted { .. } if self.finished(0) => Outcome::Done,
             _ => return None,
         };
         self.records[self.first] = None;
@@ -499,13 +502,23 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         self.timeline.is_done(point)
     }
 
-    /// The number of the submission the GPU is on, or that has yet to be
-    /// collected.
+    /// The number of the submission the GPU is on, for the
+    /// [`Watchdog`](crate::Watchdog). Looks at memory, so work that ended
+    /// without anyone being told is not named: [`poll`](Self::poll) has it.
+    /// Neither is one that [`settle`](Self::settle) has decided on.
     #[must_use]
-    pub fn running(&self) -> Option<u64> {
-        let stuck = (0..self.len).find(|&i| !self.passed(i));
-        stuck
-            .or((self.len > 0).then_some(0))
+    pub fn running<B: Barrier + ?Sized>(&mut self, b: &B) -> Option<u64> {
+        if !self.live || self.len == 0 {
+            return None;
+        }
+        self.observe(b);
+        let emitted = |i: &usize| matches!(self.record(*i).stage, Stage::Emitted { .. });
+        // One whose fence is missing though the shadow passed it (a stream
+        // can spoil the page) comes second. It must not be forgotten, or
+        // nothing would ever wake the host for it.
+        (0..self.len)
+            .find(|i| emitted(i) && !self.passed(*i))
+            .or_else(|| (0..self.len).find(|i| emitted(i) && !self.finished(*i)))
             .map(|i| self.record(i).seqno)
     }
 
@@ -519,24 +532,6 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         same(self.resident) || same(self.kernel) || same(self.current) || self.uses(same)
     }
 
-    /// Blame a fault that did not stop the GPU on the oldest submission in
-    /// that space, if there is one. It will complete as failed, with the
-    /// first fault it was blamed for.
-    ///
-    /// The space is certain, the submission is a guess: the GPU ran on, and
-    /// nothing says how far. Call this before [`poll`](Self::poll), so that
-    /// the culprit has not been collected yet.
-    pub fn accuse(&mut self, ttbr0: u64, fault: Fault) -> bool {
-        let hit = (0..self.len).find(|&i| {
-            let r = self.record(i);
-            matches!(r.stage, Stage::Emitted { .. }) && r.table.ttbr0 == ttbr0
-        });
-        if let Some(i) = hit {
-            self.record_mut(i).fault.get_or_insert(fault);
-        }
-        hit.is_some()
-    }
-
     // ---- recovery --------------------------------------------------------
 
     /// Decide what becomes of everything outstanding. The GPU must have
@@ -544,9 +539,13 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
     ///
     /// Submissions that the privileged shadow has passed are done, whatever
     /// the fence page says by now. The next one was running and fails. The
-    /// cause is `fault` if that came from its space, or from an unknown
-    /// one; else the submission is collateral. The rest never started and
-    /// wait for [`replay`](Self::replay). They keep their numbers.
+    /// rest never started and wait for [`replay`](Self::replay). They keep
+    /// their numbers.
+    ///
+    /// Give `ttbr0` only for a page fault that
+    /// [stalled](crate::SmmuFault::is_stalled): that names the space. If it
+    /// is not the space of the submission that was running, that one fails as
+    /// collateral. Otherwise its cause is `fault`.
     ///
     /// Calling it again changes nothing.
     pub fn settle<B: Barrier + ?Sized>(
@@ -570,11 +569,10 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
                 continue;
             }
             r.stage = if passed {
-                Stage::Settled(r.fault.map_or(Outcome::Done, Outcome::Failed))
+                Stage::Settled(Outcome::Done)
             } else if core::mem::take(&mut guilty) {
-                let fault = match (r.fault, ttbr0) {
-                    (Some(earlier), _) => earlier,
-                    (None, Some(t)) if t != r.table.ttbr0 => Fault {
+                let fault = match ttbr0 {
+                    Some(t) if t != r.table.ttbr0 => Fault {
                         cause: Cause::Collateral,
                         scope: Scope::Work,
                         code: fault.code,

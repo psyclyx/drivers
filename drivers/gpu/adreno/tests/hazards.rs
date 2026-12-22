@@ -220,21 +220,21 @@ fn an_event_during_the_handler_is_not_lost() {
     r.clean();
 }
 
-/// An interrupt that never comes costs time, not a hang: the watchdog's
-/// look is also a look at the queue.
+/// Finished work whose interrupt was lost has not hung. The watchdog's look
+/// is a look at memory.
 #[test]
-fn a_lost_interrupt_costs_only_time() {
+fn a_lost_interrupt_is_not_a_hang() {
     let s = world();
     let mut r = bring_up(&s);
-    r.interrupt();
+    r.settle().unwrap();
+    let a = space(&s, &r.q, 0x10, 7);
     r.inject(Injection::DropInterrupts(1));
-    let p = r.submit(r.kernel.table(), &[]);
-    s.advance(us(500));
-    r.interrupt();
-    assert_eq!(r.outcomes(), []);
+    let p = r.submit(a.table(), &[]);
+    assert_eq!(r.settle(), Ok(()));
+    assert_eq!(r.q.running(&s), None);
+    assert_eq!(r.outcomes(), [], "no interrupt came");
     r.collect();
     assert_eq!(r.outcomes(), [(p, Outcome::Done)]);
-    assert_eq!(r.settle(), Ok(()));
     r.clean();
 }
 

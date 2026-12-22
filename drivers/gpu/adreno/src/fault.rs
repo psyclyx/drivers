@@ -14,10 +14,12 @@ pub struct SmmuFault {
     pub fsynr0: u32,
     /// `FSYNR1`: who asked.
     pub fsynr1: u32,
-    /// The table in use. If the fault did not stall, the GPU may have moved
-    /// on to another since.
+    /// The table in use *when this was read*. After a fault that stalled it
+    /// is the one the fault happened under. After any other it is a hint and
+    /// no more: the GPU runs on, and may have changed to another space, and
+    /// back, before the handler got to look.
     pub ttbr0: u64,
-    /// The [tag](crate::Table::tag) that goes with it.
+    /// The [tag](crate::Table::tag) that goes with it. The same applies.
     pub contextidr: u32,
 }
 
@@ -47,8 +49,10 @@ impl SmmuFault {
         matches!(self.fsynr1 & 0xff, 1..=3)
     }
 
-    /// For the embedder's policy. A fault that did not stall costs only the
-    /// work: the GPU reads zeros and goes on.
+    /// The fault in the family's words. After one that did not stall the GPU
+    /// has read zeros or dropped a write and gone on, and the submission ends
+    /// as done. That a fault happened is a fact worth reporting; whose it
+    /// was is not known. Who wants to know, turns stalling on.
     #[must_use]
     pub const fn fault(&self) -> Fault {
         Fault {

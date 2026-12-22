@@ -112,7 +112,11 @@ impl Cp {
                 q.fence.write_u32_le(0, p[3]);
                 self.irqs += p[0] >> 31;
             }
-            CP_EVENT_WRITE | CP_SET_PROTECTED_MODE | CP_WAIT_REG_MEM | CP_WAIT_FOR_IDLE => {}
+            CP_EVENT_WRITE
+            | CP_SET_PROTECTED_MODE
+            | CP_WAIT_REG_MEM
+            | CP_WAIT_FOR_IDLE
+            | CP_WAIT_MEM_WRITES => {}
             other => panic!("opcode {other:#x}"),
         }
         true
@@ -256,13 +260,29 @@ fn a_spoiled_fence_does_not_fail_a_finished_submission() {
     }
     r.q.fence.write_u32_le(0, 0xdead_beef);
     assert_eq!(r.poll(), None);
-    assert_eq!(r.q.running(), Some(evil.seqno));
+    assert_eq!(r.q.running(&r.hal), Some(evil.seqno));
     r.crash();
     let outcomes = [r.poll().unwrap(), r.poll().unwrap()];
     assert_eq!(outcomes[0].point, good);
     assert_eq!(outcomes[0].outcome, Outcome::Done);
     assert_eq!(outcomes[1].point, evil);
     assert_eq!(outcomes[1].outcome, Outcome::Failed(HANG));
+}
+
+/// The fence page was spoiled after everything ended. The submission cannot
+/// be collected and nothing else will come, so it still counts as running:
+/// the watchdog then brings about the reset that settles it.
+#[test]
+fn a_spoiled_fence_is_not_forgotten() {
+    let mut r = Rig::new();
+    let p = r.submit(table(0), &[4]).unwrap();
+    while r.step() {}
+    let right = r.q.fence.read_u32_le(0);
+    r.q.fence.write_u32_le(0, 0xdead_beef);
+    assert_eq!(r.q.running(&r.hal), Some(p.seqno));
+    r.q.fence.write_u32_le(0, right);
+    assert_eq!(r.q.running(&r.hal), None);
+    assert_eq!(r.poll().unwrap().point, p);
 }
 
 #[test]
@@ -304,7 +324,6 @@ fn a_fault_from_elsewhere_is_collateral() {
     r.submit(table(0), &[4]).unwrap();
     let noted = Fault { code: 77, ..HANG };
     r.submit(table(1), &[4]).unwrap();
-    assert!(r.q.accuse(table(1).ttbr0, noted) && !r.q.accuse(table(2).ttbr0, noted));
     r.q.live = false;
     r.q.settle(&r.hal, HANG, Some(table(1).ttbr0)).unwrap();
     // Settling again, as after a cancelled recovery, changes nothing.
@@ -502,9 +521,11 @@ fn a_submission_word_for_word() {
         &[0x7046_0001, 0x19],
         &[0x70bf_8003, 0x1234_5000, 0x40, 0x21],
         &[0x4008_8501 | 0x0800_0000, 0xffff_f001],
+        &[0x7092_8000],
         &[0x7046_0004, 4, 0xfc00_9000, 0, 0xffff_f001],
         &[0x7026_8000],
         &[0x7062_0002, 0xfc00_8000, 0],
+        &[0x7092_8000],
         &[0x7046_0004, 0x8000_0004, 0xfc00_9000, 0, 0xffff_f001],
     ]
     .concat();

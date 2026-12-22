@@ -124,7 +124,8 @@ fn writes_to_the_globals() {
                 .timestamp(4, target, 0x7777_7777)
         });
         assert!(refused(&faults, target), "{target:#x}: {faults:x?}");
-        assert!(matches!(o, Outcome::Failed(_)), "{target:#x}: {o:?}");
+        // The writes went nowhere and the GPU went on.
+        assert_eq!(o, Outcome::Done, "{target:#x}");
     }
 }
 
@@ -247,34 +248,9 @@ fn malformed_and_missing_streams() {
         attack(|_| Stream::new().raw(word).raw(word).nop(8));
     }
     let (o, _, faults, _) = attack(|_| Stream::new().call(DATA + 0x10_0000, 4));
-    assert!(matches!(o, Outcome::Failed(_)), "{o:?}");
+    // It reads as zeros, which are no commands.
+    assert_eq!(o, Outcome::Failed(HANG));
     assert_ne!(faults, []);
-}
-
-/// What a stream leaves in the colour cache does not end up in the memory
-/// the next space has at that address.
-#[test]
-fn a_dirty_colour_cache() {
-    let (o, ..) = attack(|_| {
-        (0..4).fold(Stream::new(), |s, n| {
-            s.fill(DATA + n * 0x1000, 1024, 0x6666_6666)
-        })
-    });
-    assert_eq!(o, Outcome::Done);
-    // The victim writes its own colour cache back.
-    let s = world();
-    let mut r = bring_up(&s);
-    let (mut a, mut b) = (space(&s, &r.q, 0x10, 7), space(&s, &r.q, 0x11, 8));
-    r.map(&mut a, DATA, &[]);
-    let out = r.map(&mut b, DATA, &[]);
-    let evil = r.code(&mut a, CODE, &Stream::new().fill(DATA, 64, 0x6666_6666));
-    let good = Stream::new().flush_color(DATA + 0x800, 1);
-    let good = r.code(&mut b, CODE, &good);
-    r.submit(a.table(), &[evil]);
-    r.submit(b.table(), &[good]);
-    r.settle().unwrap();
-    assert_eq!(words(&out, 64), [0; 64]);
-    r.clean();
 }
 
 /// Protection holds in the kernel's own space, where no switch came first.
@@ -294,5 +270,156 @@ fn a_stream_in_the_kernels_space() {
     r.settle().unwrap();
     assert!(matches!(r.actions[..], [Action::Report(_)]));
     assert_eq!(s.mmio().read(regs::CP_RB_BASE), RING as u32);
+    r.clean();
+}
+
+/// What a stream leaves in the colour cache is written at the next change of
+/// space, still into its own memory. The next space has other memory at that
+/// address, and keeps it.
+#[test]
+fn a_dirty_colour_cache() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let (mut a, mut b) = (space(&s, &r.q, 0x10, 7), space(&s, &r.q, 0x11, 8));
+    let own = r.map(&mut a, DATA, &[]);
+    let out = r.map(&mut b, DATA, &[]);
+    let evil = r.code(&mut a, CODE, &Stream::new().fill(DATA, 64, 0x6666_6666));
+    let good = Stream::new().flush_color(DATA + 0x800, 1);
+    let good = r.code(&mut b, CODE, &good);
+    let evil = r.submit(a.table(), &[evil]);
+    r.settle().unwrap();
+    // Reported done, and not in memory.
+    assert_eq!(r.outcomes(), [(evil, Outcome::Done)]);
+    assert_eq!(words(&own, 64), [0; 64]);
+    r.submit(b.table(), &[good]);
+    r.settle().unwrap();
+    assert_eq!(words(&own, 64), [0x6666_6666; 64]);
+    assert_eq!(words(&out, 64), [0; 64]);
+    assert_eq!(r.faults, []);
+    r.clean();
+}
+
+/// The same, but the memory goes between the two. The late write faults, or
+/// hits whatever the space has there by then. Nobody else is touched.
+#[test]
+fn a_late_write_back() {
+    for remap in [false, true] {
+        let s = world();
+        let mut r = bring_up(&s);
+        let (mut a, mut b) = (space(&s, &r.q, 0x10, 7), space(&s, &r.q, 0x11, 8));
+        let old = r.map(&mut a, DATA, &[]);
+        let out = r.map(&mut b, DATA, &[]);
+        let evil = r.code(&mut a, CODE, &Stream::new().fill(DATA, 4, 0x6666_6666));
+        let good = r.code(&mut b, CODE, &Stream::new().shade(DATA, 4, 5));
+        r.submit(a.table(), &[evil]);
+        r.settle().unwrap();
+        s.run(a.release(&s, &mut Tlb(&s), DATA, 0x1000))
+            .unwrap()
+            .unwrap();
+        let new = remap.then(|| r.map(&mut a, DATA, &[]));
+        let good = r.submit(b.table(), &[good]);
+        r.settle().unwrap();
+        assert_eq!(r.outcomes()[1], (good, Outcome::Done));
+        assert_eq!(words(&out, 4), [5; 4]);
+        assert_eq!(words(&old, 4), [0; 4], "it was given back");
+        if let Some(new) = new {
+            assert_eq!(words(&new, 4), [0x6666_6666; 4]);
+            assert_eq!(r.faults, []);
+        } else {
+            let causes: Vec<Cause> = r.faults.iter().map(|f| f.fault().cause).collect();
+            assert!(refused(&causes, DATA), "{causes:?}");
+        }
+        r.clean();
+    }
+}
+
+/// A stream chooses the address it calls, and the command processor keeps
+/// the high word as it is. All ones there is not a missing device. The same
+/// goes for a register that streams may write.
+#[test]
+fn an_address_of_all_ones_is_not_removal() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let mut a = space(&s, &r.q, 0x10, 7);
+    let pf = regs::number(regs::UCHE_CLIENT_PF);
+    let evil = Stream::new()
+        .poke(pf, &[u32::MAX])
+        .call(0xffff_ffff_0000_0000, 4)
+        .stall();
+    let evil = r.code(&mut a, CODE, &evil);
+    let next = r.submit(a.table(), &[evil]);
+    s.advance(us(200));
+    let progress = r.gpu.progress().unwrap();
+    assert_eq!(progress.ib2 >> 32, 0xffff_ffff);
+    let fault = adreno::SmmuFault {
+        fsynr1: 1,
+        ..adreno::SmmuFault::default()
+    };
+    assert!(r.gpu.blame(&fault).is_ok());
+    assert_eq!(r.settle(), Err(next.seqno));
+    let capture = r.recover(HANG, None, |_, _| true);
+    assert_eq!(capture.progress.ib2 >> 32, 0xffff_ffff);
+    r.settle().unwrap();
+    assert_eq!(r.outcomes(), [(next, Outcome::Failed(HANG))]);
+    r.clean();
+}
+
+/// The SMMU's table registers are read when the interrupt is served, which
+/// can be after the GPU has gone on to the next space. The fault is reported
+/// and nobody is convicted.
+#[test]
+fn a_late_fault_convicts_nobody() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let mut a = space(&s, &r.q, 0x10, 7);
+    let mut b = space(&s, &r.q, 0x11, 8);
+    let evil = r.code(&mut a, CODE, &Stream::new().write(DATA + 0x9000, &[1]));
+    let good = r.code(&mut b, CODE, &Stream::new().nop(4000));
+    let evil = r.submit(a.table(), &[evil]);
+    let good = r.submit(b.table(), &[good]);
+    // The interrupt is served once the CP is in the second space.
+    while s.with_device(|m, _| m.mmu.ttbr0()) != Some(b.table().ttbr0) {
+        s.advance(us(1));
+    }
+    r.interrupt();
+    r.settle().unwrap();
+    let truth = s.with_device(|m, _| m.mmu.faults.clone());
+    assert_eq!((truth.len(), r.faults.len()), (1, 1));
+    assert_eq!(truth[0].ttbr0, a.table().ttbr0, "whose fault it was");
+    let told = r.faults[0];
+    assert_eq!((told.ttbr0, told.contextidr), (b.table().ttbr0, 8));
+    assert_eq!(told.far, DATA + 0x9000);
+    assert_eq!(r.outcomes(), [(evil, Outcome::Done), (good, Outcome::Done)]);
+    r.clean();
+}
+
+/// With stalling on, the late write of a dirty cache is held while the next
+/// space's submission is at the head. That one was not at fault, and is told
+/// so.
+#[test]
+fn a_late_write_back_that_stalls() {
+    let s = world();
+    let mut r = bring_up(&s);
+    s.with_device(|m, _| m.mmu.stall = true);
+    let (mut a, b) = (space(&s, &r.q, 0x10, 7), space(&s, &r.q, 0x11, 8));
+    r.map(&mut a, DATA, &[]);
+    let evil = r.code(&mut a, CODE, &Stream::new().fill(DATA, 4, 1));
+    r.submit(a.table(), &[evil]);
+    r.settle().unwrap();
+    s.run(a.release(&s, &mut Tlb(&s), DATA, 0x1000))
+        .unwrap()
+        .unwrap();
+    let next = r.submit(b.table(), &[]);
+    r.settle().unwrap_err();
+    let fault = r.faults[0];
+    assert!(fault.is_stalled());
+    assert_eq!(fault.ttbr0, a.table().ttbr0);
+    r.recover(fault.fault(), Some(fault.ttbr0), |_, _| true);
+    r.settle().unwrap();
+    let (point, Outcome::Failed(f)) = r.outcomes()[1] else {
+        panic!("it was running")
+    };
+    assert_eq!(point, next);
+    assert!(f.is_innocent());
     r.clean();
 }

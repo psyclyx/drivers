@@ -243,13 +243,9 @@ impl Rig<'_> {
     }
     /// The SMMU driver's interrupt handler, which goes first.
     fn page_faults(&mut self) {
-        let all = self.s.with_device(|m, _| m.mmu.faults.clone());
-        for f in &all[self.faults.len()..] {
-            let fault = record(f);
-            if !fault.is_stalled() {
-                self.q.accuse(fault.ttbr0, fault.fault());
-            }
-            self.faults.push(fault);
+        let next = |n| self.s.with_device(|m, _| m.mmu.record(n));
+        while let Some(f) = next(self.faults.len()) {
+            self.faults.push(record(&f));
         }
     }
     pub(crate) fn collect(&mut self) {
@@ -259,9 +255,11 @@ impl Rig<'_> {
     }
 
     /// Let time pass, serving interrupts and the watchdog, until nothing is
-    /// outstanding. `Err` names the submission that hangs, or 0 if the
-    /// hardware says so first.
+    /// running. `Err` names the submission that hangs, or 0 if the hardware
+    /// says so first. A completion whose interrupt was lost stays in the
+    /// queue, so that a test notices.
     pub(crate) fn settle(&mut self) -> core::result::Result<(), u64> {
+        let mut idle = 0;
         for n in 0..200_000 {
             self.interrupt();
             if self.actions.iter().any(|a| matches!(a, Action::Recover(_))) {
@@ -271,9 +269,14 @@ impl Rig<'_> {
             let gpu = &self.gpu;
             match self
                 .dog
-                .look(now, self.q.running(), || gpu.progress())
+                .look(now, self.q.running(self.s), || gpu.progress())
                 .unwrap()
             {
+                // The interrupt comes a moment after the end.
+                Verdict::Idle if self.q.outstanding() > 0 && idle < 10 => {
+                    idle += 1;
+                    self.s.advance(us(5));
+                }
                 Verdict::Idle => return Ok(()),
                 Verdict::Hung(seqno) => return Err(seqno),
                 Verdict::Wait(_) => self.s.advance(us(if n < 200 { 5 } else { 100 })),
@@ -338,7 +341,7 @@ impl Rig<'_> {
 }
 
 /// What the SMMU driver would report.
-fn record(f: &adreno_model::Fault) -> SmmuFault {
+fn record(f: &adreno_model::Record) -> SmmuFault {
     use adreno_model::{Access, Client};
     SmmuFault {
         fsr: 2 | u32::from(f.stalled) << 30,
@@ -354,7 +357,7 @@ fn record(f: &adreno_model::Fault) -> SmmuFault {
             _ => 0,
         },
         ttbr0: f.ttbr0,
-        contextidr: 0,
+        contextidr: f.contextidr,
     }
 }
 

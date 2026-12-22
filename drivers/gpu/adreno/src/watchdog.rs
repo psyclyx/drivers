@@ -30,7 +30,8 @@ impl Patience {
 /// What a look found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Nothing runs. Look again after the next submission.
+    /// Nothing runs. Something may still wait to be collected, if its
+    /// interrupt was lost. Look again after the next submission.
     Idle,
     /// Look again then.
     Wait(Instant),
@@ -38,8 +39,9 @@ pub enum Verdict {
     Hung(u64),
 }
 
-/// The state between looks. Look after every submission and every
-/// [`poll`](crate::Queue::poll) too: a new submission at the head of the
+/// The state between looks. When the time has come, empty the queue with
+/// [`poll`](crate::Queue::poll) first, whether an interrupt came or not, and
+/// then look. Look after every submission too: a new submission at the head of the
 /// ring starts afresh.
 #[derive(Debug, Clone)]
 pub struct Watchdog {

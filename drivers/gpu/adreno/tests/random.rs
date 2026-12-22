@@ -79,8 +79,6 @@ struct Run<'a> {
     /// Memory given back, and what it held then.
     freed: Vec<(Dma, Page)>,
     counts: [usize; 4],
-    /// Spaces of which some outstanding submission was called faulty.
-    blamed: [bool; SPACES],
 }
 
 impl Run<'_> {
@@ -173,21 +171,11 @@ impl Run<'_> {
             match outcome {
                 Outcome::Done => {
                     assert_ne!(job.end, End::Hang);
-                    // Then an earlier one of the space took the blame.
-                    assert!(job.end == End::Well || self.blamed[job.space]);
-                    self.counts[0] += 1;
-                }
-                Outcome::Failed(f) if f.cause == Cause::Hang => {
-                    assert_eq!(job.end, End::Hang);
-                    self.counts[2] += 1;
+                    self.counts[usize::from(job.end == End::Fault)] += 1;
                 }
                 Outcome::Failed(f) => {
-                    assert!(matches!(f.cause, Cause::Translation { .. }), "{f:?}");
-                    // Which submission it was is a guess, the space is not.
-                    let culprit = |j: &Job| j.space == job.space && j.end == End::Fault;
-                    assert!(culprit(&job) || self.jobs.iter().any(culprit));
-                    self.blamed[job.space] = true;
-                    self.counts[1] += 1;
+                    assert_eq!((f.cause, job.end), (Cause::Hang, End::Hang));
+                    self.counts[2] += 1;
                 }
                 Outcome::Dropped => {
                     self.counts[3] += 1;
@@ -219,7 +207,8 @@ impl Run<'_> {
         }
         self.collect();
         assert!(self.jobs.is_empty());
-        self.blamed = [false; SPACES];
+        // Each stray write was reported, once.
+        assert_eq!(self.rig.faults.len(), self.counts[1]);
         for (at, h) in self.homes.iter().enumerate() {
             for (slot, (mem, want)) in &h.slots {
                 look(mem, want, &format!("space {at} slot {slot}"));
@@ -288,7 +277,6 @@ fn run(seed: u64) -> [usize; 4] {
         jobs: VecDeque::new(),
         freed: Vec::new(),
         counts: [0; 4],
-        blamed: [false; SPACES],
     };
     for n in 0..SPACES {
         let home = r.home(0x10 + n as u16);

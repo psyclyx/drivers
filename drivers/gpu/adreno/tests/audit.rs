@@ -69,7 +69,7 @@ async fn path(s: &World, m: impl Mmio + Clone) -> Result<()> {
             while let Some(done) = q.poll(s) {
                 seen.push(done.outcome);
             }
-            match dog.look(s.now(), q.running(), || gpu.progress())? {
+            match dog.look(s.now(), q.running(s), || gpu.progress())? {
                 Verdict::Idle => break,
                 Verdict::Hung(_) => {
                     assert!(!recovered);
@@ -219,4 +219,19 @@ fn futures_are_send_and_small() {
     ];
     eprintln!("control futures {sizes:?}");
     assert!(sizes.iter().all(|v| v.1 < 1024), "{sizes:?}");
+}
+
+/// Whoever only looks also learns that the device has gone.
+#[test]
+fn looking_at_nothing() {
+    let s = world();
+    let r = bring_up(&s);
+    s.with_device(|m, _| m.vanish());
+    assert_eq!(r.gpu.progress(), Err(Error::Gone));
+    assert_eq!(r.gpu.sample(), Err(Error::Gone));
+    let fault = adreno::SmmuFault {
+        fsynr1: 1,
+        ..adreno::SmmuFault::default()
+    };
+    assert_eq!(r.gpu.blame(&fault), Err(Error::Gone));
 }
