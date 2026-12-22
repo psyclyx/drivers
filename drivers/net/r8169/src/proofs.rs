@@ -15,7 +15,7 @@ use hw::pci::pcie::{mps_bytes, readrq_code};
 use crate::chip::{Aspm, CHIPS, Chip, FifoEmpty, HwInit, Quiesce};
 use crate::phy::Phy;
 use crate::phy_config::rlen_word;
-use crate::quirks::{CHIP_INFOS, ChipLookup, MacVersion, chip_version};
+use crate::quirks::{CHIP_INFOS, ChipLookup, MacVersion, RTL8106EUS, RTL8107E, chip_version};
 use crate::regs::{Ocpdr, cpcmd, rxcfg, txcfg};
 use crate::rss::{self, HashType, VectorRole};
 use crate::rx::{RxQueue, rx_verdict_rss, shadow_offset};
@@ -219,33 +219,38 @@ fn gphy_ocp_address_mapping() {
     );
 }
 
-/// `rtl8169_get_chip_version()`: whatever is returned is a row whose mask
-/// selects its value from `xid` (or the 100 Mbit substitute of one), and
-/// no earlier row matched.
+/// `rtl8169_get_chip_version()`: the first row whose mask selects its
+/// value from `xid` is returned (or the 100 Mbit substitute of one), and
+/// a chip only when there is such a row. Names are compared by address:
+/// comparing the text costs a minute and could only find a copy.
 #[kani::proof]
 #[kani::unwind(56)]
 fn chip_lookup_is_first_match() {
-    let txconfig: u32 = kani::any();
-    let xid = txcfg::xid(txconfig);
+    let xid = txcfg::xid(kani::any());
     assert_eq!(xid & !0xfcf, 0);
     let gmii: bool = kani::any();
-    match chip_version(xid, gmii) {
-        ChipLookup::Chip(c) => {
-            let i = CHIP_INFOS
-                .iter()
-                .position(|r| xid & r.mask == r.val)
-                .unwrap();
-            let r = CHIP_INFOS[i];
-            if gmii || !matches!(r.mac_version, MacVersion::V42 | MacVersion::V46) {
-                assert_eq!(c, r);
-            } else {
-                assert!(matches!(c.mac_version, MacVersion::V43 | MacVersion::V48));
-            }
+    let found = chip_version(xid, gmii);
+    for r in CHIP_INFOS {
+        if xid & r.mask != r.val {
+            continue;
         }
-        ChipLookup::Extended | ChipLookup::Unknown => {
-            assert!(CHIP_INFOS.iter().all(|r| xid & r.mask != r.val));
-        }
+        let want = match r.mac_version {
+            MacVersion::V42 if !gmii => &RTL8106EUS,
+            MacVersion::V46 if !gmii => &RTL8107E,
+            _ => r,
+        };
+        let ChipLookup::Chip(c) = found else {
+            panic!("a row matched")
+        };
+        assert_eq!(
+            (c.mask, c.val, c.mac_version),
+            (want.mask, want.val, want.mac_version)
+        );
+        assert!(core::ptr::eq(c.name, want.name));
+        assert_eq!(c.fw_name.map(str::as_ptr), want.fw_name.map(str::as_ptr));
+        return;
     }
+    assert!(!matches!(found, ChipLookup::Chip(_)));
 }
 
 /// `rtl_set_irq_mask()`: the legacy 16-bit registers never get a bit they
