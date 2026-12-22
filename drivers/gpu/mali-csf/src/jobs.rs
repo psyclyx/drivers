@@ -264,3 +264,163 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         Ok((point, tick))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hw::BusAddr;
+    use hw::NopHal;
+    use hw::dma::HostDma;
+
+    type Mem = HostDma<std::vec::Vec<u8>>;
+    const JOB: u64 = JOB_WORDS as u64 * 8;
+
+    fn dma(len: usize, at: u64) -> Mem {
+        Mem::new(std::vec![0xaa; len], BusAddr(at))
+    }
+    fn features(registers: u32, scoreboards: u32) -> StreamFeatures {
+        StreamFeatures(0)
+            .with(StreamFeatures::WORK_REGISTERS, registers - 1)
+            .with(StreamFeatures::SCOREBOARDS, scoreboards)
+    }
+    fn parts<const J: usize>() -> (Jobs<Mem, J>, Queue<Mem>) {
+        let jobs = Jobs::new(
+            dma(4096, 0x10_0000),
+            4096,
+            dma(128, 0x20_0000),
+            0x7000_0000,
+            3,
+            features(96, 8),
+        );
+        let queue = Queue::new(dma(8192, 0x30_0000), 0x6000_0000, 4096, 0);
+        (jobs.unwrap(), queue.unwrap())
+    }
+    const STREAM: Stream = Stream {
+        va: 0x5000_0000,
+        len: 64,
+    };
+    fn push<const J: usize>(j: &mut Jobs<Mem, J>, q: &mut Queue<Mem>) -> u64 {
+        j.push(&NopHal::new(), q, STREAM, 0).unwrap().seqno
+    }
+    fn finish<const J: usize>(j: &mut Jobs<Mem, J>, n: u64, status: u32) {
+        j.sync.write_u64_le(0, n);
+        j.sync.write_u32_le(STATUS, status);
+    }
+
+    #[test]
+    fn done_needs_both_witnesses() {
+        let (mut j, mut q) = parts::<8>();
+        let hal = NopHal::new();
+        for n in 1..=3 {
+            assert_eq!(push(&mut j, &mut q), n);
+        }
+        assert_eq!(q.insert(), 3 * JOB);
+        assert_eq!(j.poll(&hal, &q), Observed::Unchanged);
+        // A stream writes the number itself: nothing has been read yet.
+        finish(&mut j, 3, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Unchanged);
+        assert_eq!(j.next_done(), None);
+        // The queue has read two jobs, but only claims one.
+        finish(&mut j, 1, 0);
+        q.read_up_to(2 * JOB);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(1));
+        finish(&mut j, 3, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(2));
+        q.read_up_to(3 * JOB);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(3));
+        let told: std::vec::Vec<_> = core::iter::from_fn(|| j.next_done()).collect();
+        assert_eq!(told.len(), 3);
+        for (d, n) in told.iter().zip(1..) {
+            assert_eq!((d.point.seqno, d.failed), (n, false));
+        }
+    }
+
+    #[test]
+    fn nonsense_changes_nothing() {
+        let (mut j, mut q) = parts::<8>();
+        let hal = NopHal::new();
+        push(&mut j, &mut q);
+        push(&mut j, &mut q);
+        q.read_up_to(2 * JOB);
+        finish(&mut j, u64::MAX, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Implausible);
+        finish(&mut j, 2, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(2));
+        finish(&mut j, 1, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Implausible);
+        assert_eq!(j.timeline().done(), 2);
+    }
+
+    #[test]
+    fn a_fault_belongs_to_the_job_being_read() {
+        let (mut j, mut q) = parts::<8>();
+        let hal = NopHal::new();
+        for _ in 0..3 {
+            push(&mut j, &mut q);
+        }
+        j.on_fault(JOB + 5 * 8);
+        q.read_up_to(3 * JOB);
+        finish(&mut j, 3, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(3));
+        let failed: std::vec::Vec<_> = core::iter::from_fn(|| j.next_done())
+            .map(|d| d.failed)
+            .collect();
+        assert_eq!(failed, [false, true, false]);
+    }
+
+    #[test]
+    fn full_and_abandoned() {
+        let (mut j, mut q) = parts::<2>();
+        let hal = NopHal::new();
+        push(&mut j, &mut q);
+        push(&mut j, &mut q);
+        let full = Err(Invalid::RingFull.into());
+        assert_eq!(j.push(&hal, &mut q, STREAM, 0), full);
+        q.read_up_to(JOB);
+        finish(&mut j, 1, 0);
+        assert_eq!(j.poll(&hal, &q), Observed::Advanced(1));
+        // Room is made by telling, so that no record is overwritten.
+        assert_eq!(j.push(&hal, &mut q, STREAM, 0), full);
+        assert!(!j.next_done().unwrap().failed);
+        push(&mut j, &mut q);
+        j.abandon();
+        assert!(j.next_done().unwrap().failed);
+        assert!(j.next_done().unwrap().failed);
+        assert_eq!(j.next_done(), None);
+    }
+
+    #[test]
+    fn the_ring_wraps_and_never_overwrites() {
+        let (mut j, mut q) = parts::<64>();
+        let hal = NopHal::new();
+        // 32 jobs of 16 words fit 512 words, less the one that stays free.
+        for _ in 0..31 {
+            push(&mut j, &mut q);
+        }
+        let full = Err(Invalid::RingFull.into());
+        assert_eq!(j.push(&hal, &mut q, STREAM, 0), full);
+        for n in 1..200u64 {
+            q.read_up_to(n * JOB);
+            finish(&mut j, n, 0);
+            assert_eq!(j.poll(&hal, &q), Observed::Advanced(n));
+            assert_eq!(j.next_done().unwrap().point.seqno, n);
+            assert_eq!(push(&mut j, &mut q), n + 31);
+            assert_eq!(q.insert(), (n + 31) * JOB);
+        }
+    }
+
+    #[test]
+    fn unsuitable_parts_come_back() {
+        let make = |ring: usize, size, sync_at, va, f| {
+            Jobs::<_, 4>::new(dma(ring, 0x10_0000), size, dma(128, sync_at), va, 0, f).is_ok()
+        };
+        let f = features(96, 8);
+        assert!(make(4096, 4096, 0x2000, 0x1000, f));
+        assert!(!make(4096, 8192, 0x2000, 0x1000, f));
+        assert!(!make(8192, 6144, 0x2000, 0x1000, f));
+        assert!(!make(4096, 4096, 0x2040, 0x1000, f));
+        assert!(!make(4096, 4096, 0x2000, 0x1040, f));
+        assert!(!make(4096, 4096, 0x2000, 0x1000, features(2, 8)));
+        assert!(!make(4096, 4096, 0x2000, 0x1000, features(96, 0)));
+    }
+}

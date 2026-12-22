@@ -64,3 +64,33 @@ impl SyncWait {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(condition: u32, wide: u32) -> CsStatusWait {
+        CsStatusWait(0)
+            .with(CsStatusWait::SYNC_WAIT_CONDITION, condition)
+            .with(CsStatusWait::SYNC_WAIT_SIZE, wide)
+    }
+
+    #[test]
+    fn narrow_waits_ignore_the_upper_half() {
+        let w = SyncWait::new(status(CsStatusWait::CONDITION_GT, 0), 0x1000, 5, 9);
+        assert_eq!((w.value, w.wide), (5, false));
+        assert!(!w.over(5) && !w.over(1 << 32 | 5) && w.over(6));
+        let w = SyncWait::new(status(CsStatusWait::CONDITION_GT, 1), 0x1000, 5, 9);
+        assert_eq!(w.value, 9 << 32 | 5);
+        assert!(!w.over(6) && w.over(w.value + 1));
+    }
+
+    #[test]
+    fn conditions() {
+        let w = |c| SyncWait::new(status(c, 1), 0, 5, 0);
+        let le = w(CsStatusWait::CONDITION_LE);
+        assert!(le.over(5) && le.over(0) && !le.over(6));
+        let ge = w(CsStatusWait::CONDITION_GE);
+        assert!(ge.over(5) && ge.over(6) && !ge.over(4));
+    }
+}

@@ -22,6 +22,8 @@ mod irq;
 pub mod jobs;
 pub mod mmu;
 pub mod power;
+#[cfg(kani)]
+mod proofs;
 pub mod regs;
 pub mod request;
 pub mod sched;

@@ -109,6 +109,17 @@ impl<D: DmaBuffer> Queue<D> {
         shared::set(&mut self.pages, 0, iface::CS_EXTRACT_INIT, extract);
     }
 
+    /// Act the firmware: it has read up to `at`.
+    #[cfg(test)]
+    pub(crate) fn read_up_to(&mut self, at: u64) {
+        shared::set(
+            &mut self.pages,
+            iface::CS_USER_OUTPUT_PAGE,
+            iface::CS_EXTRACT,
+            at,
+        );
+    }
+
     /// The pages. The queue must have left its group.
     pub fn into_buffer(self) -> D {
         self.pages

@@ -136,7 +136,11 @@ fn word(bytes: &[u8], at: usize) -> Result<u32, Malformed> {
 }
 
 /// The entry at `at`: its section if it is one, and where the next starts.
-fn entry(bytes: &[u8], end: usize, at: usize) -> Result<(Option<Section<'_>>, usize), Malformed> {
+pub(crate) fn entry(
+    bytes: &[u8],
+    end: usize,
+    at: usize,
+) -> Result<(Option<Section<'_>>, usize), Malformed> {
     let head = word(&bytes[..end], at)?;
     let (kind, len) = (head as u8, (head >> 8) as u8 as usize);
     if !at.is_multiple_of(4) || !len.is_multiple_of(4) || len < 4 {
