@@ -458,6 +458,8 @@ members = [
   "drivers/power/qcom-bcl/model",
   "drivers/iommu/smmu-v2",
   "drivers/iommu/smmu-v2/model",
+  "drivers/gpu/adreno",
+  "drivers/gpu/adreno/model",
   "drivers/sensors/oplus-sensors",
   "drivers/sensors/oplus-sensors/model",
   "drivers/input/qbt",
@@ -1210,6 +1212,8 @@ qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
+adreno = { package = "pure-adreno", path = "drivers/gpu/adreno" }
+adreno-model = { package = "pure-adreno-model", path = "drivers/gpu/adreno/model" }
 oplus-sensors = { package = "pure-oplus-sensors", path = "drivers/sensors/oplus-sensors" }
 oplus-sensors-model = { package = "pure-oplus-sensors-model", path = "drivers/sensors/oplus-sensors/model" }
 qbt = { package = "pure-qbt", path = "drivers/input/qbt" }

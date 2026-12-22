@@ -1,0 +1,20 @@
+[package]
+name = "pure-adreno"
+description = "Qualcomm Adreno 619 (holi) GPU: power, command processor, address-space switches and recovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "adreno"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[lints]
+workspace = true

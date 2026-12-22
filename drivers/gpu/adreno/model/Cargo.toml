@@ -1,0 +1,23 @@
+[package]
+name = "pure-adreno-model"
+description = "Device model for pure-adreno"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "adreno_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-adreno"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+adreno.workspace = true
+
+[lints]
+workspace = true

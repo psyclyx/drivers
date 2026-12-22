@@ -311,6 +311,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-adreno"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-adreno-model"
+version = "0.1.0"
+dependencies = [
+ "pure-adreno",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-afbc"
 version = "0.1.0"
 dependencies = [
