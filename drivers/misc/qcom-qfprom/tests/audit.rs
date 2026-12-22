@@ -18,6 +18,8 @@ fn run(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
                 },
             )?;
             c.cell(holi::ADSP_VARIANT)?;
+            c.cell(holi::GPU_SPEED_BIN)?;
+            c.cell(holi::GPU_GAMING_BIN)?;
             c.cell(holi::FEAT_CONF8)?;
             c.cell(holi::FEAT_CONF9)?;
             holi::QUSB_HSTX.read(&mut c, &mut (), &s).await?;

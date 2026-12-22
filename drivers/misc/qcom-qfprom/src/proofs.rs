@@ -13,10 +13,12 @@ fn checked_range() {
     }
 }
 #[kani::proof]
-#[kani::unwind(5)]
+#[kani::unwind(7)]
 fn cells() {
     for cell in [
         holi::ADSP_VARIANT,
+        holi::GPU_SPEED_BIN,
+        holi::GPU_GAMING_BIN,
         holi::FEAT_CONF8,
         holi::FEAT_CONF9,
         holi::QUSB_HSTX,

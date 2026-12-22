@@ -23,6 +23,28 @@ fn feature_words() {
     assert_eq!(trace::reads(&rec, 0x1e7), [(Width::W8, 2)]);
 }
 #[test]
+fn gpu_bins() {
+    // Every speed grade the phone tree lists, next to bytes and bits that
+    // a wrong offset, width or shift would pick up.
+    for (bin, gaming) in [(0u8, false), (138, true), (92, false), (0xff, true)] {
+        let mut device = Model::new(ModelConfig {
+            fill: if gaming { 0 } else { 0xff },
+            ..ModelConfig::default()
+        });
+        assert!(device.load(0x6015, &[bin]));
+        assert!(device.load(0x6026, &[if gaming { 1 << 5 } else { !(1 << 5) }]));
+        let s = Sim::new(device, DMA_BASE);
+        let c = Controller::new(s.mmio(), Config::HOLI).unwrap();
+        assert_eq!(c.cell(holi::GPU_SPEED_BIN), Ok(u64::from(bin)));
+        assert_eq!(c.cell(holi::GPU_GAMING_BIN), Ok(u64::from(gaming)));
+        let rec = s.trace();
+        assert_eq!(rec.len(), 2);
+        assert_eq!(trace::reads(&rec, 0x6015), [(Width::W8, u64::from(bin))]);
+        let word = c.cell(holi::FEAT_CONF8).unwrap();
+        assert_eq!(word >> 21 & 1, u64::from(gaming));
+    }
+}
+#[test]
 fn hstx() {
     for code in 0..8u32 {
         let mut device = Model::default();

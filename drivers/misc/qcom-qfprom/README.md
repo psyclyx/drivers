@@ -5,6 +5,8 @@ Read-only access to the corrected fuse aperture. Byte reads match
 [qfprom-sys.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/qfprom-sys.c).
 The ADSP and feature cells come from
 [holi.dtsi](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/arch/arm64/boot/dts/vendor/qcom/holi.dtsi).
+So do the GPU speed and gaming bins. The GPU driver must refuse a speed
+bin it does not know: zero is a real value, and the fastest.
 The transmitter trim is from
 [holi-usb.dtsi](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/arch/arm64/boot/dts/vendor/qcom/holi-usb.dtsi).
 
