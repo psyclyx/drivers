@@ -36,13 +36,21 @@ fn threshold() {
 /// The highest input a code can stand for, in microvolts.
 const MAX_PIN_UV: i64 = 2_125_886;
 
-/// A code stands for zero to 2.13 V, and a negative one for zero.
+/// A code stands for zero to 2.13 V, rounded down, and a negative one for
+/// zero. The full scale is a variable with one value: that makes the solver
+/// multiply the way it divides.
 #[kani::proof]
 fn pin_voltage() {
-    let code: u16 = kani::any();
-    let uv = crate::scale::Divider::pin_uv(code);
+    use crate::scale::{Divider, FULL_SCALE, REFERENCE};
+    let raw = kani::any::<u16>() & 0x7fff;
+    assert_eq!(Divider::pin_uv(raw + 0x8000), 0);
+    let uv = Divider::pin_uv(raw);
     assert!((0..=MAX_PIN_UV).contains(&uv));
-    assert!(code <= 0x7fff || uv == 0);
+    let scale: u64 = kani::any();
+    kani::assume(scale == u64::from(FULL_SCALE));
+    let exact = u64::from(raw) * u64::from(REFERENCE);
+    let whole = uv.cast_unsigned() * scale;
+    assert!(whole <= exact && exact - whole < scale);
 }
 
 /// That voltage is what an input without a prescale reads, and what the
