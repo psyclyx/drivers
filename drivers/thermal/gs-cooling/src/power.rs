@@ -86,13 +86,22 @@ impl Dynamic<'_> {
         Ok(())
     }
 }
-/// Integer MHz and mV are truncated before multiplication. Widen to
-/// preserve that rounding even for inputs that overflow a 64-bit product.
+/// Integer MHz and mV are truncated before multiplication, as in Linux.
 #[inline]
 pub fn dynamic(coefficient: u32, point: OperatingPoint) -> Result<u32> {
+    milliwatts(product(coefficient, point))
+}
+/// Coefficient, MHz and mV squared. The largest does not fit in 64 bits.
+#[inline]
+pub(crate) fn product(coefficient: u32, point: OperatingPoint) -> u128 {
     let v = u128::from(point.uv / 1000);
-    let power = u128::from(coefficient) * u128::from(point.khz / 1000) * v * v / 1_000_000_000;
-    Ok(u32::try_from(power).map_err(|_| Invalid::Power)?)
+    u128::from(coefficient) * (u128::from(point.khz / 1000) * v * v)
+}
+/// Whole mW in such a product. One beyond 64 bits is also far beyond the result.
+#[inline]
+pub(crate) fn milliwatts(product: u128) -> Result<u32> {
+    let product = u64::try_from(product).map_err(|_| Invalid::Power)?;
+    Ok(u32::try_from(product / 1_000_000_000).map_err(|_| Invalid::Power)?)
 }
 
 /// Per-CPU percent from elapsed and idle time deltas in matching units.
