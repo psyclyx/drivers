@@ -57,7 +57,7 @@ divider ordering. The hardware tables are GPL-2.0-only.
 
 [T1 properties](tests/wire.rs) cover divider ratios and PLL settings.
 [T2 model tests](tests/) cover clock handoff and sequencer faults.
-[T3 Kani proofs](src/proofs.rs) cover PLL fields and minimum dividers.
+[T3 Kani proofs](src/proofs.rs) cover PLL fields, terms and bounds, and minimum dividers.
 
 | Component | Evidence |
 | --- | --- |

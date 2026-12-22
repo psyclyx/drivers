@@ -18,10 +18,10 @@ pub const fn pll_rate(osc: u32, word: u32) -> Option<u64> {
     let m = (word >> 16) & 0x3ff;
     let p = (word >> 8) & 0x3f;
     let s = word & 7;
-    if m == 0 || p == 0 {
+    if m == 0 {
         return None;
     }
-    Some((osc as u64 * m as u64) / ((p << s) as u64))
+    (osc as u64 * m as u64).checked_div((p << s) as u64)
 }
 /// Choose a divider within the range 1..=max. With a minimum
 /// request choose the slowest clock meeting that minimum. Otherwise
