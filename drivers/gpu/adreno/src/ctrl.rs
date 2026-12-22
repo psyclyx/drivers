@@ -413,10 +413,10 @@ impl<M: Mmio> Controller<M> {
             core.write(hi, (va >> 32) as u32);
         }
         core.write(regs::CP_RB_CNTL, regs::CpRbCntl(RB_CNTL));
-        core.write(regs::CP_RB_WPTR, 0);
         // The microcode and the cleared shadow before the engine that reads
         // and writes them.
         hal.fence(hw::Fence::DmaWrite);
+        core.write(regs::CP_RB_WPTR, 0);
         core.write(regs::CP_SQE_CNTL, SqeCntl(0).with(SqeCntl::ENABLE, 1));
         queue.command(hal, &self.doorbell(), pm4::me_init());
         self.idle(hal, queue, Wait::Boot).await?;
@@ -473,9 +473,10 @@ impl<M: Mmio> Controller<M> {
             .write(regs::RBBM_INT_0_MASK, self.cfg.chip.interrupts);
         let fence = pm4::fence(queue.probe_va(), PROBE, true);
         queue.command(hal, &self.doorbell(), fence);
+        // The registers first: memory does not say that the device has left.
+        self.idle(hal, queue, Wait::Fence).await?;
         let done = || (queue.probe() == PROBE).then_some(());
         wait::until(hal, Wait::Fence, self.cfg.timeouts.command, done).await?;
-        self.idle(hal, queue, Wait::Fence).await?;
         queue.live = true;
         lifecycle::enter(hal, &mut self.state, State::Running);
         Ok(())

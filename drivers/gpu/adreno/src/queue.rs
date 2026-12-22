@@ -519,15 +519,20 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         same(self.resident) || same(self.kernel) || same(self.current) || self.uses(same)
     }
 
-    /// Blame a fault that did not stop the GPU on the oldest unfinished
-    /// submission in that space, if there is one. It will complete as failed.
+    /// Blame a fault that did not stop the GPU on the oldest submission in
+    /// that space, if there is one. It will complete as failed, with the
+    /// first fault it was blamed for.
+    ///
+    /// The space is certain, the submission is a guess: the GPU ran on, and
+    /// nothing says how far. Call this before [`poll`](Self::poll), so that
+    /// the culprit has not been collected yet.
     pub fn accuse(&mut self, ttbr0: u64, fault: Fault) -> bool {
         let hit = (0..self.len).find(|&i| {
             let r = self.record(i);
-            matches!(r.stage, Stage::Emitted { .. }) && r.table.ttbr0 == ttbr0 && r.fault.is_none()
+            matches!(r.stage, Stage::Emitted { .. }) && r.table.ttbr0 == ttbr0
         });
         if let Some(i) = hit {
-            self.record_mut(i).fault = Some(fault);
+            self.record_mut(i).fault.get_or_insert(fault);
         }
         hit.is_some()
     }
