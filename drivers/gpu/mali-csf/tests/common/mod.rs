@@ -3,6 +3,7 @@
 //! collects what jobs report.
 #![allow(dead_code, unreachable_pub)]
 
+use core::task::Poll;
 use core::time::Duration;
 use hw::time::{Instant, ms, us};
 use hw::{Bound, BusAddr, DmaBuffer};
@@ -13,8 +14,9 @@ use mali_csf::mmu::{Attributes, MemoryType, Space};
 use mali_csf::sched::{Class, Endpoints, Group, Groups, Handle, Queue, Report, Seen, SyncWait};
 use mali_csf::wire::image::Image;
 use mali_csf::wire::timer::Source;
-use mali_csf::{Config, Controller, Error, Escalation, Timeouts};
+use mali_csf::{Config, Controller, Error, Escalation, Rails, Timeouts};
 use mali_csf::{GpuIrqHandle, JobIrqHandle, MmuIrqHandle};
+#[allow(unused_imports)]
 pub use mali_csf_model::{Injection, Line, Model, ModelConfig, Violation, asm};
 use sim::{Sim, SimDma, SimMmio};
 
@@ -34,11 +36,14 @@ pub const CODE: u64 = 0x30_0000;
 pub const DATA: u64 = 0x40_0000;
 /// Not cached by the GPU.
 pub const SHARED: u64 = 0x50_0000;
+/// Nothing there.
+pub const SPARE: u64 = 0x80_0000;
 pub const CONTEXT: u64 = 0x60_0000;
 pub const CHUNKS: u64 = 0x100_0000;
 /// Memory all clients see: sync objects between them.
 pub const COMMON: u64 = 0x70_0000;
 pub const RING_BYTES: u32 = 4096;
+pub const CHUNK: u32 = 128 << 10;
 
 pub const RW: Attributes = Attributes {
     memory: MemoryType::Uncached,
@@ -187,6 +192,33 @@ impl World {
         r
     }
 
+    pub fn suspend(&mut self) -> Result<(), Error> {
+        let r = self.sim.run(self.c.suspend(&self.sim, &mut self.g));
+        self.collect();
+        r
+    }
+    pub fn resume(&mut self, rails: Rails) -> Result<Escalation, Error> {
+        self.seen.tick = true;
+        self.sim.run(self.c.resume(&self.sim, rails))
+    }
+    /// The board's part: the rails go, or stay, or come back.
+    pub fn rails(&self, on: bool, kept: bool) {
+        self.sim.with_device(|m, cx| {
+            if on {
+                m.rails_on(cx, kept);
+            } else {
+                m.rails_off();
+            }
+        });
+    }
+    /// The answer to [`Escalation::CycleRails`].
+    pub fn cycle_rails(&mut self) {
+        self.rails(false, false);
+        self.c.power_lost(&self.sim, &mut self.g);
+        self.rails(true, false);
+        self.collect();
+    }
+
     /// Nothing the model minds has happened.
     pub fn clean(&self) {
         self.expect(&[]);
@@ -333,6 +365,39 @@ impl World {
         self.try_submit(i, q, program).unwrap()
     }
 
+    /// Give a client a tiler heap of `total` chunks, `ready` of them linked,
+    /// and set its context up as a user driver would.
+    pub fn heap(&mut self, i: usize, total: usize, ready: u32, limits: Limits) {
+        let mut c = self.clients[i].take().unwrap();
+        let mut context = zeroed(&self.sim, PAGE);
+        self.map(&mut c.space, CONTEXT, &context, RW);
+        context.sync_for_device(0, 8);
+        let mut heap = Heap::new(context, CONTEXT, CHUNK, limits)
+            .map_err(|(e, _)| e)
+            .unwrap();
+        for n in 0..total as u64 {
+            let va = CHUNKS + n * 0x10_0000;
+            let d = self.sim.alloc(CHUNK as usize, PAGE as u64);
+            self.map(&mut c.space, va, &d, CACHED);
+            heap.give(d, va).map_err(drop).unwrap();
+        }
+        let first = heap.start(ready).unwrap();
+        c.heap = Some(heap);
+        self.clients[i] = Some(c);
+        let first = mali_csf::heap::oom::chunk_pointer(first, CHUNK);
+        self.submit(
+            i,
+            0,
+            &[
+                asm::mov48(0, CONTEXT),
+                asm::mov32(2, first as u32),
+                asm::mov32(3, (first >> 32) as u32),
+                asm::store(2, 0, 3, 0),
+                asm::wait(asm::ALL_SCOREBOARDS),
+            ],
+        );
+    }
+
     // ---- the embedder ------------------------------------------------------------
 
     fn heard(&mut self, s: Seen) {
@@ -429,20 +494,18 @@ impl World {
                     .filter(|h| h.context() == what.context)
             });
             let answer = match heap {
-                Some(h) => match h.answer(what.passes) {
-                    Ok(chunk) => chunk,
-                    Err(_) => {
-                        let fault = gpu::Fault {
-                            cause: gpu::Cause::Command,
-                            scope: gpu::Scope::Group,
-                            code: 0,
-                        };
-                        self.c.condemn(&mut self.g, what.group, fault)?;
-                        self.seen.tick = true;
-                        continue;
-                    }
-                },
-                None => None,
+                Some(h) => h.answer(what.passes),
+                None => Ok(None),
+            };
+            let Ok(answer) = answer else {
+                let fault = gpu::Fault {
+                    cause: gpu::Cause::Command,
+                    scope: gpu::Scope::Group,
+                    code: 0,
+                };
+                self.c.condemn(&mut self.g, what.group, fault)?;
+                self.seen.tick = true;
+                continue;
             };
             let taken = self.c.answer(&self.sim, &mut self.g, &what, answer)?;
             assert!(taken, "nothing came between");
@@ -488,6 +551,16 @@ impl World {
         let finished = self.until(ms(2000), Self::drained).unwrap();
         assert!(finished, "stuck: {}", self.stuck());
     }
+    /// Until this client's jobs are over.
+    pub fn drain_one(&mut self, i: usize) {
+        let of = |w: &Self| {
+            let c = w.clients[i].as_ref().unwrap();
+            c.jobs
+                .iter()
+                .all(|j| j.timeline().done() == j.timeline().issued())
+        };
+        assert!(self.until(ms(2000), of).unwrap(), "stuck: {}", self.stuck());
+    }
     pub fn drained(&self) -> bool {
         self.clients.iter().flatten().all(|c| {
             c.jobs
@@ -513,6 +586,16 @@ impl World {
         c.done.iter().find(|d| (d.0, d.1) == (q, n)).map(|d| !d.2)
     }
 
+    /// Queue a shader that writes `value` to `address` after `micros`, or
+    /// fails.
+    pub fn shade(&mut self, i: usize, q: usize, job: asm::Job) -> u64 {
+        let at = 0x400 + 32 * (self.at(i).issued[q] as usize % 16 + 16 * q);
+        let d = &mut self.at(i).shared;
+        d.write_bytes(at, &job.bytes());
+        d.sync_for_device(at, 32);
+        self.submit(i, q, &compute(SHARED + at as u64))
+    }
+
     // ---- memory ----------------------------------------------------------------------
 
     /// What the CPU finds in the client's uncached page.
@@ -520,6 +603,16 @@ impl World {
         let d = &self.at(i).shared;
         d.sync_for_cpu(at, 4);
         d.read_u32_le(at)
+    }
+    /// The CPU signals a sync object there.
+    pub fn signal(&mut self, i: usize, at: usize, value: u64) {
+        let d = &mut self.at(i).shared;
+        d.write_u64_le(at, value);
+        d.sync_for_device(at, 8);
+        let (sim, clients) = (&self.sim, &self.clients);
+        self.seen.tick |= self
+            .c
+            .signalled(sim, &mut self.g, |s, w| peek(sim, clients, s, w));
     }
     /// The same for memory the GPU caches.
     pub fn data(&mut self, i: usize, at: usize) -> u32 {
@@ -553,6 +646,24 @@ impl World {
     }
 }
 
+/// Run `f` and drop it at its `k`th suspension point. `None` if it got that
+/// far.
+pub fn cut<F: Future>(sim: &S, f: F, k: usize) -> Option<F::Output> {
+    let mut f = core::pin::pin!(f);
+    let mut n = 0;
+    sim.run(core::future::poll_fn(|cx| match f.as_mut().poll(cx) {
+        Poll::Ready(r) => Poll::Ready(Some(r)),
+        Poll::Pending => {
+            n += 1;
+            if n == k {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
+        }
+    }))
+}
+
 // ---- streams --------------------------------------------------------------------------
 
 /// Store a word through the uncached mapping, from the command stream.
@@ -578,6 +689,38 @@ pub fn signal(va: u64, add: u64) -> Vec<u64> {
         asm::mov48(4, va),
         asm::mov48(6, add),
         asm::sync_add(true, 4, 6, false),
+    ]
+}
+/// Tile into `chunks` heap chunks, then render.
+pub fn render(chunks: u32) -> Vec<u64> {
+    vec![
+        asm::mov48(0, CONTEXT),
+        asm::heap_set(0),
+        asm::mov32(2, chunks),
+        asm::run_idvs(2, 2),
+        asm::wait(1 << 2),
+        asm::run_fragment(3),
+        asm::wait(1 << 3),
+    ]
+}
+/// A shader that writes `value` through the caches. `job` is where in the
+/// client's shared page its description goes.
+pub fn compute(job: u64) -> Vec<u64> {
+    vec![
+        asm::mov48(0, job),
+        asm::run_compute(0, 2),
+        asm::wait(asm::ALL_SCOREBOARDS),
+    ]
+}
+/// Copy a word from `from` to `to`.
+pub fn copy(from: u64, to: u64) -> Vec<u64> {
+    vec![
+        asm::mov48(0, from),
+        asm::load(2, 0, 1, 0),
+        asm::wait(asm::ALL_SCOREBOARDS),
+        asm::mov48(0, to),
+        asm::store(2, 0, 1, 0),
+        asm::wait(asm::ALL_SCOREBOARDS),
     ]
 }
 /// Never ends, but stays busy.

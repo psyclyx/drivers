@@ -167,9 +167,9 @@ pub fn plan<const N: usize>(
             };
         }
     }
-    for (rank, &c) in order.iter().enumerate() {
+    let priorities = priorities::<N>(groups, &order[..count]);
+    for (&c, priority) in order.iter().zip(priorities) {
         let Some(i) = c else { break };
-        let priority = MAX_PRIORITY - rank as u8;
         match groups[i].on {
             Some((_, now)) if now == priority => {}
             Some((slot, _)) => out.before[usize::from(slot)] = Before::Priority(priority),
@@ -189,6 +189,35 @@ pub fn plan<const N: usize>(
             && (!order.contains(&Some(i))
                 || (0..i).any(|k| busy(k) && groups[k].class == groups[i].class))
     });
+    out
+}
+
+/// Priorities for the groups in `order`, highest first.
+///
+/// Changes take effect slot by slot, so a value that another group still has
+/// is avoided: two groups would share it for a moment. A group keeps the one
+/// it has if the others fit around it, which spares a request. Both work as
+/// long as at most half the values are taken, which is true of every chip up
+/// to 8 slots. Beyond that this is what Linux does, sharing for a moment.
+fn priorities<const N: usize>(groups: &[Candidate], order: &[Option<usize>]) -> [u8; N] {
+    let mut out: [u8; N] = core::array::from_fn(|rank| MAX_PRIORITY.saturating_sub(rank as u8));
+    let taken = groups.iter().filter_map(|g| g.on);
+    let mut free = taken.fold(u16::MAX, |f, (_, p)| f & !(1 << p));
+    if (free.count_ones() as usize) < order.len() {
+        return out;
+    }
+    for (rank, c) in order.iter().enumerate() {
+        let after = order.len() - rank - 1;
+        let fits = |p: u8, free: u16| (free & ((1 << p) - 1)).count_ones() as usize >= after;
+        let above = if rank == 0 { 16 } else { out[rank - 1] };
+        let own = c.and_then(|i| groups[i].on).map(|(_, p)| p);
+        out[rank] = match own.filter(|&p| p < above && fits(p, free)) {
+            Some(p) => p,
+            None => 15 - free.leading_zeros() as u8,
+        };
+        // Everything below only.
+        free &= (1 << out[rank]) - 1;
+    }
     out
 }
 
@@ -231,8 +260,14 @@ mod tests {
 
     /// Carry a plan out on the plain data.
     fn apply<const N: usize>(g: &mut [Candidate], p: &Plan<N>) {
-        for c in g.iter_mut() {
+        let old: Vec<_> = g.iter().map(|c| c.on).collect();
+        for (i, c) in g.iter_mut().enumerate() {
             if let Some((s, _)) = c.on {
+                if let Before::Priority(v) = p.before[s as usize] {
+                    // Whatever the order in which the changes take effect.
+                    let mut others = old.iter().enumerate().filter(|(k, _)| *k != i);
+                    assert!(others.all(|(_, o)| o.is_none_or(|(_, q)| q != v)));
+                }
                 match p.before[s as usize] {
                     Before::Suspend | Before::Terminate => c.on = None,
                     Before::Priority(v) => c.on = Some((s, v)),
@@ -273,14 +308,33 @@ mod tests {
         );
         g[2].class = Class::Realtime;
         let p = plan::<2>(&g, 2, 4, false);
-        assert_eq!(p.before, [Before::Priority(14), Before::Suspend]);
+        assert_eq!(p.before, [Before::Priority(12), Before::Suspend]);
         assert_eq!(
             p.start[1],
             Some(Start {
                 candidate: 2,
-                priority: 15
+                priority: 13
             })
         );
+    }
+
+    /// The usual rotation, the first to the back, is one request.
+    #[test]
+    fn a_rotation_moves_one_group() {
+        let on = |slot, priority, turn| Candidate {
+            on: Some((slot, priority)),
+            turn,
+            ..G
+        };
+        let g = [on(0, 15, 9), on(1, 14, 1), on(2, 13, 2)];
+        let p = plan::<4>(&g, 4, 4, true);
+        let want = [
+            Before::Priority(12),
+            Before::Keep,
+            Before::Keep,
+            Before::Keep,
+        ];
+        assert_eq!(p.before, want);
     }
 
     #[test]

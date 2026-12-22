@@ -722,10 +722,27 @@ impl<M: Mmio, D: DmaBuffer, const N: usize, const Q: usize> Controller<M, D, N, 
         self.ask(k, None, EP_CFG);
     }
 
+    /// The CPU changed a sync object, and the change has reached memory. The
+    /// firmware does not notice by itself, but looks at every pending wait
+    /// when a doorbell rings. Otherwise as [`wake`](Self::wake).
+    ///
+    /// linux: kbase `kbase_csf_event_signal()`
+    pub fn signalled<B: Barrier, const G: usize>(
+        &self,
+        b: &B,
+        groups: &mut Groups<D, Q, G>,
+        peek: impl Fn(u64, &SyncWait) -> Option<u64>,
+    ) -> bool {
+        if self.running().is_ok() {
+            self.fw.ring(b);
+        }
+        self.wake(groups, peek)
+    }
+
     /// Look at the sync objects that groups off their slots wait for. True
     /// if one of them can run again: tick then. Call it when a sync object
-    /// changed, on the GPU ([`Seen::sync`]) or by the CPU's hand. The
-    /// firmware only watches for groups on slots.
+    /// changed on the GPU ([`Seen::sync`]). The firmware only watches for
+    /// groups on slots.
     ///
     /// linux: `sync_upd_work()`
     pub fn wake<const G: usize>(
