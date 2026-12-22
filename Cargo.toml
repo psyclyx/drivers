@@ -620,6 +620,8 @@ members = [
   "drivers/power/qcom-pshold/model",
   "drivers/power/qcom-lpm",
   "drivers/power/qcom-lpm/model",
+  "drivers/gpu/mali-csf",
+  "drivers/gpu/mali-csf/model",
   "drivers/platform/qcom-apr",
   "drivers/platform/qcom-apr/model",
   "drivers/perf/arm-pmu",
@@ -1370,6 +1372,8 @@ psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
 google-edgetpu-model = { package = "pure-google-edgetpu-model", path = "drivers/accel/google-edgetpu/model" }
+mali-csf = { package = "pure-mali-csf", path = "drivers/gpu/mali-csf" }
+mali-csf-model = { package = "pure-mali-csf-model", path = "drivers/gpu/mali-csf/model" }
 qcom-pshold = { package = "pure-qcom-pshold", path = "drivers/power/qcom-pshold" }
 qcom-pshold-model = { package = "pure-qcom-pshold-model", path = "drivers/power/qcom-pshold/model" }
 qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }

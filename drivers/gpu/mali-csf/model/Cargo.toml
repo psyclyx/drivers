@@ -1,0 +1,23 @@
+[package]
+name = "pure-mali-csf-model"
+description = "Device model for pure-mali-csf: caches, MMU, MCU firmware and command streams"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "mali_csf_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mali-csf"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+mali-csf.workspace = true
+
+[lints]
+workspace = true

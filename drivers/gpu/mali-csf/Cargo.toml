@@ -1,0 +1,20 @@
+[package]
+name = "pure-mali-csf"
+description = "Arm Mali CSF GPU (tTUx, Mali-G715) driver: power, MMU, firmware and queue groups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "mali_csf"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[lints]
+workspace = true
