@@ -340,10 +340,11 @@ fn csw_roundtrip() {
     assert_eq!(matches!(c.status, CswStatus::Invalid(_)), raw[12] > 2);
 }
 
-/// `DescriptorHeaders` over any 8-byte blob and any range, in both modes:
-/// the walk ends within one step per byte, every header it yields lies
-/// inside the range with `bLength` at least the minimum, and headers do
-/// not overlap.
+/// One step of `DescriptorHeaders` over any 8-byte blob and any range, in
+/// both modes: a header it yields lies inside the range with `bLength` at
+/// least the minimum, and the walk goes on right behind it; without one the
+/// walk is over. Where a walk goes on is where another may start, so this
+/// holds for every step: headers do not overlap and the walk ends.
 #[kani::proof]
 #[kani::unwind(10)]
 fn descriptor_headers_in_range() {
@@ -360,17 +361,15 @@ fn descriptor_headers_in_range() {
         w = w.skipping_zero_bytes(min);
     }
     let floor = if skip { min.max(2) } else { 2 };
-    let mut next = start;
-    let mut steps = 0;
-    while let Some(h) = w.next() {
-        steps += 1;
-        assert!(steps <= 4);
-        assert!(h.offset >= next);
+    if let Some(h) = w.next() {
+        assert!(h.offset >= start);
         assert!(h.len >= floor);
         assert!(h.range().end <= end.min(blob.len()));
-        next = h.range().end;
+        assert_eq!(h.kind, blob[h.offset + 1]);
+        assert_eq!(w.position(), h.range().end);
+    } else {
+        assert!(w.position() >= end.min(blob.len()));
     }
-    assert!(w.next().is_none());
 }
 
 /// `PortMachine`'s attempt schedule for every `port_init` retry count up

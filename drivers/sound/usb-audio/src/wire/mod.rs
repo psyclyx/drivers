@@ -95,8 +95,16 @@ pub fn cs_interface<B: ByteSource + ?Sized>(
     range: Range<usize>,
     subtype: u8,
 ) -> impl Iterator<Item = DescriptorHeader> + '_ {
-    DescriptorHeaders::in_range(src, range)
-        .filter(move |h| h.kind == DT_CS_INTERFACE && h.len >= 3 && h.subtype(src) == subtype)
+    DescriptorHeaders::in_range(src, range).filter(move |h| is_cs_interface(src, h, subtype))
+}
+
+/// Is this a CS_INTERFACE descriptor of `subtype`?
+pub(crate) fn is_cs_interface<B: ByteSource + ?Sized>(
+    src: &B,
+    h: &DescriptorHeader,
+    subtype: u8,
+) -> bool {
+    h.kind == DT_CS_INTERFACE && h.len >= 3 && h.subtype(src) == subtype
 }
 
 /// The bytes of the descriptor at `off` (its bLength, clamped to the

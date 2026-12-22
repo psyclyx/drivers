@@ -4,7 +4,7 @@
 //! Symbolic widths are bounded with `kani::assume` before any arithmetic
 //! and every harness with a loop carries an explicit unwind bound.
 
-use usb::wire::ch9::{EndpointDescriptor, Speed};
+use usb::wire::ch9::{DescriptorHeader, EndpointDescriptor, Speed};
 
 use crate::clock::{Action, Answer, ClockEntity, ClockGraph, Walk, WalkPolicy};
 use crate::format::{
@@ -400,29 +400,32 @@ fn clock_walk_first_step() {
     }
 }
 
-/// The class-descriptor walks over the core's `DescriptorHeaders` are
-/// total on any 8 bytes: `cs_interface` yields only in-range
+/// What the class-descriptor walks do with each header is total, for every
+/// header in any 12 bytes that the core's walk may yield (`pure-usb` proves
+/// that walk, in `descriptor_headers_in_range`): `cs_interface` keeps only
 /// CS_INTERFACE descriptors of the subtype asked for, and `raw_endpoint`
-/// reports only an endpoint descriptor that fits.
+/// reports only an endpoint descriptor that has all its standard fields.
 #[kani::proof]
-#[kani::unwind(10)]
 fn descriptor_walks_total() {
-    let b: [u8; 8] = kani::any();
+    let b: [u8; 12] = kani::any();
+    let h = DescriptorHeader {
+        offset: kani::any(),
+        len: kani::any(),
+        kind: kani::any(),
+    };
+    kani::assume(h.len >= 2 && h.offset < b.len() && h.range().end <= b.len());
+    kani::assume(h.kind == b[h.offset + 1]);
     let subtype: u8 = kani::any();
-    let mut last = None;
-    for h in crate::wire::cs_interface(&b[..], 0..8, subtype) {
-        assert!(h.offset + usize::from(h.len) <= 8);
+    if crate::wire::is_cs_interface(&b[..], &h, subtype) {
         assert!(h.len >= 3);
-        assert_eq!(b[h.offset + 1], crate::wire::DT_CS_INTERFACE);
+        assert_eq!(h.kind, crate::wire::DT_CS_INTERFACE);
         assert_eq!(b[h.offset + 2], subtype);
-        if let Some(l) = last {
-            assert!(h.offset > l);
-        }
-        last = Some(h.offset);
     }
     let address: u8 = kani::any();
-    let r = crate::function::raw_endpoint(&b[..], 0, address);
-    if r != RawEndpoint::default() {
-        assert!(r.length >= 7 && usize::from(r.length) <= 8);
+    if let Some(r) = crate::function::endpoint_at(&b[..], &h, address) {
+        assert!(r.length >= 7 && r.length == h.len);
+        assert_eq!(b[h.offset + 2], address);
+        assert!(r.length > 7 || r.refresh == 0);
+        assert!(r.length > 8 || r.synch_address == 0);
     }
 }

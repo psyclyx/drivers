@@ -8,7 +8,9 @@ use core::ops::Range;
 
 use hw::ByteSource;
 use usb::DescriptorHeaders;
-use usb::wire::ch9::{DIR_IN, DIR_OUT, RECIP_INTERFACE, SetupPacket, TYPE_CLASS, descriptor};
+use usb::wire::ch9::{
+    DIR_IN, DIR_OUT, DescriptorHeader, RECIP_INTERFACE, SetupPacket, TYPE_CLASS, descriptor,
+};
 
 /// Interface subclasses and protocols (`USB_CDC_SUBCLASS_*`, `USB_CDC_*_PROTO_*`).
 pub mod class {
@@ -244,16 +246,44 @@ pub fn parse_cdc_header<B: ByteSource + ?Sized>(
     src: &B,
     range: Range<usize>,
 ) -> Result<CdcHeader, DuplicateDescriptor> {
-    let mut h = CdcHeader::default();
-    let (mut mdlm, mut detail) = (false, false);
-    let mut skipped = 0u16;
+    let mut seen = Seen::default();
     let mut walk = DescriptorHeaders::in_range(src, range).skipping_zero_bytes(3);
     for d in walk.by_ref() {
+        seen.take(src, &d)?;
+    }
+    let mut h = seen.header;
+    h.garbage = walk.garbage().saturating_add(seen.skipped);
+    h.truncated = walk.stopped_early();
+    Ok(h)
+}
+
+/// What the walk has found so far.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Seen {
+    pub(crate) header: CdcHeader,
+    pub(crate) mdlm: bool,
+    pub(crate) detail: bool,
+    pub(crate) skipped: u16,
+}
+
+impl Seen {
+    /// The next descriptor, all of it in `src`.
+    pub(crate) fn take<B: ByteSource + ?Sized>(
+        &mut self,
+        src: &B,
+        d: &DescriptorHeader,
+    ) -> Result<(), DuplicateDescriptor> {
+        let Self {
+            header: h,
+            mdlm,
+            detail,
+            skipped,
+        } = self;
         let elength = usize::from(d.len);
         if d.kind != descriptor::CS_INTERFACE {
             // "skipping garbage"
-            skipped = skipped.saturating_add(1);
-            continue;
+            *skipped = skipped.saturating_add(1);
+            return Ok(());
         }
         let at = d.offset;
         let b = |i: usize| src.u8_at(at + i);
@@ -296,17 +326,17 @@ pub fn parse_cdc_header<B: ByteSource + ?Sized>(
             subtype::CALL_MANAGEMENT if elength >= 5 => true,
             subtype::DMM if elength >= 7 => true,
             subtype::MDLM if elength >= 21 => {
-                if mdlm {
+                if *mdlm {
                     return Err(DuplicateDescriptor(subtype::MDLM));
                 }
-                mdlm = true;
+                *mdlm = true;
                 true
             }
             subtype::MDLM_DETAIL if elength >= 4 => {
-                if detail {
+                if *detail {
                     return Err(DuplicateDescriptor(subtype::MDLM_DETAIL));
                 }
-                detail = true;
+                *detail = true;
                 true
             }
             subtype::NCM if elength >= NcmDesc::SIZE => {
@@ -328,10 +358,8 @@ pub fn parse_cdc_header<B: ByteSource + ?Sized>(
         if recognised {
             h.count = h.count.saturating_add(1);
         }
+        Ok(())
     }
-    h.garbage = walk.garbage().saturating_add(skipped);
-    h.truncated = walk.stopped_early();
-    Ok(h)
 }
 
 /// `struct usb_cdc_notification`: the 8-byte header of every message on

@@ -8,12 +8,13 @@
 
 use hw::BusAddr;
 use hw::dma::HostDma;
+use usb::wire::ch9::{DescriptorHeader, descriptor};
 
 use crate::negotiate::{self, Limits};
 use crate::rx::RxParser;
 use crate::status::{LinkEvent, LinkState};
 use crate::tx::{Push, TxAggregator, TxParams};
-use crate::wire::cdc::{Notification, parse_cdc_header, parse_mac};
+use crate::wire::cdc::{DuplicateDescriptor, HeaderDesc, Notification, Seen, UnionDesc, parse_mac};
 use crate::wire::ntb::{Dpe, NdpHeader, NtbFormat, Nth, align_pad};
 use crate::wire::params::NtbParameters;
 
@@ -235,16 +236,42 @@ fn parse_mac_total() {
     }
 }
 
-/// `cdc_parse_cdc_header` never panics on any 6 bytes and any range
-/// ending within two bytes past them (larger blobs: the `cdc_header_total`
-/// proptest).
+/// One step of `cdc_parse_cdc_header` never reads outside the descriptor's
+/// bytes, for any descriptor of any length the core's walk may yield
+/// (`pure-usb` proves that walk, in `descriptor_headers_in_range`) and
+/// whatever was found before. The source ends with the descriptor, so a
+/// read past it would be out of bounds.
 #[kani::proof]
-#[kani::unwind(8)]
 fn cdc_header_total() {
-    let b: [u8; 6] = kani::any();
-    let e: usize = kani::any();
-    kani::assume(e <= 8);
-    let _ = parse_cdc_header(&b[..], 0..e);
+    let b: [u8; 24] = kani::any();
+    let offset: usize = kani::any();
+    let len: u8 = kani::any();
+    kani::assume(offset < b.len() && len >= 3);
+    kani::assume(offset + usize::from(len) <= b.len());
+    let d = DescriptorHeader {
+        offset,
+        len,
+        kind: b[offset + 1],
+    };
+    let mut seen = Seen {
+        mdlm: kani::any(),
+        detail: kani::any(),
+        ..Seen::default()
+    };
+    if kani::any() {
+        seen.header.header = Some(HeaderDesc { bcd_cdc: 0 });
+    }
+    if kani::any() {
+        seen.header.union_desc = Some(UnionDesc {
+            master: 0,
+            slave: 0,
+        });
+    }
+    let before = seen.header.count;
+    match seen.take(&b[..d.range().end], &d) {
+        Ok(()) => assert!(seen.header.count - before <= 1),
+        Err(DuplicateDescriptor(_)) => assert_eq!(d.kind, descriptor::CS_INTERFACE),
+    }
 }
 
 /// `cdc_ncm_status` on any notification of up to 16 bytes: never panics,
