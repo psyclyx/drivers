@@ -4823,7 +4823,13 @@ dependencies = [
 name = "pure-mali-csf"
 version = "0.1.0"
 dependencies = [
+ "proptest",
+ "pure-gpu",
  "pure-hw",
+ "pure-iommu",
+ "pure-mali-csf-model",
+ "pure-probe",
+ "pure-sim",
 ]
 
 [[package]]

@@ -15,6 +15,14 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+iommu.workspace = true
+gpu.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+mali-csf-model.workspace = true
 
 [lints]
 workspace = true
