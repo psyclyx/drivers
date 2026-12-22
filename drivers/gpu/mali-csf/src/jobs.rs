@@ -350,6 +350,23 @@ mod tests {
         assert_eq!(told(&mut j), want);
     }
 
+    /// What its last user left behind says nothing about the next job.
+    #[test]
+    fn a_used_object_does_not_count() {
+        let (mut j, mut q) = parts::<1>();
+        let hal = NopHal::new();
+        push(&mut j, &mut q);
+        finish(&mut j, 1, 7);
+        q.read_up_to(2 * JOB);
+        assert!(j.poll(&hal, &q));
+        assert_eq!(told(&mut j), [(1, true)]);
+        push(&mut j, &mut q);
+        assert!(!j.poll(&hal, &q));
+        finish(&mut j, 2, 0);
+        assert!(j.poll(&hal, &q));
+        assert_eq!(told(&mut j), [(2, false)]);
+    }
+
     #[test]
     fn full_and_abandoned() {
         let (mut j, mut q) = parts::<2>();

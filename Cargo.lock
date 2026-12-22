@@ -4839,6 +4839,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "pure-hw",
+ "pure-iommu",
  "pure-mali-csf",
  "pure-sim",
 ]
