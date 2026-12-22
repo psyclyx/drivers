@@ -128,7 +128,7 @@ NCM specification's statement of it.
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`.
 
-Kani (`scripts/kani.sh -p pure-usb-ncm`): 16 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest are `rx_datagrams_in_bounds` (about 1.5 min) and `tx_push_finish_in_bounds`. The first runs on a 24-byte NTB16 with its NDP at offset 12: wider symbolic buffers and symbolic NDP offsets ran past 6 minutes, so chains and other offsets are covered by the `rx_matches_linux_*` proptests. `cdc_header_total` takes one step with any descriptor of up to 24 bytes, which reaches every kind the parser knows; the walk between the steps is proved in `pure-usb`.
+Kani (`scripts/kani.sh -p pure-usb-ncm`): 16 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest is `tx_push_finish_in_bounds`. `rx_datagrams_in_bounds` takes one step from any state the parser can be in, over a transfer of any length whose bytes are all unknown, and shows that the steps end: that covers every chain and offset in both formats. What the steps yield is compared with Linux by the `rx_matches_linux_*` proptests. `cdc_header_total` takes one step with any descriptor of up to 24 bytes, which reaches every kind the parser knows; the walk between the steps is proved in `pure-usb`.
 
 The model (`pure-usb-model::ncm::NcmFunction`, a `ClassFunction`) is
 written from NCM 1.0 / CDC 1.2 / ECM 1.2: an IAD (optional), the

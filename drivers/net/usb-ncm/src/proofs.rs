@@ -6,12 +6,12 @@
 //! before any arithmetic on them, and every harness with a loop has an
 //! explicit unwind bound.
 
-use hw::BusAddr;
 use hw::dma::HostDma;
+use hw::{BusAddr, ByteSource};
 use usb::wire::ch9::{DescriptorHeader, descriptor};
 
 use crate::negotiate::{self, Limits};
-use crate::rx::RxParser;
+use crate::rx::{Datagrams, RxParser};
 use crate::status::{LinkEvent, LinkState};
 use crate::tx::{Push, TxAggregator, TxParams};
 use crate::wire::cdc::{DuplicateDescriptor, HeaderDesc, Notification, Seen, UnionDesc, parse_mac};
@@ -312,31 +312,34 @@ fn rx_verify_nth_total() {
     }
 }
 
-/// The NTB16 parser over any transfer of up to 24 bytes with a valid
-/// signature and its NDP at offset 12 (everything else symbolic: NDP
-/// signature, length, entries, transfer length): never panics, and every
-/// datagram it yields lies inside the transfer and is at least an
-/// Ethernet header long. Chains and other NDP offsets: the
-/// `rx_matches_linux_*` proptests.
+/// One step of the parser, in either format, from any state it can be in
+/// over a transfer of any length whose every byte is unknown: it reads
+/// inside the transfer only, a datagram it yields lies inside it and is
+/// between an Ethernet header and `rx_max` long, the state stays valid and
+/// comes closer to the end. So every walk over any chain ends, in bounds.
 #[kani::proof]
-#[kani::unwind(5)]
+#[kani::unwind(17)]
 fn rx_datagrams_in_bounds() {
-    let mut b: [u8; 24] = kani::any();
-    b[0..4].copy_from_slice(&crate::wire::ntb::NTH16_SIGN.to_le_bytes());
-    b[10..12].copy_from_slice(&12u16.to_le_bytes());
-    let n: usize = kani::any();
-    kani::assume(n <= 24);
-    let mut p = RxParser::new(NtbFormat::Ntb16, 0xffff, 0);
-    if let Ok(mut it) = p.parse(&b[..], n) {
-        for _ in 0..3 {
-            match it.next() {
-                Some(d) => {
-                    assert!(u64::from(d.offset) + u64::from(d.len) <= n as u64);
-                    assert!(d.len >= 14);
-                }
-                None => break,
-            }
-        }
+    let rx_max = kani::any();
+    let mut p = RxParser::new(any_format(), rx_max, 0);
+    let n: u32 = kani::any();
+    let mut it = Datagrams::any(&mut p, AnyBytes(n as usize));
+    if let Some(d) = it.checked_step() {
+        assert!(u64::from(d.offset) + u64::from(d.len) <= u64::from(n));
+        assert!(d.len >= 14 && d.len <= rx_max);
+    }
+}
+
+/// This many bytes, any at all, and not the same ones when read again.
+struct AnyBytes(usize);
+
+impl ByteSource for AnyBytes {
+    fn len(&self) -> usize {
+        self.0
+    }
+    fn read_into(&self, offset: usize, dst: &mut [u8]) {
+        assert!(offset <= self.0 && dst.len() <= self.0 - offset);
+        dst.fill_with(kani::any);
     }
 }
 
