@@ -3,10 +3,10 @@ use crate::{
     Block, Error, Inputs, Invalid, Power, Rail, Result,
     State::Running,
     Timeouts, Unsupported,
-    hardware::{Hardware, check},
+    hardware::Hardware,
     plan::{Mask, Plan},
     transition::drive,
-    tree::{Frequency, Kind},
+    tree::{Branch, Frequency, Kind},
 };
 use clock::{Demand, Provider};
 use hw::{Diag, Mmio, Sleep, lifecycle::enter, wait::Delay};
@@ -41,6 +41,32 @@ pub struct Edit {
     pub id: u16,
     /// New state.
     pub demand: Demand,
+}
+
+/// What a branch keeps powered in the logic it feeds while that logic is
+/// idle. The graphics driver holds both on GX_GFX3D while it runs, or the
+/// GMEM contents are lost between draws, and drops both before it powers
+/// the shader block down.
+/// linux: a6xx_clk_set_options() with CLKFLAG_RETAIN_PERIPH and
+/// CLKFLAG_RETAIN_MEM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Retention {
+    /// Periphery of the memories.
+    pub periph: bool,
+    /// Memory arrays.
+    pub mem: bool,
+}
+impl Retention {
+    /// Keep both.
+    pub const ON: Self = Self {
+        periph: true,
+        mem: true,
+    };
+    /// Let both collapse.
+    pub const OFF: Self = Self {
+        periph: false,
+        mem: false,
+    };
 }
 
 /// Controller lifecycle.
@@ -228,6 +254,9 @@ impl<M: Mmio> Controller<M> {
                 self.hw.init(p)?;
             }
         }
+        if self.hw.block == Block::Gpucc {
+            self.hw.probe_word()?;
+        }
         // GCC_DISP_GPLL0_CDIVR defaults to half rate at probe.
         if self.hw.block == Block::Gcc {
             let id = crate::gcc::GCC_DISP_GPLL0_CLK_SRC;
@@ -263,6 +292,8 @@ impl<M: Mmio> Controller<M> {
         h: &H,
         during: State,
     ) -> Result<()> {
+        // A cancelled retention write may still be settling.
+        self.hw.settling.finish(h).await;
         self.pending = true;
         enter(h, &mut self.state, during);
         if let Err(e) = drive(&mut self.hw, power, h, &self.active, &self.proposed, false).await {
@@ -409,6 +440,37 @@ impl<M: Mmio> Controller<M> {
         );
         result
     }
+    /// Choose what one branch retains. This neither votes for the clock
+    /// nor replays after power loss: the owner of the powered logic sets
+    /// it again on each power up. If cancelled, repeat the call. The next
+    /// change of any kind waits out an interrupted settle time.
+    ///
+    /// A branch need not implement both bits, so this reports success once
+    /// the writes are flushed. [`Self::retention`] tells what they left.
+    /// linux: clk_branch2_set_flags().
+    pub async fn set_retention<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        id: u16,
+        want: Retention,
+    ) -> Result<()> {
+        self.ready()?;
+        let gate = self.gate(id)?;
+        self.hw.retain(h, gate, want).await
+    }
+    /// Read what one branch retains.
+    pub fn retention(&self, id: u16) -> Result<Retention> {
+        self.ready()?;
+        self.hw.retained(self.gate(id)?)
+    }
+    // Retention lives in a branch's own control word. Shared vote words
+    // have no such bits.
+    fn gate(&self, id: u16) -> Result<Branch> {
+        match self.hw.block.clock(id)?.kind {
+            Kind::Branch(gate) => Ok(gate),
+            _ => Err(Error::Invalid(Invalid::Clock(id))),
+        }
+    }
     /// Assert or deassert one block reset, flushing the write.
     pub fn reset(&mut self, id: u16, asserted: bool) -> Result<()> {
         self.ready()?;
@@ -435,7 +497,7 @@ impl<M: Mmio> Controller<M> {
         self.ready()?;
         let reg = self.hw.request_reset(id, true)?;
         self.resetting = Some(id);
-        let result = check(&self.hw.regs, reg, 1, 1);
+        let result = self.hw.confirm_reset(reg, true);
         self.hw.settling.arm(h.now(), self.hw.t.reset);
         if let Err(error) = result {
             enter(h, &mut self.state, State::Failed);

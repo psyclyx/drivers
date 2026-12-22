@@ -79,6 +79,7 @@ fn bindings() {
             let source = match block {
                 Block::Gcc => Source::Gcc(clock.id),
                 Block::Dispcc => Source::Display(clock.id),
+                Block::Gpucc => unreachable!(),
             };
             if let Ok(route) = source.route() {
                 block.clock(clock.id).unwrap();

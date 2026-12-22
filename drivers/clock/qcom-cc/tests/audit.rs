@@ -95,3 +95,63 @@ mod display {
         }
     }
 }
+mod gpu {
+    //! Register ordering and surprise removal on every access boundary.
+    use clock::Demand;
+    use probe::{Faulty, Removal, audit};
+    use qcom_cc::{
+        Block, Config, Controller, Error, Inputs, Retention,
+        gpucc::{GPU_CC_CX_GMU_CLK, GPU_CC_GX_GFX3D_CLK},
+        regs::{FABIA, GPUCC, RCG},
+    };
+    use qcom_cc_model::{Model, Supplies};
+    use sim::{DMA_BASE, Sim};
+
+    fn run(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
+        let s = Sim::new(Model::new(Block::Gpucc), DMA_BASE);
+        s.with_device(|m, _| m.latency(hw::time::us(2)));
+        let m = Faulty::new(s.mmio(), plan);
+        let result = s
+            .run_within(hw::time::ms(1000), async {
+                let inputs = Inputs {
+                    gpu_gpll0_div: 300_000_000,
+                    ..Inputs::default()
+                };
+                let mut cc = Controller::new(&m, Config::new(Block::Gpucc, inputs));
+                let mut rails = Supplies::default();
+                cc.start(&mut rails, &s).await?;
+                cc.sync(&mut rails, &s).await?;
+                cc.set(&mut rails, &s, GPU_CC_CX_GMU_CLK, Demand::Rate(200_000_000))
+                    .await?;
+                for hz in [253_000_000, 875_000_000, 355_000_000] {
+                    cc.set(&mut rails, &s, GPU_CC_GX_GFX3D_CLK, Demand::Rate(hz))
+                        .await?;
+                }
+                cc.set_retention(&s, GPU_CC_GX_GFX3D_CLK, Retention::ON)
+                    .await?;
+                cc.pulse(&s, 0).await?;
+                cc.stop(&mut rails, &s).await
+            })
+            .expect("hung");
+        (s, result)
+    }
+    #[test]
+    fn audit_and_removal() {
+        let plan = Removal::after(u64::MAX);
+        let (s, r) = run(&plan);
+        r.unwrap();
+        let trace = s.records();
+        for map in [FABIA, RCG, GPUCC] {
+            assert_eq!(audit::fences(&trace, map).count(), 0);
+            assert_eq!(audit::sync(&trace, map).count(), 0);
+        }
+        println!("gpu {} accesses", plan.accesses());
+        for k in 0..=plan.accesses() {
+            let removal = Removal::after(k);
+            match run(&removal).1 {
+                Ok(()) => assert_eq!(removal.lost_reads(), 0, "k={k}"),
+                Err(e) => assert_eq!(e, Error::Gone, "k={k}"),
+            }
+        }
+    }
+}

@@ -103,6 +103,18 @@ hw::regs! {
         SE_PERF_N_DFSR: u32 = 0x9c, array(8,4), unordered;
     }
 }
+hw::regs! {
+    /// Graphics controller registers outside the clock tree.
+    pub map GPUCC {
+        /// Cleared by gpu_cc_holi_probe after the PLLs are configured.
+        /// The vendor source gives it no name.
+        GPUCC_PROBE: u32 = 0x1538, unordered;
+    }
+}
+/// Branch periphery retention, CBCR FORCE_MEM_PERIPH_ON.
+pub const RETAIN_PERIPH: u32 = 1 << 13;
+/// Branch memory retention, CBCR FORCE_MEM_CORE_ON.
+pub const RETAIN_MEM: u32 = 1 << 14;
 /// Output control.
 pub const OUTCTRL: u32 = 1;
 /// Disable Agera bypass.

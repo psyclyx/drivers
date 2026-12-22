@@ -1,5 +1,5 @@
-//! Hardware descriptors shared by both Holi clock providers.
-use crate::{Error, Invalid, Result, dispcc, gcc};
+//! Hardware descriptors shared by the Holi clock providers.
+use crate::{Error, Invalid, Result, dispcc, gcc, gpucc};
 /// Holi clock provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -7,6 +7,8 @@ pub enum Block {
     Gcc,
     /// Display clock controller.
     Dispcc,
+    /// Graphics clock controller.
+    Gpucc,
 }
 
 impl Block {
@@ -15,6 +17,7 @@ impl Block {
         match self {
             Self::Gcc => &gcc::CLOCKS,
             Self::Dispcc => &dispcc::CLOCKS,
+            Self::Gpucc => &gpucc::CLOCKS,
         }
     }
     /// Decode a binding. Holes do not imply the presence of hardware.
@@ -56,6 +59,7 @@ impl Block {
         match self {
             Self::Gcc => &gcc::RESETS,
             Self::Dispcc => &dispcc::RESETS,
+            Self::Gpucc => &gpucc::RESETS,
         }
     }
 }
@@ -76,6 +80,10 @@ pub enum Input {
     Dsi,
     /// DSI PHY byte source.
     Byte,
+    /// GCC GPLL0 branch to the graphics controller.
+    GpuGpll0,
+    /// GCC divided GPLL0 branch to the graphics controller.
+    GpuGpll0Div,
 }
 
 /// External rates in hertz. Zero indicates an absent optional source.
@@ -91,6 +99,10 @@ pub struct Inputs {
     pub dsi: u32,
     /// Enabled DSI byte source.
     pub byte: u32,
+    /// Enabled GCC_GPU_GPLL0_CLK_SRC rate.
+    pub gpu_gpll0: u32,
+    /// Enabled GCC_GPU_GPLL0_DIV_CLK_SRC rate.
+    pub gpu_gpll0_div: u32,
 }
 
 impl Inputs {
@@ -103,6 +115,8 @@ impl Inputs {
             Input::GccDisp => self.gcc_disp,
             Input::Dsi => self.dsi,
             Input::Byte => self.byte,
+            Input::GpuGpll0 => self.gpu_gpll0,
+            Input::GpuGpll0Div => self.gpu_gpll0_div,
             Input::Test => self.test,
             Input::Sleep => self.sleep,
         };
@@ -133,6 +147,8 @@ pub enum Rail {
     Cx,
     /// Memory.
     Mx,
+    /// Graphics core, the parent of the GX domain switch.
+    Gx,
 }
 
 /// Maximum frequency per performance level.

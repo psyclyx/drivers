@@ -2,9 +2,10 @@
 
 ## Scope
 
-Qualcomm Holi GCC and DISPCC. The GPL-2.0-only tables follow
+Qualcomm Holi GCC, DISPCC and GPUCC. The GPL-2.0-only tables follow
 [gcc-holi.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/gcc-holi.c),
-[dispcc-holi.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/dispcc-holi.c) and
+[dispcc-holi.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/dispcc-holi.c),
+[gpucc-holi.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/gpucc-holi.c) and
 [vdd-level-holi.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/vdd-level-holi.h). Implements
 [Fabia and Agera PLLs](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/clk-alpha-pll.c),
 [RCG2 roots and serial DFS](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/clk-rcg2.c),
@@ -12,11 +13,14 @@ Qualcomm Holi GCC and DISPCC. The GPL-2.0-only tables follow
 
 188 GCC bindings include the three QUP vote bits written directly by
 the vendor probe. Seven header-only bindings are holes. All 23 DISPCC
-bindings are implemented. This block has no GPU clock controller.
+bindings are implemented, and all 15 GPUCC bindings with its one reset.
+A script compared the GPUCC table with the vendor source as 78
+normalized facts: PLL trims, offsets, mux inputs, frequencies, voltage
+corners, gate protocols and the reset. All 78 matched.
 
 ## Layout and ownership
 
-`tree`, `gcc` and `dispcc` describe the two controllers. `wire` handles
+`tree`, `gcc`, `dispcc` and `gpucc` describe the controllers. `wire` handles
 fractional and half-integer division. `plan` resolves leaves to parents,
 checks shared rates and computes per-rail minima. `transition` raises
 rails, parks affected roots, updates parent PLLs, switches muxes and
@@ -58,6 +62,34 @@ the pending reset and replays the committed plan after supply recovery.
 The [reset driver](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/reset.c)
 specifies the assertion period and readback.
 
+## Graphics clocks
+
+The core clock is half of PLL0, which is locked again at every rate
+change. A change runs in this order: raise MX, CX and GX, close gates
+that go away, park the generator on the crystal, load the PLL and wait
+out its settle time, switch the generator back, open gates, lower GX, CX
+and MX. Linux only parks the generator when it disables it and loads a
+live PLL under it, so this is stricter. An idle generator still selecting
+a PLL that is about to move or stop is parked too, with MX raised first,
+because it runs at an unplanned rate while it moves.
+
+A change can be dropped at any wait. The controller then reports
+`Changing`, the higher of the two sets of levels stays voted and
+`restore` returns to the last committed rate, after which the change can
+be repeated or the block stopped. `restore` can itself be dropped and
+repeated. After a failed step the same applies from `Failed`.
+
+Use `GpuRails` for the third rail. `Rails` refuses it. Give
+`Inputs::gpu_gpll0_div` the rate of GCC_GPU_GPLL0_DIV_CLK_SRC while that
+clock is held, or the GMU's 200 MHz is refused. `set_retention` sets what
+the core branch keeps powered. It is not replayed after power loss: set it
+on each power up and clear it before the shader block goes down. Turn the
+CX and GX switches of `pure-qcom-gdsc` on before the core gate opens.
+[gpu_power.rs](tests/gpu_power.rs) runs the whole order.
+
+Retention, the unnamed probe word at 0x1538 and the frequency limiter
+interrupt clear are flushed but not compared, like Linux.
+
 ## Clock measurement
 
 The [Holi mux list](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clk/qcom/debugcc-holi.c)
@@ -81,22 +113,35 @@ if cancellation occurred while reset was asserted.
 | --- | --- | --- |
 | Clock quantization and counter wrap | Branch controls and reset sequencing | Register widths and debug routes |
 
-32 tests including 381 table rates, all 132 branches, 23 block resets,
+49 tests including 389 table rates, all 143 branches, 24 block resets,
 clock manager sharing, RPM rail integration, cancelled and failed rail
 updates, ignored fractional divider settings, six stuck signal paths
-and 319 GCC plus 98 DISPCC removal points. A PHY integration test drives the byte, half-rate interface,
+and 319 GCC, 98 DISPCC and 271 GPUCC removal points. A PHY integration test drives the byte, half-rate interface,
 escape, pixel and display engine clocks from the modeled DSI PLL and GCC,
-including shutdown and changing input rates. Clock measurement adds 191 removal points. Five Kani proofs
-cover field bounds, rate selection, routing and counting. The meter formula matched the
+including shutdown and changing input rates. Clock measurement adds 191 removal points.
+
+The GPUCC model keeps its own offsets, mux inputs and voltage corners. It
+records a PLL changed or stopped under a generator selecting it, a switch
+to an unsettled PLL, a register rewritten while its last change was
+pending and a rail below what the running clocks need. The tests cover all
+49 rate pairs at two hardware latencies, 584 recoveries from a change
+dropped at each of its waits, 193 with the recovery dropped as well, and
+optional register bits left unimplemented. With the GCC and power switch
+models attached, 144 more recoveries and 679 removal points cover the
+domain from dark to drawing speed and back.
+
+Six Kani proofs cover field bounds, rate selection, routing, counting and
+the graphics rate and rail relation. The meter formula matched the
 compiled kernel helper on 33,554,432 pairs spanning all 25-bit long
 counts. Debug x86-64 futures over
-the model measure 840 bytes for start, 896 for set, 816 for sync and
-stop, 168 for a reset pulse and 864 for restore. Measurement uses 592 bytes. WASI programs and
+the model measure 912 bytes for start, 968 for set, 888 for sync and
+stop, 168 for a reset pulse, 936 for restore and 240 for retention. Measurement uses 592 bytes. WASI programs and
 measures a simulated UFS clock. Criterion covers
 multiplier quantization and counter programming.
 
 ## Known gaps
 
 Hardware validation of PLL lock timing, firmware DFS tables and
-voltage transitions remains outstanding. Platform code owns the input
+voltage transitions remains outstanding, including every GPUCC sequence.
+The debug meter has no GPUCC routes. Platform code owns the input
 PHY PLL, GDSCRs, parent supply wiring and device-specific reset order.

@@ -65,3 +65,19 @@ fn table_floor() {
         assert!(hz >= c || max < c);
     }
 }
+/// Any core rate the graphics table spans is half of a PLL0 rate inside
+/// the VCO range, and whatever corner the core needs on MX covers the PLL.
+#[kani::proof]
+#[kani::unwind(9)]
+fn graphics_rate() {
+    use crate::gpucc;
+    let hz: u32 = kani::any();
+    kani::assume((124_800_000..=875_000_000).contains(&hz));
+    let f = Frequency::new(hz, 1, 3, 0, 0);
+    let doubled = f.parent_rate().unwrap();
+    assert_eq!(doubled, 2 * hz);
+    assert!((249_600_000..=2_000_000_000).contains(&doubled));
+    let core = gpucc::VDD_GFX3D_MX.select(hz).unwrap();
+    assert!(core >= gpucc::VDD_PLL.select(doubled).unwrap());
+    assert_eq!(gpucc::VDD_GFX3D_GX.select(hz), Some(core));
+}

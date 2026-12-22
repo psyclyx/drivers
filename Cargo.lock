@@ -5722,6 +5722,8 @@ dependencies = [
  "pure-qcom-cc-model",
  "pure-qcom-dsi",
  "pure-qcom-dsi-model",
+ "pure-qcom-gdsc",
+ "pure-qcom-gdsc-model",
  "pure-qcom-rpm-regulator",
  "pure-regulator",
  "pure-rpm",

@@ -1,5 +1,6 @@
 //! Sparse Holi clock controller with shared votes, PLL latch and DFS state.
 #![forbid(unsafe_code)]
+pub mod gpu;
 pub mod meter;
 use hw::{Diag, Kind as Failure, Sleep};
 pub use meter::{Injection, ModelConfig};
@@ -41,7 +42,7 @@ enum Action {
     Vote(Pll),
     Run(Pll),
 }
-/// One independent GCC or DISPCC aperture.
+/// One independent clock controller aperture.
 pub struct Model {
     presence: Presence,
     cfg: ModelConfig,
@@ -55,6 +56,7 @@ pub struct Model {
     pub ignore: Option<usize>,
     /// Ordered raw writes.
     pub writes: Vec<(usize, u32)>,
+    gpu: Option<gpu::Gpu>,
 }
 impl Model {
     /// Create firmware-configured fixed PLLs, all software gates disabled.
@@ -68,6 +70,7 @@ impl Model {
             presence: Presence::new(match cfg {
                 ModelConfig::Clock(Block::Gcc) => 0xc_7004,
                 ModelConfig::Clock(Block::Dispcc) => 0x1_0004,
+                ModelConfig::Clock(Block::Gpucc) => 0x9000,
                 ModelConfig::Cpu => 4,
                 ModelConfig::Memory { .. } => MCCC_PERIOD.offset + 4,
             }),
@@ -78,6 +81,7 @@ impl Model {
             stall: None,
             ignore: None,
             writes: Vec::new(),
+            gpu: None,
         };
         let ModelConfig::Clock(block) = cfg else {
             if let ModelConfig::Memory { period_ps } = cfg {
@@ -85,6 +89,10 @@ impl Model {
             }
             return model;
         };
+        if block == Block::Gpucc {
+            model.gpu_reset();
+            return model;
+        }
         for d in block.clocks() {
             match d.kind {
                 Kind::Pll(p) => {
@@ -259,6 +267,13 @@ impl DwordRegs for Model {
         if self.ignore == Some(o) {
             return;
         }
+        if self.gpu.is_some() {
+            self.gpu_write(cx.now(), o, value);
+            if let Some(at) = self.gpu_tick(cx.now()) {
+                cx.wake_at(at);
+            }
+            return;
+        }
         self.poke(o, value);
         if o == qcom_cc::regs::debug::MEASURE_CTL.offset
             && self.cfg == ModelConfig::Clock(Block::Gcc)
@@ -282,17 +297,19 @@ impl Device for Model {
         }
     }
     fn tick(&mut self, cx: &mut Ctx) -> Option<hw::Instant> {
-        self.counted(cx.now())
+        self.gpu_tick(cx.now()).or(self.counted(cx.now()))
     }
     fn irq_asserted(&self) -> bool {
         false
     }
 }
-/// Two independent railway votes, recording attempted changes.
+/// Independent railway votes, recording attempted changes.
 #[derive(Default)]
 pub struct Supplies {
     /// Core and memory levels.
     pub levels: [u16; 2],
+    /// Graphics core level.
+    pub gx: u16,
     /// All voltage requests.
     pub attempts: Vec<(Rail, u16)>,
     /// Per-vote ramp delay.
@@ -316,7 +333,39 @@ impl Power for Supplies {
             return Err(k);
         }
         hw::wait::delay(h, self.delay).await;
-        self.levels[rail as usize] = level;
+        match rail {
+            Rail::Gx => self.gx = level,
+            Rail::Cx | Rail::Mx => self.levels[rail as usize] = level,
+        }
+        Ok(())
+    }
+}
+/// [`Supplies`] whose levels also reach hardware. A drop lands as soon as
+/// it is requested and a rise only once the ramp ends, so a client that
+/// drops its future early finds the worse of the two.
+pub struct Wired<F> {
+    /// Votes.
+    pub votes: Supplies,
+    /// Receives every level reached.
+    pub apply: F,
+}
+impl<F: FnMut(Rail, u16)> Power for Wired<F> {
+    type Error = Failure;
+    async fn set<H: Diag + Sleep + ?Sized>(
+        &mut self,
+        h: &H,
+        rail: Rail,
+        level: u16,
+    ) -> Result<(), Self::Error> {
+        let old = match rail {
+            Rail::Gx => self.votes.gx,
+            Rail::Cx | Rail::Mx => self.votes.levels[rail as usize],
+        };
+        if level < old {
+            (self.apply)(rail, level);
+        }
+        self.votes.set(h, rail, level).await?;
+        (self.apply)(rail, level);
         Ok(())
     }
 }
