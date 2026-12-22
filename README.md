@@ -123,7 +123,7 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
-| gpu | [`pure-adreno`](drivers/gpu/adreno/) | Register map of the Qualcomm Adreno 619 "holi" (`drivers/gpu/drm/msm/adreno/`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
+| gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
 | leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
 

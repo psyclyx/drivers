@@ -51,6 +51,12 @@
 //! | start | [`first_fence`](Controller::first_fence), or all of the above with [`start`](Controller::start) | [`State::Running`] |
 //! | stop | [`stop`](Controller::stop), [`halt`](Controller::halt), [`power_off`](Controller::power_off), [`power_lost`](Controller::power_lost) | [`State::Asleep`] |
 //! | recover | [`abort`](Controller::abort), then as for stop, [`Queue::settle`], start, [`Queue::replay`] | [`State::Running`] |
+//!
+//! # Wiring it into a kernel
+//!
+//! The README lists what the embedder does and in what order: powering up,
+//! serving the SMMU's interrupt before this one, retiring spaces, recovery,
+//! and the first run on silicon.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
