@@ -596,7 +596,15 @@ impl CsStatusWait {
     pub const CONDITION_GE: u32 = 5;
 }
 
-/// Values of `CS_STATUS_BLOCKED_REASON`.
+hw::bitfield! {
+    /// `CS_STATUS_BLOCKED_REASON`.
+    pub struct CsStatusBlockedReason(u32) {
+        /// One of [`blocked_reason`].
+        REASON: [0..4],
+    }
+}
+
+/// Values of [`CsStatusBlockedReason::REASON`].
 pub mod blocked_reason {
     /// Not blocked.
     pub const UNBLOCKED: u32 = 0;
@@ -641,8 +649,8 @@ hw::regs! {
         CS_STATUS_WAIT_SYNC_VALUE: u32 = 0x58;
         /// Scoreboard entries in use, a bit each.
         CS_STATUS_SCOREBOARDS: u32 = 0x5c;
-        /// One of [`blocked_reason`].
-        CS_STATUS_BLOCKED_REASON: u32 = 0x60;
+        /// Why the queue does not run.
+        CS_STATUS_BLOCKED_REASON: CsStatusBlockedReason = 0x60;
         /// High half of the value.
         CS_STATUS_WAIT_SYNC_VALUE_HI: u32 = 0x64;
         /// Cause of `CsReq::FAULT`.

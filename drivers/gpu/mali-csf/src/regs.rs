@@ -523,7 +523,7 @@ hw::regs! {
         /// Bus limits.
         L2_MMU_CONFIG: L2MmuConfig = 0xf0c, unordered;
         /// Debug control.
-        GPU_DBG: u32 = 0xfe8, unordered;
+        GPU_DBG: u64 = 0xfe8, unordered;
     }
 }
 
