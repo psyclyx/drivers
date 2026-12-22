@@ -82,7 +82,14 @@ impl Image {
                 return Err(format!("entry at {at:#x} has size {size}"));
             }
             match kind {
-                0 => sections.push(Self::section(file, at, usize::from(size))?),
+                0 => {
+                    let s = Self::section(file, at, usize::from(size))?;
+                    // An empty one is in order, and nothing to load.
+                    // linux: panthor_fw_load_section_entry()
+                    if s.end > s.start {
+                        sections.push(s);
+                    }
+                }
                 1..=4 | 6..=9 => others.push((kind, size)),
                 _ if header >> 31 == 1 => others.push((kind, size)),
                 _ => return Err(format!("unknown entry {kind} at {at:#x}")),
@@ -107,7 +114,7 @@ impl Image {
         }
         let [flags, start, end, from, to] =
             [4, 8, 12, 16, 20].map(|o| word(file, at + o).unwrap_or_default());
-        if start >= end || (start | end) & 0xfff != 0 {
+        if start > end || (start | end) & 0xfff != 0 {
             return Err(format!("section {start:#x}..{end:#x}"));
         }
         let data = file
