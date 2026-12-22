@@ -381,6 +381,10 @@ impl DwordRegs for Model {
         }
         if (self.caps.bank(0)..self.caps.bank(self.caps.banks)).contains(&o) {
             let r = o % self.caps.page;
+            // FORMAT reads as AArch64 whether or not there is a fault.
+            if r == FSR.offset {
+                return self.reg(o) | 2 << 9;
+            }
             if r == TLBSTATUS.offset {
                 return u32::from(self.fault == Some(Injection::Context));
             }

@@ -2,12 +2,12 @@
 use crate::{
     Caps, Error, Fault, Ids, Invalid, Mapping, Policy, Result, Route, Stream, Unsupported, Wait,
     regs::{
-        ACTLR, ATS1PR, ATSR, CBA2R, CBAR, CLIENTPD, DUMMY, EXIDENABLE, EXIDVALID, FAULT, FSR, GFSR,
-        ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR, TCR, TCR2, TLBGSTATUS,
-        TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID, TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0,
-        TTBR1, USFCFG,
+        ACTLR, ATS1PR, ATSR, CBA2R, CBAR, CLIENTPD, DUMMY, EXIDENABLE, EXIDVALID, FAULT, GFSR, ID0,
+        ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR, TCR, TCR2, TLBGSTATUS, TLBGSYNC,
+        TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID, TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0, TTBR1,
+        USFCFG,
     },
-    regs::{read, write_check},
+    regs::{faults, read, write_check},
     wire,
 };
 use hw::{
@@ -369,7 +369,7 @@ impl<M: Mmio> Controller<M> {
     fn disable<H: Hal + ?Sized>(&self, h: &H, caps: Caps, bank: u8) -> Result<()> {
         let cb = self.m.window(caps.bank(bank));
         write_check(&cb, SCTLR, 0)?;
-        let fsr = read(&cb, FSR)?;
+        let fsr = faults(&cb)?;
         if fsr != 0 {
             crate::irq::resolve(h, &cb, fsr, crate::Resume::Terminate)?;
         }

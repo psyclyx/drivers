@@ -11,7 +11,7 @@ use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 use smmu_v2::{
     Actlr, Config, Controller, Domain, DomainConfig, Error, Fault, Ids, Invalid, Policy, Query,
     Resume, Route, State, Stream, Tbu, Unsupported, Wait, Walk,
-    regs::{ACTLR, FSR, HW_VERSION, SCR0, SCTLR, SMR, TCR, TLBIASID, TTBR0, USFCFG},
+    regs::{ACTLR, FSR, FSR_FAULT, HW_VERSION, SCR0, SCTLR, SMR, TCR, TLBIASID, TTBR0, USFCFG},
 };
 use smmu_v2_model::{Abort, BYTES, FIRST, IDS, Injection, LOCK_BASE, Model, TBU_BASE, TCU_BASE};
 
@@ -432,7 +432,7 @@ fn ecats_retries_and_unwinds() {
         sim.run(c.ecats(&sim, &mut tbu, write)),
         Err(Error::Device(Fault::Translation(_)))
     ));
-    assert_eq!(cb.read(FSR), 0);
+    assert_eq!(cb.read(FSR) & FSR_FAULT, 0);
     assert_eq!(cb.read(SCTLR), POLICY.control());
     for (fault, wait) in [
         (Injection::Halt, Wait::Halt),

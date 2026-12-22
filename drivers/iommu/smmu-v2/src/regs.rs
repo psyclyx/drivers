@@ -158,6 +158,9 @@ pub const RESUME_TERMINATE: u32 = 1;
 /// Linux uses an all-ones *write* for command registers to avoid the
 /// Qualcomm zero-register store erratum.
 pub const DUMMY: u32 = u32::MAX;
+/// Causes and qualifiers in a context's FSR. Bits 10 and 9 are FORMAT,
+/// the translation scheme. They are not a fault and cannot be cleared.
+pub const FSR_FAULT: u32 = MULTI | SS | 0x1fe;
 #[inline]
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
     match m.read(r) {
@@ -172,4 +175,9 @@ pub(crate) fn write_check(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> 
         return Err(crate::Fault::Readback(r.offset).into());
     }
     Ok(())
+}
+
+/// Pending faults of a context.
+pub(crate) fn faults(cb: &impl Mmio) -> Result<u32> {
+    Ok(read(cb, FSR)? & FSR_FAULT)
 }

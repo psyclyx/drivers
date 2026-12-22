@@ -1,11 +1,11 @@
 //! Fault records, worker acknowledgement and explicit stall resolution.
 use crate::{
     Caps, Controller, Fault, Invalid, Result,
-    regs::read,
     regs::{
         CBFRSYNRA, FAR, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR0, GFSYNR1, GFSYNR2, MULTI, RESUME,
         RESUME_TERMINATE, SS,
     },
+    regs::{faults, read},
 };
 use hw::{Barrier, Fence, Mmio};
 use iommu::{Access, Reason};
@@ -97,7 +97,7 @@ pub(crate) fn resolve(
     resume: Resume,
 ) -> Result<()> {
     cb.write(FSR, status);
-    if read(cb, FSR)? & status & !(SS | MULTI) != 0 {
+    if faults(cb)? & status & !(SS | MULTI) != 0 {
         return Err(Fault::Readback(FSR.offset).into());
     }
     if status & SS != 0 {
@@ -150,7 +150,7 @@ impl<M: Mmio> IrqHandle<M> {
             return Err(Invalid::Bank.into());
         }
         let cb = self.m.window(self.caps.bank(bank));
-        let status = read(&cb, FSR)?;
+        let status = faults(&cb)?;
         if status == 0 {
             return Ok(None);
         }
@@ -160,7 +160,7 @@ impl<M: Mmio> IrqHandle<M> {
             .m
             .window(self.caps.page)
             .read(CBFRSYNRA.at(usize::from(bank), 4));
-        read(&cb, FSR)?;
+        faults(&cb)?;
         Ok(Some(Event {
             bank,
             status,

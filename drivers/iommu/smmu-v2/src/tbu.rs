@@ -3,11 +3,11 @@
 //! qsmmuv500_iova_to_phys, qsmmuv500_tbu_resume.
 use crate::{
     Controller, Error, Fault, Invalid, Result, Route, Wait,
-    regs::read,
     regs::{
-        AXUSER, CFCFG, CFIE, ECATS, FSR, HALT, HALT_ACK, HW_VERSION, SCTLR, SID_HALT, TBU_PAR,
+        AXUSER, CFCFG, CFIE, ECATS, HALT, HALT_ACK, HW_VERSION, SCTLR, SID_HALT, TBU_PAR,
         TXN_TRIGGER, VA_ADDR,
     },
+    regs::{faults, read},
     wire,
 };
 use hw::{Barrier, Fence, Field, Hal, Mmio, wait};
@@ -128,7 +128,7 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::Address.into());
         }
         let cb = self.m.window(caps.bank(bank));
-        if read(&cb, FSR)? != 0 {
+        if faults(&cb)? != 0 {
             return Err(Invalid::Pending.into());
         }
         let halt = read(&tbu.m, SID_HALT)?;
@@ -159,7 +159,7 @@ impl<M: Mmio> Controller<M> {
         let control = read(&session.cb, SCTLR)?;
         session.control = Some(control);
         crate::regs::write_check(&session.cb, SCTLR, control & !(CFIE | CFCFG))?;
-        if read(&session.cb, FSR)? != 0 {
+        if faults(&session.cb)? != 0 {
             return Err(Invalid::Pending.into());
         }
         if session.tbu.version != 0x0100_0000 {
@@ -188,7 +188,7 @@ impl<M: Mmio> Controller<M> {
             m.write(TXN_TRIGGER, query.trigger());
             wait::until(h, Wait::Ecats, bound, || match read(m, HALT_ACK) {
                 Ok(v) if v & 1 == 0 => Some(Ok(())),
-                Ok(_) => match read(&session.cb, FSR) {
+                Ok(_) => match faults(&session.cb) {
                     Ok(0) => None,
                     r => Some(r.map(|_| ())),
                 },
@@ -196,7 +196,7 @@ impl<M: Mmio> Controller<M> {
             })
             .await??;
             par = m.read(TBU_PAR);
-            let status = read(&session.cb, FSR)?;
+            let status = faults(&session.cb)?;
             if status != 0 {
                 crate::irq::resolve(h, &session.cb, status, crate::Resume::Terminate)?;
                 par |= 1;
