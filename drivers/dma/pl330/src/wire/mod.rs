@@ -2,6 +2,8 @@
 //! linux: `drivers/dma/pl330.c` read_dmac_config, _state and _prepare_ccr.
 mod encode;
 use crate::{Invalid, Result, Unsupported, regs as r};
+#[cfg(kani)]
+pub(crate) use encode::{Burst, Writer, nest};
 pub use encode::{Encoding, Program};
 use hw::AmbaId;
 

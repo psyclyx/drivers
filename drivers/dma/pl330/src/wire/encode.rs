@@ -55,7 +55,7 @@ impl Program {
 
 // One pass computes exact capacity and validates every jump and range.
 // A second pass writes directly to the target without stack scratch space.
-struct Writer<F> {
+pub(crate) struct Writer<F> {
     sink: F,
     pos: usize,
     limit: usize,
@@ -94,9 +94,16 @@ impl<F: FnMut(usize, &[u8])> Writer<F> {
     }
 }
 
+/// Outer loop count and bursts per pass for the next of at least 256 bursts,
+/// with the inner loop at its full 256. The outer loop fills up first: at
+/// most 35 bursts fit in the reach of its jump.
+pub(crate) fn nest(n: u32) -> (u32, u32) {
+    ((n / 256).min(256), (n / (256 * 256)).clamp(1, 35))
+}
+
 /// One transfer unit, repeated under either loop counter.
 #[derive(Clone, Copy)]
-struct Burst {
+pub(crate) struct Burst {
     direction: Option<Direction>,
     request: u8,
     width: u8,
@@ -160,6 +167,32 @@ impl Burst {
         }
         Ok(())
     }
+    // Two loops, as many bursts as they can move of the `n` left.
+    fn nested(self, w: &mut Writer<impl FnMut(usize, &[u8])>, e: Encoding, n: u32) -> Result<u32> {
+        let (outer, unroll) = nest(n);
+        let outer_start = w.lp(0, outer)?;
+        self.full(w, e, unroll)?;
+        w.back(0, outer_start, false)?;
+        Ok(outer * 256 * unroll)
+    }
+    // One loop of 256 passes. It has a one-byte backward displacement, and
+    // a burst takes at most seven instruction bytes.
+    fn full(
+        self,
+        w: &mut Writer<impl FnMut(usize, &[u8])>,
+        e: Encoding,
+        copies: u32,
+    ) -> Result<()> {
+        // Bound the generation work even for malformed huge periods.
+        if copies > 127 {
+            return Err(Unsupported::Loop.into());
+        }
+        let start = w.lp(1, 256)?;
+        for _ in 0..copies {
+            self.encode(w, e, false)?;
+        }
+        w.back(1, start, false)
+    }
     fn repeat(
         self,
         w: &mut Writer<impl FnMut(usize, &[u8])>,
@@ -167,32 +200,12 @@ impl Burst {
         mut n: u32,
         cyclic: bool,
     ) -> Result<()> {
-        // A loop has a one-byte backward displacement. At most seven
-        // instruction bytes per burst, plus the inner loop header and end.
         // A cyclic stream reserves LC0 for the period count.
         while !cyclic && n >= 512 {
-            let outer = (n / 256).min(256);
-            let unroll = (n / (outer * 256)).min(35);
-            let outer_start = w.lp(0, outer)?;
-            let inner_start = w.lp(1, 256)?;
-            for _ in 0..unroll {
-                self.encode(w, e, false)?;
-            }
-            w.back(1, inner_start, false)?;
-            w.back(0, outer_start, false)?;
-            n -= outer * 256 * unroll;
+            n -= self.nested(w, e, n)?;
         }
         if n >= 256 {
-            let copies = n / 256;
-            // Bound the generation work even for malformed huge periods.
-            if copies > 127 {
-                return Err(Unsupported::Loop.into());
-            }
-            let start = w.lp(1, 256)?;
-            for _ in 0..copies {
-                self.encode(w, e, false)?;
-            }
-            w.back(1, start, false)?;
+            self.full(w, e, n / 256)?;
             n %= 256;
         }
         if n == 1 {
@@ -254,6 +267,11 @@ fn window(s: Segment, extended: bool) -> Result<u8> {
 }
 
 impl Encoding {
+    /// Widest beat on the bus that divides both addresses and the length.
+    pub(crate) fn beat(self, source: Segment, destination: BusAddr) -> u8 {
+        let alignment = (source.addr.0 | destination.0 | u64::from(source.len)).trailing_zeros();
+        1 << alignment.min(self.caps.width().trailing_zeros())
+    }
     fn burst(self, dir: Direction, p: Peripheral) -> Result<Burst> {
         let request = self.binding.request.ok_or(Invalid::Binding)?;
         if p.burst > self.caps.max_burst(p.width) {
@@ -282,9 +300,7 @@ impl Encoding {
             } => {
                 let dest = Segment::new(destination, source.len);
                 let hi = (window(source, self.extended)?, window(dest, self.extended)?);
-                let alignment =
-                    (source.addr.0 | destination.0 | u64::from(source.len)).trailing_zeros();
-                let width = 1u8 << alignment.min(self.caps.width().trailing_zeros());
+                let width = self.beat(source, destination);
                 let b = Burst {
                     direction: None,
                     request: 0,
