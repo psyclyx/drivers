@@ -275,7 +275,7 @@ impl CtxPlan {
             p += self.kinds[i].pages();
             i += 1;
         }
-        p + inst as u64 * self.kinds[k as usize].shape.pages() as u64
+        p + self.kinds[k as usize].shape.pages() as u64 * inst as u64
     }
 }
 
