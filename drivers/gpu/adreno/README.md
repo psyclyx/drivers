@@ -150,6 +150,7 @@ That harness is not in the repository.
 | --- | --- |
 | T1 properties and unit tests | 26 in `src/`, including a list-based model of the queue and one submission word by word |
 | T2 model | `ladder` 14, `hazards` 14, `hostile` 13, `recovery` 7, `random` 1, `audit` 3 |
+| Miri | the 26 unit tests, four cases per property; the model tests are too slow for it |
 | T3 Kani | 6 harnesses: header parity (both packet types), user streams never privileged, protection spans, speed bins, a full queue fits in the ring |
 | Random work | 24 seeds of 150 steps over three spaces with maps, unmaps, new spaces, faults, hangs and dead processes, against an oracle of memory contents and completion order |
 | Recovery | a spurious one at 160 moments of a five-job chain: no job runs twice, at most one fails |

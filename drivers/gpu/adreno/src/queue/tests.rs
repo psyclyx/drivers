@@ -122,7 +122,7 @@ impl Cp {
 struct Rig {
     q: Q,
     cp: Cp,
-    bell: Doorbell<&'static ArrayMmio<0x808>>,
+    bell: Doorbell<ArrayMmio<0x808>>,
     hal: NopHal,
 }
 
@@ -131,7 +131,7 @@ impl Rig {
         Self {
             q: queue(),
             cp: Cp::new(),
-            bell: Doorbell(std::boxed::Box::leak(std::boxed::Box::default())),
+            bell: Doorbell(ArrayMmio::new()),
             hal: NopHal::new(),
         }
     }
