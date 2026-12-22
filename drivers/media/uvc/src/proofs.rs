@@ -234,9 +234,11 @@ fn altsetting_smallest_sufficient() {
     }
 }
 
-/// URB sizing: at most 32 packets, enough for the size or the cap, and 0
-/// only for an empty size or packet.
+/// URB sizing: at most 32 packets, enough for the size or the cap, never
+/// one to spare, and 0 only for an empty size or packet.
 #[kani::proof]
+#[kani::solver(kissat)]
+#[kani::stub(u32::div_ceil, div_ceil)]
 fn packets_per_urb_bounds() {
     let (size, psize): (u32, u32) = (kani::any(), kani::any());
     let n = packets_per_urb(size, psize);
@@ -245,7 +247,9 @@ fn packets_per_urb_bounds() {
         assert!(n == 0);
     } else {
         assert!(n >= 1);
-        assert!(n == UVC_MAX_PACKETS || u64::from(n) * u64::from(psize) >= u64::from(size));
+        let bytes = u64::from(n) * u64::from(psize);
+        assert!(n == UVC_MAX_PACKETS || bytes >= u64::from(size));
+        assert!(bytes < u64::from(size) + u64::from(psize));
     }
 }
 
@@ -373,4 +377,15 @@ fn vs_header_total() {
     let n: usize = kani::any();
     kani::assume(n <= 17);
     let _ = StreamHeader::parse(&b[..n]);
+}
+
+/// `u32::div_ceil` by its definition, as [`hw::stubs::div_ceil`] is for
+/// `u64`: the one `q` whose multiple of `d` lies in `n..n + d`.
+fn div_ceil(n: u32, d: u32) -> u32 {
+    assert!(d != 0);
+    let (n, d) = (u64::from(n), u64::from(d));
+    let q: u32 = kani::any();
+    let multiple = u64::from(q) * d;
+    kani::assume(multiple >= n && multiple - n < d);
+    q
 }
