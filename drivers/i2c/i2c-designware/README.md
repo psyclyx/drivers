@@ -102,7 +102,7 @@ whole crate.
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| `timing::scl_hcnt`/`scl_lcnt` | T3 | proptest vs a 128-bit reference (full widths) and "covers the period within half a cycle"; Kani `scl_counts_round_to_nearest` (clocks to 1 GHz, periods to 16 µs, fall to 2 µs: 65 s) |
+| `timing::scl_hcnt`/`scl_lcnt` | T3 | proptest vs a 128-bit reference (full widths) and "covers the period within half a cycle"; Kani `scl_counts_round_to_nearest` (the counts, any clock and times) and `cycles_round_to_nearest` (the rounding, for clocks to 1 GHz over 32 µs) |
 | `timing::set_timings_master` | T3 | unit tests against hand-computed Linux values (100/25/133 MHz, FS+, HS, fallback, presets); Kani `timings_without_clock` (every preset/register/param combination) |
 | `timing` speeds, `master_cfg`, `sda_hold`, `fifo_depths` | T3 | proptests; Kani `master_cfg_bits`, `bus_speed_rounding`, `sda_hold_rules`, `fifo_depths_bounded` |
 | `timing::queue_budget`, `rx_threshold`, `recv_len` (the FIFO arithmetic of the ISR) | T3 | proptest of `queue_budget` against a literal transcription of Linux's inner loop; Kani `queue_budget_never_overflows`, `rx_threshold_fits`, `recv_len_total` |
@@ -153,8 +153,8 @@ interrupt line quiet afterwards), `send` 1 (`init` and `transfer` futures
 are `Send`; `IrqHandle` is `Send + Sync`). Model unit tests: 2. **60
 tests** in all.
 
-* Kani: `scripts/kani.sh -p pure-i2c-designware` → **11 harnesses, 11
-  verified, 0 failures** (about 70 s, dominated by the SCL rounding harness).
+* Kani: `scripts/kani.sh -p pure-i2c-designware` → **12 harnesses, 12
+  verified, 0 failures**.
 * Miri (before cohesion pass 4, not re-run): all 56 driver tests (unit, `bringup`, `xfer`, `faults`, `prop`) pass
   under `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
   pure-i2c-designware` (about 3 minutes).
