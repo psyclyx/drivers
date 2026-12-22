@@ -12,7 +12,7 @@ bare name (`nvme`, `bt-hci`) or the package name (`pure-nvme`).
 
 ```
 scripts/check.sh --fast -p <crate>           # iterate: fmt, deps, clippy, tests, wasm32 + bare targets for one crate and its models (~30 s)
-scripts/check.sh                             # the gate: + docs and Kani for every no_std crate (~5 min)
+scripts/check.sh                             # the gate: + docs and Kani for every no_std crate (~20 min cold on 16 cores, minutes once proofs are cached)
 scripts/qemu-run.sh                          # aarch64 bare-metal scenarios against QEMU (~1 min)
 scripts/qemu-run-x86.sh                      # x86_64 (q35) scenarios (~1 min)
 scripts/asm-check.sh                         # codegen probes: a doorbell is one store
