@@ -40,6 +40,8 @@ pub(crate) enum Stop {
 struct Leaf {
     pa: u64,
     attr: u8,
+    /// Shareable between the units of the GPU, at least.
+    shared: bool,
     writable: bool,
     exec: bool,
 }
@@ -159,6 +161,7 @@ fn walk(
         return Ok(Ok(Leaf {
             pa: out & !within | va & within & !(PAGE - 1),
             attr,
+            shared: pte >> 8 & 3 >= 2,
             writable: pte & 1 << 7 == 0,
             exec: pte & 1 << 54 == 0,
         }));
@@ -346,6 +349,7 @@ impl Mmu {
         cfg: &ModelConfig,
         now: Instant,
         n: u8,
+        unit: Unit,
         va: u64,
         access: u32,
     ) -> Result<Target, Stop> {
@@ -389,9 +393,13 @@ impl Mmu {
             return Err(Stop::Stall);
         }
         let leaf = entry.expect("faults returned");
+        let cached = MemAttr(leaf.attr).get(MemAttr::MEMORY_TYPE) == MemAttr::INNER_OUTER_WB;
+        if unit == Unit::Core && access == access_type::WRITE && cached && !leaf.shared {
+            self.note(Violation::NotShareable { slot: n, va: page });
+        }
         Ok(Target {
             pa: leaf.pa + (va - page),
-            cached: MemAttr(leaf.attr).get(MemAttr::MEMORY_TYPE) == MemAttr::INNER_OUTER_WB,
+            cached,
             writable: leaf.writable,
             exec: leaf.exec,
         })

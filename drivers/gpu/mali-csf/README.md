@@ -162,7 +162,8 @@ Each line was checked by removing the fix and watching a test fail
 * MMU: `FLUSH_MEM`; no lock; lock region of 4 KiB, or off by one; no flush on
   unmap; no invalidation on map; no wait for the cores; an interrupted edit
   forgotten; 2 MiB blocks; a retired slot given away while pinned; a faulted
-  space not shut; a detached group's memory left mapped for the firmware.
+  space not shut; a detached group's memory left mapped for the firmware; cached
+  memory private to each core.
 * Power: MCU off before L2; L2 hash not enabled, or written once only; reset
   interrupt masked; no hard reset; registers or interrupts handled without
   power; protected mode not refused.
@@ -185,7 +186,8 @@ repository and run beside the driver's functions on random and boundary inputs.
 | What | Inputs | Result |
 |------|--------|--------|
 | lock region | 21,045,938 | equal to kbase; panthor differs in bit 14 at the minimum size (925,176) |
-| memory attributes | all | equal |
+| page-table entries, whole | every kind | Cached: panthor's, and the vendor's for memory shared between cores. Uncached: the vendor's; panthor adds "outer shareable", which means nothing for memory in no cache. panthor also sets nG and the privileged XN bit, the vendor and this driver do not. The vendor leaves cached memory private to a core unless the client or a heap asks otherwise, and firmware memory too, which only the MCU caches; here it is always shared, as in panthor |
+| `MEMATTR` for those entries | both | equal to panthor; the vendor's default leaves allocation to the hardware (0x88, here 0x8f) |
 | OOM decision | 411,600 | equal to panthor, 343,350 of them refusals |
 | kernel job sequence | 504,000 | equal to panthor |
 | timer conversion | 20,000,000 | equal, except zero durations (310,165), see above |
@@ -193,6 +195,10 @@ repository and run beside the driver's functions on random and boundary inputs.
 | sync waits | 20,000,000 | equal to panthor; kbase compares only 32 bits of 64-bit waits |
 | choice of groups in a tick | 3,000,000 | same classes and idleness as panthor in every full tick. In partial ticks the busy groups are the same, idle ones differ as described above |
 | registers, fields, interface offsets | about 270 | no difference among those found by name. 6 of 67 GPU registers and a few interface words have no counterpart of the same name and were not compared |
+
+The entries were once called equal after a comparison of the `MEMATTR` byte alone.
+That hid cached entries without their shareability, so whole entries are compared
+now, and the model reports a shader core or tiler that writes through one.
 
 ## Sizes and speed
 

@@ -167,6 +167,10 @@ impl Env<'_, '_> {
     fn write(&mut self, va: u64, src: &[u8]) -> Result<bool, Stop> {
         self.chip.write(self.cx, self.space, Unit::Stream, va, src)
     }
+    /// A write by a shader core or the tiler.
+    fn core_write(&mut self, va: u64, src: &[u8]) -> Result<bool, Stop> {
+        self.chip.write(self.cx, self.space, Unit::Core, va, src)
+    }
 }
 
 impl Queue {
@@ -648,7 +652,7 @@ impl Queue {
                 self.fail(env, fault, address);
                 true
             }
-            Kind::Compute(job) => match env.write(job.address, &job.value.to_le_bytes()) {
+            Kind::Compute(job) => match env.core_write(job.address, &job.value.to_le_bytes()) {
                 Ok(_) => true,
                 Err(Stop::Stall) => false,
                 Err(Stop::Terminated) => {
@@ -711,7 +715,7 @@ impl Queue {
         // The header links to the next one. The rest gets written.
         let header = chunk & !0xfff;
         let next = env.read64(header)?;
-        env.write(header + 64, &[0xc4; 64])?;
+        env.core_write(header + 64, &[0xc4; 64])?;
         self.heap.next = Some(next);
         Ok(true)
     }

@@ -241,7 +241,7 @@ fn faults() {
     let (mut w, mut g) = world();
     // A write to a read-only page.
     let at = pa(&g.data, 0);
-    edit(&w, &mut g, DATA, at | RW | WB << 2 | 1 << 7);
+    edit(&w, &mut g, DATA, at | RW | CACHED | 1 << 7);
     w.submit(0, &mut g, &store(DATA + 0x10, 1));
     assert!(w.poll(MMU_IRQ_RAWSTAT, 2, 2, us(1000)));
     assert!(w.model(|m| m.line(Line::Mmu)));
@@ -261,7 +261,7 @@ fn faults() {
 fn attributes_and_leaf_bits() {
     let (mut w, mut g) = world();
     let at = pa(&g.data, 0);
-    let leaf = at | RW | WB << 2;
+    let leaf = at | RW | CACHED;
     edit(&w, &mut g, DATA, leaf | 3 << 59);
     w.submit(0, &mut g, &store(DATA, 1));
     w.drained(&g);
@@ -391,4 +391,37 @@ fn programs_are_data_too() {
             .contains(&Violation::StaleLine(pa(&g.stream, 8)))
     );
     assert_eq!(World::sync_value(&g, 0), 4);
+}
+
+#[test]
+fn cores_share_cached_memory_only_if_told() {
+    let (mut w, mut g) = world();
+    // The job writes to the page that describes it.
+    let job = asm::Job {
+        address: DATA + 0x100,
+        value: 1,
+        micros: 10,
+        fault: 0,
+    };
+    g.data.write_bytes(0, &job.bytes());
+    g.data.sync_for_device(0, 64);
+    let code = [
+        asm::mov48(0, DATA),
+        asm::run_compute(0, 1),
+        asm::wait(asm::ALL_SCOREBOARDS),
+    ];
+    let leaf = pa(&g.data, 0) | RW;
+    let missing = Violation::NotShareable { slot: 1, va: DATA };
+    for (shareability, violations) in [(0, vec![missing]), (2, vec![]), (3, vec![])] {
+        edit(&w, &mut g, DATA, leaf | WB << 2 | shareability << 8);
+        w.submit(0, &mut g, &code);
+        w.drained(&g);
+        w.expect(&violations);
+    }
+    // There is nothing to share about memory that is in no cache.
+    w.flush(FLUSH_ALL);
+    edit(&w, &mut g, DATA, leaf | NC << 2);
+    w.submit(0, &mut g, &code);
+    w.drained(&g);
+    w.clean();
 }

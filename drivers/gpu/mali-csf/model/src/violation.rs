@@ -201,6 +201,15 @@ pub enum Violation {
         /// CS slot.
         queue: u8,
     },
+    /// A shader core or the tiler wrote through a cached entry that is not
+    /// shareable: the other cores need not see it.
+    /// linux: the end of `mair_to_memattr()`
+    NotShareable {
+        /// Address space slot.
+        slot: u8,
+        /// Page.
+        va: u64,
+    },
     /// A sync object mapped cached: its value stays in the GPU.
     CachedSyncObject(u64),
 }

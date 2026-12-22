@@ -61,6 +61,33 @@ const READ_WRITE: u64 = 1 << 6;
 const READ_ONLY: u64 = 3 << 6;
 const NO_EXECUTE: u64 = 1 << 54;
 const PBHA_SHIFT: u32 = 59;
+/// Shared by everything in the GPU. `MEMATTR`'s "Mali-internal" ([`WB`])
+/// only says what this means; an entry without it is private to the core
+/// that uses it.
+const INNER_SHAREABLE: u64 = 3 << 8;
+
+impl MemoryType {
+    /// The shareability of its leaf entries.
+    ///
+    /// Cached memory is always inner shareable, the firmware's own too, as
+    /// panthor has it. kbase leaves that to the client except for heap
+    /// chunks, and leaves it out for what only the MCU caches, where it
+    /// makes no difference.
+    ///
+    /// Uncached memory has none, as kbase has it on this chip. panthor
+    /// writes "outer" there, which comes to the same: no unit has a copy it
+    /// would have to share.
+    ///
+    /// linux: `arm_lpae_prot_to_pte()`, `mair_to_memattr()`; kbase
+    /// `kbase_csf_tiler_heap.c` `create_chunk()` and
+    /// `kbase_update_region_flags()`
+    const fn shareability(self) -> u64 {
+        match self {
+            Self::Cached => INNER_SHAREABLE,
+            Self::Uncached => 0,
+        }
+    }
+}
 
 /// How a range is mapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +115,8 @@ impl Attributes {
         }
         let access = if self.write { READ_WRITE } else { READ_ONLY };
         let execute = if self.execute { 0 } else { NO_EXECUTE };
-        Some(AF | access | execute | (self.memory as u64) << 2 | (self.pbha as u64) << PBHA_SHIFT)
+        let memory = (self.memory as u64) << 2 | self.memory.shareability();
+        Some(AF | access | execute | memory | (self.pbha as u64) << PBHA_SHIFT)
     }
 }
 
@@ -119,6 +147,28 @@ mod tests {
         assert_eq!(lock_region(u64::MAX, 2), None);
         assert_eq!(transcfg(48), Some(0x4200_01c6));
         assert_eq!(MEMATTR, 0x4c4c_4c4c_4c4c_8f4c);
+    }
+
+    /// Whole entries, literally: panthor's and the vendor's cached memory is
+    /// inner shareable, so that the shader cores and the tiler see each
+    /// other's writes; the vendor's uncached memory has no shareability.
+    #[test]
+    fn known_entries() {
+        let encode = |memory, write, execute| {
+            let pbha = 0;
+            let a = Attributes {
+                memory,
+                write,
+                execute,
+                pbha,
+            };
+            a.encode().unwrap()
+        };
+        use MemoryType::{Cached, Uncached};
+        assert_eq!(encode(Cached, true, false), 0x0040_0000_0000_0744);
+        assert_eq!(encode(Cached, false, true), 0x0000_0000_0000_07c4);
+        assert_eq!(encode(Uncached, true, false), 0x0040_0000_0000_0440);
+        assert_eq!(encode(Uncached, false, true), 0x0000_0000_0000_04c0);
     }
 
     proptest! {

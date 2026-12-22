@@ -26,8 +26,10 @@ struct Line {
 pub(crate) enum Unit {
     /// Firmware and page table walker.
     Mcu,
-    /// Command streams and shaders.
+    /// Command streams.
     Stream,
+    /// Shader cores and the tiler.
+    Core,
 }
 
 /// The bus refused.
@@ -84,7 +86,7 @@ impl Caches {
         };
         Ok(match unit {
             Unit::Mcu => l2,
-            Unit::Stream => self.lsc.entry(line).or_insert_with(|| Line {
+            Unit::Stream | Unit::Core => self.lsc.entry(line).or_insert_with(|| Line {
                 data: l2.data,
                 origin: l2.origin,
                 dirty: false,

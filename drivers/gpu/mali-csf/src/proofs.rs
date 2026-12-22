@@ -52,6 +52,7 @@ fn attributes_stay_in_their_bits() {
         Some(bits) => {
             assert_eq!(bits & (0x0000_ffff_ffff_f000 | 0b11), 0);
             assert_eq!(bits >> 2 & 7, a.memory as u64);
+            assert_eq!(bits >> 8 & 3 == 3, a.memory == MemoryType::Cached);
             assert_eq!(bits >> 59 & 15, u64::from(a.pbha));
             assert_eq!(bits >> 54 & 1, u64::from(!a.execute));
             assert_eq!(bits >> 63, 0);

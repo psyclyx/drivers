@@ -51,6 +51,8 @@ pub(crate) const FLUSH_MEM: u32 = 5;
 /// Attribute indexes of kbase's `MEMATTR`.
 pub(crate) const MEMATTR: u64 = 0x0008_4c8d_888d_8f88;
 pub(crate) const WB: u64 = 0;
+/// A cached leaf, inner shareable.
+pub(crate) const CACHED: u64 = WB << 2 | 3 << 8;
 pub(crate) const NC: u64 = 5;
 
 /// Read-write, not executable, access flag set.
@@ -448,9 +450,9 @@ impl World {
         let mut tables = Tables::new(&sim);
         let [ring, stream, sync, data] = [0; 4].map(|_| sim.alloc(4096, 4096));
         tables.map(&sim, RING, &ring, RW | NC << 2);
-        tables.map(&sim, STREAM, &stream, RW | WB << 2);
+        tables.map(&sim, STREAM, &stream, RW | CACHED);
         tables.map(&sim, SYNC, &sync, RW | NC << 2);
-        tables.map(&sim, DATA, &data, RW | WB << 2);
+        tables.map(&sim, DATA, &data, RW | CACHED);
         self.enable_space(space, tables.root());
         Group {
             space,

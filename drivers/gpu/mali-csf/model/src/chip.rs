@@ -287,7 +287,7 @@ impl Chip {
         for (at, done, n) in Self::pages(va, dst.len()) {
             let bus = cx.bus();
             let mmu = &mut self.mmu;
-            let t = mmu.translate(bus, &self.cfg, now, slot, at, 2)?;
+            let t = mmu.translate(bus, &self.cfg, now, slot, unit, at, 2)?;
             let dst = &mut dst[done..done + n];
             if mmu.caches.read(bus, unit, t.cached, t.pa, dst).is_err() {
                 self.bus_fault(now, Some(slot), at, 2);
@@ -312,7 +312,7 @@ impl Chip {
         for (at, done, n) in Self::pages(va, src.len()) {
             let bus = cx.bus();
             let mmu = &mut self.mmu;
-            let t = mmu.translate(bus, &self.cfg, now, slot, at, 3)?;
+            let t = mmu.translate(bus, &self.cfg, now, slot, unit, at, 3)?;
             cached |= t.cached;
             let src = &src[done..done + n];
             if mmu.caches.write(bus, unit, t.cached, t.pa, src).is_err() {

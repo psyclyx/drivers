@@ -288,7 +288,7 @@ fn chunk(n: u64) -> u64 {
 fn heap(w: &mut World, g: &mut Group) -> Heap {
     let mut dma = w.sim.alloc(0x1_1000, 4096);
     w.lock(1, HEAP, HEAP + 0x1_1000);
-    g.tables.map(&w.sim, HEAP, &dma, RW | WB << 2);
+    g.tables.map(&w.sim, HEAP, &dma, RW | CACHED);
     w.unlock(1);
     // The first chunk links to the second.
     dma.write_u64_le(0, chunk(0));
