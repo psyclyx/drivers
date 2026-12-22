@@ -98,3 +98,88 @@ fn policy_agreement() {
         );
     }
 }
+
+#[kani::proof]
+fn invalidation_plan_covers_the_request() {
+    use crate::Tlbi;
+    use iommu::arm::Request;
+    let r = Request {
+        asid: kani::any(),
+        iova: kani::any(),
+        size: kani::any(),
+        leaf_size: kani::any(),
+        leaf: kani::any(),
+        uniform: kani::any(),
+    };
+    let ias: u8 = kani::any();
+    kani::assume(ias >= 25 && ias <= 48);
+    match Tlbi::plan(&r, ias) {
+        Tlbi::Leaves {
+            asid,
+            iova,
+            step,
+            count,
+        } => {
+            assert!(r.leaf && r.uniform && asid == r.asid && iova == r.iova);
+            assert!(count >= 1 && u64::from(count) <= Tlbi::LEAVES);
+            // No operand overflows, and they end where the request does.
+            assert_eq!(u64::from(count) * step, r.size);
+            assert!(iova % 4096 == 0 && iova + r.size <= 1 << ias);
+        }
+        Tlbi::Asid(asid) => assert_eq!(asid, r.asid),
+        Tlbi::All => unreachable!(),
+    }
+}
+
+#[kani::proof]
+fn external_roots_stay_in_the_bank() {
+    use crate::Root;
+    use iommu::arm::{DomainConfig, Tcr};
+    let root = Root {
+        ttbr0: kani::any(),
+        contextidr: 0,
+        tcr: Tcr {
+            tsz: kani::any(),
+            tg: kani::any(),
+            irgn: kani::any(),
+            orgn: kani::any(),
+            sh: kani::any(),
+            ips: kani::any(),
+        },
+        mair: 0,
+    };
+    let bank = DomainConfig {
+        asid: 1,
+        ias: 39,
+        oas: 40,
+        coherent_walk: kani::any(),
+    };
+    if root.fits(bank) {
+        let base = root.ttbr0 & 0x0000_ffff_ffff_ffff;
+        assert!(base < 1 << 40 && base % 4096 == 0);
+        assert!(root.tcr.tsz >= 25 && root.tcr.tsz <= 39);
+        assert_eq!(root.tcr.tg, 0);
+        assert_eq!(base | u64::from(root.asid()) << 48, root.ttbr0);
+    }
+}
+
+#[kani::proof]
+fn switched_asids_never_meet_a_static_one() {
+    let ids = crate::Ids {
+        id0: kani::any(),
+        id1: kani::any(),
+        id2: kani::any(),
+    };
+    if let Ok(caps) = ids.decode(kani::any()) {
+        let (bank, other): (u8, u8) = (kani::any(), kani::any());
+        let (asid, bits): (u16, u8) = (kani::any(), kani::any());
+        if bank != other
+            && let Ok(fixed) = caps.domain(other, true, false)
+        {
+            assert!(!caps.asid_free(bank, fixed.asid, bits));
+        }
+        if caps.asid_free(bank, asid, bits) && bits < 16 {
+            assert!(u32::from(asid) < 1 << bits);
+        }
+    }
+}
