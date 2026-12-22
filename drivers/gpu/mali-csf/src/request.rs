@@ -9,6 +9,8 @@
 //!
 //! linux: `panthor_fw_toggle_reqs()`, `panthor_fw_update_reqs()`
 
+use hw::bits::Field;
+
 /// Bits that ask by differing from ACK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toggle(pub(crate) u32);
@@ -21,6 +23,11 @@ pub struct Level {
 }
 
 impl Toggle {
+    /// The bits of a field.
+    #[must_use]
+    pub const fn of(field: Field<u32>) -> Self {
+        Self(hw::bits::mask_u64(field.shift, field.width) as u32)
+    }
     /// The bits.
     #[must_use]
     pub const fn mask(self) -> u32 {
@@ -54,6 +61,14 @@ impl Toggle {
 }
 
 impl Level {
+    /// A field.
+    #[must_use]
+    pub const fn of(field: Field<u32>) -> Self {
+        Self {
+            mask: hw::bits::mask_u64(field.shift, field.width) as u32,
+            shift: field.shift as u8,
+        }
+    }
     /// The field's bits.
     #[must_use]
     pub const fn mask(self) -> u32 {

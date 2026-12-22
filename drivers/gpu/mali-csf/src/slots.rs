@@ -12,6 +12,10 @@
 //!    |                   +------------------ retire ---------------------->|
 //!    +---------------------------- vacated --------------------------------+
 //! ```
+//!
+//! Between `Vacant` and `Vacant` a slot always has an owner, because until it
+//! is cleared the hardware may still hold that owner's state.
+//! [`Slots::held_by`] answers "might it?", [`Slots::lookup`] "is it usable?".
 
 /// A slot as it was when handed out. Using one after the slot has changed
 /// hands is refused, not misdirected.
@@ -47,14 +51,16 @@ pub enum Acquire {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Vacant,
-    Claimed { owner: u64 },
-    Live { owner: u64, pins: u32 },
+    Claimed,
+    Live,
     Retiring,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     state: State,
+    owner: u64,
+    pins: u32,
     generation: u32,
     used: u64,
 }
@@ -75,6 +81,8 @@ impl<const N: usize> Slots<N> {
         Self {
             entries: [Entry {
                 state: State::Vacant,
+                owner: 0,
+                pins: 0,
                 generation: 0,
                 used: 0,
             }; N],
@@ -96,8 +104,8 @@ impl<const N: usize> Slots<N> {
         }
     }
 
-    fn find(&self, want: impl Fn(&State) -> bool) -> Option<usize> {
-        (0..N).find(|&i| self.present & (1 << i) != 0 && want(&self.entries[i].state))
+    fn find(&self, want: impl Fn(&Entry) -> bool) -> Option<usize> {
+        (0..N).find(|&i| self.present & (1 << i) != 0 && want(&self.entries[i]))
     }
 
     fn entry(&mut self, slot: Slot) -> Option<&mut Entry> {
@@ -107,27 +115,30 @@ impl<const N: usize> Slots<N> {
     }
 
     /// Find `owner` a slot. An interrupted clear comes first, because until
-    /// it is finished that slot serves nobody.
+    /// it is finished that slot serves nobody. A pinned slot is never
+    /// offered, whatever its state.
     pub fn acquire(&mut self, owner: u64) -> Acquire {
-        if let Some(i) = self.find(|s| matches!(*s, State::Live { owner: o, .. } if o == owner)) {
+        let mine = |s: State| move |e: &Entry| e.state == s && e.owner == owner;
+        if let Some(i) = self.find(mine(State::Live)) {
             return Acquire::Hit(self.slot(i));
         }
-        if let Some(i) = self.find(|s| *s == State::Claimed { owner }) {
+        if let Some(i) = self.find(mine(State::Claimed)) {
             return Acquire::Vacant(self.slot(i));
         }
-        if let Some(i) = self.find(|s| *s == State::Vacant) {
-            self.entries[i].state = State::Claimed { owner };
+        if let Some(i) = self.find(|e| e.state == State::Vacant) {
+            let e = &mut self.entries[i];
+            (e.state, e.owner, e.pins) = (State::Claimed, owner, 0);
             return Acquire::Vacant(self.slot(i));
         }
         // A claim someone else abandoned may be half programmed: clear it.
         let idle = self
-            .find(|s| *s == State::Retiring)
-            .or_else(|| self.find(|s| matches!(s, State::Claimed { .. })))
+            .find(|e| e.state == State::Retiring && e.pins == 0)
+            .or_else(|| self.find(|e| e.state == State::Claimed))
             .or_else(|| {
                 (0..N)
                     .filter(|&i| {
-                        self.present & (1 << i) != 0
-                            && matches!(self.entries[i].state, State::Live { pins: 0, .. })
+                        let e = &self.entries[i];
+                        self.present & (1 << i) != 0 && e.state == State::Live && e.pins == 0
                     })
                     .min_by_key(|&i| self.entries[i].used)
             });
@@ -146,24 +157,20 @@ impl<const N: usize> Slots<N> {
         self.clock += 1;
         let now = self.clock;
         match self.entry(slot) {
-            Some(e) => match e.state {
-                State::Claimed { owner } => {
-                    e.state = State::Live { owner, pins: 0 };
-                    e.used = now;
-                    true
-                }
-                _ => false,
-            },
-            None => false,
+            Some(e) if e.state == State::Claimed => {
+                (e.state, e.used) = (State::Live, now);
+                true
+            }
+            _ => false,
         }
     }
 
     /// Keep `slot` from being evicted, once per call.
     #[must_use]
     pub fn pin(&mut self, slot: Slot) -> bool {
-        match self.entry(slot).map(|e| &mut e.state) {
-            Some(State::Live { pins, .. }) => {
-                *pins += 1;
+        match self.entry(slot) {
+            Some(e) if e.state == State::Live => {
+                e.pins += 1;
                 true
             }
             _ => false,
@@ -177,20 +184,17 @@ impl<const N: usize> Slots<N> {
         self.clock += 1;
         let now = self.clock;
         match self.entry(slot) {
-            Some(Entry {
-                state: State::Live { pins, .. },
-                used,
-                ..
-            }) if *pins > 0 => {
-                *pins -= 1;
-                *used = now;
+            Some(e) if e.pins > 0 => {
+                e.pins -= 1;
+                e.used = now;
                 true
             }
             _ => false,
         }
     }
 
-    /// Take `slot` from its owner, pinned or not. It must be cleared next.
+    /// Take `slot` from its owner. It must be cleared next. While it is
+    /// pinned it cannot be [`vacated`](Self::vacated).
     #[must_use]
     pub fn retire(&mut self, slot: Slot) -> bool {
         match self.entry(slot) {
@@ -207,7 +211,7 @@ impl<const N: usize> Slots<N> {
     #[must_use]
     pub fn vacated(&mut self, slot: Slot) -> bool {
         match self.entry(slot) {
-            Some(e) if e.state == State::Retiring => {
+            Some(e) if e.state == State::Retiring && e.pins == 0 => {
                 e.state = State::Vacant;
                 e.generation = e.generation.wrapping_add(1);
                 true
@@ -216,10 +220,11 @@ impl<const N: usize> Slots<N> {
         }
     }
 
-    /// A device reset cleared every slot at once.
+    /// A device reset cleared every slot at once, and stopped whoever
+    /// pinned them.
     pub fn reset(&mut self) {
         for e in &mut self.entries {
-            e.state = State::Vacant;
+            (e.state, e.pins) = (State::Vacant, 0);
             e.generation = e.generation.wrapping_add(1);
         }
     }
@@ -227,18 +232,33 @@ impl<const N: usize> Slots<N> {
     /// The programmed slot of `owner`.
     #[must_use]
     pub fn lookup(&self, owner: u64) -> Option<Slot> {
-        self.find(|s| matches!(*s, State::Live { owner: o, .. } if o == owner))
+        self.find(|e| e.state == State::Live && e.owner == owner)
             .map(|i| self.slot(i))
+    }
+
+    /// The slot in which the hardware may hold anything of `owner`:
+    /// programmed, half programmed or half cleared.
+    #[must_use]
+    pub fn held_by(&self, owner: u64) -> Option<Slot> {
+        self.find(|e| e.state != State::Vacant && e.owner == owner)
+            .map(|i| self.slot(i))
+    }
+
+    /// How often `slot` is pinned.
+    #[must_use]
+    pub fn pins(&self, slot: Slot) -> u32 {
+        match self.entries.get(usize::from(slot.index)) {
+            Some(e) if e.generation == slot.generation => e.pins,
+            _ => 0,
+        }
     }
 
     /// Who hardware slot `index` is programmed for.
     #[must_use]
     pub fn owner(&self, index: u8) -> Option<(u64, Slot)> {
         let i = usize::from(index);
-        match self.entries.get(i)?.state {
-            State::Live { owner, .. } => Some((owner, self.slot(i))),
-            _ => None,
-        }
+        let e = self.entries.get(i)?;
+        (e.state == State::Live).then(|| (e.owner, self.slot(i)))
     }
 }
 
@@ -253,13 +273,16 @@ mod tests {
         let Acquire::Vacant(a) = s.acquire(7) else {
             panic!()
         };
-        // Programming never finished: not a hit.
+        // Programming never finished: not a hit, but the hardware may hold it.
         assert_eq!(s.acquire(7), Acquire::Vacant(a));
+        assert_eq!((s.lookup(7), s.held_by(7)), (None, Some(a)));
         // Somebody else must clear the half-programmed slot first.
         assert_eq!(s.acquire(8), Acquire::Evict(a));
         assert!(!s.programmed(a));
+        assert_eq!(s.held_by(7), Some(a));
         assert_eq!(s.acquire(7), Acquire::Evict(a));
         assert!(s.vacated(a) && !s.vacated(a) && !s.retire(a));
+        assert_eq!(s.held_by(7), None);
         assert!(matches!(s.acquire(8), Acquire::Vacant(b) if b != a && b.index() == 1));
     }
 
@@ -279,31 +302,52 @@ mod tests {
         assert_eq!(s.lookup(2), None);
     }
 
+    /// A slot taken from its owner by a fault still serves whoever runs
+    /// through it. Giving it away then would hand them another's memory.
+    #[test]
+    fn a_retired_slot_waits_for_its_pins() {
+        let mut s = Slots::<1>::new(1);
+        let Acquire::Vacant(a) = s.acquire(1) else {
+            panic!()
+        };
+        assert!(s.programmed(a) && s.pin(a) && s.retire(a));
+        assert_eq!(s.acquire(2), Acquire::Busy);
+        assert!(!s.vacated(a) && !s.pin(a));
+        assert!(s.unpin(a));
+        assert_eq!(s.acquire(2), Acquire::Evict(a));
+        assert!(s.vacated(a));
+    }
+
     proptest! {
         /// Against a list: no two owners share a slot, a hit is always the
-        /// last thing programmed there, and pinned slots stay.
+        /// last thing programmed there, pinned slots stay, and whatever the
+        /// hardware may hold is found by its owner.
         #[test]
-        fn agrees_with_a_list(ops in prop::collection::vec((0u8..6, 0u64..7), 1..200)) {
+        fn agrees_with_a_list(ops in prop::collection::vec((0u8..7, 0u64..7), 1..200)) {
             let mut s = Slots::<5>::new(0b1_0110);
-            // Hardware contents by index, and (owner, pins).
+            // Hardware contents by index, and pins.
             let mut hw = [None::<u64>; 5];
             let mut pins = [0u32; 5];
+            let mut slots = [None::<Slot>; 5];
             for (op, owner) in ops {
                 match op {
                     0..=2 => match s.acquire(owner) {
                         Acquire::Hit(x) => prop_assert_eq!(hw[x.index() as usize], Some(owner)),
                         Acquire::Vacant(x) => {
-                            prop_assert_eq!(hw[x.index() as usize], None);
-                            if op != 2 {
-                                hw[x.index() as usize] = Some(owner);
-                                prop_assert!(s.programmed(x));
-                            }
+                            // An interrupted attempt left our own state at most.
+                            let i = x.index() as usize;
+                            prop_assert!(hw[i].is_none_or(|o| o == owner));
+                            hw[i] = Some(owner);
+                            slots[i] = Some(x);
+                            if op != 2 { prop_assert!(s.programmed(x)); }
                         }
                         Acquire::Evict(x) => {
                             let i = x.index() as usize;
                             prop_assert_eq!(pins[i], 0);
-                            hw[i] = None;
-                            if op != 2 { prop_assert!(s.vacated(x)); }
+                            if op != 2 {
+                                hw[i] = None;
+                                prop_assert!(s.vacated(x));
+                            }
                         }
                         Acquire::Busy => {
                             for i in [1, 2, 4] { prop_assert!(pins[i] > 0); }
@@ -313,18 +357,26 @@ mod tests {
                         prop_assert!(s.pin(x));
                         pins[x.index() as usize] += 1;
                     },
-                    _ => if let Some(x) = s.lookup(owner) {
-                        let p = &mut pins[x.index() as usize];
-                        prop_assert_eq!(s.unpin(x), *p > 0);
-                        *p = p.saturating_sub(1);
+                    4 => if let Some(x) = s.lookup(owner) {
+                        prop_assert!(s.retire(x));
+                    },
+                    _ => for i in 0..5 {
+                        if let Some(x) = slots[i].filter(|_| hw[i] == Some(owner)) {
+                            prop_assert_eq!(s.unpin(x), pins[i] > 0);
+                            pins[i] = pins[i].saturating_sub(1);
+                        }
                     },
                 }
-                let mut seen = std::collections::BTreeSet::new();
                 for i in 0..5u8 {
                     if let Some((o, _)) = s.owner(i) {
-                        prop_assert!(seen.insert(o));
                         prop_assert_eq!(hw[i as usize], Some(o));
                     }
+                    if let Some(o) = hw[i as usize] {
+                        prop_assert!(s.held_by(o).is_some());
+                    }
+                }
+                for o in 0..7 {
+                    prop_assert!((0..5u8).filter(|i| s.owner(*i).is_some_and(|x| x.0 == o)).count() < 2);
                 }
             }
         }
