@@ -19,5 +19,8 @@ hw.workspace = true
 sim.workspace = true
 mali-csf.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

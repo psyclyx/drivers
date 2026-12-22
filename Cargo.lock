@@ -4836,6 +4836,7 @@ dependencies = [
 name = "pure-mali-csf-model"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "pure-hw",
  "pure-mali-csf",
  "pure-sim",
