@@ -35,47 +35,64 @@ impl Module {
             len: 0,
             board_type: 0,
         };
-        while let Some((&id, tail)) = raw.split_first() {
-            match id {
-                0 => {
-                    raw = tail;
-                    continue;
-                }
-                0xff => break,
-                _ => {}
-            }
-            let (&len, rest) = tail.split_first().ok_or(Fault::Cis)?;
-            let (body, next) = rest.split_at_checked(usize::from(len)).ok_or(Fault::Cis)?;
-            raw = next;
-            if id != HNBU {
-                continue;
-            }
-            let (&tag, data) = body.split_first().ok_or(Fault::Cis)?;
-            match tag {
-                VENDOR => {
-                    if data.is_empty() || data.len() > out.vendor.len() || out.len != 0 {
-                        return Err(Fault::Cis.into());
-                    }
-                    out.vendor[..data.len()].copy_from_slice(data);
-                    out.len = data.len() as u8;
-                }
-                BOARD => {
-                    let value = match data {
-                        [low] => u16::from(*low),
-                        [low, high] => u16::from_le_bytes([*low, *high]),
-                        _ => return Err(Fault::Cis.into()),
-                    };
-                    if out.board_type != 0 {
-                        return Err(Fault::Cis.into());
-                    }
-                    out.board_type = value;
-                }
-                _ => {}
-            }
-            if out.len != 0 && out.board_type != 0 {
+        while !raw.is_empty() {
+            raw = out.take_tuple(raw)?;
+            if out.is_complete() {
                 return Ok(Some(out));
             }
         }
         Ok(None)
+    }
+    pub(crate) const fn is_complete(&self) -> bool {
+        self.len != 0 && self.board_type != 0
+    }
+    /// Take in the first tuple of `raw` and return what follows it:
+    /// nothing after the end marker.
+    pub(crate) fn take_tuple<'a>(&mut self, raw: &'a [u8]) -> Result<&'a [u8]> {
+        let (&id, tail) = raw.split_first().ok_or(Fault::Cis)?;
+        match id {
+            0 => return Ok(tail),
+            0xff => return Ok(&[]),
+            _ => {}
+        }
+        let (&len, rest) = tail.split_first().ok_or(Fault::Cis)?;
+        let (body, next) = rest.split_at_checked(usize::from(len)).ok_or(Fault::Cis)?;
+        if id != HNBU {
+            return Ok(next);
+        }
+        let (&tag, data) = body.split_first().ok_or(Fault::Cis)?;
+        match tag {
+            VENDOR => {
+                if data.is_empty() || data.len() > self.vendor.len() || self.len != 0 {
+                    return Err(Fault::Cis.into());
+                }
+                self.vendor[..data.len()].copy_from_slice(data);
+                self.len = data.len() as u8;
+            }
+            BOARD => {
+                let value = match data {
+                    [low] => u16::from(*low),
+                    [low, high] => u16::from_le_bytes([*low, *high]),
+                    _ => return Err(Fault::Cis.into()),
+                };
+                if self.board_type != 0 {
+                    return Err(Fault::Cis.into());
+                }
+                self.board_type = value;
+            }
+            _ => {}
+        }
+        Ok(next)
+    }
+    /// What any number of tuples can have left, complete or not.
+    #[cfg(kani)]
+    pub(crate) fn any() -> Self {
+        let out = Self {
+            vendor: kani::any(),
+            len: kani::any(),
+            board_type: kani::any(),
+        };
+        kani::assume(usize::from(out.len) <= out.vendor.len());
+        out
     }
 }
