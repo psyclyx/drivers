@@ -196,6 +196,9 @@ fields from `bitfield!`, shape, whether a write may publish memory).
   rung, tail)` and `PhaseRing::restore(head, phase)` rebuild a queue from
   the three numbers it reported, so a queue moves between contexts as its
   buffer plus a `Copy` state.
+* `ring::WordRing<D, W>`: a host-produced ring of `u32` or `u64` command
+  words. `batch(n)` sets space aside, `commit` adds the words, `publish`
+  fences and kicks. Positions never wrap; `index` gives the device its view.
 * `tags::TagSet<T>`: command slots as a bit set — `reserve` (lowest
   free), `reserve_in(mask)`, `reserve_tag(n)`, `release`, `take_all`, and
   `drain(done)` (release and iterate the finished tags, lowest first).
@@ -275,7 +278,7 @@ zero-sized `Sync` register block that reads zero), `testing::ZeroConfig`
 | `DescRing::restore`, `PhaseRing::restore` | T3 | Kani: for every (head, rung, tail) on rings of 2..4 slots, `restore` accepts exactly the triples with the rung tail between head and tail, rebuilds that state (length, owed doorbell) and restores to itself; a rejected triple leaves the ring empty; doctest |
 | `amba::AmbaId`, `testing` | T1 | unit tests: QEMU's PL011/PL031 ids, CoreSight, not-a-PrimeCell, all ones and one id byte register gone mid-read; `ZeroMmio`/`ZeroConfig`/`PresetMmio`/`NopHal` are `Sync` and their futures `Send`; `PresetMmio` reads its table at every width; AMBA `?` through `AmbaVocab` (doctest) |
 
-Counts: 96 unit tests, 40 doctests, 33 Kani harnesses
+Counts: 99 unit tests, 40 doctests, 35 Kani harnesses
 (`scripts/kani.sh -p hw`).
 
 ## Performance

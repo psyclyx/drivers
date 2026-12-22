@@ -14,10 +14,16 @@
 //! with a tail register: the host-produced descriptor ring of NVMe
 //! submission queues and e1000e Tx/Rx rings, including the "which tail has
 //! the device seen" bookkeeping and the fence-then-store doorbell.
+//!
+//! [`WordRing`] is the ring of a command processor, whose commands are runs
+//! of words of any length.
 
 use crate::dma::{BusAddr, DmaBuffer};
 use crate::hal::{Barrier, Fence};
 use crate::mmio::{Mmio, Reg};
+
+pub mod words;
+pub use words::{Batch, Word, WordRing};
 
 /// An index into a ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

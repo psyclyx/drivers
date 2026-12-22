@@ -12,7 +12,7 @@ use crate::dma::{BusAddr, HostDma, Segment};
 use crate::hal::NopHal;
 use crate::mmio::{Mmio, Reg};
 use crate::portio::{PortIo, PortWindow};
-use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot};
+use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot, WordRing};
 
 /// Any `width` low bits mask has exactly `width` ones, for every width.
 #[kani::proof]
@@ -708,5 +708,41 @@ fn desc_ring_restore_round_trips() {
         assert_eq!(s.rung_tail(), r.rung_tail());
     } else {
         assert!(r.is_empty() && !r.needs_doorbell());
+    }
+}
+
+/// From any published state, a device index releases exactly the words up to
+/// the first position with that index, or nothing.
+#[kani::proof]
+#[kani::unwind(9)]
+fn word_ring_release_by_index() {
+    let mut r =
+        WordRing::<_, u32>::new(HostDma::new([0u8; 32], BusAddr(0)), 8, 4).expect("suitable");
+    let (skip, used): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(skip < 8 && used < 8);
+    for n in [skip, used] {
+        let b = r.batch(0).expect("always room for nothing");
+        drop(b);
+        assert!(n <= r.free());
+        let mut b = r.batch(n).expect("checked");
+        for _ in 0..n {
+            b.push(0);
+        }
+        assert!(b.commit().is_some());
+        r.publish(&NopHal::new(), |_| ());
+        if n == skip && r.head() == 0 {
+            assert!(r.release(u64::from(skip)));
+        }
+    }
+    let (head, tail) = (r.head(), r.tail());
+    let index: u32 = kani::any();
+    let ok = r.release_index(index);
+    if ok {
+        assert!(index < 8 && r.head() >= head && r.head() <= tail);
+        assert_eq!(r.index(r.head()), index);
+        assert!(r.head() - head < 8);
+    } else {
+        assert_eq!(r.head(), head);
+        assert!(index >= 8 || (u64::from(index).wrapping_sub(head) & 7) > tail - head);
     }
 }
