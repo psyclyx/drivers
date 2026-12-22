@@ -96,6 +96,15 @@ impl KeyboardReport {
     pub fn has(&self, usage: u8) -> bool {
         self.keys.contains(&usage)
     }
+
+    /// The key in a slot, if `other` does not have it. A usage repeated
+    /// within one report is one key, in its first slot (the input core drops
+    /// Linux's second report of it).
+    #[inline]
+    pub(crate) fn only_here(self, slot: usize, other: Self) -> Option<u8> {
+        let k = self.keys[slot];
+        (k > 3 && !other.has(k) && !self.keys[..slot].contains(&k)).then_some(k)
+    }
 }
 
 /// One key transition, in Linux input terms.
@@ -126,8 +135,8 @@ pub const MAX_KEY_EVENTS: usize = 20;
 /// its events may interleave with the modifier bit's, as in Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyEvents {
-    events: [KeyEvent; MAX_KEY_EVENTS],
-    len: u8,
+    pub(crate) events: [KeyEvent; MAX_KEY_EVENTS],
+    pub(crate) len: u8,
 }
 
 impl KeyEvents {
@@ -148,23 +157,19 @@ impl KeyEvents {
                 ev.push(224 + i, new.modifiers & (1 << i) != 0);
             }
         }
-        // A usage repeated within one report is one key (the input core
-        // drops Linux's second report of it).
         for i in 0..6 {
-            let o = old.keys[i];
-            if o > 3 && !new.has(o) && !old.keys[..i].contains(&o) {
-                ev.push(o, false);
+            if let Some(k) = old.only_here(i, *new) {
+                ev.push(k, false);
             }
-            let n = new.keys[i];
-            if n > 3 && !old.has(n) && !new.keys[..i].contains(&n) {
-                ev.push(n, true);
+            if let Some(k) = new.only_here(i, *old) {
+                ev.push(k, true);
             }
         }
         ev
     }
 
     #[inline]
-    fn push(&mut self, usage: u8, pressed: bool) {
+    pub(crate) fn push(&mut self, usage: u8, pressed: bool) {
         // Cannot overflow: 8 + 6 + 6 pushes at most.
         if let Some(slot) = self.events.get_mut(usize::from(self.len)) {
             *slot = KeyEvent {
