@@ -558,17 +558,35 @@ fn qunipro_clock_fields() {
     }
 }
 
-/// The clock conversion truncates only within its documented fields.
+/// An accepted clock is one whose cycles per microsecond fit their field,
+/// and those are its whole MHz.
 #[kani::proof]
 fn exynos_mclk() {
     let hz: u32 = kani::any();
+    let unit: u32 = kani::any();
+    kani::assume(unit == 1_000_000);
     if let Ok(t) = crate::exynos::phy::Timings::for_mclk(hz) {
         assert!(hz >= 1_000_000 && hz < 1_024_000_000);
-        assert_eq!(t.cycles_us, hz / 1_000_000);
         assert!(t.cycles_us > 0 && t.cycles_us < 1024);
+        let whole = t.cycles_us * unit;
+        assert!(whole <= hz && hz - whole < unit);
+    }
+}
+
+/// The line resets last 3.2 ms and 1 ms in whole clock cycles. The divisors
+/// are variables with one value: that makes the solver multiply the way it
+/// divides.
+#[kani::proof]
+fn exynos_line_resets() {
+    let hz: u32 = kani::any();
+    let (tx, rx): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(tx == 625 && rx == 1000);
+    if let Ok(t) = crate::exynos::phy::Timings::for_mclk(hz) {
         let decode = |x: [u8; 3]| u32::from_be_bytes([0, x[0], x[1], x[2]]);
-        assert_eq!(decode(t.tx_reset), 2 * hz / 625);
-        assert_eq!(decode(t.rx_reset), hz / 1000);
+        let whole = decode(t.tx_reset) * tx;
+        assert!(whole <= 2 * hz && 2 * hz - whole < tx);
+        let whole = decode(t.rx_reset) * rx;
+        assert!(whole <= hz && hz - whole < rx);
     }
 }
 
