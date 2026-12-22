@@ -77,6 +77,17 @@ impl<D: DmaBuffer, W: Word> WordRing<D, W> {
         })
     }
 
+    /// The ring in any state that use can bring about: `head`, then up to
+    /// `size - 1` committed words, the first of them published.
+    #[cfg(kani)]
+    pub(crate) fn any(buf: D, size: u32) -> Self {
+        let mut r = Self::new(buf, size, W::BYTES as u64).expect("suitable");
+        (r.head, r.rung, r.tail) = (kani::any(), kani::any(), kani::any());
+        kani::assume(r.head <= r.rung && r.rung <= r.tail && r.tail < 1 << 63);
+        kani::assume(r.tail - r.head < u64::from(size));
+        r
+    }
+
     /// Words in the ring.
     #[inline(always)]
     #[must_use]
