@@ -14,7 +14,20 @@ name = "adreno"
 role = "driver"
 
 [dependencies]
+gpu.workspace = true
 hw.workspace = true
+iommu.workspace = true
+
+[dev-dependencies]
+adreno-model.workspace = true
+probe.workspace = true
+proptest.workspace = true
+sim.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
 
 [lints]
 workspace = true

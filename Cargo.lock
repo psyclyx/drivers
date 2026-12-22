@@ -314,7 +314,14 @@ dependencies = [
 name = "pure-adreno"
 version = "0.1.0"
 dependencies = [
+ "criterion",
+ "proptest",
+ "pure-adreno-model",
+ "pure-gpu",
  "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-sim",
 ]
 
 [[package]]
