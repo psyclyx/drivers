@@ -639,8 +639,12 @@ pub fn encode_trim_ranges(buf: &mut [u8], mut lba: u64, mut count: u64) -> Optio
 /// (`DIV_ROUND_UP(DIV_ROUND_UP(n_block, U16_MAX), ATA_MAX_TRIM_RNUM)`).
 #[must_use]
 pub const fn trim_pages_for(count: u64) -> u64 {
-    let entries = count.div_ceil(TRIM_MAX_RANGE as u64);
-    let pages = entries.div_ceil(TRIM_RANGES_PER_PAGE as u64);
+    trim_pages_of(count.div_ceil(TRIM_MAX_RANGE as u64))
+}
+
+/// Pages that hold `ranges` range entries, at least one.
+pub(crate) const fn trim_pages_of(ranges: u64) -> u64 {
+    let pages = ranges.div_ceil(TRIM_RANGES_PER_PAGE as u64);
     if pages == 0 { 1 } else { pages }
 }
 
@@ -672,13 +676,36 @@ pub struct NcqErrorLog {
     pub checksum_ok: bool,
 }
 
+/// The sum of all bytes: zero for a log page that arrived whole.
+pub(crate) fn checksum(page: &[u8]) -> u8 {
+    page.iter().fold(0, |a, b| a.wrapping_add(*b))
+}
+
+/// Set the last byte so that the [`checksum`] is zero.
+pub(crate) fn seal(page: &mut [u8]) {
+    if let Some((last, rest)) = page.split_last_mut() {
+        *last = checksum(rest).wrapping_neg();
+    }
+}
+
 impl NcqErrorLog {
+    /// The bytes in use at the start of the page.
+    pub(crate) const HEAD: usize = 17;
+
     /// Parse a 512-byte page. `None` when byte 0 bit 7 ("NQ": the error
     /// was not for a queued command) is set, which Linux reports as
     /// `-ENOENT`.
     #[must_use]
     pub fn parse(page: &[u8; SECTOR_SIZE]) -> Option<Self> {
-        let csum = page.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        let (head, _) = page.split_first_chunk()?;
+        Some(Self {
+            checksum_ok: checksum(page) == 0,
+            ..Self::from_head(head)?
+        })
+    }
+
+    /// Everything but the checksum, which stays `false`.
+    pub(crate) fn from_head(page: &[u8; Self::HEAD]) -> Option<Self> {
         if page[0] & 0x80 != 0 {
             return None;
         }
@@ -706,7 +733,7 @@ impl NcqErrorLog {
             tag: page[0] & 0x1f,
             tf,
             sense,
-            checksum_ok: csum == 0,
+            checksum_ok: false,
         })
     }
 
@@ -714,7 +741,15 @@ impl NcqErrorLog {
     /// byte is computed.
     #[must_use]
     pub fn encode(tag: u8, tf: &Taskfile, not_queued: bool) -> [u8; SECTOR_SIZE] {
-        let mut p = [0u8; SECTOR_SIZE];
+        let mut page = [0u8; SECTOR_SIZE];
+        page[..Self::HEAD].copy_from_slice(&Self::to_head(tag, tf, not_queued));
+        seal(&mut page);
+        page
+    }
+
+    /// The bytes that are in use, but for the checksum.
+    pub(crate) fn to_head(tag: u8, tf: &Taskfile, not_queued: bool) -> [u8; Self::HEAD] {
+        let mut p = [0u8; Self::HEAD];
         p[0] = tag & 0x1f;
         if not_queued {
             p[0] |= 0x80;
@@ -730,10 +765,6 @@ impl NcqErrorLog {
         p[10] = tf.hob_lbah;
         p[12] = tf.nsect;
         p[13] = tf.hob_nsect;
-        let sum = p[..SECTOR_SIZE - 1]
-            .iter()
-            .fold(0u8, |a, b| a.wrapping_add(*b));
-        p[SECTOR_SIZE - 1] = 0u8.wrapping_sub(sum);
         p
     }
 

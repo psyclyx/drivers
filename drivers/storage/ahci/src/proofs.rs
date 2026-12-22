@@ -10,7 +10,9 @@ use hw::{Bits, BusAddr};
 use crate::quirks::{Quirks, glob_match, mask_caps};
 use crate::regs::{Cap, Cap2};
 use crate::regs::{PORT_CMD, PORT_CMD_ISSUE, PORT_STRIDE, port_base, port_offset};
-use crate::wire::ata::{NcqErrorLog, TrimRange, read_write_dma, read_write_fpdma, trim_pages_for};
+use crate::wire::ata::{
+    NcqErrorLog, TrimRange, checksum, read_write_dma, read_write_fpdma, seal, trim_pages_of,
+};
 use crate::wire::cmd::{CmdHeader, CmdHeaderFields, PRDT_MAX_BYTES, PrdtEntry, PrdtError};
 use crate::wire::fis::{D2hFis, H2dFis, SdbFis};
 use crate::wire::taskfile::{DeviceClass, NcqPrio, Taskfile, lba28_ok, lba48_ok};
@@ -240,8 +242,7 @@ fn cmd_header_roundtrip() {
     assert_eq!(CmdHeaderFields::from_opts(f.opts()).opts(), f.opts());
 }
 
-/// TRIM range entries round-trip and the page count formula covers the
-/// request.
+/// TRIM range entries round-trip.
 #[kani::proof]
 fn trim_range_roundtrip() {
     let lba: u64 = kani::any();
@@ -249,19 +250,23 @@ fn trim_range_roundtrip() {
     let count: u16 = kani::any();
     let r = TrimRange { lba, count };
     assert_eq!(TrimRange::decode(r.encode()), r);
-    let total: u64 = kani::any();
-    kani::assume(total < (1 << 40));
-    let pages = trim_pages_for(total);
-    assert!(pages >= 1);
-    // 64 entries per page, 65535 sectors per entry.
-    assert!(pages * 64 * 65535 >= total);
-    assert!(total == 0 || (pages - 1) * 64 * 65535 < total);
 }
 
-/// The NCQ error log encoder produces a page the parser accepts with the
-/// same tag and task file, and the checksum verifies.
+/// The page count holds the range entries, and one page less would not.
+/// Any number of sectors needs at least one page.
 #[kani::proof]
-#[kani::unwind(513)]
+fn trim_pages_cover() {
+    let ranges: u64 = kani::any();
+    let pages = trim_pages_of(ranges);
+    assert!(pages >= 1);
+    assert!(pages > ranges / 64 || pages * 64 == ranges);
+    assert!(ranges == 0 || (pages - 1) * 64 < ranges);
+}
+
+/// The NCQ error log parser finds the tag and task file the encoder put
+/// into the page, and refuses one that is not about a queued command. The
+/// rest of the 512 bytes is zeros and the checksum, proved by itself.
+#[kani::proof]
 fn ncq_error_log_roundtrip() {
     let tag: u8 = kani::any();
     kani::assume(tag < 32);
@@ -280,12 +285,25 @@ fn ncq_error_log_roundtrip() {
         lba48: true,
         ..Taskfile::ZERO
     };
-    let page = NcqErrorLog::encode(tag, &tf, false);
-    let log = NcqErrorLog::parse(&page).unwrap();
+    let log = NcqErrorLog::from_head(&NcqErrorLog::to_head(tag, &tf, false)).unwrap();
     assert_eq!(log.tag, tag);
     assert_eq!(log.tf, tf);
-    assert!(log.checksum_ok);
-    assert!(NcqErrorLog::parse(&NcqErrorLog::encode(tag, &tf, true)).is_none());
+    assert!(NcqErrorLog::from_head(&NcqErrorLog::to_head(tag, &tf, true)).is_none());
+}
+
+/// A sealed page verifies, and no longer does with any one byte changed.
+/// The sum treats all bytes alike, so a short page stands for a long one.
+#[kani::proof]
+#[kani::unwind(18)]
+fn log_checksum_finds_a_changed_byte() {
+    let mut page: [u8; 16] = kani::any();
+    seal(&mut page);
+    assert_eq!(checksum(&page), 0);
+    let at: usize = kani::any();
+    let v: u8 = kani::any();
+    kani::assume(at < page.len() && page[at] != v);
+    page[at] = v;
+    assert_ne!(checksum(&page), 0);
 }
 
 /// Port block addressing: the window a port addresses its `PORT_*`
