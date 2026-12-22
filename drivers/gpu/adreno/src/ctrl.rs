@@ -74,7 +74,10 @@ pub struct StallsTerminated;
 /// [`Controller::power_off`].
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "have the owner of GX_GDSCR set the bit, then call power_off"]
-pub struct RetainGx(());
+pub struct RetainGx {
+    /// The way down began with an abort: go on whatever happens.
+    forced: bool,
+}
 
 impl RetainGx {
     /// `RETAIN_FF_ENABLE`: GX keeps its register contents when the shader
@@ -266,12 +269,8 @@ impl<M: Mmio> Controller<M> {
         self.begin(hal, State::Identified)?;
         self.wrapper
             .write(regs::GMU_GX_SPTPRAC_POWER_CONTROL, SPTPRAC_POWER_ON);
-        self.shader(
-            hal,
-            Wait::ShaderOn,
-            SptpracPwrClkStatus::SPTPRAC_GDSC_POWER_ON,
-        )
-        .await?;
+        let on = SptpracPwrClkStatus::SPTPRAC_GDSC_POWER_ON;
+        self.shader(hal, Wait::ShaderOn, on, false).await?;
         lifecycle::enter(hal, &mut self.state, State::Powered);
         Ok(())
     }
@@ -281,11 +280,12 @@ impl<M: Mmio> Controller<M> {
         hal: &H,
         what: Wait,
         bit: hw::bits::Field<u32>,
+        forced: bool,
     ) -> Result<()> {
         let status = regs::GMU_SPTPRAC_PWR_CLK_STATUS;
         let bound = self.cfg.timeouts.shader;
-        wait::bit(hal, what, &self.wrapper, status, bit, true, bound).await?;
-        Ok(())
+        let done = wait::bit(hal, what, &self.wrapper, status, bit, true, bound);
+        check(hal, what, forced, done.await)
     }
 
     /// Rung 3: static registers (`a6xx_start()`). Ends in no
@@ -509,7 +509,7 @@ impl<M: Mmio> Controller<M> {
             let status = present(self.core.read(regs::CP_INTERRUPT_STATUS).0)?;
             return Err(Fault::Microcode { status }.into());
         }
-        let status = RbbmStatus(present(self.core.read(regs::RBBM_STATUS).0)?);
+        let status = self.status()?;
         // This very read keeps the first bit set.
         let busy = status.without(RbbmStatus::CP_AHB_BUSY_CX_MASTER).0 != 0;
         Ok(!busy && !causes.is_set(RbbmInt0::RBBM_HANG_DETECT))
@@ -573,11 +573,12 @@ impl<M: Mmio> Controller<M> {
             SqeCntl(0).with(SqeCntl::ENABLE, 1).with(SqeCntl::HALT, 1),
         );
         let capture = Capture {
-            status: present(core.read(regs::RBBM_STATUS).0)?,
             status3: core.read(regs::RBBM_STATUS3),
             ring: (core.read(regs::CP_RB_RPTR), core.read(regs::CP_RB_WPTR)),
             announced: core.read(regs::CP_SCRATCH_REG.at(2, 4)),
-            progress: self.streams()?,
+            progress: self.streams(),
+            // Last: it answers for the reads before it.
+            status: self.status()?.0,
         };
         lifecycle::enter(hal, &mut self.state, State::Aborted);
         Ok(capture)
@@ -621,28 +622,29 @@ impl<M: Mmio> Controller<M> {
             check(hal, what, forced, ack.await)?;
         }
         lifecycle::enter(hal, &mut self.state, State::Halted);
-        Ok(RetainGx(()))
+        Ok(RetainGx { forced })
     }
 
     /// Step 3 of both ways down: the shader core goes off. The caller then
     /// drops the bus vote, stops the clocks and cuts GX, and after an
     /// [`abort`](Self::abort) CX as well, and says so with
     /// [`power_lost`](Self::power_lost).
+    ///
+    /// As in [`halt`](Self::halt), a timeout is only noted after an abort:
+    /// cutting GX takes the shader core with it. After an orderly stop it is
+    /// an error, and the way on is an abort.
     pub async fn power_off<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         // By value: the promise is good for one power-down.
-        _: RetainGx,
+        retain: RetainGx,
     ) -> Result<()> {
         self.begin(hal, State::Halted)?;
         self.wrapper
             .write(regs::GMU_GX_SPTPRAC_POWER_CONTROL, SPTPRAC_POWER_OFF);
-        self.shader(
-            hal,
-            Wait::ShaderOff,
-            SptpracPwrClkStatus::SPTPRAC_GDSC_POWER_OFF,
-        )
-        .await?;
+        let off = SptpracPwrClkStatus::SPTPRAC_GDSC_POWER_OFF;
+        self.shader(hal, Wait::ShaderOff, off, retain.forced)
+            .await?;
         lifecycle::enter(hal, &mut self.state, State::Off);
         Ok(())
     }
@@ -693,28 +695,41 @@ impl<M: Mmio> Controller<M> {
     /// [`Watchdog`](crate::Watchdog).
     pub fn progress(&self) -> Result<Progress> {
         self.powered()?;
-        self.streams()
+        let progress = self.streams();
+        // Last: it answers for the reads before it.
+        self.status()?;
+        Ok(progress)
     }
 
-    /// `a6xx_progress()`.
-    fn streams(&self) -> Result<Progress> {
+    /// Whether the device is there is decided here and not from registers
+    /// that a user stream has a say in: it can put all ones in those.
+    fn status(&self) -> Result<RbbmStatus> {
+        present(self.core.read(regs::RBBM_STATUS).0).map(RbbmStatus)
+    }
+
+    /// `a6xx_progress()`. The addresses are whatever a stream asked for, in
+    /// the case of the second level unchecked.
+    fn streams(&self) -> Progress {
         let r = |reg| self.core.read::<u32>(reg);
-        let base = |lo, hi| Ok::<_, Error>(u64::from(present(r(hi))?) << 32 | u64::from(r(lo)));
+        let base = |lo, hi| u64::from(r(hi)) << 32 | u64::from(r(lo));
         let queued = self.core.read(regs::CP_ROQ_AVAIL_IB1);
-        Ok(Progress {
-            ib1: base(regs::CP_IB1_BASE, regs::CP_IB1_BASE_HI)?,
+        Progress {
+            ib1: base(regs::CP_IB1_BASE, regs::CP_IB1_BASE_HI),
             // Words already fetched have still to run.
             ib1_left: r(regs::CP_IB1_REM_SIZE).wrapping_add(queued.get(regs::RoqAvail::REM)),
-            ib2: base(regs::CP_IB2_BASE, regs::CP_IB2_BASE_HI)?,
+            ib2: base(regs::CP_IB2_BASE, regs::CP_IB2_BASE_HI),
             ib2_left: r(regs::CP_IB2_REM_SIZE),
-        })
+        }
     }
 
     /// Which unit caused a page fault. Ask while the fault is fresh.
     pub fn blame(&self, fault: &SmmuFault) -> Result<Block> {
         let client = if fault.is_cache() {
             self.powered()?;
-            present(self.core.read(regs::UCHE_CLIENT_PF))?
+            let client = self.core.read(regs::UCHE_CLIENT_PF);
+            // Streams can write that register.
+            self.status()?;
+            client
         } else {
             0
         };
@@ -732,7 +747,8 @@ fn check<H: Diag + ?Sized, T>(
 ) -> Result<()> {
     match result {
         // linux: a6xx_clear_pending_transactions(), whose callers go on to
-        // reset the GPU after a timeout.
+        // reset the GPU after a timeout, and a6xx_sptprac_disable(), which
+        // only logs one.
         Err(e @ wait::Waited::TimedOut { .. }) if forced => {
             hw::ignore(hal, what, Err::<(), _>(e));
             Ok(())
