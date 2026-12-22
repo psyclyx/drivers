@@ -22,7 +22,7 @@ use crate::regs::{Ctrl, Eecd, IVAR_VALID, Rah, Status, queue_reg, rdt, tdt};
 use crate::rss::{mrqc_value, rxcsum_value};
 use crate::rx::bsizepkt;
 use crate::sfp::{Reply, SfpMedia, eeprom_words, reply, sfp_media, sfp_read};
-use crate::tx::{MAX_DATA_PER_TXD, data_descriptors_needed};
+use crate::tx::data_descriptors_needed;
 use hw::{BusAddr, Segment};
 
 fn any_fc() -> FcMode {
@@ -337,28 +337,34 @@ fn bsizepkt_exact() {
     }
 }
 
-/// `TXD_USE_COUNT` over two segments of any length up to `PAYLEN`'s
-/// range: enough descriptors to cover every byte, and no more than one
-/// spare per segment. The per-descriptor limit is each value the driver
-/// uses or tests with (a symbolic divisor makes CBMC's divider circuit
-/// intractable; the proptest covers every limit).
+/// `TXD_USE_COUNT` over a segment of any length, at any limit: enough
+/// descriptors to cover every byte and none to spare.
 #[kani::proof]
 #[kani::unwind(3)]
+#[kani::stub(u32::div_ceil, div_ceil)]
 fn descriptors_cover_segments() {
-    let lens: [u32; 2] = kani::any();
-    let max = match kani::any::<u8>() % 3 {
-        0 => 1,
-        1 => 1000,
-        _ => MAX_DATA_PER_TXD,
-    };
-    for l in lens {
-        kani::assume(l <= 1 << 18);
-    }
-    let segs = lens.map(|l| Segment::new(BusAddr(0), l));
-    let n = data_descriptors_needed(segs.iter().copied(), max);
-    let total: u64 = lens.iter().map(|&l| u64::from(l)).sum();
-    assert!(u64::from(n) * u64::from(max) >= total);
-    assert!(u64::from(n) * u64::from(max) < total + 2 * u64::from(max));
+    let (len, limit): (u32, u32) = (kani::any(), kani::any());
+    let n = data_descriptors_needed([Segment::new(BusAddr(0), len)].into_iter(), limit);
+    let max = u64::from(limit.clamp(1, 0xffff));
+    let room = u64::from(n) * max;
+    assert!(room >= u64::from(len) && room - u64::from(len) < max);
+}
+
+/// A frame needs what its segments need, added up: with the division left
+/// out, which is proved above, each counts its length.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(u32::div_ceil, undivided)]
+fn descriptors_add_up() {
+    let lens: [u32; 3] = kani::any();
+    kani::assume(lens.iter().all(|&l| l <= 1 << 30));
+    let segments = lens.map(|l| Segment::new(BusAddr(0), l));
+    let n = data_descriptors_needed(segments.into_iter(), kani::any());
+    assert_eq!(n, lens[0] + lens[1] + lens[2]);
+}
+
+fn undivided(n: u32, _: u32) -> u32 {
+    n
 }
 
 /// Queue registers: queues 0-3 in the low block, 4-15 in the high block,
@@ -437,4 +443,15 @@ fn sfp_media_is_consistent() {
     if m.module_plugged && flags & 0x03 != 0 {
         assert!(m.media == MediaType::InternalSerdes && !m.sgmii_active);
     }
+}
+
+/// `u32::div_ceil` by its definition, as [`hw::stubs::div_ceil`] is for
+/// `u64`: the one `q` whose multiple of `d` lies in `n..n + d`.
+fn div_ceil(n: u32, d: u32) -> u32 {
+    assert!(d != 0);
+    let (n, d) = (u64::from(n), u64::from(d));
+    let q: u32 = kani::any();
+    let multiple = u64::from(q) * d;
+    kani::assume(multiple >= n && multiple - n < d);
+    q
 }
