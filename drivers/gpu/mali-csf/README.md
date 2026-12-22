@@ -143,6 +143,9 @@ T4 (equivalence of register traces with Linux) is not claimed.
 * **Random** (`tests/random.rs`): groups, faults, waits, heaps, power cycles and
   resets at once. 64 cases per run; 25,000 were run once.
 * **Kani**: 15 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
+* **Miri**: the 37 unit tests are clean (`MIRIFLAGS=-Zmiri-disable-isolation
+  PROPTEST_CASES=4 miri test -p pure-mali-csf --lib`). The scenarios were not run
+  under it.
 * **wasm**: `model/examples/mali_csf_wasm_demo.rs` runs under wasmtime, from
   `identify` to a job and through a power cycle.
 
