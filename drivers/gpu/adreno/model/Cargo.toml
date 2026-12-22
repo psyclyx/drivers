@@ -19,5 +19,8 @@ hw.workspace = true
 sim.workspace = true
 adreno.workspace = true
 
+[dev-dependencies]
+iommu.workspace = true
+
 [lints]
 workspace = true
