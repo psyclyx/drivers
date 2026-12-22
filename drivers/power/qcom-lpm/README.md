@@ -54,6 +54,10 @@ at the maximum 32-bit countdown.
 
 * Property tests and Kani cover field collisions, affinity, reserved bits,
   the extended suspend encoding and timer boundaries.
+* Kani also takes each call between start and stop from any state that use
+  can bring about, over any register values: it leaves such a state, a failed
+  wake keeps its vote and only a ready plan commits. Start and stop hand the
+  timer back as it was found.
 * A virtual-time device checks the disable, load and enable sequence.
   Tests exercise timer independence, the first wake, partial online masks,
   inherited ownership, expired deadlines, aborts and concurrent withdrawals.

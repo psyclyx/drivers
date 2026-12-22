@@ -582,3 +582,120 @@ impl<'a, M: Mmio, const N: usize, const G: usize> Controller<'a, M, N, G> {
         Ok(())
     }
 }
+
+#[cfg(kani)]
+impl<'a, M: Mmio, const N: usize, const G: usize> Controller<'a, M, N, G> {
+    /// The controller in any state that use can bring about.
+    pub(crate) fn any(regs: [Option<M>; G], cfg: Config<'a, G>) -> Self {
+        let mut c = Self::new(regs, cfg).unwrap();
+        for cpu in 0..N {
+            let wake: Option<u64> = kani::any();
+            let limits = Limits {
+                wake: wake.map(Instant::from_nanos),
+                latency_us: kani::any(),
+            };
+            let level = kani::any();
+            if kani::any() {
+                kani::assume(c.cpus.enter(cpu, Vote { level, limits }));
+            }
+        }
+        (c.saved, c.armed, c.retiring) = (kani::any(), kani::any(), kani::any());
+        if kani::any() {
+            let plan = Plan {
+                cpu: kani::any(),
+                group: kani::any(),
+                level: kani::any(),
+                cluster: kani::any(),
+                broadcast: kani::any(),
+                notify: kani::any(),
+            };
+            c.pending = Some(Pending {
+                plan,
+                mode: Mode::any(),
+            });
+        }
+        c.state = match kani::any::<u8>() {
+            0 => State::Attached,
+            1 => State::Handoff,
+            2 => State::Running,
+            3 => State::Voted,
+            4 => State::Preparing,
+            5 => State::Prepared,
+            6 => State::Sleeping,
+            7 => State::Waking,
+            8 => State::Interrupted,
+            _ => State::Stopped,
+        };
+        kani::assume(c.coherent());
+        c
+    }
+    /// What holds between any two calls. The proofs start from any such
+    /// state and show that each call leaves one.
+    pub(crate) fn coherent(&self) -> bool {
+        let idle = self.idle();
+        let all_idle = self.online() & !idle == 0;
+        // Only a group that is idle as a whole has a running timer.
+        for (i, g) in self.cfg.groups.iter().enumerate() {
+            let voted = g.members & idle != 0 && g.members & self.online() & !idle == 0;
+            if self.armed[i] && !(voted && self.regs[i].is_some()) {
+                return false;
+            }
+        }
+        // The plan is the vote of a waiting CPU, with levels that exist.
+        if let Some(Pending { plan, .. }) = self.pending
+            && !(self.index(plan.cpu) == Ok(plan.group)
+                && self
+                    .cpus
+                    .vote(plan.cpu)
+                    .is_some_and(|v| v.level == plan.level)
+                && usize::from(plan.level) < self.cfg.groups[plan.group].levels.len()
+                && usize::from(plan.cluster) < self.cfg.cluster.len()
+                && plan.notify == self.cfg.cluster[usize::from(plan.cluster)].notify
+                && (plan.cluster == 0 || self.state == State::Interrupted || all_idle))
+        {
+            return false;
+        }
+        let planned = self.pending.is_some();
+        let notify = self.pending.is_some_and(|p| p.plan.notify);
+        let returning = self.retiring != 0;
+        self.retiring & !idle == 0
+            && match self.state {
+                State::Attached | State::Handoff | State::Stopped => {
+                    idle == 0 && !planned && !returning
+                }
+                State::Running => !planned && !returning,
+                State::Voted => planned && !returning,
+                State::Preparing | State::Prepared => notify && !returning,
+                State::Sleeping => !planned && !returning && idle != 0 && all_idle,
+                State::Waking => returning,
+                State::Interrupted => planned || returning,
+            }
+    }
+    /// A wake that failed and has not been retried.
+    pub(crate) fn returning(&self, cpu: usize) -> bool {
+        self.retiring & (1 << cpu) != 0
+    }
+    /// The group's timer may be running.
+    pub(crate) fn armed(&self, group: usize) -> bool {
+        self.armed[group]
+    }
+    /// The plan that waits for its commit.
+    pub(crate) fn plan(&self) -> Option<(Plan, Mode)> {
+        self.pending.map(|p| (p.plan, p.mode))
+    }
+    /// What the CPU asked for.
+    pub(crate) fn limits(&self, cpu: usize) -> Option<Limits> {
+        self.cpus.vote(cpu).map(|v| v.limits)
+    }
+}
+
+#[cfg(kani)]
+impl Mode {
+    pub(crate) fn any() -> Self {
+        match kani::any::<u8>() {
+            0 => Self::Idle,
+            1 => Self::Quiescing,
+            _ => Self::Suspend,
+        }
+    }
+}
