@@ -79,6 +79,7 @@ members = [
   "subsys/mhi/model",
   "subsys/iommu",
   "subsys/iommu/model",
+  "subsys/gpu",
   "subsys/spi",
   "subsys/spi/model",
   "subsys/touch",
@@ -831,6 +832,7 @@ mhi = { package = "pure-mhi", path = "subsys/mhi" }
 mhi-model = { package = "pure-mhi-model", path = "subsys/mhi/model" }
 iommu = { package = "pure-iommu", path = "subsys/iommu" }
 iommu-model = { package = "pure-iommu-model", path = "subsys/iommu/model" }
+gpu = { package = "pure-gpu", path = "subsys/gpu" }
 spi = { package = "pure-spi", path = "subsys/spi" }
 spi-model = { package = "pure-spi-model", path = "subsys/spi/model" }
 touch = { package = "pure-touch", path = "subsys/touch" }

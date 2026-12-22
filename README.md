@@ -475,6 +475,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-dsi`](subsys/dsi/) | MIPI DSI link, packet, display timing and DCS operations + [`pure-dsi-model`](subsys/dsi/model/) |
 | [`pure-gcip-runtime`](subsys/gcip-runtime/) | Google accelerator resources and DMA domains + [`pure-gcip-runtime-model`](subsys/gcip-runtime/model/) |
 | [`pure-gpio`](subsys/gpio/) | Polarity, IRQ sense, reset pulses and GPIO key debounce + [`pure-gpio-model`](subsys/gpio/model/) |
+| [`pure-gpu`](subsys/gpu/) | GPU completion timelines, fault causes and reset scopes ([design](docs/gpu-design.md)) |
 | [`pure-gsa`](subsys/gsa/) | Google GSA firmware loader and hardware-manager protocol |
 | [`pure-i2c`](subsys/i2c/) | I2C/SMBus core: messages, `I2C_FUNC_*`, SMBus protocols and data, the `I2c`/`Smbus` adapter traits, `i2c_smbus_*` client helpers, masked byte writes, PEC, SMBus-over-I2C emulation (`include/linux/i2c.h`, `i2c-core-smbus.c`) + [`pure-i2c-model`](subsys/i2c/model/) (event-level targets, SMBus EEPROM, ideal adapter) |
 | [`pure-iif`](subsys/iif/) | Google direct inter-IP DMA fence tables and completion ownership |

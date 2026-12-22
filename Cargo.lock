@@ -3660,6 +3660,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gpu"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-gs-acpm"
 version = "0.1.0"
 dependencies = [
