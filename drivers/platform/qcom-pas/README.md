@@ -89,7 +89,7 @@ keep memory pinned pending platform recovery. Recover buffers only with
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Range and signal invariants | T3 | Seven Kani harnesses, arbitrary edge masks and interconnect group selection and shared supply and clock maxima |
+| Range and signal invariants | T3 | Eight Kani harnesses, arbitrary edge masks and interconnect group selection and shared supply and clock maxima |
 | Image, power and ownership sequencing | T2 | Monitor model checks metadata and payload bytes, BSS, ownership lists, cancellation, rejection and late completion |
 | PIL and SCM bandwidth | T2 | Shared votes, cancellation, partial releases, firmware lifecycle and real Qualcomm ICC and RPM clock providers |
 | [PIL power over RPM](tests/rpm.rs) | T2 | Two railway LDOs and a shared clock, including all 24 cancellation boundaries around RPM messages |
