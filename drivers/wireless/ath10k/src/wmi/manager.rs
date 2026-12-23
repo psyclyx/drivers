@@ -490,7 +490,8 @@ impl Management {
             }
             Request::Scan(scan) => {
                 ordinary(scan.id.vdev)?;
-                self.services.require(Feature::Scan)?;
+                // Not every firmware that scans announces Feature::Scan.
+                // Linux ath10k does not look at it either.
                 if self.scan.is_some() {
                     return Err(Invalid::Pending.into());
                 }
