@@ -26,6 +26,12 @@ fn ownership_and_data() {
     c.start(&sim).unwrap();
     sim.run_within(ms(20), async {
         assert_eq!(foreign.byte(&mut c, &sim, 0x40).await, Ok(0x54));
+        // Channel 1 belongs to somebody else.
+        assert_eq!(c.writer(PON), Ok(7));
+        assert_eq!(
+            c.writer(foreign),
+            Err(Error::Unsupported(Unsupported::Owner(foreign.id())))
+        );
         assert_eq!(
             foreign.write(&mut c, &sim, 0x40, &[255]).await,
             Err(Error::Unsupported(Unsupported::Owner(foreign.id())))

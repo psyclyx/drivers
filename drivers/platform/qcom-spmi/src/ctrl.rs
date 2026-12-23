@@ -194,6 +194,11 @@ impl<M: Mmio> Controller<M> {
             _ => Err(Error::Unsupported(Unsupported::Peripheral(page.id()))),
         }
     }
+    /// The channel that a write to this peripheral would use, for a caller
+    /// that has only some of them mapped.
+    pub fn writer(&self, page: Peripheral) -> Result<u16> {
+        self.route(page, true, false)
+    }
     /// Release after disabling owned IRQ lines.
     pub fn stop(&mut self, h: &(impl Diag + ?Sized)) -> Result<()> {
         if self.pending.is_some() || self.reserved.iter().any(|&b| b != 0) {
