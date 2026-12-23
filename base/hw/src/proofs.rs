@@ -12,7 +12,7 @@ use crate::dma::{BusAddr, HostDma, Segment};
 use crate::hal::NopHal;
 use crate::mmio::{Mmio, Reg};
 use crate::portio::{PortIo, PortWindow};
-use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot};
+use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot, WordRing};
 
 /// Any `width` low bits mask has exactly `width` ones, for every width.
 #[kani::proof]
@@ -709,4 +709,51 @@ fn desc_ring_restore_round_trips() {
     } else {
         assert!(r.is_empty() && !r.needs_doorbell());
     }
+}
+
+/// From any state, a device index releases exactly the words up to the first
+/// position with that index, and nothing that was not published.
+#[kani::proof]
+fn word_ring_release_by_index() {
+    let mut r = WordRing::<_, u32>::any(HostDma::new([0u8; 32], BusAddr(0)), 8);
+    let (head, rung) = (r.head(), r.published());
+    let index: u32 = kani::any();
+    if r.release_index(index) {
+        assert!(index < 8 && r.head() >= head && r.head() <= rung);
+        assert_eq!(r.index(r.head()), index);
+        assert!(r.head() - head < 8);
+    } else {
+        assert_eq!(r.head(), head);
+        assert!(index >= 8 || (u64::from(index).wrapping_sub(head) & 7) > rung - head);
+    }
+}
+
+/// From any state, a batch that is committed adds its words and one that is
+/// dropped adds nothing. The state stays one that [`WordRing::any`] knows,
+/// which is what lets the proof above start from there.
+#[kani::proof]
+#[kani::unwind(4)]
+fn word_ring_batch_keeps_the_state() {
+    let mut r = WordRing::<_, u32>::any(HostDma::new([0u8; 16], BusAddr(0)), 4);
+    let (head, rung, tail) = (r.head(), r.published(), r.tail());
+    let (asked, pushed): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(pushed <= 2);
+    let room = r.free();
+    let Some(mut b) = r.batch(asked) else {
+        assert!(asked > room);
+        return;
+    };
+    for _ in 0..pushed {
+        b.push(0);
+    }
+    let done = if kani::any() { b.commit() } else { None };
+    if let Some(end) = done {
+        assert!(pushed <= asked);
+        assert_eq!(end, tail + u64::from(pushed));
+    }
+    assert_eq!(r.tail(), done.unwrap_or(tail));
+    assert_eq!((r.head(), r.published()), (head, rung));
+    assert!(r.tail() - head < 4);
+    r.publish(&NopHal::new(), |t| assert_eq!(t, done.unwrap_or(tail)));
+    assert_eq!(r.published(), r.tail());
 }

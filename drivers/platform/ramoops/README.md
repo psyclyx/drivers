@@ -39,8 +39,9 @@ compared 131,072 writes on capacities 1 through 256, including a full
 inherited end cursor, with 35,250,287 identical image and readback bytes.
 65,536 crash prefixes matched the kernel formatter. T2 includes a warm
 restart, competing updates, malformed headers and a 111-access removal
-and ordering audit. Twelve tests and five Kani harnesses cover mapping
-and cursor arithmetic, disjoint logs and short timestamp round trips.
+and ordering audit. Twelve tests and eight Kani harnesses cover mapping
+and cursor arithmetic, disjoint logs, timestamp digits of any number and
+whole headers.
 No asynchronous operations. Criterion covers wrap calculations and
 timestamp parsing. `ramoops_wasm_demo` recovers a console from a prior
 model instance.

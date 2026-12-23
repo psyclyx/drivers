@@ -1,4 +1,5 @@
 # Integrating SoC drivers
+| Rendering | [Adreno on the N200](../drivers/gpu/adreno/tests/platform/main.rs) powers up through the real clock, power domain, SMMU and secure-call drivers. [One client over both GPUs](../subsys/gpu/tests/client/main.rs) checks isolation, faults, hangs and sleep. |
 
 Pick the controller by IP block, silicon revision and attached devices.
 The [crate index](../README.md#layout) links the drivers, their shared
@@ -33,7 +34,8 @@ chooses the drivers and passes resources from its own platform description.
 Silicon tables such as PLL parents, pin functions, register offsets, PMU
 programs and panel commands live with their respective blocks. The code
 for a board's power rails, address map, interrupt routing and boot order
-stays with the embedder. GPU rendering is outside this set of drivers.
+stays with the embedder. The GPU drivers run and isolate command streams.
+Building those streams is a user-space driver's job.
 
 ## Checking pin assignments
 

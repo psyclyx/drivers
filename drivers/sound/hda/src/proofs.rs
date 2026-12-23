@@ -213,15 +213,19 @@ fn pos_adj_bounds() {
 
 /// `build_bdl` over one segment writes exactly `periods` entries of
 /// `period_bytes` each, contiguous, IOC on every one, for every small
-/// geometry.
+/// geometry. There are twelve, taken one by one: with unknown sizes the
+/// nested loops of the layout cost minutes.
 #[kani::proof]
 #[kani::unwind(6)]
 fn bdl_build_one_segment() {
-    let periods: u32 = kani::any();
-    kani::assume(periods >= 2 && periods <= 4);
-    let period_k: u32 = kani::any();
-    kani::assume(period_k >= 1 && period_k <= 4);
-    let period = period_k * 128;
+    for periods in 2..=4 {
+        for units in 1..=4 {
+            bdl_of_one_segment(periods, units * 128);
+        }
+    }
+}
+
+fn bdl_of_one_segment(periods: u32, period: u32) {
     let buffer = periods * period;
     let mut bdl = HostDma::new([0u8; 64], BusAddr(0x1000));
     let seg = Segment::new(BusAddr(0x10_0000), buffer);
@@ -231,15 +235,13 @@ fn bdl_build_one_segment() {
     };
     let n = build_bdl(&mut bdl, &[seg], g, BdlOptions::default()).unwrap();
     assert_eq!(u32::from(n), periods);
-    let mut i = 0usize;
-    while i < periods as usize {
+    for i in 0..periods as usize {
         let mut b = [0u8; 16];
         b.copy_from_slice(&bdl.bytes()[i * 16..i * 16 + 16]);
         let e = BdlEntry::from_le_bytes(b);
         assert_eq!(e.addr, 0x10_0000 + i as u64 * u64::from(period));
         assert_eq!(e.len, period);
         assert!(e.ioc);
-        i += 1;
     }
 }
 

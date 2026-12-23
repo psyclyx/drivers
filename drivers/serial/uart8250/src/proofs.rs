@@ -10,7 +10,9 @@ use hw::ArrayMmio;
 use crate::ctrl::{thre_bug_decision, txen_bug_decision, xmitr_timeout};
 use crate::quirks::PortType;
 use crate::regs::{AccessWidth, Iir, Lcr, Lsr, Mcr, Msr, Regs, UART_DIV_MAX};
-use crate::wire::divisor::{baud_range, divisor_for, rate_of, uart_get_divisor};
+use crate::wire::divisor::{
+    BaudRange, Divisor, baud_range, divisor_for, latch, rate_of, uart_get_divisor,
+};
 use crate::wire::irq::{FifoCode, IrqEvent, IrqSource};
 use crate::wire::line::{DataBits, LineSettings, Parity, StopBits};
 use crate::wire::status::{Mctrl, ModemStatus, RxFlag, RxStatus};
@@ -31,50 +33,78 @@ fn divisor_is_round_closest() {
     assert!(c <= q * d + d / 2);
 }
 
-/// `divisor_for` only answers inside `baud_range`, its latch fits 16
-/// bits, never has a zero low byte with `UART_BUG_QUOT`, and `rate_of`
-/// is the rate of that latch.
+/// Every divisor from 1 to 65535 is its own latch value, no other has one,
+/// and `UART_BUG_QUOT` moves a zero low byte up by one.
 #[kani::proof]
-fn divisor_for_bounds() {
-    // CBMC cannot finish the divisions over a symbolic clock; take the
-    // clocks ports actually have (PC 1.8432 MHz, 14.7456 MHz, 24 MHz,
-    // 48 MHz, 200 MHz) and keep the rate and both quirks symbolic. The
-    // proptests in `wire/divisor.rs` cover every clock.
-    let uartclk: u32 = match kani::any::<u8>() % 5 {
-        0 => 1_843_200,
-        1 => 14_745_600,
-        2 => 24_000_000,
-        3 => 48_000_000,
-        _ => 200_000_000,
-    };
-    let baud: u32 = kani::any();
-    let magic: bool = kani::any();
-    let bug_quot: bool = kani::any();
-    match divisor_for(uartclk, baud, magic, bug_quot) {
-        Some(d) => {
-            assert!(baud_range(uartclk, magic).contains(baud));
-            assert!(d.quot >= 1);
-            assert!(u32::from(d.quot) <= UART_DIV_MAX);
-            if bug_quot {
-                assert!(d.quot & 0xff != 0);
-            }
-            assert_eq!(d.actual, rate_of(uartclk, d.quot, magic));
-            if !magic {
-                assert_eq!(d.actual, uartclk / (16 * u32::from(d.quot)));
-            }
+fn latch_values() {
+    let (quot, bug_quot): (u32, bool) = (kani::any(), kani::any());
+    let moved = u64::from(quot) + u64::from(bug_quot && quot & 0xff == 0);
+    match latch(quot, bug_quot) {
+        Some(l) => {
+            assert!(l != 0 && u64::from(l) == moved);
+            assert!(!bug_quot || l & 0xff != 0);
         }
-        None => {
-            assert!(
-                uartclk == 0
-                    || baud == 0
-                    || !baud_range(uartclk, magic).contains(baud)
-                    || uart_get_divisor(uartclk, baud) > UART_DIV_MAX
-                    || uart_get_divisor(uartclk, baud) == 0
-                    || (bug_quot && uart_get_divisor(uartclk, baud) == UART_DIV_MAX - 0xff)
-                    || (magic && baud >= uartclk / 12)
-            );
-        }
+        None => assert!(moved == 0 || moved > u64::from(UART_DIV_MAX)),
     }
+}
+
+/// `divisor_for` answers inside `baud_range` only, and there exactly when
+/// the divisor has a latch value; it reports the rate of that latch. For
+/// any clock: the three functions that divide are replaced by ones that
+/// give any value for their arguments, as only [`divisor_is_round_closest`]
+/// and the proptests in `wire/divisor.rs` need the real ones.
+#[kani::proof]
+#[kani::stub(uart_get_divisor, any_divisor)]
+#[kani::stub(baud_range, any_range)]
+#[kani::stub(rate_of, any_rate)]
+fn divisor_for_bounds() {
+    let (uartclk, baud): (u32, u32) = (kani::any(), kani::any());
+    let (magic, bug_quot): (bool, bool) = (kani::any(), kani::any());
+    let quot = if magic && baud >= uartclk / 6 {
+        0x8001
+    } else if magic && baud >= uartclk / 12 {
+        0x8002
+    } else {
+        any_divisor(uartclk, baud)
+    };
+    let possible = uartclk != 0 && baud != 0 && any_range(uartclk, magic).contains(baud);
+    let quot = if possible {
+        latch(quot, bug_quot)
+    } else {
+        None
+    };
+    let want = quot.map(|quot| Divisor {
+        quot,
+        actual: any_rate(uartclk, quot, magic),
+    });
+    assert_eq!(divisor_for(uartclk, baud, magic, bug_quot), want);
+}
+
+/// The range is in order and nothing overflows up to a 4 GHz clock, and a
+/// rate is never above the clock.
+#[kani::proof]
+fn ranges_and_rates() {
+    let (uartclk, magic): (u32, bool) = (kani::any(), kani::any());
+    kani::assume(uartclk <= 4_000_000_000);
+    let range = baud_range(uartclk, magic);
+    assert!(range.min <= range.max);
+    let quot: u16 = kani::any();
+    let rate = rate_of(uartclk, quot, magic);
+    assert!(rate <= uartclk && (quot != 0 || rate == 0));
+}
+
+fn any_divisor(uartclk: u32, baud: u32) -> u32 {
+    uartclk ^ baud.rotate_left(7)
+}
+fn any_range(uartclk: u32, magic: bool) -> BaudRange {
+    let min = if magic { !uartclk } else { uartclk };
+    BaudRange {
+        min: min & 0xffff,
+        max: min.rotate_left(9),
+    }
+}
+fn any_rate(uartclk: u32, quot: u16, magic: bool) -> u32 {
+    uartclk ^ u32::from(quot) ^ u32::from(magic) << 31
 }
 
 /// `LCR` encoding round-trips every line setting and never touches

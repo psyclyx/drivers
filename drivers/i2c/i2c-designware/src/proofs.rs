@@ -12,7 +12,7 @@
 use crate::abort::{AbortSource, CAUSE_MASK, Cause};
 use crate::regs::{CompParam1, Con, SDA_HOLD_MIN_VERS, SDA_HOLD_RX_MASK};
 use crate::timing::{
-    I2C_MAX_FAST_MODE_FREQ, SUPPORTED_SPEEDS, SclCounts, Speed, TimingInputs, fifo_depths,
+    I2C_MAX_FAST_MODE_FREQ, SUPPORTED_SPEEDS, SclCounts, Speed, TimingInputs, cycles, fifo_depths,
     master_cfg, queue_budget, recv_len, round_bus_speed, rx_threshold, scl_hcnt, scl_lcnt,
     sda_hold, set_timings_master,
 };
@@ -262,22 +262,33 @@ fn timings_without_clock() {
     }
 }
 
-/// The SCL count formulas round to the nearest cycle: `(HCNT + 3)` and
-/// `(LCNT + 1)` cycles of `ic_clk` are within half a cycle of
-/// `tSYMBOL + tf`. Bounded to clocks up to 2^20 kHz (1 GHz), periods up
-/// to 2^14 ns and fall times up to 2^11 ns so the 64-bit division by
-/// 10^6 stays tractable (about a minute); the proptests cover the full
-/// widths.
+/// The SCL count formulas: `HCNT + 3` and `LCNT + 1` are the cycles of
+/// `ic_clk` in `tSYMBOL + tf`, plus the offset, for any clock and times
+/// (they wrap as Linux's do), whatever [`cycles`] gives.
 #[kani::proof]
+#[kani::stub(cycles, any_cycles)]
 fn scl_counts_round_to_nearest() {
-    let clk: u32 = kani::any();
-    let t: u32 = kani::any();
-    let tf: u32 = kani::any();
-    kani::assume(clk >= 1000 && clk < 1 << 20);
-    kani::assume(t < 1 << 14 && tf < 1 << 11);
-    let want = u64::from(clk) * u64::from(t + tf);
-    let h = u64::from(scl_hcnt(clk, t, tf, 0).wrapping_add(3));
-    let l = u64::from(scl_lcnt(clk, t, tf, 0).wrapping_add(1));
-    assert!(h * 1_000_000 + 500_000 >= want && h * 1_000_000 <= want + 500_000);
-    assert!(l == h);
+    let (clk, t, tf): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+    let offset: i32 = kani::any();
+    let want = any_cycles(clk, t.wrapping_add(tf)).wrapping_add_signed(offset);
+    assert_eq!(scl_hcnt(clk, t, tf, offset).wrapping_add(3), want);
+    assert_eq!(scl_lcnt(clk, t, tf, offset).wrapping_add(1), want);
+}
+
+/// A number that depends on both.
+fn any_cycles(clk: u32, ns: u32) -> u32 {
+    clk.rotate_left(16) ^ ns
+}
+
+/// [`cycles`] rounds to the closest one: what is left of `clk * ns` and
+/// half a million is from `0..10^6`. Bounded to clocks up to 2^20 kHz
+/// (1 GHz) and 2^15 ns; the proptests cover the full widths.
+#[kani::proof]
+#[kani::solver(kissat)]
+fn cycles_round_to_nearest() {
+    let (clk, ns): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(clk < 1 << 20 && ns < 1 << 15);
+    let up = u64::from(clk) * u64::from(ns) + 500_000;
+    let left = up.wrapping_sub(u64::from(cycles(clk, ns)) * 1_000_000);
+    assert!(left < 1_000_000);
 }

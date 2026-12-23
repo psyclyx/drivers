@@ -1,0 +1,27 @@
+[package]
+name = "pure-gpu"
+description = "Pure, verified, no_std GPU vocabulary: completion timelines, fault causes and reset scopes shared by GPU drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gpu"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dev-dependencies]
+adreno.workspace = true
+adreno-model.workspace = true
+hw.workspace = true
+iommu.workspace = true
+mali-csf.workspace = true
+mali-csf-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

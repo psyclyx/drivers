@@ -211,7 +211,7 @@ The router checks the active path before changing the primary top-off
 current. A recovery sweep covers all 17 cancellation boundaries in a
 wireless buck session. Call `secure` and retry the limit after cancellation.
 
-128 tests and 22 Kani harnesses cover address and threshold encoding,
+128 tests and 24 Kani harnesses cover address and threshold encoding,
 conversions, image framing, interrupt priority and power limits. Tests
 use the I²C targets in `pure-max77779-model` to exercise POR, NAK, lock
 restoration, deadlines, capture wrap, simultaneous alarms, failure

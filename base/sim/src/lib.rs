@@ -21,6 +21,9 @@
 //!   Scenario tests allocate bus memory from [`DMA_BASE`].
 //! * [`Bus::set_dma_route`] translates or denies device memory requests
 //!   while preserving the physical backing and CPU trace.
+//! * [`Bus::set_cpu_cache`] makes memory non-coherent: the CPU and device
+//!   views differ until `sync_for_device` and `sync_for_cpu`.
+//! * [`sweep`] shares the runs of an exhaustive test between the cores.
 //! * [`Interruption`] pauses a provider before or after one effect to
 //!   exercise cancellation recovery at every callback boundary.
 //!
@@ -38,12 +41,15 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
+mod cache;
 mod dma;
 pub use dma::{DmaAccess, DmaFault, DmaPages};
 mod interruption;
 pub use interruption::Interruption;
 pub mod pci;
 pub mod regfile;
+mod sweep;
+pub use sweep::sweep;
 pub mod trace;
 
 use std::cell::RefCell;
@@ -132,6 +138,7 @@ pub struct Bus {
     regions: BTreeMap<u64, Vec<u8>>,
     next: u64,
     route: Option<dma::Route>,
+    cache: Option<cache::CpuCache>,
 }
 
 impl Bus {
@@ -142,6 +149,7 @@ impl Bus {
             regions: BTreeMap::new(),
             next: base.0,
             route: None,
+            cache: None,
         }
     }
 
@@ -965,14 +973,17 @@ impl<D: Device> DmaBuffer for SimDma<D> {
         assert!(end <= self.len, "DMA zero out of bounds");
         self.record(DmaOp::Write, offset, len, (len <= 8).then_some(0));
         let mut inner = self.sim.inner.borrow_mut();
-        let region = inner.cx.bus.regions.get_mut(&self.addr.0).unwrap();
-        region[offset..end].fill(0);
+        inner.cx.bus.cpu_zero(self.addr, offset, len);
     }
     fn sync_for_device(&self, offset: usize, len: usize) {
         self.record(DmaOp::SyncForDevice, offset, len, None);
+        let mut inner = self.sim.inner.borrow_mut();
+        inner.cx.bus.cpu_clean(self.addr, offset, len);
     }
     fn sync_for_cpu(&self, offset: usize, len: usize) {
         self.record(DmaOp::SyncForCpu, offset, len, None);
+        let mut inner = self.sim.inner.borrow_mut();
+        inner.cx.bus.cpu_invalidate(self.addr, offset, len);
     }
     fn bus_addr(&self) -> BusAddr {
         self.addr
@@ -983,14 +994,17 @@ impl<D: Device> DmaBuffer for SimDma<D> {
     fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
         let end = offset.checked_add(dst.len()).expect("DMA range overflow");
         assert!(end <= self.len, "DMA read out of bounds");
-        dst.copy_from_slice(&self.sim.inner.borrow().cx.bus.region(self.addr)[offset..end]);
+        let mut inner = self.sim.inner.borrow_mut();
+        inner.cx.bus.cpu_read(self.addr, offset, dst);
+        drop(inner);
         self.record(DmaOp::Read, offset, dst.len(), Dma::small_value(dst));
     }
     fn write_bytes(&mut self, offset: usize, src: &[u8]) {
         let end = offset.checked_add(src.len()).expect("DMA range overflow");
         assert!(end <= self.len, "DMA write out of bounds");
         self.record(DmaOp::Write, offset, src.len(), Dma::small_value(src));
-        self.sim.inner.borrow_mut().cx.bus.region_mut(self.addr)[offset..end].copy_from_slice(src);
+        let mut inner = self.sim.inner.borrow_mut();
+        inner.cx.bus.cpu_write(self.addr, offset, src);
     }
 }
 

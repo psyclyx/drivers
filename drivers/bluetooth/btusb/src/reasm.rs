@@ -114,31 +114,14 @@ impl<const N: usize> Reassembler<N> {
         if self.complete {
             return (0, Fed::Complete);
         }
-        let hdr = self.kind.header_len();
         let mut used = 0usize;
         while used < len {
-            if self.len == 0 && self.expect == 0 {
-                self.expect = hdr;
-            }
-            let n = self.expect.min(len - used);
-            // `len + expect` never exceeds N: checked when the header completes.
-            src.read_into(off + used, &mut self.buf[self.len..self.len + n]);
-            self.len += n;
-            self.expect -= n;
+            let Some(n) = self.take(src, off + used, len - used) else {
+                self.reset();
+                return (len, Fed::Corrupt);
+            };
             used += n;
-            if self.len == hdr && self.expect == 0 {
-                let plen = self
-                    .kind
-                    .payload_len(&self.buf[..hdr])
-                    .unwrap_or(usize::MAX);
-                if plen > N.saturating_sub(hdr) {
-                    self.reset();
-                    return (len, Fed::Corrupt);
-                }
-                self.expect = plen;
-            }
-            if self.expect == 0 && self.len >= hdr {
-                self.complete = true;
+            if self.complete {
                 let rest = len - used;
                 if self.kind == PacketType::Event && rest > 0 && rest < EVENT_HDR_SIZE {
                     self.dropped += rest as u32;
@@ -148,6 +131,71 @@ impl<const N: usize> Reassembler<N> {
             }
         }
         (used, Fed::NeedMore)
+    }
+
+    /// Take the rest of the header or of the payload, as far as the `len`
+    /// bytes at `off` have it, and return how much that was. `None` for a
+    /// header that announces more than the buffer holds.
+    #[inline]
+    pub(crate) fn take<S: ByteSource + ?Sized>(
+        &mut self,
+        src: &S,
+        off: usize,
+        len: usize,
+    ) -> Option<usize> {
+        let hdr = self.kind.header_len();
+        if self.len == 0 && self.expect == 0 {
+            self.expect = hdr;
+        }
+        let n = self.expect.min(len);
+        // `len + expect` never exceeds N: checked when the header completes.
+        src.read_into(off, &mut self.buf[self.len..self.len + n]);
+        self.len += n;
+        self.expect -= n;
+        if self.len == hdr && self.expect == 0 {
+            let plen = self
+                .kind
+                .payload_len(&self.buf[..hdr])
+                .unwrap_or(usize::MAX);
+            if plen > N.saturating_sub(hdr) {
+                return None;
+            }
+            self.expect = plen;
+        }
+        self.complete = self.expect == 0 && self.len >= hdr;
+        Some(n)
+    }
+
+    /// Any state between two pieces of a packet.
+    #[cfg(kani)]
+    pub(crate) fn any(kind: PacketType) -> Self {
+        let r = Self {
+            kind,
+            buf: kani::any(),
+            len: kani::any(),
+            expect: kani::any(),
+            complete: false,
+            dropped: kani::any(),
+        };
+        kani::assume(r.is_valid());
+        r
+    }
+
+    /// What is there and what is missing make up the header, or header and
+    /// announced payload, and fit the buffer. Complete is when nothing of
+    /// the latter is missing.
+    #[cfg(kani)]
+    pub(crate) fn is_valid(&self) -> bool {
+        let hdr = self.kind.header_len();
+        if self.len < hdr {
+            let fresh = self.len == 0 && self.expect == 0;
+            return !self.complete && (fresh || self.expect == hdr - self.len);
+        }
+        let payload = self.kind.payload_len(&self.buf[..hdr]).unwrap();
+        self.len <= N
+            && self.expect <= N - self.len
+            && self.len + self.expect == hdr + payload
+            && self.complete == (self.expect == 0)
     }
 }
 

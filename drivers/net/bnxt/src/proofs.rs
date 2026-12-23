@@ -4,10 +4,12 @@
 //! register locations and status classes.
 
 use crate::ctrl::{Timeouts, command_bound, dsecs};
+use crate::ctx::{CtxKind, CtxPlan, Planned, Shape};
 use crate::hwrm::{Geometry, RESP_OFF, WINDOW};
 use crate::regs::{RegLoc, fw_status};
 use crate::ring::{PAGE, PTE_LAST, PTE_NEXT_TO_LAST, PTE_VALID, mem_bytes, pages, pte};
 use crate::wire::bd::{TxBdWord, first_flags, lhint, split_tx_opaque, tx, tx_bd, tx_opaque};
+use crate::wire::bs::CtxCaps;
 use crate::wire::cmpl::AsyncCmpl;
 use crate::wire::cmpl::{is_valid, v_for};
 use crate::wire::db::{
@@ -338,6 +340,7 @@ fn ctx_levels() {
 /// winning, as `clamp_t()`), and away from the bounds it is the smallest
 /// multiple at or above the request.
 #[kani::proof]
+#[kani::stub(u64::div_ceil, hw::stubs::div_ceil)]
 fn ctx_entries() {
     use crate::ctx::entries_for;
     use crate::wire::bs::CtxCaps;
@@ -386,58 +389,61 @@ fn ctx_entries_and_attrs() {
     assert_eq!(a, d.min(2));
 }
 
-/// The arena layout: every instance of every planned type starts where the
-/// previous one ends, so no two tables share a page and all of them fit
-/// in the plan's page count.
+/// The arena layout over the types, any number of pages each: the first
+/// starts at 0, every other where the previous one ends, and the last
+/// ends at the plan's page count.
 #[kani::proof]
 #[kani::unwind(10)]
+#[kani::stub(Planned::pages, any_pages)]
 fn ctx_arena_is_disjoint() {
-    use crate::ctx::{CtxKind, CtxPlan, KINDS, Planned, Shape};
-    use crate::wire::bs::CtxCaps;
-    let kidx = kani::any::<usize>() % KINDS;
     let mut p = CtxPlan::default();
-    let mut total = 0u64;
-    for i in 0..KINDS {
-        let used: bool = kani::any();
-        let depth: u8 = kani::any();
-        let data: u32 = kani::any();
-        let tables: u32 = kani::any();
-        // One instance everywhere but the kind under test, which has up
-        // to eight (the fast-path TQM rings).
-        let bmap: u32 = if i == kidx {
-            u32::from(kani::any::<u8>())
-        } else {
-            0
-        };
-        kani::assume(depth <= 2 && data >= 1 && data <= 1 << 18 && tables <= 512);
-        let caps = CtxCaps {
-            instance_bmap: bmap,
-            ..CtxCaps::default()
-        };
-        p.kinds[i] = Planned {
-            used,
-            caps,
-            entries: 1,
-            shape: Shape {
-                depth,
-                data_pages: data,
-                tables,
-            },
-        };
-        total += p.kinds[i].pages();
+    for k in &mut p.kinds {
+        k.entries = kani::any();
+        p.pages += k.pages();
     }
-    p.pages = total;
-    let k = CtxKind::ALL[kidx];
-    let pl = *p.get(k);
-    kani::assume(pl.used);
+    let mut end = 0;
+    for k in CtxKind::ALL {
+        assert_eq!(p.first_page(k, 0), end);
+        end += p.get(k).pages();
+    }
+    assert_eq!(end, p.pages);
+}
+
+/// Any number that depends on the planned type.
+fn any_pages(k: &Planned) -> u64 {
+    u64::from(k.entries)
+}
+
+/// Within a type, every instance starts where the previous one ends, and
+/// the last one ends where the type does. The types before it move them
+/// all alike.
+#[kani::proof]
+#[kani::unwind(10)]
+fn ctx_instances_are_end_to_end() {
+    let shape = Shape {
+        depth: kani::any(),
+        data_pages: kani::any(),
+        tables: kani::any(),
+    };
+    kani::assume(shape.data_pages <= 1 << 18 && shape.tables <= 512);
+    let caps = CtxCaps {
+        instance_bmap: kani::any(),
+        ..CtxCaps::default()
+    };
+    let mut p = CtxPlan::default();
+    p.kinds[CtxKind::Ftqm as usize] = Planned {
+        used: true,
+        caps,
+        entries: 1,
+        shape,
+    };
+    p.kinds[0].used = true;
+    p.kinds[0].shape.data_pages = kani::any();
+    kani::assume(p.kinds[0].shape.data_pages <= 1 << 18);
+    let at = |inst| p.first_page(CtxKind::Ftqm, inst);
     let inst: u32 = kani::any();
-    kani::assume(inst < pl.caps.instances());
-    let start = p.first_page(k, inst);
-    let end = start + u64::from(pl.shape.pages());
-    assert!(end <= p.pages);
-    if inst + 1 < pl.caps.instances() {
-        assert_eq!(p.first_page(k, inst + 1), end);
-    } else if (k as usize) + 1 < KINDS {
-        assert_eq!(p.first_page(CtxKind::ALL[k as usize + 1], 0), end);
-    }
+    kani::assume(inst < caps.instances());
+    assert_eq!(at(inst) + u64::from(shape.pages()), at(inst + 1));
+    let pages = p.get(CtxKind::Ftqm).pages();
+    assert_eq!(at(caps.instances()), at(0) + pages);
 }

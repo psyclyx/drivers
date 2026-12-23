@@ -42,6 +42,49 @@ impl<B: ?Sized, C: Level<B> + ?Sized, M: Level<B> + ?Sized> Power for Rails<'_, 
                 .level(self.bus, h, level)
                 .await
                 .map_err(|e| e.bus_kind()),
+            // Only the graphics controller votes here. See [`GpuRails`].
+            Rail::Gx => Err(hw::Kind::Unsupported),
         }
+    }
+}
+/// The graphics controller's three rails sharing a transport.
+pub struct GpuRails<'a, B: ?Sized, C: ?Sized, M: ?Sized, G: ?Sized> {
+    /// Transport.
+    pub bus: &'a mut B,
+    /// Core.
+    pub cx: &'a mut C,
+    /// Memory.
+    pub mx: &'a mut M,
+    /// Graphics core.
+    pub gx: &'a mut G,
+}
+impl<B, C, M, G> Power for GpuRails<'_, B, C, M, G>
+where
+    B: ?Sized,
+    C: Level<B> + ?Sized,
+    M: Level<B> + ?Sized,
+    G: Level<B> + ?Sized,
+{
+    type Error = hw::Kind;
+    async fn set<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        rail: Rail,
+        level: u16,
+    ) -> Result<(), Self::Error> {
+        if rail == Rail::Gx {
+            return self
+                .gx
+                .level(self.bus, h, level)
+                .await
+                .map_err(|e| e.bus_kind());
+        }
+        Rails {
+            bus: &mut *self.bus,
+            cx: &mut *self.cx,
+            mx: &mut *self.mx,
+        }
+        .set(h, rail, level)
+        .await
     }
 }

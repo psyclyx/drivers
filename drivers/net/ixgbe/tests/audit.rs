@@ -195,9 +195,7 @@ fn surprise_removal_at_every_access_of_x540_bring_up_is_gone() {
     let cfg = ModelConfig::x540();
     let n = clean(&cfg);
     eprintln!("x540 bring-up: {n} register accesses");
-    for k in 0..n {
-        check(&cfg, k, n);
-    }
+    sim::sweep(n, |k| check(&cfg, k, n));
 }
 
 #[test]
@@ -205,9 +203,7 @@ fn surprise_removal_at_every_access_of_82599_sfp_bring_up_is_gone() {
     let cfg = ModelConfig::default();
     let n = clean(&cfg);
     eprintln!("82599 SFP bring-up: {n} register accesses");
-    for k in 0..n {
-        check(&cfg, k, n);
-    }
+    sim::sweep(n, |k| check(&cfg, k, n));
 }
 
 #[test]
@@ -215,7 +211,5 @@ fn surprise_removal_at_every_access_of_x550_bring_up_is_gone() {
     let cfg = ModelConfig::x550();
     let n = clean(&cfg);
     eprintln!("x550 bring-up: {n} register accesses");
-    for k in 0..n {
-        check(&cfg, k, n);
-    }
+    sim::sweep(n, |k| check(&cfg, k, n));
 }

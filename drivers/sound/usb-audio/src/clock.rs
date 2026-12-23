@@ -327,38 +327,45 @@ impl Walk {
         // (never visited) id or advances a selector's pin cursor, so the
         // loop is bounded; the bound below is a belt for that argument.
         for _ in 0..(256 * 4 + MAX_DEPTH * 260) {
-            match self.state {
-                State::Done(r) => return Action::Done(r),
-                State::AwaitValid { id, .. } => return Action::CheckValid { source: id },
-                State::AwaitGet => {
-                    let id = self.top().sel.clock_id;
-                    return Action::GetSelector { selector: id };
-                }
-                State::AwaitSet { .. } => {
-                    let f = *self.top();
-                    return Action::SetSelector {
-                        selector: f.sel.clock_id,
-                        pin: f.cur,
-                    };
-                }
-                State::AwaitOtherSet { .. } => {
-                    let f = *self.top();
-                    let Phase::Others(i) = f.phase else {
-                        self.state = State::Done(Err(ClockError::TooDeep));
-                        continue;
-                    };
-                    return Action::SetSelector {
-                        selector: f.sel.clock_id,
-                        pin: i,
-                    };
-                }
-                State::Enter { id, validate } => self.enter(graph, id, validate),
-                State::Return(r) => self.ret(r),
-                State::NextOther => self.next_other(),
+            if let Some(action) = self.turn(graph) {
+                return action;
             }
         }
         self.state = State::Done(Err(ClockError::TooDeep));
         Action::Done(Err(ClockError::TooDeep))
+    }
+
+    /// One turn: the action to wait for, or a move to the next state.
+    fn turn(&mut self, graph: &ClockGraph) -> Option<Action> {
+        match self.state {
+            State::Done(r) => return Some(Action::Done(r)),
+            State::AwaitValid { id, .. } => return Some(Action::CheckValid { source: id }),
+            State::AwaitGet => {
+                let selector = self.top().sel.clock_id;
+                return Some(Action::GetSelector { selector });
+            }
+            State::AwaitSet { .. } => {
+                let f = *self.top();
+                return Some(Action::SetSelector {
+                    selector: f.sel.clock_id,
+                    pin: f.cur,
+                });
+            }
+            State::AwaitOtherSet { .. } => {
+                let f = *self.top();
+                if let Phase::Others(pin) = f.phase {
+                    return Some(Action::SetSelector {
+                        selector: f.sel.clock_id,
+                        pin,
+                    });
+                }
+                self.state = State::Done(Err(ClockError::TooDeep));
+            }
+            State::Enter { id, validate } => self.enter(graph, id, validate),
+            State::Return(r) => self.ret(r),
+            State::NextOther => self.next_other(),
+        }
+        None
     }
 
     fn absorb(&mut self, answer: Answer) {
@@ -542,6 +549,95 @@ impl Walk {
             },
             None => State::Return(Err(ClockError::NotFound(0))),
         };
+    }
+}
+
+/// The proof that a walk is sound, turn by turn.
+#[cfg(kani)]
+impl Walk {
+    /// Any state a walk of `graph` can be in, as far as its last open frame
+    /// shows.
+    pub(crate) fn any(graph: &ClockGraph, policy: WalkPolicy) -> Self {
+        let r = if kani::any() {
+            Ok(kani::any())
+        } else {
+            Err(ClockError::NotFound(kani::any()))
+        };
+        let (id, flag): (u8, bool) = (kani::any(), kani::any());
+        let mut stack = [EMPTY_FRAME; MAX_DEPTH];
+        for f in &mut stack {
+            f.sel = ClockSelector {
+                clock_id: kani::any(),
+                nr_in_pins: kani::any(),
+                sources: kani::any(),
+                controls: kani::any(),
+                name: 0,
+            };
+            f.validate = kani::any();
+            f.cur = kani::any();
+            if kani::any() {
+                f.phase = Phase::Others(kani::any());
+            }
+        }
+        let w = Self {
+            visited: kani::any(),
+            stack,
+            depth: kani::any(),
+            state: match kani::any::<u8>() {
+                0 => State::Enter { id, validate: flag },
+                1 => State::AwaitValid { id, external: flag },
+                2 => State::AwaitGet,
+                3 => State::AwaitSet { r },
+                4 => State::AwaitOtherSet { r },
+                5 => State::Return(r),
+                6 => State::NextOther,
+                _ => State::Done(r),
+            },
+            policy,
+        };
+        kani::assume(w.is_valid(graph, usize::from(w.depth).saturating_sub(1)));
+        w
+    }
+
+    /// The `n`th frame, if open, is a selector of the graph, every id found
+    /// or to be checked is a source of it, and what is asked about a selector
+    /// is asked with one open.
+    pub(crate) fn is_valid(&self, graph: &ClockGraph, n: usize) -> bool {
+        let depth = usize::from(self.depth);
+        let selector = |f: &Frame| graph.selector(f.sel.clock_id).is_some();
+        let found =
+            |r: Result<u8, ClockError>| r.is_err() || graph.source(r.unwrap_or(0)).is_some();
+        depth <= MAX_DEPTH
+            && (n >= depth || selector(&self.stack[n]))
+            && match self.state {
+                State::Enter { .. } => true,
+                State::AwaitValid { id, .. } => graph.source(id).is_some(),
+                State::AwaitGet | State::NextOther => depth > 0,
+                State::AwaitSet { r } | State::AwaitOtherSet { r } => depth > 0 && found(r),
+                State::Return(r) | State::Done(r) => found(r),
+            }
+    }
+
+    /// A turn that keeps the state valid. It needs the last open frame to be;
+    /// and as any frame stays so by itself, all of them do.
+    pub(crate) fn checked_turn(&mut self, graph: &ClockGraph) -> Option<Action> {
+        let n = self.any_frame(graph);
+        let action = self.turn(graph);
+        assert!(self.is_valid(graph, n));
+        action
+    }
+
+    /// The same for an answer.
+    pub(crate) fn checked_absorb(&mut self, graph: &ClockGraph, answer: Answer) {
+        let n = self.any_frame(graph);
+        self.absorb(answer);
+        assert!(self.is_valid(graph, n));
+    }
+
+    fn any_frame(&self, graph: &ClockGraph) -> usize {
+        let n = kani::any();
+        kani::assume(n < MAX_DEPTH && self.is_valid(graph, n));
+        n
     }
 }
 

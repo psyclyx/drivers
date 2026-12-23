@@ -619,11 +619,11 @@ impl<M: Mmio, D: DmaBuffer> crate::transport::Queues for IoQueue<M, D> {
 #[must_use]
 pub fn restore_tags(slots: u32, outstanding: u64) -> TagSet<u64> {
     let mut tags: TagSet<u64> = TagSet::with_count(slots);
-    let mut m: u64 = outstanding & tags.usable();
-    while m != 0 {
-        let tag = m.trailing_zeros() as u8;
-        m &= m - 1;
-        tags.reserve_tag(tag);
+    for tag in 0..MAX_SLOTS as u8 {
+        if outstanding & (1 << tag) != 0 {
+            // Does nothing for a tag that is no slot.
+            tags.reserve_tag(tag);
+        }
     }
     tags
 }

@@ -85,7 +85,7 @@ Each row links to a driver or family crate and its model where available.
 |-------|-------|------|
 | clock | [`pure-exynos-cmu`](drivers/clock/exynos-cmu/) | Exynos Zuma clock management units, serial clocks and Q-channel control + [`pure-exynos-cmu-model`](drivers/clock/exynos-cmu/model/) |
 | clock | [`pure-gs-dvfs`](drivers/clock/gs-dvfs/) | Google Tensor ACPM frequency and voltage scaling with ECT and FVMAP + [`pure-gs-dvfs-model`](drivers/clock/gs-dvfs/model/) |
-| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC and DISPCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
+| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC, DISPCC and GPUCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
 | clock | [`pure-qcom-epss`](drivers/clock/qcom-epss/) | Qualcomm EPSS CPU performance domains and CPUCP L3 votes + [`pure-qcom-epss-model`](drivers/clock/qcom-epss/model/) |
 | clock | [`pure-qcom-rpmcc`](drivers/clock/qcom-rpmcc/) | Qualcomm SMD RPM clock and oscillator votes + [`pure-qcom-rpmcc-model`](drivers/clock/qcom-rpmcc/model/) |
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
@@ -102,7 +102,7 @@ Each row links to a driver or family crate and its model where available.
 | watchdog | [`pure-qcom-core-hang`](drivers/watchdog/qcom-core-hang/) | Qualcomm secure per-CPU stall detector + [`pure-qcom-core-hang-model`](drivers/watchdog/qcom-core-hang/model/) |
 | watchdog | [`pure-qcom-wdt`](drivers/watchdog/qcom-wdt/) | Qualcomm MSM APSS watchdog + [`pure-qcom-wdt-model`](drivers/watchdog/qcom-wdt/model/) |
 
-#### Displays, accelerators and LEDs (19)
+#### Displays, GPUs, accelerators and LEDs (21)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -123,6 +123,8 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
+| gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
+| gpu | [`pure-mali-csf`](drivers/gpu/mali-csf/) | Arm Mali CSF GPU, architecture 11 (tTUx, Mali-G715): reset, firmware, address spaces, queue groups, tiler heap and recovery ([design](docs/gpu-design.md)) + [`pure-mali-csf-model`](drivers/gpu/mali-csf/model/) |
 | leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
 
@@ -144,7 +146,7 @@ Each row links to a driver or family crate and its model where available.
 | iommu | [`pure-amd-iommu`](drivers/iommu/amd-iommu/) | AMD-Vi DMA remapping, host (v1) translation: the ACPI IVRS table, EFR and PCI capability decode with Linux's CPU errata, device table entries written in Linux's half order, the command buffer (`COMPLETION_WAIT` store, DTE/pages/IOTLB/all invalidations; sync submit/poll) and event log, AMD v1 page tables in caller pages with every page size (next-level-7 encoding) and all-or-nothing map/unmap returning `Flush` values under Linux's `NpCache` rules (`drivers/iommu/amd/{init,iommu}.c`, `generic_pt/fmt/amdv1.h`) + [`pure-amd-iommu-model`](drivers/iommu/amd-iommu/model/) (IOMMU with DTE cache and IOTLB, v1 walker, command buffer, event log, faults) |
 | iommu | [`pure-gs-s2mpu`](drivers/iommu/gs-s2mpu/) | Google v9 stage-2 DMA memory protection unit, protection tables and invalidation barriers + [`pure-gs-s2mpu-model`](drivers/iommu/gs-s2mpu/model/) |
 | iommu | [`pure-intel-iommu`](drivers/iommu/intel-iommu/) | Intel VT-d DMA remapping, legacy mode: root/context tables, second-level page tables in caller pages with all-or-nothing map/unmap, register and queued invalidation (sync submit/poll) under Linux's caching-mode rules as returned `Flush` values, fault records, the ACPI DMAR table (`drivers/iommu/intel/{iommu,dmar,cache}.c`) + [`pure-intel-iommu-model`](drivers/iommu/intel-iommu/model/) (unit with context cache and IOTLB, CM, QI, faults) |
-| iommu | [`pure-smmu-v2`](drivers/iommu/smmu-v2/) | Arm SMMUv2 and Qualcomm Qsmmu v500 stage-1 translation, stream matching and TBU control + [`pure-smmu-v2-model`](drivers/iommu/smmu-v2/model/) |
+| iommu | [`pure-smmu-v2`](drivers/iommu/smmu-v2/) | Arm SMMUv2 and Qualcomm Qsmmu v500 stage-1 translation, stream matching, TBU control and context banks switched by the Adreno command processor + [`pure-smmu-v2-model`](drivers/iommu/smmu-v2/model/) |
 | iommu | [`pure-smmu-v3`](drivers/iommu/smmu-v3/) | Arm SMMUv3: ID decode with Linux's errata and options, bring-up and disable, command queue (sync submit/poll, `CMD_SYNC`, error skip) and event queue as values, linear and two-level stream tables, hitless STE/CD updates, stage-1 LPAE page tables in caller pages with all-or-nothing map/unmap returning `Flush` values, range TLBI, GERROR (`drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c`, `io-pgtable-arm.c`) + [`pure-smmu-v3-model`](drivers/iommu/smmu-v3/model/) (SMMU with STE/CD/TLB/walk caches, stage-1 walker, event queue, faults) |
 | iommu | [`pure-sysmmu-v9`](drivers/iommu/sysmmu-v9/) | Samsung SysMMU v9 and PCIe SysMMU DMA translation and fault handling + [`pure-sysmmu-v9-model`](drivers/iommu/sysmmu-v9/model/) |
 
@@ -313,7 +315,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
-| power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
+| power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, including the graphics domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |
 | power | [`pure-qcom-lpm`](drivers/power/qcom-lpm/) | Qualcomm low-power modes, RIMPS timers and RPM system sleep + [`pure-qcom-lpm-model`](drivers/power/qcom-lpm/model/) |
 | power | [`pure-qcom-pshold`](drivers/power/qcom-pshold/) | Qualcomm PS_HOLD and IMEM with SPMI PON system reset + [`pure-qcom-pshold-model`](drivers/power/qcom-pshold/model/) |
@@ -475,6 +477,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-dsi`](subsys/dsi/) | MIPI DSI link, packet, display timing and DCS operations + [`pure-dsi-model`](subsys/dsi/model/) |
 | [`pure-gcip-runtime`](subsys/gcip-runtime/) | Google accelerator resources and DMA domains + [`pure-gcip-runtime-model`](subsys/gcip-runtime/model/) |
 | [`pure-gpio`](subsys/gpio/) | Polarity, IRQ sense, reset pulses and GPIO key debounce + [`pure-gpio-model`](subsys/gpio/model/) |
+| [`pure-gpu`](subsys/gpu/) | GPU completion timelines, fault causes and reset scopes ([design](docs/gpu-design.md)) |
 | [`pure-gsa`](subsys/gsa/) | Google GSA firmware loader and hardware-manager protocol |
 | [`pure-i2c`](subsys/i2c/) | I2C/SMBus core: messages, `I2C_FUNC_*`, SMBus protocols and data, the `I2c`/`Smbus` adapter traits, `i2c_smbus_*` client helpers, masked byte writes, PEC, SMBus-over-I2C emulation (`include/linux/i2c.h`, `i2c-core-smbus.c`) + [`pure-i2c-model`](subsys/i2c/model/) (event-level targets, SMBus EEPROM, ideal adapter) |
 | [`pure-iif`](subsys/iif/) | Google direct inter-IP DMA fence tables and completion ownership |
@@ -492,7 +495,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-regulator`](subsys/regulator/) | Voltage selector ranges, ramp times and common regulator status |
 | [`pure-rpm`](subsys/rpm/) | Qualcomm Resource Power Manager vote interface + [`pure-rpm-model`](subsys/rpm/model/) |
 | [`pure-scanout`](subsys/scanout/) | Display planes, DMA extents, crop, rotation and blending |
-| [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests and VM ownership transfers + [`pure-scm-model`](subsys/scm/model/) |
+| [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests, VM ownership transfers and the GPU SMMU aperture + [`pure-scm-model`](subsys/scm/model/) |
 | [`pure-slimbus`](subsys/slimbus/) | MIPI SLIMbus element access, channel scheduling and grouped stream control + [`pure-slimbus-model`](subsys/slimbus/model/) |
 | [`pure-smccc`](subsys/smccc/) | Arm SMCCC register interface, function IDs and architectural discovery + [`pure-smccc-model`](subsys/smccc/model/) |
 | [`pure-soundwire`](subsys/soundwire/) | MIPI SoundWire manager, peripheral register access and stream scheduling + [`pure-soundwire-model`](subsys/soundwire/model/) |

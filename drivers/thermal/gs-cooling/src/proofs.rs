@@ -1,7 +1,7 @@
 //! Bounded cooling invariants.
 use crate::{
     ctrl::order,
-    power::{Levels, dynamic, load},
+    power::{Levels, dynamic, load, milliwatts, product},
 };
 use clock::OperatingPoint;
 #[kani::proof]
@@ -21,16 +21,39 @@ fn idle_percent() {
         assert!(percent == 0);
     }
 }
+/// A product of coefficient, MHz and mV squared becomes whole mW, rounded
+/// down. The divisor is a variable with one value: that makes the solver
+/// multiply the way it divides.
+#[kani::proof]
+fn whole_milliwatts() {
+    let exact: u64 = kani::any();
+    let unit: u64 = kani::any();
+    kani::assume(unit == 1_000_000_000 && exact < 1_000_000_000 << 32);
+    let whole = u64::from(milliwatts(exact.into()).unwrap()) * unit;
+    assert!(whole <= exact && exact - whole < unit);
+}
+
+/// Power that does not fit is refused.
+#[kani::proof]
+fn too_many_milliwatts() {
+    let product: u128 = kani::any();
+    kani::assume(product >= 1_000_000_000 << 32);
+    assert!(milliwatts(product).is_err());
+}
+
+/// At one volt and one GHz the coefficient is the raw milliwatt value: the
+/// product has the unit that `whole_milliwatts` divides by. The full
+/// mixed-frequency grid is exhaustive in tests/power.
 #[kani::proof]
 fn nominal_power() {
-    // At one volt and one GHz the coefficient is the raw milliwatt
-    // value. The full mixed-frequency grid is exhaustive in tests/power.
-    let c = u32::from(kani::any::<u16>());
     let point = OperatingPoint {
         khz: 1_000_000,
         uv: 1_000_000,
     };
-    assert!(dynamic(c, point).unwrap() == c);
+    let c: u32 = kani::any();
+    assert_eq!(product(c, point), u128::from(c) * 1_000_000_000);
+    let c = u32::from(kani::any::<u8>());
+    assert_eq!(dynamic(c, point), Ok(c));
 }
 #[kani::proof]
 #[kani::unwind(5)]

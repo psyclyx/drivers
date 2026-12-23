@@ -8,6 +8,7 @@ fn bindings() {
     for (block, nodes, roots, gates, rates) in [
         (Block::Gcc, 188, 50, 118, 366),
         (Block::Dispcc, 23, 7, 14, 15),
+        (Block::Gpucc, 15, 2, 11, 8),
     ] {
         let mut counts = (0, 0, 0, 0);
         for (i, d) in block.clocks().iter().enumerate() {
@@ -43,11 +44,12 @@ fn bindings() {
 }
 #[test]
 fn all_rates() {
-    for block in [Block::Gcc, Block::Dispcc] {
+    for block in [Block::Gcc, Block::Dispcc, Block::Gpucc] {
         let s = Sim::new(Model::new(block), DMA_BASE);
         let mut rails = Supplies::default();
         let inputs = Inputs {
             gcc_disp: 300_000_000,
+            gpu_gpll0_div: 300_000_000,
             ..Inputs::default()
         };
         let mut cc = Controller::new(s.mmio(), Config::new(block, inputs));
@@ -74,7 +76,7 @@ fn all_rates() {
 }
 #[test]
 fn gates_and_resets() {
-    for block in [Block::Gcc, Block::Dispcc] {
+    for block in [Block::Gcc, Block::Dispcc, Block::Gpucc] {
         let s = Sim::new(Model::new(block), DMA_BASE);
         let mut rails = Supplies::default();
         let mut cc = Controller::new(s.mmio(), Config::new(block, Inputs::default()));
@@ -129,7 +131,7 @@ fn clock_ceilings() {
             .table_floor(qcom_cc::dispcc::DISP_CC_MDSS_BYTE0_CLK, 50_000_000)
             .is_err()
     );
-    for block in [Block::Gcc, Block::Dispcc] {
+    for block in [Block::Gcc, Block::Dispcc, Block::Gpucc] {
         for d in block.clocks() {
             if let Kind::Root(r) = d.kind
                 && !r.dfs

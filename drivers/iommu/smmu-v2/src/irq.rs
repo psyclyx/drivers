@@ -2,8 +2,8 @@
 use crate::{
     Caps, Controller, Fault, Invalid, Result,
     regs::{
-        CBFRSYNRA, FAR, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR0, GFSYNR1, GFSYNR2, MULTI, RESUME,
-        RESUME_TERMINATE, SS,
+        CBFRSYNRA, CONTEXTIDR, FAR, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR0, GFSYNR1, GFSYNR2, MULTI,
+        RESUME, RESUME_TERMINATE, SS, TTBR0,
     },
     regs::{faults, read},
 };
@@ -33,6 +33,11 @@ pub struct Event {
     pub syndrome: [u32; 2],
     /// CBFRSYNRA.
     pub master: u32,
+    /// TTBR0 when the record was read. An external writer that did not
+    /// stall may have switched tables since the fault.
+    pub ttbr0: u64,
+    /// CONTEXTIDR when the record was read.
+    pub contextidr: u32,
     routes: u64,
 }
 
@@ -51,6 +56,20 @@ impl Event {
     #[must_use]
     pub const fn sid(&self) -> u16 {
         self.master as u16
+    }
+    /// Address space of the table in [`ttbr0`](Self::ttbr0).
+    #[must_use]
+    pub const fn asid(&self) -> u16 {
+        (self.ttbr0 >> 48) as u16
+    }
+    /// The same fault, whichever table is live by now.
+    fn same(self, other: Self) -> bool {
+        let tables = |e| Self {
+            ttbr0: 0,
+            contextidr: 0,
+            ..e
+        };
+        tables(self) == tables(other)
     }
 }
 impl From<Event> for iommu::Fault {
@@ -160,6 +179,7 @@ impl<M: Mmio> IrqHandle<M> {
             .m
             .window(self.caps.page)
             .read(CBFRSYNRA.at(usize::from(bank), 4));
+        let (ttbr0, contextidr) = (cb.read(TTBR0), cb.read(CONTEXTIDR));
         faults(&cb)?;
         Ok(Some(Event {
             bank,
@@ -167,6 +187,8 @@ impl<M: Mmio> IrqHandle<M> {
             address,
             syndrome,
             master,
+            ttbr0,
+            contextidr,
             routes: self.routes,
         }))
     }
@@ -211,7 +233,8 @@ impl<M: Mmio> Controller<M> {
     /// be captured again rather than releasing the wrong transaction.
     pub fn on_irq(&mut self, h: &impl Barrier, e: Event, resume: Resume) -> Result<()> {
         let caps = self.owned_bank(e.bank)?;
-        if self.irq_handle()?.take_irq(e.bank)? != Some(e) {
+        let now = self.irq_handle()?.take_irq(e.bank)?;
+        if !now.is_some_and(|now| now.same(e)) {
             return Err(Invalid::Stale.into());
         }
         let cb = self.m.window(caps.bank(e.bank));

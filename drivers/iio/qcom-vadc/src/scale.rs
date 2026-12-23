@@ -36,7 +36,8 @@ impl Divider {
         i32::try_from(value * i64::from(self.denominator) / i64::from(self.numerator))
             .map_err(|_| Error::Invalid(Invalid::Scale))
     }
-    fn pin_uv(code: u16) -> i64 {
+    /// Input of the ADC in microvolts, zero for a negative code.
+    pub(crate) fn pin_uv(code: u16) -> i64 {
         let raw = if code > 0x7fff { 0 } else { code };
         i64::from(raw) * i64::from(REFERENCE) / i64::from(FULL_SCALE)
     }
@@ -121,11 +122,7 @@ impl Temperature<'_> {
             return Ok(curve.temperature(resistance(code, pullup)?));
         }
         if let Self::Smb1398 = self {
-            // linux: qcom_vadc_scale_hw_smb1398_temp. Apply the
-            // prescale and temperature slope in a single division.
-            let scaled = Divider::pin_uv(code) * i64::from(divider.denominator) * 100
-                / (i64::from(divider.numerator) * 340);
-            return i32::try_from(scaled - 268_235).map_err(|_| Invalid::Scale.into());
+            return smb1398(Divider::pin_uv(code), divider);
         }
         let voltage = divider.voltage(code)?;
         Ok(match self {
@@ -143,6 +140,13 @@ impl Temperature<'_> {
             Self::Ratio(..) | Self::Smb1398 => unreachable!(),
         })
     }
+}
+/// linux: qcom_vadc_scale_hw_smb1398_temp. Apply the prescale and
+/// temperature slope in a single division.
+pub(crate) fn smb1398(pin_uv: i64, divider: Divider) -> Result<i32> {
+    let scaled =
+        pin_uv * i64::from(divider.denominator) * 100 / (i64::from(divider.numerator) * 340);
+    i32::try_from(scaled - 268_235).map_err(|_| Invalid::Scale.into())
 }
 /// PMIC7 piecewise sensor characteristics. Each slope covers 20 °C.
 pub fn die7(uv: i32) -> i32 {

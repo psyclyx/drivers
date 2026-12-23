@@ -9,7 +9,9 @@ use crate::ipc::rom_purge;
 use crate::quirks::{IPC_BUSY, TGL};
 use crate::wire::bdl::{SKL_CLDMA_MAX_BUFFER, cl_plan, skl_buffer, skl_chunk};
 use crate::wire::fsr::Fsr;
-use crate::wire::image::{ExtManifest, Reef};
+use crate::wire::image::{
+    BlocksOf, ExtManifest, Modules, REEF_HDR_SIZE, REEF_SUB_HDR_SIZE, Reef, next_block,
+};
 use crate::wire::ipc3::{self, Boxes, CmdHdr, PanicCode, Region, WindowElem, panic_of};
 use crate::wire::ipc4::{self, Header, Notification, Tuples};
 
@@ -226,21 +228,59 @@ fn ext_manifest_bounds() {
     }
 }
 
-/// The Reef parser never reads past the file, whatever the counts say.
+/// Up to 40 of the bytes, any number of them.
+fn some_of(f: &[u8; 40]) -> &[u8] {
+    let n: usize = kani::any();
+    kani::assume(n <= f.len());
+    &f[..n]
+}
+
+/// The Reef parser never reads past the file, whatever the counts say. The
+/// walk is a sequence of two steps. Each is proved from any state of up to 40
+/// bytes, not only from those `parse` has accepted, so the walk needs no proof
+/// of its own, which would take an hour. This step takes a
+/// module: header, blocks and the rest are exactly what was there.
+#[kani::proof]
+fn reef_bounds() {
+    let f: [u8; 40] = kani::any();
+    let (rest, left) = (some_of(&f), kani::any());
+    let mut m = Modules { rest, left };
+    if let Some((_, blocks)) = m.next() {
+        assert!(m.left < left);
+        assert!(REEF_SUB_HDR_SIZE + blocks.rest.len() + m.rest.len() == rest.len());
+    } else {
+        assert!(m.rest.len() == rest.len());
+    }
+}
+
+/// The other step takes a block, past any empty ones: header, data and the
+/// rest fit in what was there.
+#[kani::proof]
+#[kani::unwind(5)]
+fn reef_block_bounds() {
+    let f: [u8; 40] = kani::any();
+    let (rest, left) = (some_of(&f), kani::any());
+    let mut b = BlocksOf { rest, left };
+    if let Ok(Some(x)) = next_block(&mut b) {
+        assert!(b.left < left);
+        assert!(!x.data.is_empty() && x.data.len().is_multiple_of(4));
+        assert!(REEF_SUB_HDR_SIZE + x.data.len() + b.rest.len() <= rest.len());
+    }
+}
+
+/// The header is accepted only in a file of exactly the size it states,
+/// and the walk starts behind it with everything else.
 #[kani::proof]
 #[kani::unwind(6)]
-fn reef_bounds() {
-    let mut f: [u8; 44] = kani::any();
-    f[..4].copy_from_slice(b"Reef");
-    f[4..8].copy_from_slice(&28u32.to_le_bytes());
-    if let Ok(r) = Reef::parse(&f) {
-        let mut bytes = 0usize;
-        for (_, blocks) in r.modules() {
-            for b in blocks {
-                bytes += b.data.len();
-            }
-        }
-        assert!(bytes <= f.len());
+fn reef_header_bounds() {
+    let f: [u8; 40] = kani::any();
+    let file = some_of(&f);
+    if let Ok(r) = Reef::header(file) {
+        let m = r.modules();
+        let stated = u32::from_le_bytes([f[4], f[5], f[6], f[7]]) as usize;
+        assert!(REEF_HDR_SIZE + stated == file.len());
+        assert!(m.rest.len() == stated);
+        assert!(m.left == r.num_modules);
     }
 }
 

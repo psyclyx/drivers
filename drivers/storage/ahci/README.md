@@ -139,7 +139,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `wire::taskfile` (LBA28/LBA48/NCQ encoding, status/error, signatures) | T3 | proptest round trips; Kani `taskfile_lba48_roundtrip`, `taskfile_lba28_roundtrip`, `taskfile_ncq_roundtrip`, `signature_classes` (exhaustive) |
 | `wire::fis` (H2D/D2H/PIO Setup/SDB) | T3 | proptest; Kani `h2d_fis_roundtrip` (`ata_tf_to_fis`∘`ata_tf_from_fis` = id over all 13 bytes + aux), `d2h_fis_roundtrip`, `sdb_fis_roundtrip` |
 | `wire::cmd` (header, PRDT rules) | T3 | proptest; Kani `cmd_header_roundtrip`, `prdt_entry_rules` (accept exactly even 2..=4 MiB on even addresses, DBC = len-1) |
-| `wire::ata` (builders, TRIM ranges, NCQ error log) | T3 | proptest (range cover, builder decode); Kani `rw_dma_builder` (LBA28 chosen iff `lba_28_ok`), `trim_range_roundtrip`, `ncq_error_log_roundtrip` (512-byte checksum) |
+| `wire::ata` (builders, TRIM ranges, NCQ error log) | T3 | proptest (range cover, builder decode); Kani `rw_dma_builder` (LBA28 chosen iff `lba_28_ok`), `trim_range_roundtrip`, `trim_pages_cover`, `ncq_error_log_roundtrip`, `log_checksum_finds_a_changed_byte` |
 | `wire::identify` | T1 | proptest string/capacity round trips through the builder; unit tests per `ata_id_*` rule |
 | `quirks` chipset fixups (`abar_index`, `port_map_fixup`, `ich6`, `mcp89_apple`, `remap`), `Controller::init_pci`/`detect` | T2 | `tests/chipset.rs` (7) against the model and its configuration space `ahci_model::HbaConfig` (PCS, ICH `MAP`, the MCP89 mode lock, a Marvell PATA port, Intel RST remap registers); Kani `abar_index_is_a_linux_bar`, `port_map_fixup_masks_out_the_pata_port`, `ich6_combined_mode_is_ich6_only` |
 | `quirks` (tables, `glob_match`) | T3 | table lookups incl. revision fixups and class rows, 154-case glob semantics, proptest against a reference matcher; `CAP_MASKS` proptest and Kani `cap_masks_match_linux_chain` against Linux's if-chain for every `CAP`/`CAP2`/quirk set; Kani `glob_literal_and_star` |
@@ -148,7 +148,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `io` (data path) | T2 | DMA LBA28/LBA48/FUA round trips, PIO IDENTIFY via the data path, all 32 NCQ tags with reverse-order completion in one SDB FIS, FLUSH, TRIM zeroing, multi-segment PRDT + `PRDBC`, interrupt latching (`PxIS` → `IS`, `take_irq` acknowledging both, frozen ports), 4 KiB-sector and LBA28-only disks, SMART; plus `prop_io`: random NCQ/DMA write/read/TRIM/FLUSH sequences vs a shadow disk |
 | whole stack | T2+ | runs under `wasmtime` (`ahci_wasm_demo`) and against QEMU's `ich9-ahci` + `ide-hd` on bare-metal aarch64 (`boot-qemu`, `ahci_ncq_roundtrip`) |
 
-* Kani: `scripts/kani.sh -p pure-ahci` → 18 harnesses, 18 verified, 0 failures.
+* Kani: `scripts/kani.sh -p pure-ahci` → 20 harnesses, 20 verified, 0 failures.
 * Tests: 109 (54 unit, 17 + 12 + 12 scenario, 7 chipset, 3 audit, 1 property scenario, 3 model).
 * Audit (`tests/audit.rs`): `probe::audit::{fences, sync}` over HBA
   handoff and reset, port init, link reset, IDENTIFY, configure, and a DMA

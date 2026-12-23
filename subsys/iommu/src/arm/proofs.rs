@@ -82,3 +82,39 @@ fn page_sizes_fit() {
         assert!(sz <= len);
     }
 }
+
+/// A chained page's entry is invalid at every level, and gives back the
+/// address it holds.
+#[kani::proof]
+fn tree_links_never_translate() {
+    use super::tree::{link, linked};
+    let addr: u64 = kani::any();
+    kani::assume(addr & !ARM_LPAE_PTE_ADDR_MASK == 0);
+    let next: Option<u64> = kani::any::<bool>().then_some(addr);
+    let entry = link(next);
+    assert_eq!(linked(entry), next);
+    assert_eq!(entry & ARM_LPAE_PTE_VALID, 0);
+    let level: u8 = kani::any();
+    kani::assume(level < ARM_LPAE_MAX_LEVELS);
+    assert!(!Pte(entry).is_leaf(level) && !Pte(entry).is_table(level));
+}
+
+/// Consecutive spans tile the range and never cross an entry boundary.
+#[kani::proof]
+#[kani::unwind(4)]
+fn tree_spans_tile() {
+    let (va, end): (u64, u64) = (kani::any(), kani::any());
+    let level: u8 = kani::any();
+    kani::assume(level < ARM_LPAE_MAX_LEVELS);
+    kani::assume(va < end && end <= 1 << MAX_ADDR_BITS);
+    let size = 1u64 << lvl_shift(level);
+    kani::assume((end - 1) / size - va / size < 3);
+    let mut at = va;
+    for (a, b) in super::tree::spans(va, end, level) {
+        assert_eq!(a, at);
+        assert!(a < b && b <= end);
+        assert_eq!(a / size, (b - 1) / size);
+        at = b;
+    }
+    assert_eq!(at, end);
+}

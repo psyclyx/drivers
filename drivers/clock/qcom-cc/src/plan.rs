@@ -47,7 +47,7 @@ pub(crate) struct Plan {
     pub hz: [u32; COUNT],
     pub settings: [Setting; ROOTS],
     pub display_divisor: u32,
-    pub levels: [u16; 2],
+    pub levels: [u16; 3],
 }
 impl Plan {
     pub(crate) const OFF: Self = Self {
@@ -55,7 +55,7 @@ impl Plan {
         hz: [0; COUNT],
         settings: [Setting::IDLE; ROOTS],
         display_divisor: 2,
-        levels: [0, 0],
+        levels: [0; 3],
     };
     pub(crate) fn demand(&self, id: u16) -> Demand {
         match self.clients[usize::from(id)] {
@@ -342,7 +342,7 @@ impl Plan {
         }
         self.settings.fill(Setting::IDLE);
         self.display_divisor = old.display_divisor;
-        self.levels = [0, 0];
+        self.levels = [0; 3];
         self.propagate(hw, held)?;
         let mut exact = [0; 21];
         self.roots(hw, inputs, old, &mut exact)?;

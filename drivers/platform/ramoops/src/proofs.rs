@@ -1,5 +1,8 @@
 //! Memory bounds, ring fragments and crash header fields.
-use crate::{Config, Header, Layout, Section, Sections, Stamp, kmsg::MAX_HEADER};
+use crate::{
+    Config, Header, Layout, Section, Sections, Stamp,
+    kmsg::{MAX_HEADER, push_digit, read_seconds, split_digit, write_seconds},
+};
 
 #[kani::proof]
 fn checked_region() {
@@ -68,11 +71,49 @@ fn read() {
         assert!(p.second <= p.offset);
     }
 }
+/// Reading a number undoes writing it, one digit at a time: what was split
+/// off last is put back first. So any number of seconds comes back.
+#[kani::proof]
+fn stamp_digits() {
+    let seconds: i64 = kani::any();
+    let minus = seconds < 0;
+    let (digit, rest) = split_digit(seconds.unsigned_abs());
+    assert!(digit.is_ascii_digit());
+    let rest = rest.cast_signed();
+    let rest = if minus { -rest } else { rest };
+    assert_eq!(push_digit(rest, digit, minus), Some(seconds));
+}
+
+/// Seconds of up to three digits and either sign come back from their text.
+#[kani::proof]
+#[kani::unwind(5)]
+fn stamp_seconds() {
+    let seconds = i64::from(kani::any::<i8>());
+    let mut text = [b'.'; 5];
+    let n = write_seconds(seconds, &mut text);
+    let (found, rest) = read_seconds(&text).unwrap();
+    assert_eq!((found, rest.len()), (seconds, 5 - n));
+}
+
+/// A whole header comes back, with any fraction.
 #[kani::proof]
 #[kani::unwind(9)]
 fn stamp() {
-    let seconds = i64::from(kani::any::<i8>());
-    let micros = u32::from(kani::any::<u8>());
+    let micros = kani::any();
+    kani::assume(micros < 1_000_000);
+    round_trip(0, micros);
+}
+
+/// The frame moves with the length of the seconds.
+#[kani::proof]
+#[kani::unwind(9)]
+fn stamp_lengths() {
+    round_trip(-1, 0);
+    round_trip(-120, 0);
+    round_trip(12, 0);
+}
+
+fn round_trip(seconds: i64, micros: u32) {
     let record = Stamp {
         seconds,
         micros,

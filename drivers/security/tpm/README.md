@@ -114,7 +114,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `wire::duration` | T3 | proptest against a linear search; Kani `ordinal_duration_is_the_table` |
 | `wire::buf` | T3 | proptest append/read round trip; Kani `cmd_writer_bounds`, `resp_reader_bounds` |
 | `wire::cmd` | T3 | `tests/wire.rs` proptests of every encoder against an independent byte model at every buffer size (exact bytes or `Overflow { need, have }`); Linux encodings; Kani `small_encoders`, `pcr_select_one_bit` |
-| `wire::resp` | T3 | `tests/wire.rs` proptests of `pcr_read`, `tpm_pt`, `pcr_allocation` (against a model of `tpm2_get_pcr_allocation`) and every truncation; Kani `get_random_clamp`, `tpm_pt_decode`, `pcr_read_decode`, `pcr_allocation_bounds` |
+| `wire::resp` | T3 | `tests/wire.rs` proptests of `pcr_read`, `tpm_pt`, `pcr_allocation` (against a model of `tpm2_get_pcr_allocation`) and every truncation; Kani `get_random_clamp`, `tpm_pt_decode`, `pcr_read_decode`; for `pcr_allocation` one proof per step, so responses of any length are covered: `pcr_allocation_bounds` (the count), `pcr_selection_decode`, `pcr_bank_add` |
 | `wire::alg` | T3 | proptest of `digest_size`/`Digest`; Kani `digest_sizes` |
 | `regs` | T3 | unit tests against Linux values; Kani `register_decodes` (`check_locality`, invalid-status filter, burst count, interrupt mask) |
 | `quirks` | T3 | unit tests; Kani `vendor_policy` (flags per vendor, `tpm_tis_req_canceled` for every status/flag set) |
@@ -125,8 +125,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over bring-up (init, start, probe, auto startup, PCR allocation) and a `GetCapability` on TIS (against `regs::TIS`) and CRB (empty map: every write a doorbell); every `CTRL_START` write directly follows a `Fence::DmaWrite` (`crb_send`'s `wmb()`); `probe::Faulty` + `GoneAfter { accesses: k }` for every `k` of attach, bring-up and the first command on both interfaces (324 TIS / 166 CRB accesses, exhaustive) and of the probe handshakes alone (TIS init, CRB `crb_map_io` with and without a head): `Gone` or the intact result, never a timeout, a cancel or an all-ones decode |
 
 * Tests: 87 (`pure-tpm` 28 unit + 54 integration across `tis`/`crb`/`faults`/`audit`/`prop`/`wire`/`send`; `pure-tpm-model` 5). Fault tests assert the `hw` wait events (`tpm: wait CrbLocality timed out ...`) rather than driver log lines.
-* Kani: `scripts/kani.sh -p pure-tpm` → 14 harnesses, 14 verified, 0 failures
-  (`pcr_allocation_bounds` is the slow one, about 80 s alone).
+* Kani: `scripts/kani.sh -p pure-tpm` → 16 harnesses, 16 verified, 0 failures.
 * Miri was not run separately; the crate has no `unsafe`.
 * T4 (register-trace equivalence with Linux) is not claimed: the scenario
   tests assert Linux's *ordering*, but no Linux trace was captured.

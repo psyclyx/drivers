@@ -95,7 +95,7 @@ again from `Stopped`.
 |-----------|------|----------|
 | `wire::vc`, `wire::vs` | T0 T1 T3 | 5 unit tests (Linux's length/type rules for each descriptor, Logitech LXU, still frame); 2 proptests (every parser total on arbitrary bytes, accepted descriptors keep Linux's minimum lengths); Kani `vc_parsers_total`, `vc_logitech_total`, `vs_frame_total`, `vs_header_total` |
 | `wire::request`, `probe`, `payload`, `status`, `wire` | T0 T1 T3 | 6 unit tests (setups, sizes, payload sanity, status rules, GUID table, bitmaps); 6 proptests (request ↔ decoder, probe round trip at each size with the 1.0 defaults, payload encode ↔ decode and totality, status totality, views); Kani `payload_decode_total`, `payload_roundtrip`, `status_decode_total`, `probe_control_roundtrip`, `probe_control_sizes`, `request_roundtrip`, `bitmap_ops_bounded` |
-| `negotiate` | T0 T1 T2 T3 | 2 unit tests (intervals discrete/continuous, nearest size, bandwidth estimate against a hand computation, packet counts, bytes per line); 3 proptests (discrete result in the list and optimal on sorted lists, continuous in range and on the step grid, smallest sufficient altsetting); Kani `try_interval_discrete_in_list`, `try_interval_continuous_in_range`, `closest_frame_minimal`, `altsetting_smallest_sufficient`, `packets_per_urb_bounds`, `bandwidth_and_size_total`; scenarios below |
+| `negotiate` | T0 T1 T2 T3 | 2 unit tests (intervals discrete/continuous, nearest size, bandwidth estimate against a hand computation, packet counts, bytes per line); 4 proptests (discrete result in the list and optimal on sorted lists, continuous in range and on the step grid, smallest sufficient altsetting, the size distance against Linux's expression); Kani `try_interval_discrete_in_list`, `try_interval_continuous_in_range`, `closest_frame_minimal` (three frames at any distances), `size_distance_total` (any two sizes), `altsetting_smallest_sufficient`, `packets_per_urb_bounds`, `bandwidth_and_size_total`; scenarios below |
 | `video` (reassembly) | T0 T1 T2 T3 | 6 unit tests (FID toggle and EOF, error bit, overflow, lost packet, requeue without nodrop, bulk payload over three transfers and a ZLP, `STREAM_NO_FID` resync on EOF, `MJPEG_NO_EOF` SOI split); proptest `reassembly_invariants` (any packet sequence: copies contiguous from 0 and inside each buffer, a frame's bytes equal its copies, every buffer accounted for); Kani `reassembler_packet_bounded`; scenarios below |
 | `function`, `streaming`, `ctrl`, `controls`, `quirks`, `status`, `error` | T0 T1 T2 | 6 unit tests (quirk table count, rows, bit numbers; control table; flag merge; values; error mappings; status interval); 22 scenario tests against `pure-uvc-model` (below); property tests `frames_byte_exact`, `losses_damage_only_their_frames`, `parse_total_on_corruption`; the compile-time `Send` check |
 | Fences, syncs, surprise removal | T2 | `tests/audit.rs` (2): `probe::audit::{fences, sync}` (with `usb_model::published`'s per-transfer ranges) over bring-up (the `GET_INFO` round, video init, probe), an isochronous capture with the status endpoint running and control requests, stop; and a bulk capture: clean, no finding. `tests/gone.rs` (2): `ModelHost::vanish_after(k)` at every host operation of enumeration, attach, controls, video init, negotiation, start, two captured frames and stop, isochronous (379 operations) and bulk (83): every run ends `Gone`, none panics or hangs (each step under `Sim::run_within`) |
@@ -134,12 +134,12 @@ indexed its source for an empty read at an offset past the source (a view
 of length 0 placed beyond the blob); empty reads now return at once
 (`wire::tests::view_total` is its regression).
 
-Kani: 18 harnesses in `src/proofs.rs`, run with
-`scripts/kani.sh -p pure-uvc`: **18/18 verified** (slowest about 2.5 min). Bounds chosen for
+Kani: 19 harnesses in `src/proofs.rs`, run with
+`scripts/kani.sh -p pure-uvc`: **19/19 verified**. Bounds chosen for
 time: the continuous interval harness takes four concrete steps (a
 symbolic 32-bit divisor makes CBMC slow) and widths below 2^20; the
-nearest-size harness two frames with sides below 64 (its 64-bit products
-made a three-frame, 8-bit version run past four minutes); the descriptor
+nearest-size harness takes the distances as given, any size's being
+proved by itself (`size_distance_total`); the descriptor
 parsers are split per descriptor family over 17–34 symbolic bytes; the
 reassembler harness runs two packets into a one-buffer queue.
 

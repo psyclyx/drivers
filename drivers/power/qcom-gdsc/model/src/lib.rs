@@ -1,5 +1,6 @@
 //! Timed power-control transitions, hardware triggering and shared votes.
 #![forbid(unsafe_code)]
+pub mod gpu;
 use core::time::Duration;
 use hw::{Instant, time::us};
 use qcom_gdsc::{

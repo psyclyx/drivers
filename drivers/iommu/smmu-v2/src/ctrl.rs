@@ -1,14 +1,15 @@
 //! Global protection, stream ownership and invalidation.
 use crate::{
-    Caps, Error, Fault, Ids, Invalid, Mapping, Policy, Result, Route, Stream, Unsupported, Wait,
+    Caps, Error, Fault, Ids, Invalid, Mapping, Policy, Result, Route, Setup, Stream, Unsupported,
+    Wait,
     regs::{
-        ACTLR, ATS1PR, ATSR, BYPASS, CBA2R, CBAR, CLIENTPD, DUMMY, EXIDENABLE, EXIDVALID, FAULT,
-        GFSR, ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR, SMR_VALID, TCR, TCR2,
-        TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID, TLBIVAL, TLBSTATUS,
-        TLBSYNC, TTBR0, TTBR1, TYPE, USFCFG,
+        ACTLR, ATS1PR, ATSR, BYPASS, CBA2R, CBAR, CLIENTPD, CONTEXTIDR, DUMMY, EXIDENABLE,
+        EXIDVALID, FAULT, GFSR, ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR,
+        SMR_VALID, TCR, TCR2, TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID,
+        TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0, TTBR1, TYPE, USFCFG,
     },
-    regs::{SCTLR_CHECK, TCR2_CHECK, faults, read, write_check, write_check_bits},
-    wire,
+    regs::{EPD1_A1_TG0_T0SZ, SCTLR_CHECK, TCR2_CHECK, faults, read, write_check, write_need},
+    wire::{self, Tlbi},
 };
 use hw::{
     Bound, DmaBuffer, Fence, Field, Hal, Mmio, Reg,
@@ -59,6 +60,10 @@ pub struct Config {
     pub retention: bool,
     /// Permit standard ATS1PR operations.
     pub atos: bool,
+    /// Width of an ASID in the table base of an externally switched bank.
+    pub asid_bits: u8,
+    /// Implementation defined writes of every start.
+    pub setup: Setup,
     /// Default context policy for Attach.
     pub policy: Policy,
     /// ECATS retry policy.
@@ -78,6 +83,8 @@ impl Config {
             coherent: None,
             retention: true,
             atos: true,
+            asid_bits: 16,
+            setup: Setup::NONE,
             policy: Policy::DEFAULT,
             retries: Retries::LINUX,
             timeouts: Timeouts::LINUX,
@@ -93,6 +100,28 @@ impl Config {
             atos: false,
             policy: Policy {
                 walk: wire::Walk::Outer,
+                ..Policy::DEFAULT
+            },
+            ..Self::cold(bytes)
+        }
+    }
+    /// The private SMMUv2 of the Adreno 619 on SM4350. Everything in it
+    /// belongs to the GPU, so nothing of the firmware is preserved. Its
+    /// policy terminates faults and is meant for
+    /// [`External`](crate::External). Walks are not coherent, since the
+    /// device tree has no `dma-coherent`.
+    /// linux: `qsmmuv2_init_cb`, `kgsl_iommu_start`, `MAX_ASID`.
+    #[must_use]
+    pub const fn holi_gpu(bytes: usize) -> Self {
+        Self {
+            three_levels: true,
+            coherent: Some(false),
+            atos: false,
+            asid_bits: 8,
+            setup: Setup::HOLI_GPU,
+            policy: Policy {
+                actlr: Some(7 << 28),
+                hit_under_fault: true,
                 ..Policy::DEFAULT
             },
             ..Self::cold(bytes)
@@ -138,10 +167,14 @@ pub struct Controller<M> {
     caps: Option<Caps>,
     managed: [u64; 4],
     pub(crate) active: u128,
+    /// Active banks whose table base has another writer.
+    pub(crate) external: u128,
     pub(crate) routes: u64,
     /// The hypervisor ignores S2CR writes that ask for a fault and turns
     /// a bypass into one.
     trapped: bool,
+    /// Registers were lost, so there is no firmware state to preserve.
+    pub(crate) lost: bool,
 }
 impl<M: Mmio> Controller<M> {
     /// Construct without touching MMIO.
@@ -153,8 +186,10 @@ impl<M: Mmio> Controller<M> {
             caps: None,
             managed: [0; 4],
             active: 0,
+            external: 0,
             routes: 0,
             trapped: false,
+            lost: false,
         }
     }
     /// Current lifecycle state.
@@ -177,7 +212,7 @@ impl<M: Mmio> Controller<M> {
     pub(crate) fn owned(&self, slot: u8) -> bool {
         self.managed[usize::from(slot) / 64] & (1 << (slot % 64)) != 0
     }
-    fn claim(&mut self, slot: u8, enable: bool) {
+    pub(crate) fn claim(&mut self, slot: u8, enable: bool) {
         self.routes = self.routes.wrapping_add(1);
         let w = &mut self.managed[usize::from(slot) / 64];
         let b = 1 << (slot % 64);
@@ -186,6 +221,12 @@ impl<M: Mmio> Controller<M> {
         } else {
             *w &= !b;
         }
+    }
+    /// Drop all ownership without touching the unit.
+    pub(crate) const fn forget(&mut self) {
+        self.managed = [0; 4];
+        self.active = 0;
+        self.external = 0;
     }
     pub(crate) fn owned_bank(&self, bank: u8) -> Result<Caps> {
         let caps = self.ready()?;
@@ -222,9 +263,10 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::State.into());
         }
         let caps = self.identify()?;
+        self.cfg.setup.check(caps)?;
         self.caps = Some(caps);
         self.routes = self.routes.wrapping_add(1);
-        if !self.cfg.preserve {
+        if !self.preserving() {
             // Cold initialization assumes exclusive control. A partial
             // handoff must leave all implemented banks and slots in the
             // shutdown set until the entire reset has been observed.
@@ -234,8 +276,8 @@ impl<M: Mmio> Controller<M> {
         enter(h, &mut self.state, State::Starting);
         let r = self.init(h, caps).await;
         if r.is_ok() {
-            self.managed = [0; 4];
-            self.active = 0;
+            self.forget();
+            self.lost = false;
         }
         enter(
             h,
@@ -248,7 +290,10 @@ impl<M: Mmio> Controller<M> {
         );
         r.map(|()| caps)
     }
-    fn finish<H: Hal + ?Sized>(&mut self, h: &H, r: Result<()>) -> Result<()> {
+    const fn preserving(&self) -> bool {
+        self.cfg.preserve && !self.lost
+    }
+    pub(crate) fn finish<H: Hal + ?Sized>(&mut self, h: &H, r: Result<()>) -> Result<()> {
         enter(
             h,
             &mut self.state,
@@ -283,7 +328,7 @@ impl<M: Mmio> Controller<M> {
         self.trapped = self.trapped(caps)?;
         let m = &self.m;
         let prev = read(m, SCR0)?;
-        if self.cfg.preserve {
+        if self.preserving() {
             if caps.extended != (prev & EXIDENABLE != 0) {
                 return Err(Unsupported::Format.into());
             }
@@ -314,11 +359,15 @@ impl<M: Mmio> Controller<M> {
         if caps.vmid16 {
             control |= 1 << 31;
         }
+        self.cfg.setup.while_halted(h, m, caps).await?;
         self.global_sync(h).await?;
         h.fence(Fence::Full);
-        // Isolation depends on these. Fault reporting and broadcast hints
-        // may be missing: SM4350 drops GCFGFRE and GCFGFIE.
-        write_check_bits(m, SCR0, control, CLIENTPD | USFCFG | EXIDENABLE)
+        // Isolation depends on these: translation on, unmatched streams
+        // faulting and the format of the stream entries. Linux checks none of
+        // it, and the rest is fault reporting and hints that may be missing:
+        // SM4350 drops GCFGFRE and GCFGFIE.
+        write_need(m, SCR0, control, CLIENTPD | USFCFG | EXIDENABLE)?;
+        self.cfg.setup.after_start(h, m)
     }
 
     async fn synchronize<H: Hal + ?Sized>(
@@ -350,51 +399,53 @@ impl<M: Mmio> Controller<M> {
         self.synchronize(h, &self.m, Wait::Global, TLBGSYNC, TLBGSTATUS)
             .await
     }
-    async fn flush<H: Hal + ?Sized>(
+    pub(crate) async fn flush<H: Hal + ?Sized>(
         &self,
         h: &H,
         caps: Caps,
         bank: u8,
-        flush: Option<&Flush>,
+        op: Tlbi,
     ) -> Result<()> {
         let cb = self.m.window(caps.bank(bank));
         h.fence(Fence::DmaWrite);
-        if !self.cfg.retention {
-            cb.write(TLBIALL, 0);
-        } else if let Some(r) = flush.map(|f| &f.request).filter(|r| {
-            r.leaf
-                && r.uniform
-                && matches!(r.leaf_size, 4096 | 0x20_0000 | 0x4000_0000)
-                && r.size > 0
-                && r.size.is_multiple_of(r.leaf_size)
-                && r.size / r.leaf_size <= 512
-                && r.iova.is_multiple_of(r.leaf_size)
-                && r.iova
-                    .checked_add(r.size)
-                    .is_some_and(|end| end <= 1 << caps.ias)
-        }) {
-            for i in 0..r.size / r.leaf_size {
-                cb.write(
-                    TLBIVAL,
-                    wire::invalidate_va(r.asid, r.iova + i * r.leaf_size),
-                );
+        match op {
+            _ if !self.cfg.retention => cb.write(TLBIALL, 0),
+            Tlbi::All => cb.write(TLBIALL, 0),
+            Tlbi::Asid(asid) => cb.write(TLBIASID, asid.into()),
+            Tlbi::Leaves {
+                asid,
+                iova,
+                step,
+                count,
+            } => {
+                for i in 0..u64::from(count) {
+                    cb.write(TLBIVAL, wire::invalidate_va(asid, iova + i * step));
+                }
             }
-        } else {
-            cb.write(TLBIASID, u32::from(bank) + 1);
         }
         self.synchronize(h, &cb, Wait::Context(bank), TLBSYNC, TLBSTATUS)
             .await
+    }
+    /// Everything the bank may have cached. An external writer can have
+    /// used any ASID.
+    const fn all_of(&self, bank: u8) -> Tlbi {
+        if self.is_external(bank) {
+            Tlbi::All
+        } else {
+            Tlbi::Asid(bank as u16 + 1)
+        }
     }
     /// Invalidate every translation for a managed context.
     pub async fn flush_bank<H: Hal + ?Sized>(&mut self, h: &H, bank: u8) -> Result<()> {
         let caps = self.owned_bank(bank)?;
         enter(h, &mut self.state, State::Editing);
-        let r = self.flush(h, caps, bank, None).await;
+        let r = self.flush(h, caps, bank, self.all_of(bank)).await;
         self.finish(h, r)
     }
     fn disable<H: Hal + ?Sized>(&self, h: &H, caps: Caps, bank: u8) -> Result<()> {
         let cb = self.m.window(caps.bank(bank));
-        write_check(&cb, SCTLR, 0)?;
+        // The other bits mean nothing once translation is off.
+        write_need(&cb, SCTLR, 0, 1)?;
         let fsr = faults(&cb)?;
         if fsr != 0 {
             crate::irq::resolve(h, &cb, fsr, crate::Resume::Terminate)?;
@@ -427,35 +478,42 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(None)
     }
+    /// Only the fault type and the two valid bits keep a stream out. The
+    /// shareability, ID and mask of a dead entry may read as anything.
     fn clear(&self, slot: u8) -> Result<()> {
         let i = usize::from(slot);
+        let dead = 3 << 16 | EXIDVALID;
         if self.trapped {
             // linux: arm-smmu-qcom.c, qcom_smmu_write_s2cr.
             self.m.write(S2CR.at(i, 4), BYPASS | NSH);
-            if read(&self.m, S2CR.at(i, 4))? & TYPE != FAULT {
+            if read(&self.m, S2CR.at(i, 4))? & dead != FAULT {
                 return Err(Fault::Readback(S2CR.at(i, 4).offset).into());
             }
         } else {
-            write_check(&self.m, S2CR.at(i, 4), FAULT | NSH)?;
+            write_need(&self.m, S2CR.at(i, 4), FAULT | NSH, dead)?;
         }
-        write_check(&self.m, SMR.at(i, 4), 0)
+        write_need(&self.m, SMR.at(i, 4), 0, 1 << 31)
     }
-    fn route(&self, caps: Caps, slot: u8, stream: Stream, bank: u8) -> Result<()> {
+    pub(crate) fn route(&self, caps: Caps, slot: u8, stream: Stream, bank: u8) -> Result<()> {
         let i = usize::from(slot);
         let s2cr = S2CR.at(i, 4);
         let smr = SMR.at(i, 4);
         let target = NSH | u32::from(bank);
+        let need = self.need(
+            bank,
+            3 << 16 | 0xff | if caps.extended { EXIDVALID } else { 0 },
+        );
         // Set validity last. With EXIDS it lives in the destination.
         if caps.extended {
             write_check(&self.m, smr, stream.encode(true))?;
-            write_check(&self.m, s2cr, target | EXIDVALID)
+            write_need(&self.m, s2cr, target | EXIDVALID, need)
         } else {
-            write_check(&self.m, s2cr, target)?;
+            write_need(&self.m, s2cr, target, need)?;
             write_check(&self.m, smr, stream.encode(false))
         }
     }
 
-    fn choose(&self, caps: Caps, stream: Stream, bank: u8) -> Result<(u8, Option<u8>)> {
+    pub(crate) fn choose(&self, caps: Caps, stream: Stream, bank: u8) -> Result<(u8, Option<u8>)> {
         let mut first = None;
         let mut current = None;
         for slot in 0..caps.slots {
@@ -513,7 +571,18 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(())
     }
-    async fn configure<H: Hal + ?Sized>(
+    /// The bits that have to read back as written. Linux verifies none of
+    /// them, and an implementation may leave out hints and attributes. So
+    /// an external bank insists only on `bits`, without which it would
+    /// translate with the wrong table or not at all.
+    const fn need(&self, bank: u8, bits: u32) -> u32 {
+        if self.is_external(bank) {
+            bits
+        } else {
+            u32::MAX
+        }
+    }
+    pub(crate) async fn configure<H: Hal + ?Sized>(
         &self,
         h: &H,
         caps: Caps,
@@ -524,25 +593,34 @@ impl<M: Mmio> Controller<M> {
         let cb = self.m.window(caps.bank(bank));
         let i = usize::from(bank);
         self.disable(h, caps, bank)?;
-        write_check(&gr1, CBA2R.at(i, 4), 1)?;
-        write_check(&gr1, CBAR.at(i, 4), 1 << 16 | 15 << 12 | NSH)?;
+        write_need(&gr1, CBA2R.at(i, 4), 1, self.need(bank, 1))?;
+        let cbar = 1 << 16 | 15 << 12 | NSH;
+        write_need(&gr1, CBAR.at(i, 4), cbar, self.need(bank, 3 << 16))?;
         // TCR2 first. On v2 its contents determine the interpretation of TCR.
-        write_check_bits(&cb, TCR2, image.tcr[1], TCR2_CHECK)?;
-        write_check(&cb, TCR, image.tcr[0])?;
+        let wide = if self.cfg.asid_bits > 8 { 1 << 4 } else { 0 };
+        let tcr2 = self.need(bank, 7 | wide) & TCR2_CHECK;
+        write_need(&cb, TCR2, image.tcr[1], tcr2)?;
+        let tcr = self.need(bank, EPD1_A1_TG0_T0SZ);
+        write_need(&cb, TCR, image.tcr[0], tcr)?;
+        let low = if self.is_external(bank) { 4095 } else { 0 };
         cb.write(TTBR0, image.ttbr);
-        cb.write(TTBR1, image.ttbr & 0xffff_0000_0000_0000);
-        if cb.read(TTBR0) != image.ttbr {
+        cb.write(TTBR1, image.ttbr & 0xffff_0000_0000_0000 | image.upper);
+        if (cb.read(TTBR0) ^ image.ttbr) & !low != 0 {
             read(&cb, TCR)?;
             return Err(Fault::Readback(TTBR0.offset).into());
         }
-        write_check(&cb, MAIR0, MAIR as u32)?;
-        write_check(&cb, MAIR1, (MAIR >> 32) as u32)?;
-        if let Some(value) = image.actlr {
-            write_check(&cb, ACTLR, value)?;
+        if let Some(tag) = image.tag {
+            // Any value is a tag, and nothing depends on it.
+            cb.write(CONTEXTIDR, tag);
         }
-        self.flush(h, caps, bank, None).await?;
+        write_need(&cb, MAIR0, image.mair as u32, self.need(bank, 0))?;
+        write_need(&cb, MAIR1, (image.mair >> 32) as u32, self.need(bank, 0))?;
+        if let Some(value) = image.actlr {
+            write_need(&cb, ACTLR, value, self.need(bank, 0))?;
+        }
+        self.flush(h, caps, bank, self.all_of(bank)).await?;
         h.fence(Fence::DmaWrite);
-        write_check_bits(&cb, SCTLR, image.sctlr, SCTLR_CHECK)
+        write_need(&cb, SCTLR, image.sctlr, self.need(bank, 1) & SCTLR_CHECK)
     }
     /// Route one match key with explicit per-context attributes.
     /// A bank can serve several keys with the same domain and attributes.
@@ -559,6 +637,9 @@ impl<M: Mmio> Controller<M> {
         policy.validate()?;
         let cfg = dom.config();
         let bank = bank_of(cfg.asid)?;
+        if self.is_external(bank) {
+            return Err(Invalid::External.into());
+        }
         let permitted = self.domain(bank)?;
         if cfg.ias > permitted.ias
             || cfg.oas > permitted.oas
@@ -568,6 +649,9 @@ impl<M: Mmio> Controller<M> {
         }
         let image = Image {
             ttbr: dom.ttbr() | u64::from(cfg.asid) << 48,
+            upper: 0,
+            tag: None,
+            mair: MAIR,
             tcr: policy.control_words(dom.tcr()),
             sctlr: policy.control(),
             actlr: policy.actlr,
@@ -612,8 +696,9 @@ impl<M: Mmio> Controller<M> {
     }
     async fn retire<H: Hal + ?Sized>(&mut self, h: &H, caps: Caps, bank: u8) -> Result<()> {
         self.disable(h, caps, bank)?;
-        self.flush(h, caps, bank, None).await?;
+        self.flush(h, caps, bank, self.all_of(bank)).await?;
         self.active &= !(1 << bank);
+        self.external &= !(1 << bank);
         Ok(())
     }
     /// Reclaim a specific firmware route after draining its initiators.
@@ -675,7 +760,7 @@ impl<M: Mmio> Controller<M> {
             self.clear(slot)?;
             h.fence(Fence::Full);
             if shared {
-                self.flush(h, caps, bank, None).await?;
+                self.flush(h, caps, bank, self.all_of(bank)).await?;
             } else {
                 self.retire(h, caps, bank).await?;
             }
@@ -706,8 +791,7 @@ impl<M: Mmio> Controller<M> {
         }
         .await;
         if r.is_ok() {
-            self.managed = [0; 4];
-            self.active = 0;
+            self.forget();
             enter(h, &mut self.state, State::Stopped);
         } else {
             enter(h, &mut self.state, State::Failed);
@@ -753,11 +837,17 @@ impl<M: Mmio> Controller<M> {
         wire::translated(cb.read(PAR), addr)
     }
 }
-struct Image {
-    ttbr: u64,
-    tcr: [u32; 2],
-    sctlr: u32,
-    actlr: Option<u32>,
+/// Register values of one bank.
+pub(crate) struct Image {
+    pub(crate) ttbr: u64,
+    /// Table of the upper half, if anyone could enable it.
+    pub(crate) upper: u64,
+    /// CONTEXTIDR, for a bank whose user looks at it.
+    pub(crate) tag: Option<u32>,
+    pub(crate) tcr: [u32; 2],
+    pub(crate) mair: u64,
+    pub(crate) sctlr: u32,
+    pub(crate) actlr: Option<u32>,
 }
 fn bank_of(asid: u16) -> Result<u8> {
     match asid {
@@ -771,7 +861,9 @@ impl<M: Mmio> iommu::Invalidate<Flush> for Controller<M> {
         let bank = bank_of(flush.request.asid)?;
         let caps = self.owned_bank(bank)?;
         enter(h, &mut self.state, State::Editing);
-        let r = self.flush(h, caps, bank, Some(flush)).await;
+        let r = self
+            .flush(h, caps, bank, Tlbi::plan(&flush.request, caps.ias))
+            .await;
         self.finish(h, r)
     }
 }

@@ -265,38 +265,77 @@ impl<I: Copy + Eq, R: Level<B>, C: Provider<T::Bus, Id = I> + ?Sized, B: ?Sized,
 }
 
 #[cfg(kani)]
-#[kani::proof]
-#[kani::unwind(5)]
-fn proxy_release_preserves_active_resources() {
-    let levels: [u16; 3] = kani::any();
-    let rates: [u64; 3] = kani::any();
-    let rails = levels.map(|level| [Supply { index: 0, level }]);
-    let clocks = rates.map(|hz| {
-        [Clock {
-            id: 0u8,
-            demand: Demand::Rate(hz),
-        }]
-    });
-    let mut owner = Votes::new([0usize, 1, 2].map(|i| Group {
-        supplies: &rails[i],
-        clocks: &clocks[i],
-    }));
-    kani::assume(owner.validate(1).is_ok());
-    owner.applied = kani::any();
-    let after = owner.releasing(Vote::Proxy);
-    let active = owner.held(Vote::Active);
-    let secure = owner.held(Vote::Secure);
-    let level = if active { levels[1] } else { 0 };
-    let rate = if active { rates[1] } else { 0 };
-    let level = if secure { level.max(levels[2]) } else { level };
-    let rate = if secure { rate.max(rates[2]) } else { rate };
-    assert_eq!(owner.supply(after, 0), level);
-    assert_eq!(
-        owner.demand(after, 0),
-        if rate == 0 {
-            Demand::Off
+mod proofs {
+    use super::*;
+
+    /// The rail and the clock that every group in `votes` shares.
+    fn groups<'a>(
+        rails: &'a [[Supply; 1]; 3],
+        clocks: &'a [[Clock<u8>; 1]; 3],
+    ) -> [Group<'a, u8>; 3] {
+        [0usize, 1, 2].map(|i| Group {
+            supplies: &rails[i],
+            clocks: &clocks[i],
+        })
+    }
+    const OFF: [[Clock<u8>; 1]; 3] = [[Clock {
+        id: 0,
+        demand: Demand::Gate,
+    }]; 3];
+
+    /// Releasing the proxy group leaves a shared rail at the highest level
+    /// that the groups still held ask for, whatever they ask for.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn proxy_release_preserves_active_resources() {
+        let levels: [u16; 3] = kani::any();
+        let rails = levels.map(|level| [Supply { index: 0, level }]);
+        let mut owner = Votes::new(groups(&rails, &OFF));
+        owner.applied = kani::any();
+        let after = owner.releasing(Vote::Proxy);
+        let active = if owner.held(Vote::Active) {
+            levels[1]
         } else {
-            Demand::Rate(rate)
-        }
-    );
+            0
+        };
+        let secure = if owner.held(Vote::Secure) {
+            levels[2]
+        } else {
+            0
+        };
+        assert_eq!(owner.supply(after, 0), active.max(secure));
+    }
+
+    /// The same for a shared clock.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn proxy_release_preserves_active_clocks() {
+        let rates: [u64; 3] = kani::any();
+        kani::assume(rates.iter().all(|hz| *hz != 0));
+        let rails = [[Supply { index: 0, level: 1 }]; 3];
+        let clocks = rates.map(|hz| {
+            [Clock {
+                id: 0,
+                demand: Demand::Rate(hz),
+            }]
+        });
+        let mut owner = Votes::new(groups(&rails, &clocks));
+        owner.applied = kani::any();
+        let after = owner.releasing(Vote::Proxy);
+        let active = if owner.held(Vote::Active) {
+            rates[1]
+        } else {
+            0
+        };
+        let secure = if owner.held(Vote::Secure) {
+            rates[2]
+        } else {
+            0
+        };
+        let want = match active.max(secure) {
+            0 => Demand::Off,
+            hz => Demand::Rate(hz),
+        };
+        assert_eq!(owner.demand(after, 0), want);
+    }
 }

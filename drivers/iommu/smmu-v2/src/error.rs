@@ -14,6 +14,8 @@ hw::errors! {
         Lock => "ECATS ownership",
         /// ECATS completion.
         Ecats => "ECATS completion",
+        /// Local halt before implementation defined writes.
+        Halted => "local halt",
     }
     /// Request errors.
     pub enum Invalid {
@@ -43,6 +45,12 @@ hw::errors! {
         Pending => "Pending context fault",
         /// Stale fault snapshot.
         Stale => "Stale fault snapshot",
+        /// Context bank already has an owner.
+        InUse => "Context bank already in use",
+        /// Table base belongs to an external writer.
+        External => "Table base belongs to an external writer",
+        /// ASID outside the configured width or static to another bank.
+        Asid => "ASID outside the configured width or static to another bank",
     }
     /// Unsupported hardware.
     pub enum Unsupported {
@@ -58,6 +66,8 @@ hw::errors! {
         Atos => "Hardware address translation operation unavailable",
         /// Changing the firmware stream format would alter live mappings.
         Format => "Changing the firmware stream format would alter live mappings",
+        /// Implementation defined write outside its register pages.
+        Setup => "Implementation defined write outside its register pages",
     }
     /// Device faults.
     pub enum Fault {

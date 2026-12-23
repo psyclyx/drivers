@@ -47,6 +47,11 @@ pub const fn div_round_closest_micro(x: u64) -> u64 {
     x.wrapping_add(MICRO / 2) / MICRO
 }
 
+/// The cycles of a clock in kHz closest to a time in ns.
+pub(crate) const fn cycles(clk_khz: u32, ns: u32) -> u32 {
+    div_round_closest_micro(clk_khz as u64 * ns as u64) as u32
+}
+
 /// `i2c_dw_scl_hcnt` with a known clock: `IC_[FS]S_SCL_HCNT + 3 >=
 /// IC_CLK * (tHD;STA + tf)`, rounded to the closest count. `ic_clk_khz`
 /// is the input clock in kHz, the times in ns. Linux's unsigned
@@ -55,9 +60,7 @@ pub const fn div_round_closest_micro(x: u64) -> u64 {
 #[inline]
 #[must_use]
 pub const fn scl_hcnt(ic_clk_khz: u32, t_symbol_ns: u32, tf_ns: u32, offset: i32) -> u32 {
-    let cycles =
-        div_round_closest_micro(ic_clk_khz as u64 * t_symbol_ns.wrapping_add(tf_ns) as u64);
-    (cycles as u32)
+    cycles(ic_clk_khz, t_symbol_ns.wrapping_add(tf_ns))
         .wrapping_sub(3)
         .wrapping_add(offset.cast_unsigned())
 }
@@ -67,8 +70,7 @@ pub const fn scl_hcnt(ic_clk_khz: u32, t_symbol_ns: u32, tf_ns: u32, offset: i32
 #[inline]
 #[must_use]
 pub const fn scl_lcnt(ic_clk_khz: u32, t_low_ns: u32, tf_ns: u32, offset: i32) -> u32 {
-    let cycles = div_round_closest_micro(ic_clk_khz as u64 * t_low_ns.wrapping_add(tf_ns) as u64);
-    (cycles as u32)
+    cycles(ic_clk_khz, t_low_ns.wrapping_add(tf_ns))
         .wrapping_sub(1)
         .wrapping_add(offset.cast_unsigned())
 }
@@ -353,7 +355,7 @@ pub const fn sda_hold(comp_version: u32, current: u32, requested: u32) -> SdaHol
 /// cycles, `DIV_S64_ROUND_CLOSEST(clk_khz * sda_hold_ns, MICRO)`.
 #[must_use]
 pub const fn sda_hold_from_ns(clk_khz: u32, sda_hold_ns: u32) -> u32 {
-    div_round_closest_micro(clk_khz as u64 * sda_hold_ns as u64) as u32
+    cycles(clk_khz, sda_hold_ns)
 }
 
 /// `i2c_dw_set_fifo_size`: the TX and RX depths from `IC_COMP_PARAM_1`

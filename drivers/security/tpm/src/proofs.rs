@@ -9,12 +9,13 @@
 
 use crate::quirks::{DidVid, TisFlags, req_canceled, tis_flags};
 use crate::regs::{Access, IntEnable, IntfCaps, Sts, Sts8, vid};
+use crate::wire::alg::Alg;
 use crate::wire::buf::{BufError, CmdWriter, RespReader};
 use crate::wire::cmd::{self, PCR_SELECT_MIN, PLATFORM_PCR};
 use crate::wire::duration::{DURATION_DEFAULT_MS, ORDINAL_DURATION_MAP, ordinal_duration};
 use crate::wire::header::{HEADER_SIZE, Header, cc, st};
 use crate::wire::rc::Rc;
-use crate::wire::resp;
+use crate::wire::resp::{self, AllocationError, BankInfo, Banks, MAX_PCR_BANKS, PcrSelection};
 
 /// The header round-trips through its ten bytes for every tag, length and
 /// code, and `parse` agrees with `from_bytes`.
@@ -325,36 +326,105 @@ fn pcr_read_decode() {
     }
 }
 
-/// `pcr_allocation` (`tpm2_get_pcr_allocation`) never indexes past
-/// `TPM2_MAX_PCR_BANKS`, keeps only banks with a selected PCR, never keeps
-/// one algorithm twice, and fills Linux's digest size for each.
-#[kani::proof]
-#[kani::unwind(10)]
-fn pcr_allocation_bounds() {
-    // more_data, cap, count, then two selections of (alg, size, 2 bytes).
-    const BODY: usize = 1 + 4 + 4 + 2 * (2 + 1 + 2);
-    let mut resp = [0u8; HEADER_SIZE + BODY];
-    let body: [u8; BODY] = kani::any();
-    resp[HEADER_SIZE..].copy_from_slice(&body);
-    // Bound the claimed count and select sizes before the decode loops.
-    kani::assume(body[0] == 0 && body[1..8] == [0, 0, 0, 5, 0, 0, 0]);
-    kani::assume(body[8] <= 2 || body[8] == 9);
-    kani::assume(body[11] <= 2 && body[16] <= 2);
-    let r = resp::pcr_allocation(&resp);
-    if body[8] > 8 {
-        assert!(matches!(r, Err(resp::AllocationError::TooManyBanks(_))));
+/// Any selection that [`PcrSelection::read`] may return.
+fn any_selection(_: &mut RespReader<'_>) -> Result<PcrSelection, BufError> {
+    if kani::any() {
+        return Err(BufError::Truncated { at: 0, len: 0 });
     }
+    Ok(PcrSelection {
+        alg: Alg(kani::any()),
+        size_of_select: kani::any(),
+        select: kani::any(),
+    })
+}
+
+/// [`Banks::add`] as `pcr_bank_add` proves it: one more bank or a duplicate.
+/// It needs room, which this checks.
+fn any_add(banks: &mut Banks, alg: Alg) -> Result<(), AllocationError> {
+    assert!(usize::from(banks.count) < MAX_PCR_BANKS);
+    if banks.count > 0 && kani::any() {
+        return Err(AllocationError::DuplicateBank(alg));
+    }
+    banks.count += 1;
+    Ok(())
+}
+
+/// `pcr_allocation` (`tpm2_get_pcr_allocation`) for every count and any
+/// selections: more than `TPM2_MAX_PCR_BANKS` are an error, and up to there
+/// a bank is only added while there is room. The two proofs below take one
+/// selection and one bank, which is all a response consists of.
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::stub(PcrSelection::read, any_selection)]
+#[kani::stub(Banks::add, any_add)]
+fn pcr_allocation_bounds() {
+    let mut resp = [0u8; HEADER_SIZE + 9];
+    let body: [u8; 9] = kani::any();
+    resp[HEADER_SIZE..].copy_from_slice(&body);
+    let count = u32::from_be_bytes([body[5], body[6], body[7], body[8]]);
+    let r = resp::pcr_allocation(&resp);
+    assert_eq!(count > 8, r == Err(AllocationError::TooManyBanks(count)));
     if let Ok(banks) = r {
-        assert!(banks.count <= body[8].min(2));
-        let b = banks.as_slice();
-        if b.len() == 2 {
-            assert!(b[0].alg != b[1].alg);
-        }
-        let mut i = 0;
-        while i < b.len() {
-            assert_eq!(b[i].digest_size, b[i].alg.digest_size().unwrap_or(0));
-            i += 1;
-        }
+        assert!(u32::from(banks.count) <= count);
+    }
+}
+
+/// One selection, wherever it starts: `Truncated` if it does not fit,
+/// otherwise its first eight bytes and zeros, with the reader just behind it.
+#[kani::proof]
+#[kani::unwind(9)]
+fn pcr_selection_decode() {
+    const LEN: usize = 14;
+    let buf: [u8; LEN] = kani::any();
+    let at: usize = kani::any();
+    kani::assume(at <= LEN);
+    let mut r = RespReader::at(&buf, at);
+    let Ok(s) = PcrSelection::read(&mut r) else {
+        assert!(at + 3 > LEN || at + 3 + usize::from(buf[at + 2]) > LEN);
+        return;
+    };
+    assert_eq!(s.alg.0, u16::from_be_bytes([buf[at], buf[at + 1]]));
+    assert_eq!(s.size_of_select, buf[at + 2]);
+    let size = usize::from(s.size_of_select);
+    assert_eq!(r.offset(), at + 3 + size);
+    let i: usize = kani::any();
+    kani::assume(i < 8);
+    assert_eq!(s.select[i], if i < size { buf[at + 3 + i] } else { 0 });
+    assert!(s.any_selected() || s.select[i] == 0);
+}
+
+/// One more bank, for any banks so far that differ from each other and have
+/// their digest sizes: it is added and keeps that so, or it is a duplicate
+/// and changes nothing.
+#[kani::proof]
+#[kani::unwind(9)]
+fn pcr_bank_add() {
+    let mut banks = Banks {
+        banks: core::array::from_fn(|_| {
+            let alg = Alg(kani::any());
+            BankInfo {
+                alg,
+                digest_size: alg.digest_size().unwrap_or(0),
+            }
+        }),
+        count: kani::any(),
+    };
+    let n = usize::from(banks.count);
+    kani::assume(n < MAX_PCR_BANKS);
+    let before = banks;
+    let alg = Alg(kani::any());
+    let i: usize = kani::any();
+    kani::assume(i < MAX_PCR_BANKS);
+    if banks.add(alg).is_err() {
+        assert!(before.as_slice().iter().any(|b| b.alg == alg));
+        assert!(banks == before);
+    } else {
+        // The banks that were there, and behind them one unlike any of them.
+        assert_eq!(usize::from(banks.count), n + 1);
+        assert!(i >= n || before.banks[i].alg != alg);
+        assert!(i == n || banks.banks[i] == before.banks[i]);
+        let digest_size = alg.digest_size().unwrap_or(0);
+        assert_eq!(banks.banks[n], BankInfo { alg, digest_size });
     }
 }
 

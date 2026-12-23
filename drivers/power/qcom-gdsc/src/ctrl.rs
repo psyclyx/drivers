@@ -1,13 +1,18 @@
 //! Firmware handoff and bounded power transitions.
 use crate::{
-    Error, Fault, Invalid, Result, Wait,
+    Error, Fault, Graphics, Invalid, Layout, Result, Wait,
     regs::{
-        CLK_DIS_WAIT, GDSCR, HW_CONTROL, PWR_ON, RETAIN_FF_ENABLE, SW_COLLAPSE, SW_OVERRIDE,
-        takeover,
+        CLK_DIS_WAIT, GDSCR, HW_CONTROL, PWR_ON, RETAIN_FF_ENABLE, SW_COLLAPSE, WORD, takeover,
     },
 };
 use core::time::Duration;
-use hw::{Bound, Diag, Field, Mmio, Sleep, lifecycle::enter, time::us, wait, wait::delay};
+use hw::{
+    Bound, Diag, Field, Mmio, Reg, Sleep,
+    lifecycle::enter,
+    time::{ms, us},
+    wait,
+    wait::delay,
+};
 /// Domain transition deadlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
@@ -19,15 +24,25 @@ pub struct Timeouts {
     pub settle: Duration,
     /// Settle after withdrawing a shared power vote.
     pub vote_release: Duration,
+    /// Graphics block resets held. They cross three sleep clock cells.
+    pub block_reset: Duration,
+    /// Graphics memory reset held.
+    pub memory_reset: Duration,
+    /// Physical collapse of a shared domain.
+    pub collapse: Bound,
 }
 
 impl Timeouts {
-    /// gdsc_enable, gdsc_disable and poll_gdsc_status.
+    /// gdsc_enable, gdsc_disable and poll_gdsc_status. The collapse bound
+    /// is kgsl's __disable_cx_regulator_wait.
     pub const LINUX: Self = Self {
         power: Bound::new(us(100), us(1)),
         post: us(1),
         settle: us(2),
         vote_release: us(100),
+        block_reset: us(100),
+        memory_reset: us(1),
+        collapse: Bound::new(ms(200), us(100)),
     };
 }
 /// Domain capabilities and timing.
@@ -43,6 +58,8 @@ pub struct Config {
     pub clock_wait: Option<u8>,
     /// Transition limits.
     pub timeouts: Timeouts,
+    /// Register offsets.
+    pub layout: Layout,
 }
 
 impl Config {
@@ -53,6 +70,7 @@ impl Config {
         retain: false,
         clock_wait: None,
         timeouts: Timeouts::LINUX,
+        layout: Layout::SINGLE,
     };
     /// Shared vote domain with extended on timeout.
     pub const VOTED: Self = Self {
@@ -60,6 +78,39 @@ impl Config {
         timeouts: Timeouts {
             power: Bound::new(us(500), us(1)),
             ..Timeouts::LINUX
+        },
+        ..Self::DIRECT
+    };
+    /// Holi's GPU_CX domain in the graphics clock controller's window.
+    /// Masters outside this controller may hold it too, so
+    /// release does not wait for a collapse. Use [`Controller::collapsed`].
+    /// Linux polls the 500 us enable bound twice before giving up.
+    /// linux: gdsc-regulator.c with the holi tree's gdsc@599106c.
+    pub const HOLI_GPU_CX: Self = Self {
+        clock_wait: Some(8),
+        timeouts: Timeouts {
+            power: Bound::new(us(1000), us(1)),
+            ..Timeouts::LINUX
+        },
+        layout: Layout {
+            gdscr: 0x106c,
+            status: Some(0x1540),
+            graphics: None,
+        },
+        ..Self::VOTED
+    };
+    /// Holi's GPU_GX domain in the graphics clock controller's window.
+    /// linux: gdsc-regulator.c with the holi tree's gdsc@599100c.
+    pub const HOLI_GPU_GX: Self = Self {
+        layout: Layout {
+            gdscr: 0x100c,
+            status: None,
+            graphics: Some(Graphics {
+                sw_reset: 0x1008,
+                acd_reset: 0x1160,
+                acd_misc_reset: 0x8004,
+                domain: 0x1508,
+            }),
         },
         ..Self::DIRECT
     };
@@ -145,12 +196,13 @@ impl Votes {
 }
 /// One GDSCR and its local owners.
 pub struct Controller<M> {
-    mmio: M,
-    cfg: Config,
+    pub(crate) mmio: M,
+    pub(crate) cfg: Config,
     state: State,
     votes: Votes,
     adopted: bool,
-    settling: wait::Delay,
+    retain: bool,
+    pub(crate) settling: wait::Delay,
 }
 impl<M: Mmio> Controller<M> {
     /// Construct without MMIO access.
@@ -164,6 +216,7 @@ impl<M: Mmio> Controller<M> {
             state: State::Attached,
             votes: Votes::default(),
             adopted: false,
+            retain: cfg.retain,
             settling: wait::Delay::new(),
         })
     }
@@ -179,15 +232,19 @@ impl<M: Mmio> Controller<M> {
     pub const fn inherited(&self) -> bool {
         self.votes.boot
     }
+    fn gdscr(&self) -> Reg<u32> {
+        GDSCR.at(self.cfg.layout.gdscr, 1)
+    }
     fn raw(&self) -> Result<u32> {
-        match self.mmio.read(GDSCR) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        self.word(self.gdscr())
     }
     /// Sample the local request and physical state.
     pub fn status(&self) -> Result<Status> {
-        Ok(Status::decode(self.raw()?))
+        let mut status = Status::decode(self.raw()?);
+        if let Some(o) = self.cfg.layout.status {
+            status.powered = self.word(WORD.at(o, 1))? & PWR_ON != 0;
+        }
+        Ok(status)
     }
     // Keep the absolute deadline on the controller. It survives a
     // cancelled future and a failed read following an accepted write.
@@ -198,7 +255,7 @@ impl<M: Mmio> Controller<M> {
         mask: u32,
         hold: Duration,
     ) -> Result<()> {
-        self.mmio.write(GDSCR, value);
+        self.mmio.write(self.gdscr(), value);
         let seen = self.raw();
         self.settling.arm(h.now(), hold);
         let seen = seen?;
@@ -216,11 +273,15 @@ impl<M: Mmio> Controller<M> {
             }
         } else {
             let label = if on { Wait::On } else { Wait::Off };
+            let status = match self.cfg.layout.status {
+                Some(o) => WORD.at(o, 1),
+                None => self.gdscr(),
+            };
             wait::bit(
                 h,
                 label,
                 &self.mmio,
-                GDSCR,
+                status,
                 Field::bit(31),
                 on,
                 self.cfg.timeouts.power,
@@ -229,16 +290,13 @@ impl<M: Mmio> Controller<M> {
         }
         if on {
             self.settling.arm(h.now(), self.cfg.timeouts.settle);
-            if self.cfg.retain {
+            if self.retain {
                 let v = self.raw()?;
                 if v & RETAIN_FF_ENABLE == 0 {
+                    // Not every domain implements it, and Linux does not
+                    // look.
                     return self
-                        .flush(
-                            h,
-                            v | RETAIN_FF_ENABLE,
-                            RETAIN_FF_ENABLE,
-                            self.cfg.timeouts.settle,
-                        )
+                        .flush(h, v | RETAIN_FF_ENABLE, 0, self.cfg.timeouts.settle)
                         .await;
                 }
             }
@@ -257,31 +315,20 @@ impl<M: Mmio> Controller<M> {
             raw = self.raw()?;
         }
         if !votes.enabled() {
-            delay(h, self.cfg.timeouts.post).await;
+            return self.collapse(h, raw).await;
         }
-        let initial =
-            takeover(raw, self.cfg.clock_wait).ok_or(Error::Invalid(Invalid::ClockWait))?;
-        let value = if votes.enabled() {
-            initial & !SW_COLLAPSE
-        } else {
-            initial | SW_COLLAPSE
-        };
-        let hold = if !votes.enabled() && self.cfg.voted {
-            self.cfg
-                .timeouts
-                .post
-                .saturating_add(self.cfg.timeouts.vote_release)
-        } else {
-            self.cfg.timeouts.post
-        };
-        self.flush(
-            h,
-            value,
-            SW_COLLAPSE | HW_CONTROL | SW_OVERRIDE | CLK_DIS_WAIT,
-            hold,
-        )
-        .await?;
-        self.power(h, votes.enabled()).await?;
+        // Firmware may hand over a running core. Leave that alone.
+        if let Some(g) = self.cfg.layout.graphics
+            && !self.opened(g)?
+        {
+            if raw & SW_COLLAPSE == 0 || raw & PWR_ON != 0 {
+                self.collapse(h, raw).await?;
+            }
+            self.prepare(h, g).await?;
+            raw = self.raw()?;
+        }
+        self.request(h, raw, true, self.cfg.timeouts.post).await?;
+        self.power(h, true).await?;
         if votes.automatic {
             self.flush(
                 h,
@@ -292,6 +339,45 @@ impl<M: Mmio> Controller<M> {
             .await?;
         }
         Ok(())
+    }
+    /// Write the software vote with hardware control off. Only those two
+    /// have to hold: the wait count and the override may not exist, and
+    /// Linux compares neither.
+    async fn request(
+        &mut self,
+        h: &(impl Sleep + ?Sized),
+        raw: u32,
+        on: bool,
+        hold: Duration,
+    ) -> Result<()> {
+        let initial =
+            takeover(raw, self.cfg.clock_wait).ok_or(Error::Invalid(Invalid::ClockWait))?;
+        let value = if on {
+            initial & !SW_COLLAPSE
+        } else {
+            initial | SW_COLLAPSE
+        };
+        self.flush(h, value, SW_COLLAPSE | HW_CONTROL, hold).await
+    }
+    async fn collapse(&mut self, h: &(impl Sleep + Diag + ?Sized), raw: u32) -> Result<()> {
+        let t = self.cfg.timeouts;
+        delay(h, t.post).await;
+        let graphics = self.cfg.layout.graphics;
+        if let Some(g) = graphics {
+            self.hold_acd(g)?;
+        }
+        let hold = if self.cfg.voted {
+            t.post.saturating_add(t.vote_release)
+        } else {
+            t.post
+        };
+        self.request(h, raw, false, hold).await?;
+        let off = self.power(h, false).await;
+        // Isolate even if the switch never confirmed, as Linux does.
+        if let Some(g) = graphics {
+            self.isolate(g)?;
+        }
+        off
     }
     pub(crate) fn ready(&self) -> Result<()> {
         if matches!(self.state, State::Idle | State::On | State::Automatic) {
@@ -412,7 +498,56 @@ impl<M: Mmio> Controller<M> {
         )
         .await
     }
+    /// Keep the domain's flip-flops through a collapse, or stop doing so.
+    /// The choice is remembered and applied again at each power on. The
+    /// graphics driver sets it before it powers the shader block down.
+    ///
+    /// Flushed but not compared, like Linux.
+    /// [`Status::retained`] tells what the register holds.
+    /// linux: a6xx_holi_gmu_sptprac_disable().
+    pub fn retain(&mut self, on: bool) -> Result<()> {
+        self.ready()?;
+        self.retain = on;
+        let old = self.raw()?;
+        let new = if on {
+            old | RETAIN_FF_ENABLE
+        } else {
+            old & !RETAIN_FF_ENABLE
+        };
+        if new != old {
+            self.mmio.write(self.gdscr(), new);
+            self.raw()?;
+        }
+        Ok(())
+    }
+    /// Wait for a released domain to collapse physically. Another master
+    /// can hold a shared domain up for good, so a timeout says that rather
+    /// than that this controller failed, and leaves it usable.
+    ///
+    /// This watches the control word even where a separate status word
+    /// reports enables. linux: kgsl __disable_cx_regulator_wait().
+    pub async fn collapsed(&self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
+        if !matches!(self.state, State::Idle | State::Stopped) {
+            return Err(Error::Invalid(if self.votes.enabled() {
+                Invalid::InUse
+            } else {
+                Invalid::State
+            }));
+        }
+        wait::bit(
+            h,
+            Wait::Collapse,
+            &self.mmio,
+            self.gdscr(),
+            Field::bit(31),
+            false,
+            self.cfg.timeouts.collapse,
+        )
+        .await?;
+        Ok(())
+    }
     /// Restore a lost control register or finish a cancelled transition.
+    /// The graphics core's contents are lost if its collapse had begun.
     pub async fn restore(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
         if matches!(self.state, State::Attached | State::Stopped) {
             return Err(Error::Invalid(Invalid::State));

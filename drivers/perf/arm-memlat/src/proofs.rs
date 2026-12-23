@@ -92,7 +92,13 @@ fn mhz() {
         }
     );
 }
+/// A 32-bit rate never needs the 128-bit division.
+fn not_wide(_: u64, _: u64, _: u32) -> u32 {
+    panic!("the product fits 64 bits")
+}
 #[kani::proof]
+#[kani::solver(kissat)]
+#[kani::stub(crate::governor::scaled_wide, not_wide)]
 fn units() {
     let n: u32 = kani::any();
     assert_eq!(
@@ -103,7 +109,10 @@ fn units() {
             Demand::Rate(u64::from(n) * 1000)
         }
     );
-    assert_eq!(frequency(u64::from(n), 1000), n);
+    // `frequency(n, 1000) == n`: two multiples of 1000 less than 1000
+    // apart. The equality itself takes the solver a minute.
+    let khz = u64::from(frequency(u64::from(n), 1000));
+    assert!((u64::from(n) * 1000).wrapping_sub(khz * 1000) < 1000);
     let a: u64 = kani::any();
     assert_eq!(fraction(a, 0), 0);
     assert_eq!(frequency(a, 0), 0);

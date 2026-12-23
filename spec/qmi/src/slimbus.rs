@@ -170,15 +170,9 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(8)]
     fn selection() {
-        let instance: u32 = kani::any();
-        let txn: u16 = kani::any();
-        let role = if kani::any() {
-            Mode::Master
-        } else {
-            Mode::Satellite
-        };
-        roundtrip(instance, txn, Some(role));
-        roundtrip(instance, txn, None);
+        for role in [None, Some(Mode::Satellite), Some(Mode::Master)] {
+            roundtrip(kani::any(), kani::any(), role);
+        }
     }
     fn roundtrip(instance: u32, txn: u16, mode: Option<Mode>) {
         let request = Request::Select { instance, mode };

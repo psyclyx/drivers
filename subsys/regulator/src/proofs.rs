@@ -57,17 +57,35 @@ fn restrictions_preserve_selectors() {
     }
 }
 
+/// Enough whole µs to cross the span at any slew rate, and none to spare.
+/// The µs are read from where [`in_nanos`] puts them.
 #[kani::proof]
+#[kani::stub(u32::div_ceil, hw::stubs::div_ceil_u32)]
+#[kani::stub(hw::time::us, in_nanos)]
 fn ramp_rounds_up_for_either_direction() {
-    let from: u32 = kani::any();
-    let to: u32 = kani::any();
-    let dt = ramp_time(from, to, 10_000).unwrap();
-    // Even the full u32 span takes less than a second at 10 µV/ns.
-    assert_eq!(dt.as_secs(), 0);
-    let ns = u64::from(dt.subsec_nanos());
-    let distance = u64::from(from.abs_diff(to));
-    assert!(ns * 10 >= distance);
-    assert!(ns == 0 || (ns - 1000) * 10 < distance);
+    let (from, to, rate): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+    let Some(dt) = ramp_time(from, to, rate) else {
+        assert_eq!(rate, 0);
+        return;
+    };
+    let span = u64::from(from.abs_diff(to));
+    let crossed = u64::from(dt.subsec_nanos()) + dt.as_secs() * 1_000_000_000;
+    let crossed = crossed * u64::from(rate);
+    assert!(crossed >= span && crossed - span < u64::from(rate));
+}
+
+fn in_nanos(n: u64) -> core::time::Duration {
+    core::time::Duration::from_nanos(n)
+}
+
+/// The result counts µs. At 10 µV/ns even the full `u32` span is less than
+/// half a second of them.
+#[kani::proof]
+fn ramp_is_in_microseconds() {
+    let us: u32 = kani::any();
+    kani::assume(us <= u32::MAX.div_ceil(10_000));
+    let dt = ramp_time(0, us, 1).unwrap();
+    assert_eq!((dt.as_secs(), dt.subsec_nanos()), (0, us * 1000));
 }
 
 #[kani::proof]

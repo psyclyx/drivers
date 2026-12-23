@@ -79,6 +79,7 @@ members = [
   "subsys/mhi/model",
   "subsys/iommu",
   "subsys/iommu/model",
+  "subsys/gpu",
   "subsys/spi",
   "subsys/spi/model",
   "subsys/touch",
@@ -457,6 +458,8 @@ members = [
   "drivers/power/qcom-bcl/model",
   "drivers/iommu/smmu-v2",
   "drivers/iommu/smmu-v2/model",
+  "drivers/gpu/adreno",
+  "drivers/gpu/adreno/model",
   "drivers/sensors/oplus-sensors",
   "drivers/sensors/oplus-sensors/model",
   "drivers/input/qbt",
@@ -617,6 +620,8 @@ members = [
   "drivers/power/qcom-pshold/model",
   "drivers/power/qcom-lpm",
   "drivers/power/qcom-lpm/model",
+  "drivers/gpu/mali-csf",
+  "drivers/gpu/mali-csf/model",
   "drivers/platform/qcom-apr",
   "drivers/platform/qcom-apr/model",
   "drivers/perf/arm-pmu",
@@ -833,6 +838,7 @@ mhi = { package = "pure-mhi", path = "subsys/mhi" }
 mhi-model = { package = "pure-mhi-model", path = "subsys/mhi/model" }
 iommu = { package = "pure-iommu", path = "subsys/iommu" }
 iommu-model = { package = "pure-iommu-model", path = "subsys/iommu/model" }
+gpu = { package = "pure-gpu", path = "subsys/gpu" }
 spi = { package = "pure-spi", path = "subsys/spi" }
 spi-model = { package = "pure-spi-model", path = "subsys/spi/model" }
 touch = { package = "pure-touch", path = "subsys/touch" }
@@ -1210,6 +1216,8 @@ qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
+adreno = { package = "pure-adreno", path = "drivers/gpu/adreno" }
+adreno-model = { package = "pure-adreno-model", path = "drivers/gpu/adreno/model" }
 oplus-sensors = { package = "pure-oplus-sensors", path = "drivers/sensors/oplus-sensors" }
 oplus-sensors-model = { package = "pure-oplus-sensors-model", path = "drivers/sensors/oplus-sensors/model" }
 qbt = { package = "pure-qbt", path = "drivers/input/qbt" }
@@ -1366,6 +1374,8 @@ psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
 google-edgetpu-model = { package = "pure-google-edgetpu-model", path = "drivers/accel/google-edgetpu/model" }
+mali-csf = { package = "pure-mali-csf", path = "drivers/gpu/mali-csf" }
+mali-csf-model = { package = "pure-mali-csf-model", path = "drivers/gpu/mali-csf/model" }
 qcom-pshold = { package = "pure-qcom-pshold", path = "drivers/power/qcom-pshold" }
 qcom-pshold-model = { package = "pure-qcom-pshold-model", path = "drivers/power/qcom-pshold/model" }
 qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }

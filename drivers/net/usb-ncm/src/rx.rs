@@ -277,6 +277,154 @@ impl<B: ByteSource> Datagrams<'_, B> {
             self.state = State::Done;
         }
     }
+
+    /// Look at one NDP header or one table entry: `Some` if that was a
+    /// datagram.
+    #[inline]
+    fn step(&mut self) -> Option<Datagram> {
+        let f = self.parser.format;
+        match self.state {
+            State::Done => None,
+            State::Ndp(off) => {
+                // cdc_ncm_rx_verify_ndp16/32.
+                let at = off as usize;
+                let Some(h) = NdpHeader::parse(f, &self.src, at) else {
+                    self.fail(RxError::BadNdpOffset);
+                    return None;
+                };
+                let Some(frames) = h.frames(f) else {
+                    self.fail(RxError::BadNdpLength);
+                    return None;
+                };
+                // `ndpoffset + struct_size(ndp, dpe, nframes) > skb_in->len`.
+                if at + f.ndp_size() + frames * f.dpe_size() > self.src.len {
+                    self.fail(RxError::BadFrameCount);
+                    return None;
+                }
+                if h.signature != f.ndp_nocrc_sign() {
+                    self.parser.stats.bad_ndps += 1;
+                    self.after_table(h.next_index);
+                    return None;
+                }
+                self.state = State::Table {
+                    at,
+                    frames,
+                    x: 0,
+                    next: h.next_index,
+                };
+                None
+            }
+            State::Table {
+                at,
+                frames,
+                x,
+                next,
+            } => {
+                if x >= frames {
+                    self.after_table(next);
+                    return None;
+                }
+                let e = Dpe::parse(f, &self.src, at + f.ndp_size() + x * f.dpe_size())
+                    .unwrap_or(Dpe::NULL);
+                if e.is_null() {
+                    // CDC NCM 3.7: entries after the first null are ignored.
+                    if x == 0 {
+                        self.parser.stats.bad_ndps += 1;
+                    }
+                    self.after_table(next);
+                    return None;
+                }
+                let skb_len = self.src.len as u64;
+                let (offset, len) = (u64::from(e.index), u64::from(e.length));
+                if offset > skb_len
+                    || len > skb_len - offset
+                    || len > u64::from(self.parser.rx_max)
+                    || len < u64::from(ETH_HLEN)
+                {
+                    self.parser.stats.bad_datagrams += 1;
+                    self.after_table(next);
+                    return None;
+                }
+                self.state = State::Table {
+                    at,
+                    frames,
+                    x: x + 1,
+                    next,
+                };
+                self.payload += len;
+                self.parser.stats.datagrams += 1;
+                Some(Datagram {
+                    offset: e.index,
+                    len: e.length,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+impl<'a, B: ByteSource> Datagrams<'a, B> {
+    /// Any state that parsing `src` can be in.
+    pub(crate) fn any(parser: &'a mut RxParser, src: B) -> Self {
+        let state = match kani::any::<u8>() {
+            0 => State::Done,
+            1 => State::Ndp(kani::any()),
+            _ => State::Table {
+                at: kani::any(),
+                frames: kani::any(),
+                x: kani::any(),
+                next: kani::any(),
+            },
+        };
+        let len = kani::any();
+        kani::assume(len <= src.len());
+        let it = Self {
+            parser,
+            src: Bounded { src, len },
+            state,
+            loops: kani::any(),
+            payload: kani::any(),
+            error: None,
+        };
+        kani::assume(it.is_valid() && it.payload < 1 << 62);
+        it
+    }
+
+    /// Between two steps a table lies inside the transfer. An NDP's offset
+    /// is only what the device said.
+    fn is_valid(&self) -> bool {
+        let f = self.parser.format;
+        match self.state {
+            State::Table { at, frames, x, .. } => {
+                x <= frames
+                    && frames <= usize::from(u16::MAX)
+                    && at <= self.src.len
+                    && at + f.ndp_size() + frames * f.dpe_size() <= self.src.len
+            }
+            State::Ndp(_) | State::Done => true,
+        }
+    }
+
+    /// What is left to do, in an order that ends: NDPs to follow, headers to
+    /// read, entries of the table. (Not a `bool`: Kani 0.68 gets `<` wrong
+    /// on an unknown one.)
+    fn left(&self) -> (u32, u8, usize) {
+        let ndps = u32::from(self.loops) + 1;
+        match self.state {
+            State::Done => (0, 0, 0),
+            State::Ndp(_) => (ndps, 1, 0),
+            State::Table { frames, x, .. } => (ndps, 0, frames - x),
+        }
+    }
+
+    /// A step keeps the state valid and comes closer to the end.
+    pub(crate) fn checked_step(&mut self) -> Option<Datagram> {
+        let before = self.left();
+        let d = self.step();
+        assert!(self.is_valid());
+        assert!(self.left() < before || self.state == State::Done);
+        d
+    }
 }
 
 impl<B: ByteSource> Iterator for Datagrams<'_, B> {
@@ -284,84 +432,12 @@ impl<B: ByteSource> Iterator for Datagrams<'_, B> {
 
     #[inline]
     fn next(&mut self) -> Option<Datagram> {
-        let f = self.parser.format;
-        loop {
-            match self.state {
-                State::Done => return None,
-                State::Ndp(off) => {
-                    // cdc_ncm_rx_verify_ndp16/32.
-                    let at = off as usize;
-                    let Some(h) = NdpHeader::parse(f, &self.src, at) else {
-                        self.fail(RxError::BadNdpOffset);
-                        continue;
-                    };
-                    let Some(frames) = h.frames(f) else {
-                        self.fail(RxError::BadNdpLength);
-                        continue;
-                    };
-                    // `ndpoffset + struct_size(ndp, dpe, nframes) > skb_in->len`.
-                    if at + f.ndp_size() + frames * f.dpe_size() > self.src.len {
-                        self.fail(RxError::BadFrameCount);
-                        continue;
-                    }
-                    if h.signature != f.ndp_nocrc_sign() {
-                        self.parser.stats.bad_ndps += 1;
-                        self.after_table(h.next_index);
-                        continue;
-                    }
-                    self.state = State::Table {
-                        at,
-                        frames,
-                        x: 0,
-                        next: h.next_index,
-                    };
-                }
-                State::Table {
-                    at,
-                    frames,
-                    x,
-                    next,
-                } => {
-                    if x >= frames {
-                        self.after_table(next);
-                        continue;
-                    }
-                    let e = Dpe::parse(f, &self.src, at + f.ndp_size() + x * f.dpe_size())
-                        .unwrap_or(Dpe::NULL);
-                    if e.is_null() {
-                        // CDC NCM 3.7: entries after the first null are ignored.
-                        if x == 0 {
-                            self.parser.stats.bad_ndps += 1;
-                        }
-                        self.after_table(next);
-                        continue;
-                    }
-                    let skb_len = self.src.len as u64;
-                    let (offset, len) = (u64::from(e.index), u64::from(e.length));
-                    if offset > skb_len
-                        || len > skb_len - offset
-                        || len > u64::from(self.parser.rx_max)
-                        || len < u64::from(ETH_HLEN)
-                    {
-                        self.parser.stats.bad_datagrams += 1;
-                        self.after_table(next);
-                        continue;
-                    }
-                    self.state = State::Table {
-                        at,
-                        frames,
-                        x: x + 1,
-                        next,
-                    };
-                    self.payload += len;
-                    self.parser.stats.datagrams += 1;
-                    return Some(Datagram {
-                        offset: e.index,
-                        len: e.length,
-                    });
-                }
+        while self.state != State::Done {
+            if let Some(d) = self.step() {
+                return Some(d);
             }
         }
+        None
     }
 }
 

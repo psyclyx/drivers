@@ -134,7 +134,7 @@ hands it over; a library load fences its payload and BDL as the boot does.
 |-----------|------|----------|
 | `wire::ipc4` | T3 | proptests (reply matching, module header fields, tuple walk bounds); Linux encodings pinned (`FW_CONFIG`, `LOAD_LIBRARY`, `SET_D0IX`); Kani `ipc4_reply_answers_request`, `ipc4_notification_types_roundtrip`, `tuples_stay_in_bounds` |
 | `wire::ipc3` | T3 | proptests (panic codes, command headers, window elements, the window fold); `FW_READY` round trip, reply checks, compact `PM_GATE`; Kani `ipc3_panic_doorbell`, `ipc3_cmd_fields_partition`, `windows_fold_safely` |
-| `wire::image` | T3 | unit tests (each format round trip, inconsistent elements, bad sizes, block types, the wrong platform offset); proptests: every parser total on arbitrary bytes, mutated images never panic; Kani `ext_manifest_bounds`, `reef_bounds` |
+| `wire::image` | T3 | unit tests (each format round trip, inconsistent elements, bad sizes, block types, the wrong platform offset); proptests: every parser total on arbitrary bytes, mutated images never panic; proptest: Reef walks find every block built; Kani `ext_manifest_bounds`, and for Reef one proof per parsing step (`reef_header_bounds`, `reef_bounds`, `reef_block_bounds`) |
 | `wire::{fsr, oops, bdl}` | T3 | Linux's lines pinned; proptests (fields partition, decode total, plan covers the buffer, Skylake fills partition the payload); Kani `fsr_fields_partition`, `cl_plan_covers_buffer`, `skl_chunk_in_bounds`, `skl_fills_partition_the_payload` |
 | `dsp` | T3 | proptest and Kani `cores_enabled_is_per_core`; sequences exercised by every boot |
 | `ipc::rom_purge` | T3 | unit test; Kani `rom_purge_fields` |
@@ -146,7 +146,7 @@ hands it over; a library load fences its payload and BDL as the boot does.
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown`, `x86_64-unknown-none`; the model and demo under `wasm32-wasip1`/wasmtime; Miri: see below |
 
 Counts: 49 unit tests (15 of them proptests), 58 scenario, property,
-audit and `Send` tests, 14 Kani harnesses (`scripts/kani.sh -p sof`); the
+audit and `Send` tests, 16 Kani harnesses (`scripts/kani.sh -p sof`); the
 BDL entry's round trip moved with its codec to `hda-spec`, the
 capability walk's bound to `hda-core`.
 

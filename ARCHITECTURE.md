@@ -60,7 +60,7 @@ A driver crate in this workspace:
 |--------------|--------------------------------------------------|---------------|---------|
 | `base/` (`core`) | The vocabulary every driver is written in: effect traits, verified primitives over them, the bus *views* a function driver needs, and the observation hooks. | `hw` → nothing; `probe` → `hw`; `sim` (std) → `hw`, `probe` | `hw`, `probe`, `sim` |
 | `spec/` (`spec`) | Pure codecs and arithmetic of **one** external specification; no device registers, no waiting. | `hw` | `scsi` (+ `scsi-model`), `hid`, `fb`, `eth`, `rtc`, `spi-nor`, `sff`, `nvme-spec`, `hda-spec`, `mpi2`, `qmi`, `dsc`, `usb-pd` |
-| `subsys/` (`subsys`) | A core that owns a bus or protocol state machine and defines the trait drivers plug into. | `hw`, `spec` | `pci`, `usb`, `i2c`, `bt-hci`, `iommu`, `mhi`, `spi`, `spmi`, `clock`, `regulator`, `ipc` |
+| `subsys/` (`subsys`) | A core that owns a bus or protocol state machine and defines the trait drivers plug into. | `hw`, `spec` | `pci`, `usb`, `i2c`, `bt-hci`, `iommu`, `mhi`, `spi`, `spmi`, `clock`, `regulator`, `ipc`, `gpu` |
 | `drivers/<class>/` family (`family`) | Register-level logic shared by one vendor's device family. | `hw`, `spec` | `intel-eth`, `libie`, `realtek`, `hda-core`, `coresight`, `gs-mailbox`, `qcom-gsi` |
 | `drivers/<class>/<dev>/` (`driver`) | One device or device family's driver. | `hw`, `spec`, its family, the subsys(es) it plugs into | everything else under `drivers/` |
 | `*/model/` (`model`, std) | A software device for tests, fuzzing and wasm demos. | anything below `harness` | `scsi-model`, `usb-model`, `qcom-geni-model` |
@@ -96,6 +96,8 @@ give it a port from `qcom-geni` and coordinate the reset line through
 can link all three drivers and their models. The production crates
 link only the contracts they use. More examples appear in the
 [SoC driver guide](docs/soc-drivers.md).
+
+GPU drivers add rules of their own: see [GPU driver design](docs/gpu-design.md).
 
 ## Layers inside a driver crate
 

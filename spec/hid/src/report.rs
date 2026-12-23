@@ -9,12 +9,13 @@
 //! (`Input`, `Output`, `Feature`). Usages, collections and logical ranges
 //! are tokenized and skipped.
 
-use crate::item::{ItemType, Items, Truncated, global, main};
+use crate::item::{Item, ItemType, Items, Truncated, global, main};
 
 /// A report's type, as HID 1.11 §7.2.1 numbers it in GET/SET_REPORT's
 /// `wValue` high byte (Linux `HID_INPUT_REPORT + 1` ..), the same values
 /// I2C-HID carries in its command byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[repr(u8)]
 pub enum ReportType {
     /// Input report.
@@ -70,6 +71,7 @@ pub const MAX_PUSH: usize = 4;
 
 /// One report's size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Report {
     /// Input, output or feature.
     pub kind: ReportType,
@@ -112,25 +114,43 @@ impl core::fmt::Display for ScanError {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Globals {
-    size: u32,
-    count: u32,
-    id: u8,
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub(crate) struct Globals {
+    pub(crate) size: u32,
+    pub(crate) count: u32,
+    pub(crate) id: u8,
+}
+
+impl Globals {
+    const NONE: Self = Self {
+        size: 0,
+        count: 0,
+        id: 0,
+    };
 }
 
 /// Every report a descriptor defines and its size in bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct ReportSizes {
-    reports: [Report; MAX_REPORTS],
-    n: usize,
-    numbered: bool,
+    pub(crate) reports: [Report; MAX_REPORTS],
+    pub(crate) n: usize,
+    pub(crate) numbered: bool,
 }
 
-impl ReportSizes {
-    /// Walk `rdesc` and total the fields of each report.
-    pub fn scan(rdesc: &[u8]) -> Result<Self, ScanError> {
-        let mut out = Self {
+/// A scan between two items: the reports so far and the global state.
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub(crate) struct Scan {
+    pub(crate) out: ReportSizes,
+    pub(crate) g: Globals,
+    pub(crate) stack: [Globals; MAX_PUSH],
+    pub(crate) depth: usize,
+}
+
+impl Scan {
+    const NEW: Self = Self {
+        out: ReportSizes {
             reports: [Report {
                 kind: ReportType::Input,
                 id: 0,
@@ -138,62 +158,87 @@ impl ReportSizes {
             }; MAX_REPORTS],
             n: 0,
             numbered: false,
-        };
-        let mut g = Globals::default();
-        let mut stack = [Globals::default(); MAX_PUSH];
-        let mut depth = 0usize;
+        },
+        g: Globals::NONE,
+        stack: [Globals::NONE; MAX_PUSH],
+        depth: 0,
+    };
+
+    /// Take the next item into account.
+    pub(crate) fn item(&mut self, item: Item<'_>) -> Result<(), ScanError> {
+        match (item.kind, item.tag) {
+            (ItemType::Global, global::REPORT_SIZE) => self.g.size = item.value(),
+            (ItemType::Global, global::REPORT_COUNT) => self.g.count = item.value(),
+            (ItemType::Global, global::REPORT_ID) => {
+                let id = item.value();
+                if id == 0 {
+                    return Err(ScanError::ReportIdZero);
+                }
+                self.g.id = id as u8;
+                self.out.numbered = true;
+            }
+            (ItemType::Global, global::PUSH) => {
+                if self.depth == MAX_PUSH {
+                    return Err(ScanError::Stack);
+                }
+                self.stack[self.depth] = self.g;
+                self.depth += 1;
+            }
+            (ItemType::Global, global::POP) => {
+                if self.depth == 0 {
+                    return Err(ScanError::Stack);
+                }
+                self.depth -= 1;
+                self.g = self.stack[self.depth];
+            }
+            (ItemType::Main, t @ (main::INPUT | main::OUTPUT | main::FEATURE)) => {
+                let kind = match t {
+                    main::INPUT => ReportType::Input,
+                    main::OUTPUT => ReportType::Output,
+                    _ => ReportType::Feature,
+                };
+                self.out
+                    .add(kind, self.g.id, self.g.size.saturating_mul(self.g.count))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl ReportSizes {
+    /// Walk `rdesc` and total the fields of each report.
+    pub fn scan(rdesc: &[u8]) -> Result<Self, ScanError> {
+        let mut s = Scan::NEW;
         for item in Items::new(rdesc) {
             let item = item.map_err(|Truncated(at)| ScanError::Truncated(at))?;
-            match (item.kind, item.tag) {
-                (ItemType::Global, global::REPORT_SIZE) => g.size = item.value(),
-                (ItemType::Global, global::REPORT_COUNT) => g.count = item.value(),
-                (ItemType::Global, global::REPORT_ID) => {
-                    let id = item.value();
-                    if id == 0 {
-                        return Err(ScanError::ReportIdZero);
-                    }
-                    g.id = id as u8;
-                    out.numbered = true;
-                }
-                (ItemType::Global, global::PUSH) => {
-                    if depth == MAX_PUSH {
-                        return Err(ScanError::Stack);
-                    }
-                    stack[depth] = g;
-                    depth += 1;
-                }
-                (ItemType::Global, global::POP) => {
-                    if depth == 0 {
-                        return Err(ScanError::Stack);
-                    }
-                    depth -= 1;
-                    g = stack[depth];
-                }
-                (ItemType::Main, t @ (main::INPUT | main::OUTPUT | main::FEATURE)) => {
-                    let kind = match t {
-                        main::INPUT => ReportType::Input,
-                        main::OUTPUT => ReportType::Output,
-                        _ => ReportType::Feature,
-                    };
-                    out.add(kind, g.id, g.size.saturating_mul(g.count))?;
-                }
-                _ => {}
-            }
+            s.item(item)?;
         }
-        Ok(out)
+        Ok(s.out)
     }
 
-    fn add(&mut self, kind: ReportType, id: u8, bits: u32) -> Result<(), ScanError> {
-        for r in &mut self.reports[..self.n] {
-            if r.kind == kind && r.id == id {
-                r.bits = r.bits.saturating_add(bits);
-                return Ok(());
-            }
+    /// Where the report of `kind` with `id` is.
+    pub(crate) fn find(&self, kind: ReportType, id: u8) -> Option<usize> {
+        self.reports()
+            .iter()
+            .position(|r| r.kind == kind && r.id == id)
+    }
+
+    pub(crate) fn add(&mut self, kind: ReportType, id: u8, bits: u32) -> Result<(), ScanError> {
+        self.add_at(self.find(kind, id), Report { kind, id, bits })
+    }
+
+    /// Grow the report `at` by `more`, or start one with it.
+    pub(crate) fn add_at(&mut self, at: Option<usize>, more: Report) -> Result<(), ScanError> {
+        if let Some(at) = at {
+            let r = &mut self.reports[at];
+            r.bits = r.bits.saturating_add(more.bits);
+            return Ok(());
         }
         if self.n == MAX_REPORTS {
             return Err(ScanError::TooManyReports);
         }
-        self.reports[self.n] = Report { kind, id, bits };
+        self.reports[self.n] = more;
         self.n += 1;
         Ok(())
     }
@@ -214,10 +259,7 @@ impl ReportSizes {
     /// The report of `kind` with `id`.
     #[must_use]
     pub fn get(&self, kind: ReportType, id: u8) -> Option<Report> {
-        self.reports()
-            .iter()
-            .copied()
-            .find(|r| r.kind == kind && r.id == id)
+        self.find(kind, id).map(|at| self.reports[at])
     }
 
     /// The report's length on the wire before any transport framing: its

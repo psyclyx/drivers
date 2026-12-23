@@ -22,7 +22,10 @@ fn voltage_units() {
     );
 }
 
+/// A minimum in Hz becomes whole kHz, rounded up, or is refused when that
+/// is zero or too large for the firmware.
 #[kani::proof]
+#[kani::stub(u64::div_ceil, div_ceil)]
 fn minimum_khz() {
     let hz: u64 = kani::any();
     match crate::clocks::minimum(clock::Demand::Rate(hz)) {
@@ -32,6 +35,16 @@ fn minimum_khz() {
         }
         Err(_) => assert!(hz == 0 || hz > u64::from(u32::MAX) * 1000),
     }
+}
+
+/// `u64::div_ceil` by its definition for every `n`, where `hw::stubs` stops
+/// short of the largest: `q * d` can then exceed 64 bits.
+fn div_ceil(n: u64, d: u64) -> u64 {
+    assert!(d != 0);
+    let q: u64 = kani::any();
+    let multiple = u128::from(q) * u128::from(d);
+    kani::assume(multiple >= u128::from(n) && multiple - u128::from(n) < u128::from(d));
+    q
 }
 
 #[kani::proof]

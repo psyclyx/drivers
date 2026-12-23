@@ -8,7 +8,28 @@ fn bindings() {
         assert_eq!(out.active_only, id & 1 != 0);
     }
 }
+/// One consumer's rate is voted in kHz, rounded up, on its own side and on
+/// the active one.
 #[kani::proof]
+#[kani::stub(u64::div_ceil, hw::stubs::div_ceil)]
+fn rates_round_up() {
+    let hz = u64::from(kani::any::<u32>());
+    kani::assume(hz > 0);
+    let rounded = |khz: u32| {
+        let up = u64::from(khz) * 1000;
+        up >= hz && up - hz < 1000
+    };
+    let out = Clock::Snoc.votes(Demand::Rate(hz), Demand::Off).unwrap();
+    assert!(rounded(out.sleep) && out.active == out.sleep);
+    let out = Clock::Snoc.votes(Demand::Off, Demand::Rate(hz)).unwrap();
+    assert!(rounded(out.active) && out.sleep == 0);
+}
+
+/// Of two consumers the faster one decides while the CPUs run, and the
+/// normal one alone while they sleep. Rounding is left out here: it is
+/// proved above, and never puts a lower rate over a higher one.
+#[kani::proof]
+#[kani::stub(u64::div_ceil, unrounded)]
 fn rates() {
     let a: u32 = kani::any();
     let b: u32 = kani::any();
@@ -16,9 +37,10 @@ fn rates() {
     let out = Clock::Snoc
         .votes(Demand::Rate(u64::from(a)), Demand::Rate(u64::from(b)))
         .unwrap();
-    let hz = u64::from(a.max(b));
-    let active = u64::from(out.active) * 1000;
-    assert!(active >= hz && active - hz < 1000);
-    assert_eq!(out.sleep, a.div_ceil(1000));
-    assert!(out.active >= out.sleep);
+    assert_eq!((out.active, out.sleep), (a.max(b), a));
+}
+
+fn unrounded(n: u64, d: u64) -> u64 {
+    assert_eq!(d, 1000);
+    n
 }

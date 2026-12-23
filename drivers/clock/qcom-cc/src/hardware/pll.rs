@@ -4,7 +4,7 @@ use super::{Hardware, check, read, update};
 use crate::{
     Error, Fault, Result, Wait,
     regs::{
-        ACTIVE, AGERA_ALPHA_VAL, AGERA_CONFIG_CTL, AGERA_CONFIG_CTL_U, AGERA_TEST_CTL,
+        ACK_LATCH, ACTIVE, AGERA_ALPHA_VAL, AGERA_CONFIG_CTL, AGERA_CONFIG_CTL_U, AGERA_TEST_CTL,
         AGERA_TEST_CTL_U, AGERA_USER_CTL, APCS_PLL_ENA_VOTE, BYPASSNL, FSM_ENA, FSM_LEGACY, LOCK,
         OUTCTRL, PLL_CAL_L_VAL, PLL_CONFIG_CTL, PLL_CONFIG_CTL_U, PLL_FRAC, PLL_L_VAL, PLL_MODE,
         PLL_OPMODE, PLL_TEST_CTL, PLL_TEST_CTL_U, PLL_UPDATE, PLL_USER_CTL, PLL_USER_CTL_U,
@@ -74,6 +74,10 @@ impl<M: Mmio> Hardware<M> {
     ) -> Result<()> {
         let m = Window::new(&self.regs, p.base);
         let mode = read(&m, PLL_MODE)?;
+        // Withdraw a load request left by a cancelled retune.
+        if mode & PLL_UPDATE != 0 {
+            update(&m, PLL_MODE, PLL_UPDATE, 0)?;
+        }
         if mode & FSM_ENA != 0 {
             let bit = 1 << p.vote.ok_or(Error::Device(Fault::Pll))?;
             let value = if on { bit } else { 0 };
@@ -146,6 +150,21 @@ impl<M: Mmio> Hardware<M> {
         let mode = read(&m, PLL_MODE)?;
         if mode & PLL_UPDATE != 0 {
             update(&m, PLL_MODE, PLL_UPDATE, 0)?;
+        }
+        // A cancelled load may still be acknowledged. Changing the
+        // multiplier before the release could satisfy the next latch
+        // wait with the stale acknowledgement.
+        if !p.agera && mode & (PLL_UPDATE | ACK_LATCH) != 0 {
+            wait::bit(
+                h,
+                Wait::Release,
+                &m,
+                PLL_MODE,
+                Field::bit(29),
+                false,
+                self.t.pll,
+            )
+            .await?;
         }
         m.write(PLL_L_VAL, mult.l);
         let frac = if p.agera { AGERA_ALPHA_VAL } else { PLL_FRAC };

@@ -1,5 +1,6 @@
 //! Device-independent boundaries used before descriptor publication.
 use crate::wire::{
+    cis::Module,
     firmware::checked_length,
     ipc::addressable,
     message::{Cursor, Submission, kind},
@@ -8,13 +9,34 @@ use crate::wire::{
 };
 use hw::{BusAddr, ByteSource, Segment};
 
+/// One tuple, from anything the tuples before it can have left: a value
+/// that was there stays, a new vendor is the tuple's 1 to 8 bytes, and less
+/// is left to read. So however long the walk is, it ends, and a complete
+/// module has a type and a vendor. 12 bytes hold the longest tuple that is
+/// accepted for its content and one that is a byte too long.
 #[kani::proof]
 #[kani::unwind(14)]
 fn module_record() {
-    let raw: [u8; 12] = kani::any();
-    if let Ok(Some(m)) = crate::wire::cis::Module::parse(&raw) {
-        assert!(m.board_type != 0);
-        assert!((1..=8).contains(&m.vendor().len()));
+    let before = Module::any();
+    kani::assume(!before.is_complete());
+    let bytes: [u8; 12] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= bytes.len());
+    let raw = &bytes[..n];
+    let mut m = before;
+    let Ok(rest) = m.take_tuple(raw) else { return };
+    assert!(rest.len() < raw.len());
+    if m.is_complete() {
+        assert!(m.board_type != 0 && !m.vendor().is_empty());
+    }
+    if before.board_type != 0 {
+        assert_eq!(m.board_type, before.board_type);
+    }
+    if !before.vendor().is_empty() {
+        assert_eq!(m.vendor(), before.vendor());
+    } else if !m.vendor().is_empty() {
+        assert_eq!(raw[..3], [0x80, m.vendor().len() as u8 + 1, 0x81]);
+        assert_eq!(m.vendor(), &raw[3..raw.len() - rest.len()]);
     }
 }
 

@@ -116,6 +116,15 @@ impl<M: Mmio> Hardware<M> {
         }
         Err(Error::Device(Fault::Parent))
     }
+    /// The live mux selection, or `None` while a change is still pending
+    /// and either source may be in use.
+    pub(crate) fn selected(&self, r: Root) -> Result<Option<u8>> {
+        let m = Window::new(&self.regs, r.cmd);
+        if read(&m, CMD_RCGR)? & UPDATE != 0 {
+            return Ok(None);
+        }
+        Ok(Some(((read(&m, CFG_RCGR)? >> 8) & 7) as u8))
+    }
     pub(crate) async fn root(
         &self,
         h: &(impl Sleep + Diag + ?Sized),
@@ -132,7 +141,7 @@ impl<M: Mmio> Hardware<M> {
         let m = Window::new(&self.regs, r.cmd);
         if r.safe {
             update(&m, CMD_RCGR, ROOT_EN, ROOT_EN)?;
-            wait::bit(
+            let cmd = wait::bit(
                 h,
                 Wait::Root,
                 &m,
@@ -142,6 +151,20 @@ impl<M: Mmio> Hardware<M> {
                 self.t.root,
             )
             .await?;
+            // A cancelled call may have left its own change in flight.
+            // Let it land before replacing the configuration under it.
+            if cmd & UPDATE != 0 {
+                wait::bit(
+                    h,
+                    Wait::Update,
+                    &m,
+                    CMD_RCGR,
+                    Field::bit(0),
+                    false,
+                    self.t.root,
+                )
+                .await?;
+            }
         }
         if let Some(v) = counters {
             let mask = wire::mask(r.mnd)?;

@@ -30,7 +30,7 @@ equal to zero denotes success.
 | --- | --- | --- |
 | Calling conventions | Secure monitor retry and completion | Indirect argument addressing |
 
-Thirteen native tests cover discovery and fixed-width register frames,
+Fourteen native tests cover discovery and fixed-width register frames,
 all argument counts, shared storage assignment, continuation and
 cancellation, firmware errors and transport loss. Three Kani harnesses
 cover continuation registers, indirect bounds and return status.

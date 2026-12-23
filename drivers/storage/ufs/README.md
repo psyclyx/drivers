@@ -595,7 +595,7 @@ connects the real mailbox transport and host through independent models.
 | `eh` (UIC flags, record, escalation) | T1, T2, T3 | 3 unit tests, 15 fault scenarios (incl. `Recovery::Manual` stopping before a reset); Kani: `uic_error_flags`, `error_plan` |
 | `list`, `mcq`, `tmf`, `ctrl` | T2 | 44 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 14 I/O incl. MCQ and a dedicated device-management queue, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
 | `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `probe::fault::Removal::after(k)` (`probe::Faulty`) for every `k` over attach, bring-up and device services including live protection probes and retention policy (713 accesses legacy, 861 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard (`sim::Sim::run_within`), never a panic |
-| Platform fields, timing, power-mode limits and KDN PRDT | T1, T3 | Fifteen properties in `tests/prop_platform.rs`, nine Kani proofs for idle fields, activation, limits, bandwidth keys, IOCC, clock fields, reset intervals, adaptation, nexus bits and PRDT encoding |
+| Platform fields, timing, power-mode limits and KDN PRDT | T1, T3 | Fifteen properties in `tests/prop_platform.rs`, ten Kani proofs for idle fields, activation, limits, bandwidth keys, IOCC, clock fields, reset intervals, adaptation, nexus bits and PRDT encoding |
 | QUniPro and Exynos GS | T2 | 21 Qualcomm and 12 Exynos controller scenarios including retries, partial power changes, calibration faults, clock-rate rollback, malformed metadata, provider failures and slot restoration |
 | Platform DMA and removal | T2 | Five audits covering plaintext, ICE and KDN, task management, reset, shutdown, fences and cache sync. Shared removal faults cover startup, services, QMP collapse, sleep and cold resume across 1975 accesses on QUniPro with ICE and 1659 on Exynos with KDN. |
 | Service and cancellation | T2, T3 | Seventeen device service and four cancellation cases on legacy and MCQ. Kani checks command identity, RPMB region geometry, ordinary I/O authorization and staging bounds. |
@@ -605,7 +605,7 @@ connects the real mailbox transport and host through independent models.
 | Secure KDN | T1, T2, T3 | Nine integration cases over GSA, SMCCC and HSI2, including late mode replies and interrupted restores. Proofs cover the mode fields and interrupted slot replacement. |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
-There are 225 tests and 42 Kani harnesses. This includes 49 unit
+There are 225 tests and 43 Kani harnesses. This includes 49 unit
 tests, 150 scenarios, nine audit tests and seventeen additional properties.
 The platform suites also run under Miri with four proptest cases,
 excluding the exhaustive removal sweeps. Use

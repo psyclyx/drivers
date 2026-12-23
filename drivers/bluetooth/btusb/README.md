@@ -116,9 +116,10 @@ under wasmtime (`drivers/bluetooth/btusb/model/examples/btusb_wasm_demo.rs`:
 enumerate, identify, bring up, print BD_ADDR and version).
 
 Kani (`scripts/kani.sh -p pure-btusb`): 8 harnesses in `src/proofs.rs`,
-all verified; the longest (`acl_never_overflows`, two 5-byte transfers into
-a 6-byte frame buffer) takes about 55 s, `event_any_split` about 32 s.
-Longer streams and every split point are the proptests' job.
+all verified. `acl_never_overflows` takes one piece of a packet of any
+event, ACL, SCO or ISO kind from any state between two pieces, which
+covers streams of any length however they are split; `event_any_split`
+is the longest (about 32 s).
 
 ## Performance
 

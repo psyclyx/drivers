@@ -4,7 +4,7 @@ use crate::{
     Error, Fault, Invalid, Result, Unsupported,
     regs::{CFCFG, CFIE, CFRE, EXIDVALID, SMR_VALID},
 };
-use iommu::arm::{DomainConfig, Tcr};
+use iommu::arm::{DomainConfig, Request, Tcr};
 
 /// Raw ID registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +117,15 @@ impl Caps {
             oas: self.oas.min(self.pa),
             coherent_walk: coherent,
         })
+    }
+    /// Whether an externally switched `bank` may use `asid`. The banks
+    /// share a VMID, so they share the ASIDs too: 1 to `banks` are each
+    /// static to one bank, as [`Caps::domain`] hands them out.
+    /// linux: `arm_smmu_init_asid`.
+    #[must_use]
+    pub const fn asid_free(self, bank: u8, asid: u16, bits: u8) -> bool {
+        let fits = bits >= 16 || asid >> bits == 0;
+        fits && (asid == 0 || asid == bank as u16 + 1 || asid > self.banks as u16)
     }
 }
 
@@ -345,6 +354,57 @@ impl Policy {
         ]
     }
 }
+/// TLB maintenance for one context bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tlbi {
+    /// Every entry of the VMID, whatever its ASID. TLBIALL.
+    All,
+    /// Every entry of one address space. TLBIASID.
+    Asid(u16),
+    /// Leaf entries only, one TLBIVAL each.
+    Leaves {
+        /// Address space.
+        asid: u16,
+        /// First address.
+        iova: u64,
+        /// Bytes between two entries.
+        step: u64,
+        /// Number of entries.
+        count: u16,
+    },
+}
+
+impl Tlbi {
+    /// Longest run of single invalidations. A longer range costs less as
+    /// a whole address space.
+    pub const LEAVES: u64 = 512;
+
+    /// The least that satisfies a request. An unlinked table needs the
+    /// address space, since TLBIVAL keeps walk caches.
+    /// linux: `arm_smmu_tlb_inv_range_s1`, `arm_smmu_tlb_inv_context_s1`.
+    #[must_use]
+    pub const fn plan(r: &Request, ias: u8) -> Self {
+        let step = r.leaf_size;
+        if !(r.leaf && r.uniform && matches!(step, 4096 | 0x20_0000 | 0x4000_0000)) {
+            return Self::Asid(r.asid);
+        }
+        let count = r.size / step;
+        let aligned = (r.iova | r.size).is_multiple_of(step);
+        let end = r.iova.checked_add(r.size);
+        match end {
+            Some(end) if aligned && count > 0 && count <= Self::LEAVES && end <= 1 << ias => {
+                Self::Leaves {
+                    asid: r.asid,
+                    iova: r.iova,
+                    step,
+                    count: count as u16,
+                }
+            }
+            _ => Self::Asid(r.asid),
+        }
+    }
+}
+
 /// Operand for an AArch64 address invalidation.
 #[inline]
 #[must_use]

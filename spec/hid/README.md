@@ -33,13 +33,13 @@ I2C (`pure-i2c-hid`).
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `item` | T3 | unit tests (tokenizer edges, signed extents); proptest `items_tile_the_input`; Kani `items_tile_the_input` (6 symbolic bytes) |
-| `report` | T3 | unit tests (a mouse with three reports, scan errors, Push/Pop, buffer sizes); proptests `report_sizes_match_generated_fields` (descriptors generated from random field lists), `scan_never_panics`; Kani `scan_is_total` (4 symbolic bytes: total, id byte counted exactly when numbered, buffer holds every report with framing), `class_codes_roundtrip` (report types) |
+| `report` | T3 | unit tests (a mouse with three reports, scan errors, Push/Pop, buffer sizes); proptests `report_sizes_match_generated_fields` (descriptors generated from random field lists), `scan_never_panics`; Kani `scan_is_total` (one item, whatever came before), `scan_finds_a_report` and `scan_adds_a_field` (one field into any reports, the id byte is counted exactly when numbered), `class_codes_roundtrip` (report types) |
 | `class` | T3 | unit tests (QEMU's keyboard descriptor and the fix-ups, request codes); proptest `hid_descriptor_roundtrip`; Kani `class_codes_roundtrip` (requests, protocols), `hid_descriptor_fixup` (a parsed descriptor's report length is 1..=4096 and `bNumDescriptors` agrees with `bLength`) |
 | `usage` | T1 | unit test; proptest `usage_items` (short and extended items) |
-| `boot` | T3 | unit tests (`usb_kbd_irq` diffing, rollover, mouse decode); proptests `diff_replays_to_new_state` (against a pressed-set model), `keyboard_roundtrip`; Kani `boot_reports_roundtrip`, `keyboard_diff_transitions` (bounded, every event a real transition; assumes the boot layout: no 0xE0..=0xE7 usages in the key array), `mouse_report_total` (any length, five button bits) |
+| `boot` | T3 | unit tests (`usb_kbd_irq` diffing, rollover, mouse decode); proptests `diff_replays_to_new_state` (against a pressed-set model), `keyboard_roundtrip`; Kani `boot_reports_roundtrip`, `keyboard_keys_change_once`, `keyboard_events_append`, `keyboard_diff_transitions` (bounded, every event a real transition; assumes the boot layout: no 0xE0..=0xE7 usages in the key array), `mouse_report_total` (any length, five button bits) |
 
 * Tests: 16 (11 unit, 5 property).
-* Kani: `scripts/kani.sh -p hid` → 7 harnesses (the last three moved from
+* Kani: `scripts/kani.sh -p hid` → 11 harnesses (the boot and descriptor ones came from
   `pure-usb`'s `proofs.rs` in Phase 5 of cohesion pass 4, beside the code
   they prove).
 

@@ -1,7 +1,8 @@
 //! Register operations and bounded hardware transitions.
 use crate::{
     Block, Error, Fault, Invalid, Result, Wait,
-    regs::{BCR, CBCR, DIV},
+    ctrl::Retention,
+    regs::{BCR, CBCR, DIV, GPUCC_PROBE, RETAIN_MEM, RETAIN_PERIPH},
     tree::{Branch, Divider, Halt},
 };
 use core::time::Duration;
@@ -27,6 +28,8 @@ pub struct Timeouts {
     pub settle: Duration,
     /// Minimum reset pulse.
     pub reset: Duration,
+    /// Branch retention control to effect.
+    pub retain: Duration,
 }
 
 impl Timeouts {
@@ -40,6 +43,7 @@ impl Timeouts {
         latch: us(1),
         settle: us(10),
         reset: us(1),
+        retain: us(1),
     };
 }
 pub(crate) struct Hardware<M> {
@@ -99,6 +103,39 @@ impl<M: Mmio> Hardware<M> {
         }
         Ok(())
     }
+    /// Clear the graphics controller's probe word. Only the flush matters:
+    /// Linux never reads it, so its implemented bits are unknown.
+    /// linux: gpu_cc_holi_probe().
+    pub(crate) fn probe_word(&self) -> Result<()> {
+        self.regs.write(GPUCC_PROBE, 0);
+        read(&self.regs, GPUCC_PROBE).map(|_| ())
+    }
+    pub(crate) fn retained(&self, gate: Branch) -> Result<Retention> {
+        let word = read(&self.regs, CBCR.at(gate.halt, 1))?;
+        Ok(Retention {
+            periph: word & RETAIN_PERIPH != 0,
+            mem: word & RETAIN_MEM != 0,
+        })
+    }
+    /// Periphery first, then the array, a settle time after each.
+    /// linux: clk_branch2_set_flags().
+    pub(crate) async fn retain(
+        &mut self,
+        h: &(impl Sleep + Diag + ?Sized),
+        gate: Branch,
+        want: Retention,
+    ) -> Result<()> {
+        let reg = CBCR.at(gate.halt, 1);
+        for (bit, on) in [(RETAIN_PERIPH, want.periph), (RETAIN_MEM, want.mem)] {
+            self.settling.finish(h).await;
+            update(&self.regs, reg, bit, if on { bit } else { 0 })?;
+            // A flush. Not every branch implements both bits.
+            read(&self.regs, reg)?;
+            self.settling.arm(h.now(), self.t.retain);
+        }
+        self.settling.finish(h).await;
+        Ok(())
+    }
     pub(crate) fn divisor(&self, d: Divider) -> Result<u32> {
         Ok(1 + (read(&self.regs, DIV.at(d.offset, 1))? & ((1 << d.width) - 1)))
     }
@@ -122,8 +159,18 @@ impl<M: Mmio> Hardware<M> {
         update(&self.regs, reg, 1, bit)?;
         Ok(reg)
     }
+    /// Flush a reset write. The graphics controller's only reset is an
+    /// interrupt clear that need not hold what is written, and
+    /// qcom_reset_set_assert() does not look.
+    pub(crate) fn confirm_reset(&self, reg: Reg<u32>, asserted: bool) -> Result<()> {
+        if self.block == Block::Gpucc {
+            read(&self.regs, reg).map(|_| ())
+        } else {
+            check(&self.regs, reg, 1, u32::from(asserted))
+        }
+    }
     pub(crate) fn reset(&self, id: u16, asserted: bool) -> Result<()> {
         let reg = self.request_reset(id, asserted)?;
-        check(&self.regs, reg, 1, u32::from(asserted))
+        self.confirm_reset(reg, asserted)
     }
 }

@@ -144,35 +144,61 @@ fn io_resources_bounds() {
     assert!(r.can_queue <= out);
 }
 
-/// A group's regions are aligned, disjoint and inside the memory for any
-/// shape the driver accepts.
+/// A group's queues and index words are aligned, disjoint and in order for
+/// any shape the driver accepts, and the chain buffers come after them.
 #[kani::proof]
 fn group_layout_disjoint() {
     let l = GroupLayout {
         iq_elements: kani::any(),
         oq_elements: kani::any(),
-        slots: kani::any(),
-        chain_sgs: kani::any(),
+        slots: 0,
+        chain_sgs: 0,
     };
     kani::assume(l.iq_elements >= 2 && l.iq_elements <= 65535);
     kani::assume(l.oq_elements >= 2 && l.oq_elements <= 65535);
-    kani::assume(l.slots >= 1 && l.slots <= 64);
-    kani::assume(l.chain_sgs <= 4096);
     let iq = l.iq_elements as usize * 128;
     assert!(l.raid_iq() + iq <= l.aio_iq());
     assert!(l.aio_iq() + iq <= l.oq());
     assert!(l.oq() + l.oq_elements as usize * 16 <= l.raid_ci());
     assert!(l.raid_ci() + 4 <= l.aio_ci() && l.aio_ci() + 4 <= l.oq_pi());
     assert!(l.oq_pi() + 4 <= l.chain(0));
-    assert!(l.chain(l.slots) <= l.record(0));
-    assert!(l.record(l.slots) == l.bytes());
     assert_eq!(l.aio_iq() % 64, 0);
     assert_eq!(l.oq() % 64, 0);
     assert_eq!(l.raid_ci() % 64, 0);
-    let t: u32 = kani::any();
-    kani::assume(t < l.slots);
-    assert!(l.chain(t) + l.chain_bytes() <= l.chain(l.slots));
-    assert!(l.record(t) + 16 <= l.bytes());
+}
+
+/// Every slot's chain buffer ends where the next one starts, so for any
+/// number of slots none overlap.
+#[kani::proof]
+#[kani::solver(kissat)]
+fn chain_buffers_are_end_to_end() {
+    let l = GroupLayout {
+        iq_elements: 2,
+        oq_elements: 2,
+        slots: 0,
+        chain_sgs: kani::any(),
+    };
+    let slot: u32 = kani::any();
+    kani::assume(slot < 64 && l.chain_sgs <= 4096);
+    assert_eq!(l.chain_bytes(), l.chain_sgs as usize * 16);
+    assert_eq!(l.chain(slot) + l.chain_bytes(), l.chain(slot + 1));
+}
+
+/// The records start where the last chain buffer ends and lie end to end
+/// up to the end of the memory.
+#[kani::proof]
+fn records_are_end_to_end() {
+    let l = GroupLayout {
+        iq_elements: 2,
+        oq_elements: 2,
+        slots: kani::any(),
+        chain_sgs: kani::any(),
+    };
+    let slot: u32 = kani::any();
+    kani::assume(slot < l.slots && l.slots <= 64 && l.chain_sgs <= 4096);
+    assert_eq!(l.chain(l.slots), l.record(0));
+    assert_eq!(l.record(slot) + 16, l.record(slot + 1));
+    assert_eq!(l.record(l.slots), l.bytes());
 }
 
 /// `align_up` rounds to the next multiple and never by a whole step.

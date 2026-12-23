@@ -114,5 +114,5 @@ check maximum demand and prefix progress.
 
 Linux references are `drivers/regulator/helpers.c` and
 `include/linux/regulator/consumer.h`. Three scenarios, three properties
-and five Kani harnesses cover selector limits, round trips, mixed ranges,
+and six Kani harnesses cover selector limits, round trips, mixed ranges,
 table holes, restricted outputs, arithmetic overflow and ramp delays.

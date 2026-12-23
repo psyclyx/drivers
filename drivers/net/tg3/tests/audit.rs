@@ -278,13 +278,9 @@ fn bring_up_with(var: &Variant, removal: &Removal) -> Result<(), tg3::Error> {
 /// ends `Gone`, or `Ok` having lost no read, and never panics or hangs.
 #[test]
 fn surprise_removal_at_every_access_is_gone() {
-    // Each variant on its own thread: the sweep is quadratic in the
-    // accesses, and the variants share nothing.
-    std::thread::scope(|s| {
-        for var in variants() {
-            s.spawn(move || sweep(&var));
-        }
-    });
+    for var in variants() {
+        sweep(&var);
+    }
 }
 
 fn sweep(var: &Variant) {
@@ -293,7 +289,7 @@ fn sweep(var: &Variant) {
     let total = clean.accesses();
     assert!(total > 500, "{var}: {total} accesses");
     eprintln!("{var}: {total} accesses");
-    for k in 0..total {
+    sim::sweep(total, |k| {
         let removal = Removal::after(k);
         match bring_up_with(var, &removal) {
             Err(e) if e.kind() == Kind::Gone => {}
@@ -303,7 +299,7 @@ fn sweep(var: &Variant) {
                 removal.lost_reads()
             ),
         }
-    }
+    });
 }
 
 /// A halt from a live chip, and a probe-time halt of a chip UNDI left

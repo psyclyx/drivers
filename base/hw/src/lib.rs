@@ -100,6 +100,8 @@ pub mod wait;
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(kani)]
+pub mod stubs;
 
 /// The device name `hw`'s own tests of `errors!`, `staged!` and `log!` see as
 /// `crate::DEVICE`.
@@ -119,7 +121,9 @@ pub use mmio::{Mmio, Reg, Window};
 pub use pci::{Capabilities, Capability, MsiMsg, MsixCap, MsixTable, PciConfig, PciId, PciKey};
 pub use portio::{PortIo, PortWindow};
 pub use regmap::{RegInfo, RegMap};
-pub use ring::{ConstShift, DescRing, DynShift, EntryShift, PhaseRing, Ring, RingError, Slot};
+pub use ring::{
+    ConstShift, DescRing, DynShift, EntryShift, PhaseRing, Ring, RingError, Slot, WordRing,
+};
 pub use tags::TagSet;
 pub use time::Instant;
 pub use wait::{Bound, Waited};

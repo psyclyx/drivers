@@ -5,6 +5,8 @@
 //! `clk_fd_set_rate` and `clk_fd_recalc_rate`
 //! (`drivers/clk/clk-fractional-divider.c`).
 
+use core::ops::ControlFlow;
+
 use crate::regs::ClockParams;
 
 /// `mwidth`/`nwidth` of the LPSS divider.
@@ -23,48 +25,88 @@ pub const fn rational_best_approximation(
     max_n: u64,
     max_d: u64,
 ) -> (u64, u64) {
-    let (mut n, mut d) = (given_n, given_d);
-    let (mut n0, mut d1) = (0u64, 0u64);
-    let (mut n1, mut d0) = (1u64, 1u64);
+    let mut at = Expansion::new(given_n, given_d);
     loop {
-        if d == 0 {
-            break;
+        match at.step(max_n, max_d) {
+            ControlFlow::Continue(next) => at = next,
+            ControlFlow::Break(best) => return best,
         }
-        let dp = d;
+    }
+}
+
+/// A place in the continued fraction of a number: the convergent `n1/d1`,
+/// the one before it, and `n/d`, whose expansion continues it.
+#[derive(Clone, Copy)]
+pub(crate) struct Expansion {
+    pub(crate) n: u64,
+    pub(crate) d: u64,
+    pub(crate) n0: u64,
+    pub(crate) d0: u64,
+    pub(crate) n1: u64,
+    pub(crate) d1: u64,
+}
+
+impl Expansion {
+    pub(crate) const fn new(n: u64, d: u64) -> Self {
+        Self {
+            n,
+            d,
+            n0: 0,
+            d0: 1,
+            n1: 1,
+            d1: 0,
+        }
+    }
+
+    /// Go to the next convergent, or stop at the best fraction within the
+    /// limits. `d` gets smaller with every step, down to 0 where it stops.
+    pub(crate) const fn step(self, max_n: u64, max_d: u64) -> ControlFlow<(u64, u64), Self> {
+        let Self {
+            n,
+            d,
+            n0,
+            d0,
+            n1,
+            d1,
+        } = self;
+        if d == 0 {
+            return ControlFlow::Break((n1, d1));
+        }
         let a = n / d;
-        d = n % d;
-        n = dp;
+        let rest = n % d;
         let n2 = n0.saturating_add(a.saturating_mul(n1));
         let d2 = d0.saturating_add(a.saturating_mul(d1));
-        if n2 > max_n || d2 > max_d {
-            let mut t = match (max_d - d0).checked_div(d1) {
-                Some(t) => t,
-                None => u64::MAX,
-            };
-            if let Some(tn) = (max_n - n0).checked_div(n1)
-                && tn < t
-            {
-                t = tn;
-            }
-            // linux: "This tests if the semi-convergent is closer than the
-            // previous convergent. If d1 is zero there is no previous
-            // convergent as this is the 1st iteration, so always choose the
-            // semi-convergent."
-            if d1 == 0
-                || 2u64.saturating_mul(t) > a
-                || (2u64.saturating_mul(t) == a && d0.saturating_mul(dp) > d1.saturating_mul(d))
-            {
-                n1 = n0 + t * n1;
-                d1 = d0 + t * d1;
-            }
-            break;
+        if n2 <= max_n && d2 <= max_d {
+            return ControlFlow::Continue(Self {
+                n: d,
+                d: rest,
+                n0: n1,
+                d0: d1,
+                n1: n2,
+                d1: d2,
+            });
         }
-        n0 = n1;
-        n1 = n2;
-        d0 = d1;
-        d1 = d2;
+        let mut t = match (max_d - d0).checked_div(d1) {
+            Some(t) => t,
+            None => u64::MAX,
+        };
+        if let Some(tn) = (max_n - n0).checked_div(n1)
+            && tn < t
+        {
+            t = tn;
+        }
+        // linux: "This tests if the semi-convergent is closer than the
+        // previous convergent. If d1 is zero there is no previous
+        // convergent as this is the 1st iteration, so always choose the
+        // semi-convergent."
+        if d1 == 0
+            || 2u64.saturating_mul(t) > a
+            || (2u64.saturating_mul(t) == a && d0.saturating_mul(d) > d1.saturating_mul(rest))
+        {
+            return ControlFlow::Break((n0 + t * n1, d0 + t * d1));
+        }
+        ControlFlow::Break((n1, d1))
     }
-    (n1, d1)
 }
 
 /// `fls_long(x)`: the 1-based position of the highest set bit, 0 for 0.

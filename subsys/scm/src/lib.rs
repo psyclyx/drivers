@@ -7,6 +7,7 @@
 //! owns assignment-list construction and publication. [`bridge`]
 //! encodes shared-memory registration for secure-service clients. [`display`]
 //! manages protected display streams during context-bank handoff.
+//! [`aperture`] lets the GPU switch its own SMMU page tables.
 //!
 //! ## Who owns what
 //!
@@ -27,6 +28,7 @@
 //! and revoke memory grants before shutdown.
 #![no_std]
 #![forbid(unsafe_code)]
+pub mod aperture;
 pub mod bridge;
 pub mod display;
 pub mod error;
@@ -219,10 +221,14 @@ pub async fn invoke<S: Scm + ?Sized, H: Hal + ?Sized>(
     h: &H,
     r: &Request,
 ) -> Result<Reply> {
-    s.call(h, r).await.map_err(|e| match e.bus_kind() {
+    s.call(h, r).await.map_err(transport)
+}
+/// The vocabulary for a call the monitor did not complete.
+pub(crate) fn transport(e: impl BusError) -> Error {
+    match e.bus_kind() {
         hw::Kind::Gone => Error::Gone,
         k => Error::Device(Fault::Transport(k)),
-    })
+    }
 }
 /// Query a firmware operation.
 pub async fn available<S: Scm + ?Sized, H: Hal + ?Sized>(

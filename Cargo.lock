@@ -311,6 +311,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-adreno"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-adreno-model",
+ "pure-clock",
+ "pure-gpu",
+ "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-qcom-cc",
+ "pure-qcom-cc-model",
+ "pure-qcom-gdsc",
+ "pure-qcom-gdsc-model",
+ "pure-regulator",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+]
+
+[[package]]
+name = "pure-adreno-model"
+version = "0.1.0"
+dependencies = [
+ "pure-adreno",
+ "pure-hw",
+ "pure-iommu",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-afbc"
 version = "0.1.0"
 dependencies = [
@@ -3660,6 +3694,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gpu"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-adreno",
+ "pure-adreno-model",
+ "pure-hw",
+ "pure-iommu",
+ "pure-mali-csf",
+ "pure-mali-csf-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gs-acpm"
 version = "0.1.0"
 dependencies = [
@@ -4779,6 +4827,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-mali-csf"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpu",
+ "pure-hw",
+ "pure-iommu",
+ "pure-mali-csf-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mali-csf-model"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-iommu",
+ "pure-mali-csf",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-max77759"
 version = "0.1.0"
 dependencies = [
@@ -5715,6 +5788,8 @@ dependencies = [
  "pure-qcom-cc-model",
  "pure-qcom-dsi",
  "pure-qcom-dsi-model",
+ "pure-qcom-gdsc",
+ "pure-qcom-gdsc-model",
  "pure-qcom-rpm-regulator",
  "pure-regulator",
  "pure-rpm",

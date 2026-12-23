@@ -164,6 +164,44 @@ fn busy_retry_and_cancel() {
     s.run(c.call(&s, &r)).unwrap();
 }
 #[test]
+fn gpu_aperture_outlasts_one_exhausted_busy_bound() {
+    // LINUX paces 21 retries over 630 ms, then the vendor GPU driver
+    // repeats the call once.
+    for (rejections, ok) in [(0, true), (1, true), (22, true), (44, false)] {
+        let s = world(Width::Smc64);
+        let mut c = start(&s, Config::probe(1));
+        s.with_device(|d, _| {
+            d.requests.clear();
+            d.frames.clear();
+            for _ in 0..rejections {
+                d.inject(Injection::Busy);
+            }
+        });
+        let r = s.run(scm::aperture::set(&mut c, &s, 0));
+        assert_eq!(r.is_ok(), ok, "{rejections}: {r:?}");
+        s.with_device(|d, _| {
+            assert!(d.valid);
+            assert_eq!(d.frames.len(), rejections + usize::from(ok));
+            for (_, f) in &d.frames {
+                assert_eq!(
+                    f,
+                    &[
+                        0x4200_0c1b,
+                        4,
+                        0xffff_0000,
+                        0xffff_ffff,
+                        0xffff_ffff,
+                        0xffff_ffff,
+                        0,
+                        0
+                    ]
+                );
+            }
+        });
+        assert_eq!(c.state(), State::Running);
+    }
+}
+#[test]
 fn scratch_and_status() {
     let s = world(Width::Smc32);
     let mut c = Controller::new(Conduit::new(&s, s.mmio()), s.alloc(4, 8), Config::probe(1));

@@ -180,6 +180,10 @@ impl<'a> OperatingPoints<'a> {
             .unwrap_or(peak)
     }
 }
+/// Whole kB in a number of MiB.
+const fn kilobytes(mib: u32) -> u64 {
+    ((mib as u64) << 20) / 1000
+}
 /// Devfreq-icc governor request. Units are 2^20 bytes per second.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Vote {
@@ -196,12 +200,9 @@ impl Vote {
     #[inline]
     #[must_use]
     pub fn bandwidth(self, opps: OperatingPoints<'_>) -> Bandwidth {
-        const fn rate(n: u32) -> u64 {
-            ((n as u64) << 20) / 1000 * 1000
-        }
         Bandwidth {
-            average: rate(self.average),
-            peak: rate(opps.select(self.peak)),
+            average: kilobytes(self.average) * 1000,
+            peak: kilobytes(opps.select(self.peak)) * 1000,
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-cc"
-description = "Qualcomm Holi global and display clock and reset controllers"
+description = "Qualcomm Holi global, display and graphics clock and reset controllers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,8 @@ proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
 qcom-cc-model.workspace = true
+qcom-gdsc.workspace = true
+qcom-gdsc-model.workspace = true
 qcom-dsi.workspace = true
 qcom-dsi-model.workspace = true
 dsi.workspace = true

@@ -21,15 +21,28 @@ fn entries() {
         assert_eq!(desc & 15, kind as u32);
     }
 }
+/// `usize::div_ceil`: the one multiple of `d` in `n..n + d`, divided. Solvers
+/// are slow at finding a quotient and quick at checking one.
+fn div_ceil(n: usize, d: usize) -> usize {
+    assert!(d != 0 && n <= usize::MAX - d);
+    let q: usize = kani::any();
+    let multiple = q.checked_mul(d);
+    kani::assume(multiple.is_some_and(|m| m >= n && m - n < d));
+    q
+}
+
+/// The tables have room for every page and no table is there for nothing:
+/// each but the last gives one of its 1024 words to a link.
 #[kani::proof]
+#[kani::stub(usize::div_ceil, div_ceil)]
 fn chains() {
     let pages: u32 = kani::any();
     kani::assume(pages > 0);
     let space = wire::table_size(pages as usize).unwrap();
     let tables = space / 4096;
     assert!(space % 4096 == 0);
-    assert!(tables * 1023 + 1 >= pages as usize);
-    assert!(tables == 1 || (tables - 1) * 1023 + 1 < pages as usize);
+    assert!(tables * 1023 >= pages as usize - 1);
+    assert!(tables == 1 || tables * 1023 - (pages as usize - 1) < 1023);
 }
 #[kani::proof]
 fn rings() {

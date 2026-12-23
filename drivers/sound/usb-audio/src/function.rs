@@ -13,7 +13,8 @@ use core::ops::Range;
 use hw::{ByteSource, log};
 use usb::config::{Configuration, InterfaceInfo};
 use usb::wire::ch9::{
-    DescriptorHeaders, EndpointDescriptor, Speed, TransferKind, descriptor, max_periodic_payload,
+    DescriptorHeader, DescriptorHeaders, EndpointDescriptor, Speed, TransferKind, descriptor,
+    max_periodic_payload,
 };
 
 use crate::clock::{ClockEntity, ClockGraph};
@@ -596,12 +597,23 @@ fn find_terminal<B: ByteSource + ?Sized>(
 pub fn raw_endpoint<B: ByteSource + ?Sized>(blob: &B, from: usize, address: u8) -> RawEndpoint {
     DescriptorHeaders::new(blob, from, blob.len())
         .take_while(|h| h.kind != descriptor::INTERFACE)
-        .find(|h| h.kind == descriptor::ENDPOINT && h.len >= 7 && h.byte(blob, 2) == address)
-        .map_or_else(RawEndpoint::default, |h| RawEndpoint {
+        .find_map(|h| endpoint_at(blob, &h, address))
+        .unwrap_or_default()
+}
+
+/// The descriptor at `h`, if it is that of the endpoint `address`.
+pub(crate) fn endpoint_at<B: ByteSource + ?Sized>(
+    blob: &B,
+    h: &DescriptorHeader,
+    address: u8,
+) -> Option<RawEndpoint> {
+    (h.kind == descriptor::ENDPOINT && h.len >= 7 && h.byte(blob, 2) == address).then(|| {
+        RawEndpoint {
             length: h.len,
             refresh: h.byte(blob, 7),
             synch_address: h.byte(blob, 8),
-        })
+        }
+    })
 }
 
 /// Log what was skipped (Linux prints one line per skipped altsetting).

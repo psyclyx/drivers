@@ -45,16 +45,57 @@ fn units() {
     }
 }
 
+/// `usize::is_multiple_of`: is nothing left when `n` is split into a multiple
+/// of `d` and less than `d`. Solvers are slow at finding that split and quick
+/// at checking one.
+fn is_multiple_of(n: usize, d: usize) -> bool {
+    let (multiple, left): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(left < d && multiple.checked_mul(d) == n.checked_sub(left) && left <= n);
+    left == 0
+}
+
+/// Every size is accepted exactly when it is the header, the three extra
+/// packets and one or more whole packets of data. Sizes are put together from
+/// packets and bytes, which gives each of them.
 #[kani::proof]
+#[kani::stub(usize::is_multiple_of, is_multiple_of)]
 fn framed() {
-    use crate::firmware::{FRAME, PACKET, data_len};
+    use crate::firmware::{PACKET, data_len};
+    let (packets, bytes): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(bytes < PACKET);
+    let extra = 8 + 3 * PACKET;
+    let Some(size) = packets
+        .checked_mul(PACKET)
+        .and_then(|n| n.checked_add(extra + bytes))
+    else {
+        return;
+    };
+    let whole = bytes == 0 && packets > 0;
+    assert_eq!(data_len(size), whole.then_some(size - extra));
+}
+
+/// Whole packets stay whole in frames: what is left behind the full frames
+/// is packets too, and less than a frame.
+#[kani::proof]
+fn framed_last() {
+    use crate::firmware::{FRAME, PACKET};
+    let (frames, packets): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(packets < FRAME / PACKET);
+    let last = packets * PACKET;
+    assert!(last <= FRAME - PACKET);
+    let Some(len) = frames.checked_mul(FRAME).and_then(|n| n.checked_add(last)) else {
+        return;
+    };
+    assert_eq!((frames * (FRAME / PACKET) + packets) * PACKET, len);
+}
+
+/// Smaller sizes have no data.
+#[kani::proof]
+fn framed_needs_data() {
+    use crate::firmware::{PACKET, data_len};
     let size: usize = kani::any();
-    if let Some(len) = data_len(size) {
-        assert!(len >= PACKET && len % PACKET == 0);
-        assert_eq!(8 + 3 * PACKET + len, size);
-        assert!(len % FRAME <= FRAME - PACKET);
-        assert_eq!((8 + PACKET + len) + PACKET * 2, size);
-    }
+    kani::assume(size <= 8 + 3 * PACKET);
+    assert_eq!(data_len(size), None);
 }
 
 #[kani::proof]

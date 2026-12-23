@@ -41,6 +41,57 @@ original fault cause cleared before issuing `RESUME`. For a timeout
 or a dropped bank programming future, quiesce DMA, call `stop` and
 wait for success before reusing any memory.
 
+### A bank the GPU switches
+
+The Adreno command processor writes `TTBR0` and `CONTEXTIDR` of its bank
+itself. `Config::holi_gpu` describes the private SMMUv2 of the Adreno
+619 on SM4350, including the implementation defined registers that every
+start writes. Build one page table per process with
+`DomainConfig { asid, ..controller.domain(0)? }`. The ASIDs 1 to the
+number of banks each belong to a bank, so use its own, zero or larger
+ones. `asid_bits` bounds them.
+
+`attach_external` routes a stream to exactly the bank asked for and
+fails if the bank or the stream has another user. The secure aperture
+only covers bank 0, and the GPU is stream 0. From then on the driver
+writes the two registers only when the bank is attached again. A
+switch must not change the table geometry.
+
+- **Unmap.** Pass the table's `Flush` or `arm::Request` to
+  `controller.bank(0)?`, also through `iommu::inv::complete`. Return
+  retired table pages after it succeeds. The walker sees the unmapped
+  entry before the TLB is told, and the call ends after the
+  synchronization. If it is cancelled or times out, the flush is still
+  owed and can be repeated.
+- **Fault.** An `Event` carries FSR, FAR, FSYNR0 and 1, CBFRSYNRA and
+  the live TTBR0 and CONTEXTIDR. The GPU driver decodes the client in
+  FSYNR1. If the fault did not stall, the tables may have been switched
+  since. `set_faults` changes stalling, hits under a fault and the
+  interrupt of the live bank, and returns what the hardware accepted.
+- **Recovery.** Collect the event, call `terminate_stall`, then halt
+  the GPU's bus. A stalled transaction would keep the halt from
+  completing. The call works after a failed or cancelled command too.
+- **The upper half.** The command processor enables the walks of both
+  halves of the address space when it switches tables, although the driver
+  had disabled the upper one. `External::upper` names an empty table for it,
+  so that an address up there faults. Linux leaves `TTBR1` without a table.
+- **Power.** `restart` declares all registers lost, starts the unit and
+  attaches the bank with its first root. The tables in memory stay.
+  Skip invalidations while the power is off, as the TLB starts empty.
+  Set the aperture and attach other banks again afterwards.
+
+For such a bank the driver insists on the register bits that select the
+table and enable translation. Hints, attributes and implementation
+defined registers may read back as anything. `start` and `stop` follow
+the same rule for every unit: translation on, unmatched streams faulting,
+entries invalid and banks off.
+
+A device model can embed the `Model`. `transact` and `transfer`
+translate as the bus master, `switch_table` changes the table base and
+`outcome` tells what became of a stalled transaction. They need a
+`sim::Bus` and no `Sim`. Cached entries outlive the tables until they
+are invalidated, and `collapse` loses the registers.
+
 ### DMA in another simulator
 
 The model's `dma_pages` builds a `sim::DmaPages` snapshot from
@@ -61,27 +112,32 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Twenty-three tests cover extended IDs, handoff, wildcard ACTLR selection,
-retargeting and sharing, empty-root publication before initial mapping,
-translation caching, VA and bank invalidations, standard ATS, faults with
-and without a bus error, a hypervisor that rewrites routes, TBU ownership,
-recovery, cancellation and snapshot permissions. The audit repeats
-the translation and fault path with removal at 150 MMIO boundaries.
-WASI runs a translated read through the same table bytes as the
-hardware model, then faults after unmap. Kani checks wildcard
-intersection, geometry, ACTLR agreement and VA operand packing. Criterion covers those two
-operations. On x86-64 with zero MMIO, Send futures measure 528 bytes
-for start, 808 for attach, 520 for invalidate, 544 for ECATS, 680
-for detach and 488 for stop.
+Forty-seven tests cover extended IDs, handoff, wildcard ACTLR selection,
+retargeting and sharing,
+empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
+faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
+the translation and fault path with removal at 151 MMIO boundaries.
+The external bank has its own audit and a removal sweep over 296
+boundaries through attach, fault recovery and restart. It is cancelled
+at every sleep, and a property test compares three switching tables
+with an oracle. WASI runs a translated read through the same table bytes as the
+hardware model, then faults after unmap. Eight Kani harnesses check wildcard
+intersection, geometry, ACTLR agreement, VA operand packing,
+invalidation plans, external roots and ASID ownership. Criterion covers those two
+operations. On x86-64 with zero MMIO, Send futures measure 616 bytes
+for start, 816 for attach, 768 for an external attach, 824 for restart,
+504 for invalidate, 544 for ECATS, 664 for detach and 488 for stop.
 
 ## Known gaps
 
 This implementation covers stream matching and non-secure stage 1.
 Stream indexing, stage 2, nested translation, AArch32 formats and
 performance/debug buses are outside that path. The model caches
-leaf translations. It has no speculative hardware walker.
+leaves and table pointers. It has no speculative hardware walker.
+There is no TTBR1 half, so kernel buffers of a GPU have to be mapped in
+every process table.
 
 Handoff, route reclaim, attach, mapping and detach have run on an
-SM4350 (Snapdragon 480) with its hypervisor in place, for one USB
-controller. TBUs, stalls, cold reset and power sequencing still need
-validation on silicon.
+SM4350 (Snapdragon 480) with its hypervisor in place, for its USB and
+UFS controllers. External banks, TBUs, stalls, cold reset, and clock and
+power sequencing still need validation on silicon.

@@ -87,23 +87,32 @@ pub const fn divisor_for(
     if uartclk == 0 || baud == 0 || !baud_range(uartclk, magic_multiplier).contains(baud) {
         return None;
     }
-    let mut quot = if magic_multiplier && baud >= uartclk / 6 {
+    let quot = if magic_multiplier && baud >= uartclk / 6 {
         0x8001
     } else if magic_multiplier && baud >= uartclk / 12 {
         0x8002
     } else {
         uart_get_divisor(uartclk, baud)
     };
+    let Some(quot) = latch(quot, bug_quot) else {
+        return None;
+    };
+    Some(Divisor {
+        quot,
+        actual: rate_of(uartclk, quot, magic_multiplier),
+    })
+}
+
+/// The latch value for a divisor, with `UART_BUG_QUOT`'s fix, or `None` if
+/// there is none.
+pub(crate) const fn latch(mut quot: u32, bug_quot: bool) -> Option<u16> {
     if bug_quot && quot.trailing_zeros() >= 8 {
         quot += 1;
     }
     if quot == 0 || quot > UART_DIV_MAX {
         return None;
     }
-    Some(Divisor {
-        quot: quot as u16,
-        actual: rate_of(uartclk, quot as u16, magic_multiplier),
-    })
+    Some(quot as u16)
 }
 
 /// The rate a latch value produces: `uartclk / (16 × quot)`, or for the

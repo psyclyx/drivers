@@ -1,10 +1,10 @@
 //! # pure-qcom-cc
 //!
-//! Qualcomm Holi GCC and DISPCC global and display clock and reset providers.
+//! Qualcomm Holi GCC, DISPCC and GPUCC clock and reset providers.
 //!
 //! ## Layers
 //!
-//! [`gcc`] and [`dispcc`] are hardware descriptions. [`tree`] describes
+//! [`gcc`], [`dispcc`] and [`gpucc`] are hardware descriptions. [`tree`] describes
 //! the binding space. [`wire`] handles divider, PLL and MND arithmetic.
 //! [`Controller`] applies [`clock::Demand`]s with ordered regulator votes.
 //! [meter] independently measures physical clock rates.
@@ -13,7 +13,8 @@
 //!
 //! Each block owns its registers and tracks requested leaf clocks.
 //! Share each binding through [`clock::Manager`]. The caller supplies
-//! external source rates, independent regulator slots for CX and MX,
+//! external source rates, independent regulator slots for CX and MX
+//! (and GX for the graphics controller),
 //! domain access and any clocks required to keep regulator communication
 //! alive. Power domains have their own owners.
 //!
@@ -28,7 +29,7 @@
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
 //! | attach | `new` | qcom_cc_map |
-//! | configure | `start` | gcc_holi_probe, disp_cc_holi_probe |
+//! | configure | `start` | gcc_holi_probe, disp_cc_holi_probe, gpu_cc_holi_probe |
 //! | run | `set`, `apply` | clk_rcg2_ops, clk_branch2_ops |
 //! | handoff | `sync` | qcom_cc_sync_state |
 //! | reset | `pulse`, `reset` | qcom_reset, qcom_reset_set_assert |
@@ -38,7 +39,7 @@
 //! ## Wiring it into a kernel
 //!
 //! Bring up the regulator transport and parent domains first. Supply
-//! [`Rails`] or an equivalent [`Power`] implementation. Attach each
+//! [`Rails`], [`GpuRails`] or an equivalent [`Power`] implementation. Attach each
 //! controller with its own mapping and [`Block`]. Install required votes
 //! before releasing boot clocks. Use [`regulator::FixedLevel`] only for
 //! performance levels actually guaranteed by the platform.
@@ -48,6 +49,7 @@ pub mod ctrl;
 pub mod dispcc;
 pub mod error;
 pub mod gcc;
+pub mod gpucc;
 mod hardware;
 pub mod meter;
 mod plan;
@@ -58,10 +60,10 @@ pub mod supply;
 mod transition;
 pub mod tree;
 pub mod wire;
-pub use ctrl::{Config, Controller, Edit, State};
+pub use ctrl::{Config, Controller, Edit, Retention, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use hardware::Timeouts;
-pub use supply::{Power, Rails};
+pub use supply::{GpuRails, Power, Rails};
 pub use tree::{Block, Inputs, Rail};
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-cc";

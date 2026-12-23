@@ -65,6 +65,8 @@ hw::regs! {
         TTBR1: u64 = 0x028, unordered;
         /// Translation control.
         TCR: u32 = 0x030, unordered;
+        /// Software tag for the current table. Hardware ignores it here.
+        CONTEXTIDR: u32 = 0x034, unordered;
         /// Memory attributes 0 to 3.
         MAIR0: u32 = 0x038, unordered;
         /// Memory attributes 4 to 7.
@@ -98,6 +100,13 @@ hw::regs! {
     }
 }
 
+hw::regs! {
+    /// Qualcomm SMMUv2 implementation defined page 6.
+    pub map IMPL_DEF4 {
+        /// Local halt request and idle status.
+        MICRO_MMU_CTRL: u32 = 0x00, unordered;
+    }
+}
 hw::regs! {
     /// Qualcomm v500 translation buffer unit.
     pub map TBU {
@@ -149,14 +158,22 @@ pub const FAULT: u32 = 2 << 16;
 pub const NSH: u32 = 3 << 8;
 /// Return an abort for a faulting access.
 pub const CFRE: u32 = 1 << 5;
+/// The TCR fields that select what is walked, as opposed to how.
+pub const EPD1_A1_TG0_T0SZ: u32 = 1 << 23 | 1 << 22 | 3 << 14 | 1 << 7 | 63;
 /// Stall transactions.
 pub const CFCFG: u32 = 1 << 7;
+/// Process hits and misses under an outstanding fault.
+pub const HUPCF: u32 = 1 << 8;
 /// Report context IRQ.
 pub const CFIE: u32 = 1 << 6;
 /// Stalled transaction.
 pub const SS: u32 = 1 << 30;
 /// Multiple faults.
 pub const MULTI: u32 = 1 << 31;
+/// Hold new transactions in the SMMU.
+pub const LOCAL_HALT_REQ: u32 = 1 << 2;
+/// Nothing is in flight behind the halt.
+pub const IDLE: u32 = 1 << 3;
 /// Request halt.
 pub const HALT: u32 = 1 << 16;
 /// Abort a stalled DMA request.
@@ -176,18 +193,17 @@ pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
 }
 
 pub(crate) fn write_check(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
-    write_check_bits(m, r, value, u32::MAX)
+    write_need(m, r, value, u32::MAX)
 }
 
-/// Write everything, but insist only on `required`.
-pub(crate) fn write_check_bits(
-    m: &impl Mmio,
-    r: Reg<u32>,
-    value: u32,
-    required: u32,
-) -> Result<()> {
+/// Write, and require only the bits in `need` to have taken. With none
+/// needed there is no read, as any value may be there.
+pub(crate) fn write_need(m: &impl Mmio, r: Reg<u32>, value: u32, need: u32) -> Result<()> {
     m.write(r, value);
-    if (read(m, r)? ^ value) & required != 0 {
+    if need == 0 {
+        return Ok(());
+    }
+    if (read(m, r)? ^ value) & need != 0 {
         return Err(crate::Fault::Readback(r.offset).into());
     }
     Ok(())

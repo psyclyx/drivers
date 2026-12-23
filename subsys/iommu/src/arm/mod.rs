@@ -44,6 +44,7 @@ pub mod attrs;
 #[cfg(kani)]
 mod proofs;
 pub mod pte;
+pub mod tree;
 pub use attrs::{MAIR, Tcr};
 use pte::{
     ARM_LPAE_MAX_LEVELS, GRANULE, Geometry, MAX_ADDR_BITS, Pte, block_size, pgsize, prot_to_pte,

@@ -13,6 +13,13 @@ pub mod holi {
     pub const SPAN: u32 = 0x7000;
     /// Audio DSP variant crosses a byte boundary.
     pub const ADSP_VARIANT: Cell = Cell::bits(0x1e6, 2, 6, 4).unwrap();
+    /// GPU speed grade. linux: the holi tree's gpu_speed_bin cell. The vendor GPU
+    /// driver refuses a value missing from its bin table. Zero is a real
+    /// bin, and the fastest one, so never substitute it for an unknown.
+    pub const GPU_SPEED_BIN: Cell = Cell::bits(0x6015, 1, 0, 8).unwrap();
+    /// GPU gaming part. linux: the holi tree's gpu_gaming_bin cell. This is bit 21
+    /// of [`FEAT_CONF8`].
+    pub const GPU_GAMING_BIN: Cell = Cell::bits(0x6026, 1, 5, 1).unwrap();
     /// Feature configuration word 8.
     pub const FEAT_CONF8: Cell = Cell::bytes(0x6024, 4).unwrap();
     /// Feature configuration word 9.
