@@ -342,6 +342,20 @@ impl Memory {
         release: bool,
     ) -> Result<u16> {
         let mut count = 0u16;
+        if !release {
+            // The least that a buffer of the client has. linux:
+            // msm_vidc.c start_streaming.
+            let client = if self.dpb.count != 0 {
+                Buffer::Output2
+            } else {
+                Buffer::Output
+            };
+            batch.emit(Command::Set {
+                sid,
+                key: property::PARAM_BUFFER_SIZE_MINIMUM,
+                value: &[client as u32, self.output.bytes],
+            })?;
+        }
         for (kind, r) in self.registrations(refresh) {
             let address = Address {
                 data: r.addr,
