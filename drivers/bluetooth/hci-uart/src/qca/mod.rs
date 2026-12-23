@@ -141,6 +141,9 @@ impl Controller<'_> {
         h: &H,
         baud: Baud,
     ) -> Result<()> {
+        // The version event is followed by a completion. Changing speed
+        // under it would lose a part and leave the rest to the decoder.
+        self.quiesce(u, h).await?;
         // WCN3990 answers at the new baud. Deassert RTS before sending
         // and keep it inactive until the host can receive that speed.
         u.set_line(

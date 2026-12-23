@@ -334,6 +334,11 @@ impl Radio {
 }
 impl Peer for Radio {
     fn switched(&mut self, line: Line, out: &mut VecDeque<u8>) {
+        // Nothing arrives across a speed change of the receiver.
+        if self.wait_baud == Some(line.baud) && !out.is_empty() {
+            self.errors += 1;
+            out.clear();
+        }
         if self.wait_baud == Some(line.baud) && line.flow == Flow::RtsCts {
             self.wait_baud = None;
             self.vendor(out, &[0x92, 1]);

@@ -41,6 +41,9 @@ pub struct Timeouts {
     pub ibs_idle: Duration,
     /// WCN3990 baud change settle.
     pub speed_change: Duration,
+    /// Silence from a WCN3990 before its baud changes. Every setup command
+    /// is answered by a vendor event and a completion after it.
+    pub quiet: Duration,
     /// Broadcom mini-driver startup.
     pub mini: Duration,
     /// Broadcom PatchRAM activation.
@@ -64,6 +67,7 @@ impl Timeouts {
         retransmit: ms(100),
         ibs_idle: ms(2000),
         speed_change: ms(1),
+        quiet: ms(5),
         mini: ms(50),
         patch: ms(250),
         reset: ms(100),
@@ -320,6 +324,33 @@ impl<'a> Controller<'a> {
             }
         }
         Ok(None)
+    }
+    /// Read and drop what the peer still sends, until it has been silent
+    /// for a while.
+    pub(crate) async fn quiesce<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
+        &mut self,
+        u: &mut U,
+        h: &H,
+    ) -> Result<()> {
+        let (quiet, bound) = (self.cfg.timeouts.quiet, self.cfg.timeouts.output);
+        let mut last = h.now();
+        wait::until(
+            h,
+            Wait::Speed,
+            bound.with_limit(quiet + bound.limit),
+            || {
+                let more = match self.receive(u) {
+                    Ok(frame) => frame.is_some() || self.rx_more,
+                    Err(e) => return Some(Err(e)),
+                };
+                let now = h.now();
+                if more {
+                    last = now;
+                }
+                (now.since(last) >= quiet).then_some(Ok(()))
+            },
+        )
+        .await?
     }
     pub(crate) async fn emit<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
         &mut self,
