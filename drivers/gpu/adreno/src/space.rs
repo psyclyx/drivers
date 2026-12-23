@@ -57,6 +57,21 @@ impl Globals {
         self.base
     }
 
+    /// Each buffer: its address in every space, where it is, its length and
+    /// who may do what there. For an embedder whose page tables are made by
+    /// somebody else, a kernel for example. [`Space::new`] does it for the
+    /// others.
+    pub fn parts(&self) -> impl Iterator<Item = (u64, Extent, Prot)> + use<> {
+        let base = self.base;
+        self.parts.into_iter().map(move |p| {
+            let at = Extent {
+                pa: p.pa,
+                len: p.len,
+            };
+            (base + p.offset, at, p.prot)
+        })
+    }
+
     /// Does `va..va + len` meet the globals or the on-chip memory? Of the
     /// latter only what the chip decodes: accesses there never reach the
     /// page table.
@@ -134,13 +149,9 @@ impl<D: DmaBuffer, const C: usize> Space<D, C> {
             asid,
         };
         let mut tree = Tree::new(chunk, layout).map_err(|(e, d)| (table(e), d))?;
-        for part in &globals.parts {
-            let backing = core::iter::once(Extent {
-                pa: part.pa,
-                len: part.len,
-            });
-            let va = globals.base + part.offset;
-            if let Err(e) = tree.map(b, va, backing, prot_to_pte(part.prot)) {
+        for (va, at, prot) in globals.parts() {
+            let backing = core::iter::once(at);
+            if let Err(e) = tree.map(b, va, backing, prot_to_pte(prot)) {
                 let chunk = tree.into_chunks().into_iter().flatten().next();
                 return Err((table(e), chunk.expect("the first chunk")));
             }
