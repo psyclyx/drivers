@@ -121,8 +121,10 @@ fn the_next_owner_ends_what_was_left() {
     o.show(&s, Plane::new(Pipe::Dma, &b, 2)).unwrap();
     drop(o);
     let mut o = Overlay::new(s.mmio(), true).unwrap();
+    assert!(o.shown().unwrap());
     o.hide(&s).unwrap();
     assert!(o.service(&s).unwrap().done);
+    assert!(!o.shown().unwrap());
     assert_eq!(at(&s, 0, 0), Some(0x12_3456));
 }
 

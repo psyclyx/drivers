@@ -90,6 +90,10 @@ impl<M: Mmio> Overlay<M> {
     pub const fn bounds(&self) -> Rect {
         self.bounds
     }
+    /// The last change, if it has happened, left DMA0 on.
+    pub fn shown(&self) -> Result<bool> {
+        Ok(read(&self.m, CTL_LAYER)? & ROUTE != 0)
+    }
     /// A change waits for the next frame.
     #[must_use]
     pub const fn pending(&self) -> bool {
