@@ -269,9 +269,8 @@ impl Copp {
         if status != 0 {
             return Ok(Err(status));
         }
-        if get16(payload, 6)? != 0 {
-            return Err(Error::Field);
-        }
+        // SM4350 firmware leaves something in the reserved half. Linux does not look.
+        get16(payload, 6)?;
         Ok(Ok(Self::new(get16(payload, 4)?)?))
     }
     /// COPP ID in routing commands.

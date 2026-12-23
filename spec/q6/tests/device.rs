@@ -104,7 +104,9 @@ fn echo_reference_and_large_channel_maps() {
 fn handle_zero_is_valid() {
     assert_eq!(Copp::parse(&words(&[42])), Ok(Err(42)));
     assert_eq!(Copp::parse(&words(&[0, 255])), Err(Error::Handle));
-    assert_eq!(Copp::parse(&words(&[0, 0x10001])), Err(Error::Field));
+    // The reserved half may hold anything.
+    let copp = Copp::parse(&words(&[0, 0xabcd_0001])).unwrap().unwrap();
+    assert_eq!(copp.id(), 1);
     let copp = Copp::parse(&words(&[0, 0])).unwrap().unwrap();
     let port = endpoint(0x1000, 2).port;
     assert_eq!(
