@@ -27,6 +27,7 @@
 //! | color | `submit_color`, `read_histogram` | sde_cp_crtc_apply_properties |
 //! | run | `commit`, `mode_set`, `poll` | sde_crtc_atomic_flush |
 //! | stop | `stop` | sde_vbif_halt_xin |
+//! | second picture | [overlay::Overlay] instead of all of these | sde_plane_sspp_atomic_update |
 //! | recover | `recover` | sde_encoder_helper_hw_reset |
 //!
 //! ## Concurrency contract
@@ -55,6 +56,7 @@ pub mod error;
 pub mod format;
 pub mod mdss;
 pub mod mixer;
+pub mod overlay;
 pub mod pipe;
 #[cfg(kani)]
 mod proofs;

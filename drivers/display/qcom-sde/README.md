@@ -59,6 +59,12 @@ poll or use `arm_interrupts`. Keep the original leases until a replacement
 frame completes or the source drains. On mismatch leave the mappings
 in place and use `stop` before reset.
 
+Firmware whose settings differ from this driver's can keep its picture.
+`overlay::Overlay` adds DMA0 above it and touches only the control path,
+that pipe, one mixer stage and the interrupt mask. It needs neither the
+bus window nor the link configuration. Do not use it with a `Controller`
+at the same time.
+
 Synchronize buffers before submitting. Complete with `poll`, `finish`
 or a separately captured interrupt. Deliver captured interrupts in
 order before the next submission. A completed commit retires the
