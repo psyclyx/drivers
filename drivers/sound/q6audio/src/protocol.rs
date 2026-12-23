@@ -204,8 +204,9 @@ pub(crate) fn classify(packet: &Packet<'_>, pending: Option<Ticket>) -> Result<D
             && r.source == request.destination
             && r.destination == request.source
             && r.token == request.token
-            && ticket.reply == Reply::Event(r.opcode)
+            && matches!(ticket.reply, Reply::Service(op) | Reply::Event(op) if op == r.opcode)
         {
+            // Some firmware marks answers as events, and Linux ignores the kind.
             return Ok(Disposition::Complete);
         }
     }

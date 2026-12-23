@@ -57,6 +57,16 @@ fn state_queries_backpressure_and_discovery() {
     assert_eq!(s.with_device(|m, _| m.requests.len()), 6);
 }
 #[test]
+fn an_answer_marked_as_an_event_counts() {
+    let s = sim();
+    s.with_device(|m, _| m.config().events = true);
+    let mut mem = Memory::default();
+    let mut c = mem.attach(config());
+    s.run(c.bind(&mut Port(&s)).start(&s)).unwrap();
+    assert_eq!(c.state(), State::Running);
+    assert_eq!(s.with_device(|m, _| m.requests.len()), 2);
+}
+#[test]
 fn readiness_timeout_does_not_wedge_the_probe() {
     let s = sim();
     s.with_device(|m, _| m.inject(Inject::Missing));

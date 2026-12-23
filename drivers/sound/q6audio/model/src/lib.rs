@@ -49,6 +49,8 @@ pub struct ModelConfig {
     pub starting: usize,
     /// Ready state word.
     pub state: u32,
+    /// Answer state requests with an event, like SM4350 firmware.
+    pub events: bool,
     /// Emit RSP_ACCEPTED before each result.
     pub accepted: bool,
     /// Hold DMA notifications for explicit release.
@@ -78,6 +80,7 @@ impl Default for ModelConfig {
             latency: 0,
             starting: 0,
             state: 5,
+            events: false,
             accepted: false,
             hold_data: false,
             hold_rendered: false,
@@ -558,7 +561,12 @@ impl Model {
                 } else {
                     self.config.state
                 };
-                Ok(Answer::Reply(
+                let answer = if self.config.events {
+                    Answer::Event
+                } else {
+                    Answer::Reply
+                };
+                Ok(answer(
                     avcs::AVCS_CMDRSP_ADSP_EVENT_GET_STATE,
                     words(&[value]),
                 ))
