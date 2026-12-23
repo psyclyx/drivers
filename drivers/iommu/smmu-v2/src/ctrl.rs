@@ -634,28 +634,7 @@ impl<M: Mmio> Controller<M> {
     ) -> Result<()> {
         let caps = self.ready()?;
         let stream = stream.check(caps)?;
-        policy.validate()?;
-        let cfg = dom.config();
-        let bank = bank_of(cfg.asid)?;
-        if self.is_external(bank) {
-            return Err(Invalid::External.into());
-        }
-        let permitted = self.domain(bank)?;
-        if cfg.ias > permitted.ias
-            || cfg.oas > permitted.oas
-            || cfg.coherent_walk != permitted.coherent_walk
-        {
-            return Err(Invalid::Geometry.into());
-        }
-        let image = Image {
-            ttbr: dom.ttbr() | u64::from(cfg.asid) << 48,
-            upper: 0,
-            tag: None,
-            mair: MAIR,
-            tcr: policy.control_words(dom.tcr()),
-            sctlr: policy.control(),
-            actlr: policy.actlr,
-        };
+        let (bank, image) = self.image(dom, policy)?;
         let (slot, old) = self.choose(caps, stream, bank)?;
         let shared = self.active & (1 << bank) != 0;
         if shared {
@@ -689,6 +668,88 @@ impl<M: Mmio> Controller<M> {
             h.fence(Fence::Full);
             self.route(caps, slot, stream, bank)?;
             h.fence(Fence::Full);
+            Ok(())
+        }
+        .await;
+        self.finish(h, r)
+    }
+    /// What a managed context gets for this domain.
+    fn image<D: DmaBuffer, const N: usize>(
+        &self,
+        dom: &Domain<D, N>,
+        policy: Policy,
+    ) -> Result<(u8, Image)> {
+        policy.validate()?;
+        let cfg = dom.config();
+        let bank = bank_of(cfg.asid)?;
+        if self.is_external(bank) {
+            return Err(Invalid::External.into());
+        }
+        let permitted = self.domain(bank)?;
+        if cfg.ias > permitted.ias
+            || cfg.oas > permitted.oas
+            || cfg.coherent_walk != permitted.coherent_walk
+        {
+            return Err(Invalid::Geometry.into());
+        }
+        let image = Image {
+            ttbr: dom.ttbr() | u64::from(cfg.asid) << 48,
+            upper: 0,
+            tag: None,
+            mair: MAIR,
+            tcr: policy.control_words(dom.tcr()),
+            sctlr: policy.control(),
+            actlr: policy.actlr,
+        };
+        Ok((bank, image))
+    }
+    /// Move a firmware route into a domain while its masters keep running,
+    /// like a display that shows the firmware's picture.
+    ///
+    /// One write changes the context, so no transaction meets a stream
+    /// without a route. The domain needs a context of its own, and must
+    /// already map all that the masters may touch. The firmware's context
+    /// is turned off if nothing else leads to it.
+    pub async fn take_over<H: Hal + ?Sized, D: DmaBuffer, const N: usize>(
+        &mut self,
+        h: &H,
+        slot: u8,
+        dom: &Domain<D, N>,
+        policy: Policy,
+    ) -> Result<()> {
+        let caps = self.ready()?;
+        let m = self
+            .entry(caps, slot)?
+            .ok_or(Error::Invalid(Invalid::Missing))?;
+        if !m.firmware {
+            return Err(Invalid::Firmware.into());
+        }
+        let (bank, image) = self.image(dom, policy)?;
+        if self.active & (1 << bank) != 0 || self.in_use(caps, bank, caps.slots)? {
+            return Err(Invalid::Overlap.into());
+        }
+        let retiring = match m.route {
+            Route::Translate(old) if !self.in_use(caps, old, slot)? => Some(old),
+            _ => None,
+        };
+        enter(h, &mut self.state, State::Editing);
+        h.fence(Fence::DmaWrite);
+        let r = async {
+            self.active |= 1 << bank;
+            self.configure(h, caps, bank, &image).await?;
+            h.fence(Fence::Full);
+            self.claim(slot, true);
+            if let Some(old) = retiring {
+                self.active |= 1 << old;
+            }
+            // The entry stays valid all the time, with the same match.
+            self.route(caps, slot, m.stream, bank)?;
+            self.global_sync(h).await?;
+            if let Some(old) = retiring {
+                self.disable(h, caps, old)?;
+                self.global_sync(h).await?;
+                self.active &= !(1 << old);
+            }
             Ok(())
         }
         .await;

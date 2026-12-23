@@ -11,7 +11,9 @@ use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 use smmu_v2::{
     Actlr, Config, Controller, Domain, DomainConfig, Error, Fault, Ids, Invalid, Policy, Query,
     Resume, Route, State, Stream, Tbu, Unsupported, Wait, Walk,
-    regs::{ACTLR, FSR, FSR_FAULT, HW_VERSION, SCR0, SCTLR, SMR, TCR, TLBIASID, TTBR0, USFCFG},
+    regs::{
+        ACTLR, FSR, FSR_FAULT, HW_VERSION, S2CR, SCR0, SCTLR, SMR, TCR, TLBIASID, TTBR0, USFCFG,
+    },
 };
 use smmu_v2_model::{Abort, BYTES, FIRST, IDS, Injection, LOCK_BASE, Model, TBU_BASE, TCU_BASE};
 
@@ -124,6 +126,65 @@ fn handoff_and_reclaim() {
 }
 /// The same life under a hypervisor that rewrites routes. A bypass must
 /// never become visible, not even on the entry used to find out.
+#[test]
+fn a_running_master_never_loses_its_route() {
+    for trapped in [false, true] {
+        let mut model = Model::default();
+        if trapped {
+            model.trap();
+        }
+        model.firmware(4, STREAM, Route::Translate(2));
+        model.firmware(7, Stream::exact(10), Route::Translate(3));
+        let (sim, mut c) = setup(model, Config::v500(BYTES));
+        // The firmware's context is off, so everything goes through.
+        assert_eq!(translate(&sim, QUERY), Ok(QUERY.iova));
+        let mut d = tables(&sim, &c, 1);
+        d.map(&sim, 0x1000, 0x1000, 0x1000, Prot::READ).unwrap();
+        // The other one is somebody else's.
+        let taken = tables(&sim, &c, 3);
+        assert_eq!(
+            sim.run(c.take_over(&sim, 4, &taken, Policy::DEFAULT)),
+            Err(Error::Invalid(Invalid::Overlap))
+        );
+        let start = sim.trace().len();
+        sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)).unwrap();
+        let routes: Vec<_> = sim.trace()[start..]
+            .iter()
+            .filter_map(|a| match a {
+                sim::Access::Write { offset, value, .. }
+                    if [S2CR.at(4, 4).offset, SMR.at(4, 4).offset].contains(offset) =>
+                {
+                    Some((*offset == SMR.at(4, 4).offset, *value as u32))
+                }
+                _ => None,
+            })
+            .collect();
+        // Never invalid, and never another context.
+        assert!(routes.iter().any(|r| !r.0));
+        for (key, value) in routes {
+            if key {
+                assert_ne!(value >> 31, 0);
+            } else {
+                assert_eq!((value >> 16 & 3, value & 0xff), (0, 1));
+            }
+        }
+        assert_eq!(translate(&sim, QUERY), Ok(QUERY.iova));
+        let outside = Query {
+            iova: 0x2000,
+            ..QUERY
+        };
+        assert_eq!(translate(&sim, outside), Err(Abort::Translation));
+        // It is ours now, and only once.
+        assert!(!c.mapping(4).unwrap().unwrap().firmware);
+        assert_eq!(
+            sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)),
+            Err(Error::Invalid(Invalid::Firmware))
+        );
+        sim.run(c.detach(&sim, STREAM)).unwrap();
+        assert!(translate(&sim, QUERY).is_err());
+    }
+}
+
 #[test]
 fn trapped_routes() {
     for full in [false, true] {
