@@ -236,7 +236,9 @@ impl FillDone {
         };
         // hfi_process_session_ftb_done uses the decoder view field
         // for this indication. Also honor the dedicated stats flag.
-        if stats == 1 || result.domain == Domain::Decoder && result.view == 1 {
+        // Without a picture the view field may be stale.
+        let extended = result.view == 1 && (result.filled != 0 || tail.len() == 3);
+        if stats == 1 || result.domain == Domain::Decoder && extended {
             let &[valid, ratio, complexity] = tail else {
                 return Err(Error::Length);
             };

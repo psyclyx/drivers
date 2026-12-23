@@ -171,6 +171,9 @@ impl Sequence {
                 p::PARAM_VDEC_PIC_STRUCT => insert(&mut result.progressive, v[0] != 0)?,
                 p::PARAM_VDEC_COLOUR_SPACE => insert(&mut result.colour, v[0])?,
                 p::CONFIG_VDEC_ENTROPY => insert(&mut result.entropy, v[0])?,
+                // Firmware on SM4350 names no buffer here and fills in only
+                // a count, which the DPB limits repeat. Linux skips all.
+                p::CONFIG_BUFFER_REQUIREMENTS if v[0] == 0 => {}
                 p::CONFIG_BUFFER_REQUIREMENTS => {
                     insert(&mut result.requirements, Requirement::parse(v)?)?;
                 }
@@ -189,7 +192,9 @@ impl Sequence {
             }
             words = rest;
         }
-        if !(words.is_empty() || count == 0 && words == [0]) {
+        // The C structure ends in an array of one word, which some firmware
+        // counts on top of the list.
+        if !matches!(words, [] | [0]) {
             return Err(Error::Length);
         }
         Ok(result)

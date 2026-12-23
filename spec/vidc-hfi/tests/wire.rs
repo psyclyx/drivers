@@ -309,6 +309,7 @@ fn frame_completions() {
     };
     assert_eq!(d.compression.unwrap().ratio, 47);
     extended[0] = 104;
+    extended[13] = 1;
     assert_eq!(Message::parse(&extended[..26]), Err(Error::Length));
     let Payload::Empty(v) = Message::parse(&[
         80, 0x22_1007, 3, 0, 7, 9, 11, 0x1000, 0x2000, 1, 5, 3, 4, 5, 6, 7, 8, 9, 100, 0,
@@ -514,4 +515,66 @@ proptest! {
         prop_assert_eq!(pkt.is_ok(),data.len()<=251);
         if let Ok(packet)=pkt{prop_assert_eq!(&packet.data()[3..],&data);}
     }
+}
+/// The first event of VIDEO.VE.6.0 on SM4350, for a clip of 128 by 128.
+#[test]
+fn sequence_without_a_buffer_type() {
+    let words = [
+        0x1001, 2, 0x80, 0x80, 0x1005, 0x20, 4, 0x100_3007, 2, 0, 0x100_3009, 1, 0x100_300a, 0,
+        0x120_4004, 1, 0x20_2001, 0, 0, 0, 0x10, 0, 0, 0, 0, 0x700_000e, 0x1c, 0, 0, 0, 0, 0x80,
+        0x80, 0x120_300e, 0, 1, 0xe, 0, 0x10, 0,
+    ];
+    let seq = vidc_hfi::Sequence::parse(0x100_0002, 9, &words).unwrap();
+    assert!(!seq.sufficient);
+    assert_eq!(seq.size, Some([128, 128]));
+    assert_eq!(seq.profile, Some([0x20, 4]));
+    assert_eq!(seq.requirements, None);
+    assert_eq!(seq.crop, Some([0, 0, 128, 128]));
+    let dpb = seq.dpb.unwrap();
+    assert_eq!((dpb.references, dpb.buffering, dpb.minimum), (1, 14, 16));
+}
+/// A picture that VIDEO.VE.6.0 on SM4350 gives back unused. Fields that it does
+/// not set still hold parts of an earlier event.
+#[test]
+fn unused_picture_with_stale_fields() {
+    let mut words = [
+        0x68,
+        0x22_1008,
+        1,
+        0,
+        0x100_0002,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x20,
+        0xa000,
+        0,
+        0,
+        0,
+        0x100_3009,
+        1,
+        0x100_300a,
+        0,
+        0,
+        0,
+        0,
+        0xa116_2000,
+        0,
+        0,
+    ];
+    for view in [0x100_0002, 1] {
+        words[4] = view;
+        let Payload::Fill(done) = Message::parse(&words).unwrap().payload else {
+            panic!("a picture");
+        };
+        assert_eq!((done.stream, done.filled, done.tag), (0, 0, 0));
+        assert_eq!(done.address.data, 0xa116_2000);
+        assert_eq!(done.compression, None);
+    }
+    // With a picture in it the statistics have to be there.
+    words[13] = 0x6000;
+    assert_eq!(Message::parse(&words).unwrap_err(), Error::Length);
 }
