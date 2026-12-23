@@ -556,6 +556,69 @@ impl Controller {
         .await;
         self.finish(b, h, HOLD, result).await
     }
+    /// The entries completed since an earlier call, for a client that must
+    /// not write. Begin with the position of a first call and drop its batch.
+    /// The hardware fills the FIFO from entry 0 again after the last one, with
+    /// or without anybody who reads it. Call again before a whole FIFO has
+    /// passed, or as many entries are missing.
+    pub async fn since<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+        position: u8,
+    ) -> Result<(Batch, u8)> {
+        let range = self.active()?;
+        self.present(b, h).await?;
+        let sampling = self.sampling(b, h).await?;
+        let length = sampling.length;
+        let count = self.cfg.page.byte(b, h, COUNT).await.map_err(bus)? & 15;
+        if count > length {
+            return Err(Error::Device(Fault::Count(count)));
+        }
+        let mut out = self.batch(sampling);
+        let mut at = position % length;
+        while at != count % length {
+            self.entry(b, h, range, at, &mut out).await?;
+            at = (at + 1) % length;
+        }
+        self.present(b, h).await?;
+        Ok((out, at))
+    }
+    async fn sampling<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+    ) -> Result<Sampling> {
+        let mut setup = [0; 2];
+        self.read(b, h, S2, &mut setup).await?;
+        Sampling::decode(setup)
+    }
+    fn batch(&self, sampling: Sampling) -> Batch {
+        Batch {
+            sampling,
+            interval_ms: sampling.period(self.cfg.clock_adjust),
+            samples: [Sample::default(); 8],
+            len: 0,
+            tail: None,
+        }
+    }
+    async fn entry<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+        range: Range,
+        index: u8,
+        out: &mut Batch,
+    ) -> Result<()> {
+        let mut v = [0; 2];
+        let mut i = [0; 2];
+        self.read(b, h, VOLT + 2 * index, &mut v).await?;
+        self.read(b, h, CURRENT + 2 * index, &mut i).await?;
+        out.samples[usize::from(out.len)] =
+            range.sample(u16::from_le_bytes(v), u16::from_le_bytes(i))?;
+        out.len += 1;
+        Ok(())
+    }
     async fn drain<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         b: &mut B,
@@ -563,9 +626,7 @@ impl Controller {
         range: Range,
         realtime: bool,
     ) -> Result<Batch> {
-        let mut setup = [0; 2];
-        self.read(b, h, S2, &mut setup).await?;
-        let sampling = Sampling::decode(setup)?;
+        let sampling = self.sampling(b, h).await?;
         let len = if realtime {
             self.cfg.page.byte(b, h, COUNT).await.map_err(bus)? & 15
         } else {
@@ -574,20 +635,9 @@ impl Controller {
         if len > sampling.length {
             return Err(Error::Device(Fault::Count(len)));
         }
-        let mut out = Batch {
-            sampling,
-            interval_ms: sampling.period(self.cfg.clock_adjust),
-            samples: [Sample::default(); 8],
-            len,
-            tail: None,
-        };
-        let mut v = [0; 2];
-        let mut i = [0; 2];
+        let mut out = self.batch(sampling);
         for index in 0..len {
-            self.read(b, h, VOLT + 2 * index, &mut v).await?;
-            self.read(b, h, CURRENT + 2 * index, &mut i).await?;
-            out.samples[usize::from(index)] =
-                range.sample(u16::from_le_bytes(v), u16::from_le_bytes(i))?;
+            self.entry(b, h, range, index, &mut out).await?;
         }
         if realtime {
             let mut data = [0; 7];

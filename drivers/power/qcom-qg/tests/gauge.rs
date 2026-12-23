@@ -112,6 +112,41 @@ fn observing_writes_nothing() {
     assert_eq!(c.state(), State::Running);
 }
 #[test]
+fn entries_without_a_write() {
+    let (s, mut b, c) = setup();
+    b.log.clear();
+    gauge(&mut b).regs[0x51] = 4 << 3 | 7;
+    for i in 0..8 {
+        gauge(&mut b).word(0x90 + 2 * i, 20_000 + u16::from(i));
+        gauge(&mut b).word(0xa0 + 2 * i, u16::from(i));
+    }
+    let mut read = |position, count| {
+        gauge(&mut b).regs[0x0a] = count;
+        let (batch, next) = s.run(c.since(&mut b, &s, position)).unwrap();
+        let entry = |v: &qcom_qg::Sample| (v.voltage_uv, v.current_ua);
+        (batch.entries().iter().map(entry).collect::<Vec<_>>(), next)
+    };
+    let all = |range: &[u16]| -> Vec<_> {
+        let entry = |&i| {
+            (
+                wire::voltage(20_000 + i),
+                (i64::from(i) * 305_176 / 1000) as i32,
+            )
+        };
+        range.iter().map(entry).collect()
+    };
+    assert_eq!(read(2, 2), (vec![], 2));
+    assert_eq!(read(1, 3), (all(&[1, 2]), 3));
+    // Past the last of five, whether it says so with a five or a zero.
+    assert_eq!(read(3, 5), (all(&[3, 4]), 0));
+    assert_eq!(read(3, 0), (all(&[3, 4]), 0));
+    assert_eq!(read(4, 2), (all(&[4, 0, 1]), 2));
+    assert!(!b.log.iter().any(|v| v.2));
+    gauge(&mut b).regs[0x0a] = 6;
+    let fault = s.run(c.since(&mut b, &s, 0));
+    assert_eq!(fault, Err(Error::Device(Fault::Count(6))));
+}
+#[test]
 fn snapshots() {
     let (s, mut b, mut c) = setup();
     let batch = s.run(c.snapshot(&mut b, &s)).unwrap();
