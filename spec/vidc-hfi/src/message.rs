@@ -384,10 +384,8 @@ impl<'a> Message<'a> {
                 let &[len, hi, lo, ref data @ ..] = rest else {
                     return Err(Error::Length);
                 };
-                let len = len as usize;
-                if len > data.len() * 4 {
-                    return Err(Error::Length);
-                }
+                // The end of a text can be in the word that was not sent.
+                let len = (len as usize).min(data.len() * 4);
                 Payload::Report(Report {
                     kind,
                     time: timestamp(hi, lo),

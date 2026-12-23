@@ -4,7 +4,7 @@
 //! follows `hfi_common.c` `__write_queue` and `__read_queue`. The
 //! capacity is allowed to be any representable number of whole dwords
 //! including the non-power-of-two Linux default.
-use crate::{Error, Result, packet_words};
+use crate::{Error, Result, message_words, packet_words};
 
 /// Snapshot of a length-prefixed packet queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ impl Ring {
     /// Check the front packet's byte length against published data.
     #[inline]
     pub fn pop(self, bytes: u32) -> Result<Transfer> {
-        let n = packet_words(bytes)?;
+        let n = message_words(bytes)?;
         if n > self.used() {
             return Err(Error::Length);
         }

@@ -292,10 +292,14 @@ fn firmware_image_and_diagnostics() {
         panic!()
     };
     assert_eq!(r.bytes().next(), Some(65));
-    assert_eq!(
-        Message::parse(&[24, 0x2_0009, 5, 2, 0, 0x41]),
-        Err(Error::Length)
-    );
+    // The last word of a text is not there if it is not whole.
+    for bytes in [25, 27] {
+        let words = [bytes, 0x2_0009, 5, 2, 0, 0x6463_6261];
+        let Payload::Report(r) = Message::parse(&words).unwrap().payload else {
+            panic!()
+        };
+        assert_eq!(r.bytes().collect::<Vec<_>>(), b"abcd");
+    }
 }
 #[test]
 fn frame_completions() {

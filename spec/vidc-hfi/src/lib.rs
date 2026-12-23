@@ -85,6 +85,12 @@ pub const fn packet_words(bytes: u32) -> Result<u32> {
         Ok(bytes / 4)
     }
 }
+/// The same for a packet of the firmware. Its log lines have sizes that end
+/// within a word, and like Linux `__read_queue` it counts only whole ones.
+#[inline]
+pub const fn message_words(bytes: u32) -> Result<u32> {
+    packet_words(bytes & !3)
+}
 
 /// One length-checked packet, including its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +99,7 @@ impl<'a> Packet<'a> {
     /// Require one complete packet with no trailing data.
     #[inline]
     pub fn parse(words: &'a [u32]) -> Result<Self> {
-        if packet_words(*words.first().ok_or(Error::Length)?)? as usize != words.len() {
+        if message_words(*words.first().ok_or(Error::Length)?)? as usize != words.len() {
             return Err(Error::Length);
         }
         Ok(Self(words))
