@@ -253,6 +253,16 @@ fn failed_frame_and_remote_reset() {
     c.after_reset(&w.s);
     assert_eq!(c.generation(), 1);
     assert_eq!(c.channel(0).unwrap().state(), ChannelState::Closed);
+    // The peer clears its own cursors when it starts. Ours have to be clear by
+    // then.
+    let cursors = |w: &qcom_glink_model::Shared| {
+        let mut b = [0; 16];
+        w.s.with_bus(|bus| bus.read(w.desc.bus_addr(), &mut b));
+        [1, 2].map(|i| u32::from_le_bytes(b[4 * i..][..4].try_into().unwrap()))
+    };
+    assert!(cursors(&w).iter().all(|&at| at != 0));
+    w.s.run(c.rewind_smem(&w.s, &mut w.memory, TARGET)).unwrap();
+    assert_eq!(cursors(&w), [0, 0]);
     w.s.with_bus(|bus| bus.write(w.desc.bus_addr(), &[0; 32]));
     w.s.run(c.start_smem(&w.s, &mut w.memory, TARGET)).unwrap();
     w.s.run(c.wait_fifo(&w.s, &mut w.memory)).unwrap();

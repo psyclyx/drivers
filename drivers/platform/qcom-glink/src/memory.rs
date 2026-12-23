@@ -225,6 +225,23 @@ impl Mapping {
             len,
         })
     }
+    /// Both of our positions at the start, if there are any.
+    pub(crate) async fn rewind<M: Mmio, B: DmaBuffer>(
+        h: &(impl Hal + ?Sized),
+        sm: &mut Smem<M, B>,
+        target: Target,
+    ) -> Result<()> {
+        let Some(desc) = sm.get(h, target, DESCRIPTORS).await.map_err(smem)? else {
+            return Ok(());
+        };
+        if desc.len() != DESCRIPTOR_SIZE || !desc.offset().is_multiple_of(4) {
+            return Err(BAD);
+        }
+        let mem = sm.memory().map_err(smem)?;
+        Memory::put(mem, desc.offset() + 4, 0);
+        Memory::put(mem, desc.offset() + 8, 0);
+        Ok(())
+    }
     pub(crate) async fn discover<M: Mmio, B: DmaBuffer>(
         &mut self,
         h: &(impl Hal + ?Sized),

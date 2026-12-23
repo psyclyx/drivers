@@ -256,6 +256,17 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         let map = Mapping::shared(h, memory, target, self.cfg.fifo).await?;
         self.begin(h, memory.memory().map_err(smem)?, map)
     }
+    /// Before a peer starts again. It begins with an empty FIFO, and would
+    /// take whatever is between that and our old write cursor for messages.
+    pub async fn rewind_smem<L: Mmio, B: DmaBuffer>(
+        &mut self,
+        h: &(impl Hal + ?Sized),
+        memory: &mut Smem<L, B>,
+        target: Target,
+    ) -> Result<()> {
+        self.inactive()?;
+        Mapping::rewind(h, memory, target).await
+    }
     /// Probe the remote-owned FIFO. No action is needed for RPM.
     pub async fn discover<L: Mmio, B: DmaBuffer>(
         &mut self,
@@ -722,7 +733,8 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.blocked = false;
     }
     /// Forget both halves after a confirmed peer reset. The next startup
-    /// publishes fresh local cursors and rediscovers the remote FIFO.
+    /// publishes fresh local cursors and rediscovers the remote FIFO. Call
+    /// [`Self::rewind_smem`] before the peer runs again.
     pub fn after_reset(&mut self, h: &(impl Diag + ?Sized)) {
         self.drop_edge();
         enter(h, &mut self.state, State::Attached);
