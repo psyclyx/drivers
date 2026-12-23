@@ -764,6 +764,10 @@ impl Service for Engine {
             }
             loc::Start::ID => {
                 let q = loc::Start.request(m)?;
+                // The modem of SM4350 says this while its lock is on.
+                if matches!(self.lock, 2 | 4) {
+                    return qmi::respond(dst, m.header, Status::failure(0x2e));
+                }
                 if self.session.is_some() {
                     return qmi::respond(dst, m.header, Status::failure(0x1a));
                 }
