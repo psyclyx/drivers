@@ -674,14 +674,11 @@ impl Setup {
                 put(p::PARAM_BUFFER_COUNT_ACTUAL, &[2, refs, refs])?;
             }
         }
-        let minimum = if self.secondary() {
-            min_out
-        } else {
-            min_out.max(dpb)
-        };
+        // Also with split outputs, as msm_vdec.c set_output_buffer_counts
+        // has it. SM4350 refuses a smaller one for either.
         put(
             p::PARAM_BUFFER_COUNT_ACTUAL,
-            &[out, self.output_count.into(), minimum],
+            &[out, self.output_count.into(), min_out.max(dpb)],
         )
     }
     fn color(self, kind: Buffer, put: &mut impl FnMut(u32, &[u32]) -> Result<()>) -> Result<()> {

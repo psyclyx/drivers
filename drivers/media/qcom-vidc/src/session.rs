@@ -552,7 +552,6 @@ pub(crate) fn check_sequence(s: Setup, seq: &Sequence) -> Result<()> {
     }
     if let Some(dpb) = seq.dpb
         && dpb.minimum > u32::from(s.output_count)
-        && !s.secondary()
     {
         return Err(Invalid::Capacity.into());
     }

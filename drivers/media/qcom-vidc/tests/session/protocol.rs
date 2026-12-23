@@ -360,6 +360,10 @@ fn unsolicited_output_domain_and_metadata_errors() {
         reply[21] = ticket.generation() as u32;
         reply[23] = addr.0 as u32;
         reply[word] = bad;
+        if word == 4 {
+            // It counts only for a picture.
+            reply[13] = 1;
+        }
         post(&sim, &reply);
         assert_eq!(driver.poll(&sim), Err(Fault::Lease.into()));
         assert_eq!(

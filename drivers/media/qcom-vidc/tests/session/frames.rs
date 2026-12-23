@@ -228,7 +228,11 @@ fn secondary_surfaces_and_resume_after_reconfiguration() {
         driver.session(id).unwrap().adapt(Pixel::Tp10Ubwc, 4),
         Err(Invalid::Capacity.into())
     );
-    driver.session(id).unwrap().adapt(Pixel::P010, 4).unwrap();
+    assert_eq!(
+        driver.session(id).unwrap().adapt(Pixel::P010, 4),
+        Err(Invalid::Capacity.into())
+    );
+    driver.session(id).unwrap().adapt(Pixel::P010, 6).unwrap();
     let mut ack = Vec::new();
     sim.run(driver.execute(&sim, id, Op::Refresh, |n| ack.push(n.event)))
         .unwrap();

@@ -115,8 +115,10 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
     ) -> Result<Event> {
         if done.domain != self.setup.domain()
             || done.stream > 1
-            || done.view > 1
-            || done.view == 1 && done.compression.is_none()
+            // Returned unused, on SM4350 this field and the frame size still
+            // hold what the packet memory had before.
+            || done.filled != 0
+                && (done.view > 1 || done.view == 1 && done.compression.is_none())
         {
             return Err(Fault::Lease.into());
         }
