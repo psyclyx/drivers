@@ -50,8 +50,14 @@ impl<'a> Command<'a> {
     fn words(&mut self, tag: u16, values: &[u32]) -> Result<()> {
         Ok(self.0.words(tag, values).map_err(Invalid::Wmi)?)
     }
+    /// The length of a list of bytes also covers its padding, as Linux has
+    /// it. After one that is no multiple of four the firmware takes no more
+    /// commands.
     fn bytes(&mut self, tag: u16, bytes: &[u8]) -> Result<()> {
-        Ok(self.0.push(tag, bytes).map_err(Invalid::Wmi)?)
+        let out = self.reserve(tag, bytes.len().next_multiple_of(4))?;
+        out.fill(0);
+        out[..bytes.len()].copy_from_slice(bytes);
+        Ok(())
     }
     fn reserve(&mut self, tag: u16, len: usize) -> Result<&mut [u8]> {
         Ok(self.0.reserve(tag, len).map_err(Invalid::Wmi)?)
