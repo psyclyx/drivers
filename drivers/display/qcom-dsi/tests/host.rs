@@ -1,11 +1,14 @@
 //! Frame generation, embedded DMA and repeated maximum-return reads.
 use dsi::{Dsi, Traffic, dcs, link::Lanes};
 use dsi_model::{CHANNEL, CLIENT, LINK, Panel};
-use hw::{Bound, time::us};
+use hw::{Bound, Mmio, time::us};
 use proptest::prelude::*;
 use qcom_dsi::{
     Config, Controller, Error, Fault, Invalid, State, Unsupported, Wait,
-    regs::{FIFO_STATUS, LANE_SWAP_CTRL, STREAM_TOTAL, VIDEO_MODE_ACTIVE_H, VIDEO_MODE_TOTAL},
+    regs::{
+        FIFO_STATUS, LANE_SWAP_CTRL, STREAM_TOTAL, VIDEO_COMPRESSION, VIDEO_MODE_ACTIVE_H,
+        VIDEO_MODE_TOTAL,
+    },
     wire::{Frame, swap},
 };
 use qcom_dsi_model::{Fault as Injection, Host, ModelConfig};
@@ -38,6 +41,36 @@ fn link_and_irq() {
     s.with_device(|host, _| host.error(FIFO_STATUS, 1 << 31));
     assert_eq!(c.take_irq(), Err(Error::Device(Fault::Fifo(1 << 31))));
     assert!(!s.irq_asserted());
+}
+#[test]
+fn dsc_slices_per_packet() {
+    let mut cfg = CFG;
+    cfg.link.compression = Some(dsc::Config {
+        geometry: dsc::Geometry {
+            width: 800,
+            height: 480,
+            slice_width: 400,
+            slice_height: 40,
+        },
+        id: 0,
+        profile: dsc::Profile::Rgb444,
+        version: dsc::Version::V1_1,
+    });
+    let s = Sim::new(Host::default(), DMA_BASE);
+    for (slices, compress) in [(1, 0x0190_0b61), (2, 0x0320_0b21)] {
+        let cfg = Config { slices, ..cfg };
+        let mut c = Controller::new(s.mmio(), cfg).unwrap();
+        s.run(c.stop(&s)).unwrap();
+        c.start(&s).unwrap();
+        assert_eq!(s.mmio().read(VIDEO_COMPRESSION), compress);
+    }
+    for slices in [0, 3, 4] {
+        let cfg = Config { slices, ..cfg };
+        assert!(matches!(
+            Controller::new(s.mmio(), cfg).map(|_| ()),
+            Err(Error::Unsupported(_))
+        ));
+    }
 }
 #[test]
 fn dsc_command_frames() {

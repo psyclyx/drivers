@@ -5,9 +5,10 @@ use crate::{
     Controller, Error, Fault, Invalid, Result, State, read,
     regs::{
         ACK_ERR_STATUS, CLK_CTRL, CLK_STATUS, CTRL, DEBUG_CTRL, DLN0_PHY_ERR, DMA_SCHEDULE_CTRL,
-        ERR_INT_MASK0, FIFO_STATUS, HW_VERSION, INT_CTRL, LANE_CTRL, MISR_VIDEO_CTRL, PHY_SW_RESET,
-        SOFT_RESET, SPLIT_LINK, STATUS, TIMEOUT_STATUS, TIMING_DB_MODE, TPG_CTRL,
-        TPG_DMA_FIFO_RESET, VERSION, VIDEO_COMPRESSION, VIDEO_MODE_CTRL, VIDEO_MODE_DATA_CTRL,
+        ERR_INT_MASK0, FIFO_STATUS, HS_TIMER_CTRL, HW_VERSION, INT_CTRL, LANE_CTRL, LANE_SWAP_CTRL,
+        MISR_VIDEO_CTRL, PHY_SW_RESET, SOFT_RESET, SPLIT_LINK, STATUS, TIMEOUT_STATUS,
+        TIMING_DB_MODE, TPG_CTRL, TPG_DMA_FIFO_RESET, VERSION, VIDEO_COMPRESSION, VIDEO_MODE_CTRL,
+        VIDEO_MODE_DATA_CTRL,
     },
     update, wire,
 };
@@ -66,6 +67,29 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     /// On rejection this controller remains attached. Drain the display
     /// source before [Self::stop] and normal reset.
     pub fn adopt(&mut self, h: &(impl Barrier + Diag + ?Sized), revision: Revision) -> Result<()> {
+        self.take_over(h, revision, true)
+    }
+
+    /// [Self::adopt] for boot firmware that is not set up like this driver.
+    /// Leaves out what neither the picture nor commands depend on: host lane
+    /// swap (the PHY routes lanes too), the source of high-speed requests,
+    /// the high-speed timer, the video signature and the error mask.
+    ///
+    /// All of them stay as found, so errors that firmware masks go unseen.
+    pub fn inherit(
+        &mut self,
+        h: &(impl Barrier + Diag + ?Sized),
+        revision: Revision,
+    ) -> Result<()> {
+        self.take_over(h, revision, false)
+    }
+
+    fn take_over(
+        &mut self,
+        h: &(impl Barrier + Diag + ?Sized),
+        revision: Revision,
+        strict: bool,
+    ) -> Result<()> {
         if self.state != State::Attached || self.cfg.link.traffic == Traffic::Command {
             return Err(Error::Invalid(Invalid::State));
         }
@@ -78,6 +102,9 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let c = self.cfg;
         let setup = dsi::handoff::Setup::Verify(m);
         for (r, value, mask) in c.host() {
+            if !strict && r.offset == LANE_SWAP_CTRL.offset {
+                continue;
+            }
             if r.offset == DMA_SCHEDULE_CTRL.offset {
                 // An idle engine can retain the line used by its last command.
                 let line = read(m, r)? & mask;
@@ -99,12 +126,20 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         for (r, mask, value) in [
             (CTRL, ENGINE_FIELDS, live.0),
             (CLK_CTRL, FORCE, CLOCKS),
-            (LANE_CTRL, 0x1100_0000, u32::from(c.link.continuous) << 28),
+            (
+                LANE_CTRL,
+                if strict { 0x1100_0000 } else { 1 << 28 },
+                u32::from(c.link.continuous) << 28,
+            ),
             (VIDEO_MODE_CTRL, 0xb311_9373, self.frame.video),
             (VIDEO_MODE_DATA_CTRL, 0x7111, 0),
             (TIMING_DB_MODE, 1, 0),
             (SPLIT_LINK, 1, 0),
-            (ERR_INT_MASK0, 0x7fff_3bff, ERR_MASK),
+            (
+                ERR_INT_MASK0,
+                if strict { 0x7fff_3bff } else { 0 },
+                ERR_MASK,
+            ),
             (TPG_CTRL, 0x33_3337, 0),
             (TPG_DMA_FIFO_RESET, 1, 0),
             (SOFT_RESET, 1, 0),
@@ -114,13 +149,16 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         }
         for (r, value) in video(self.frame) {
             // Only static control fields in the live signature register.
-            let mask = if r.offset == MISR_VIDEO_CTRL.offset {
-                0x10100
-            } else if r.offset == VIDEO_COMPRESSION.offset {
-                0xffff_fff1
-            } else {
-                u32::MAX
-            };
+            let mask =
+                if !strict && [MISR_VIDEO_CTRL.offset, HS_TIMER_CTRL.offset].contains(&r.offset) {
+                    0
+                } else if r.offset == MISR_VIDEO_CTRL.offset {
+                    0x10100
+                } else if r.offset == VIDEO_COMPRESSION.offset {
+                    0xffff_fff1
+                } else {
+                    u32::MAX
+                };
             setup.set(r, mask, value)?;
         }
         setup.set(DEBUG_CTRL, 1 << 28, u32::from(c.isolation) << 28)?;

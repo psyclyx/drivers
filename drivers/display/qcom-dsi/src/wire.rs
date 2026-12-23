@@ -96,7 +96,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// linux: set_video_timing and setup_cmd_stream. One DSC slice per packet.
+    /// linux: set_video_timing, setup_cmd_stream and sde_dsc_populate_dsc_private_params.
     pub fn new(c: Config) -> Result<Self> {
         let link = c.link;
         let width = link
@@ -135,18 +135,22 @@ impl Frame {
             | (u32::from(c.interleave) << 31);
         let (bytes, compress, slice) = if let Some(dsc) = link.compression {
             let sw = dsc.geometry.slice_width;
-            let packets = m.hdisplay / sw;
-            if !matches!(packets, 1 | 2 | 4) {
+            let slices = u16::from(c.slices);
+            let packets = (m.hdisplay / sw).checked_div(slices).unwrap_or(0);
+            if !matches!((slices, packets), (1 | 2 | 4, 1 | 2 | 4))
+                || m.hdisplay / sw != packets * slices
+            {
                 return Err(Error::Unsupported(Unsupported::Compression));
             }
             let a = 1 | ((u32::from(m.hdisplay) % 3) << 4) | (u32::from(packets >> 1) << 6);
+            let bytes = u32::from(sw) * u32::from(slices);
             let (comp, slice) = if link.traffic == Traffic::Command {
                 let shift = if vc == 0 { 0 } else { 16 };
                 ((a | 0x3900) << shift, u32::from(sw) << shift)
             } else {
-                (a | 0xb00 | (u32::from(sw) << 16), 0)
+                (a | 0xb00 | (bytes << 16), 0)
             };
-            (u32::from(sw), comp, slice)
+            (bytes, comp, slice)
         } else {
             (
                 link.row_bytes()

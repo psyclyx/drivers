@@ -128,6 +128,8 @@ pub struct Config {
     pub clock_pre: u8,
     /// Clock post in byte clocks.
     pub clock_post: u8,
+    /// DSC slices in one packet: 1, 2 or 4.
+    pub slices: u8,
     /// Low-power stops.
     pub blank: Blank,
     /// Explicit sync start and end packets.
@@ -138,6 +140,8 @@ pub struct Config {
     pub external_te: bool,
     /// Do not require received EoT.
     pub ignore_rx_eot: bool,
+    /// Check ECC and CRC of received packets. Boot firmware may leave this off.
+    pub check_rx: bool,
     /// Enable the v2 PHY isolation control.
     pub isolation: bool,
     /// Host polling and pulse lengths.
@@ -176,8 +180,10 @@ impl Config {
             (CPHY_MODE_CTRL, 0, 1),
         ]
     }
+    // linux: dsi_ctrl_hw_cmn_host_setup, en_crc_check and en_ecc_check.
     fn ctrl(self) -> u32 {
-        0x110_0100 | (((1u32 << self.link.lanes) - 1) << 4)
+        let check = if self.check_rx { 0x110_0000 } else { 0 };
+        check | 0x100 | (((1u32 << self.link.lanes) - 1) << 4)
     }
     /// Unswapped, high-speed blanking, no external TE.
     pub const fn new(link: Link, clock_pre: u8, clock_post: u8) -> Self {
@@ -186,6 +192,7 @@ impl Config {
             pads: Lanes::STRAIGHT,
             clock_pre,
             clock_post,
+            slices: 1,
             blank: Blank {
                 front: false,
                 back: false,
@@ -197,6 +204,7 @@ impl Config {
             interleave: false,
             external_te: false,
             ignore_rx_eot: false,
+            check_rx: true,
             isolation: false,
             timeouts: Timeouts::LINUX,
         }

@@ -5,8 +5,9 @@ use probe::{Faulty, Removal, audit};
 use qcom_dsi::{
     Config, Controller, Error, Fault, Invalid, Revision, State,
     regs::{
-        CLK_CTRL, CLKOUT_TIMING_CTRL, CTRL, DSI, EOT_PACKET_CTRL, INT_CTRL, LANE_SWAP_CTRL,
-        SPLIT_LINK, STATUS, TIMING_DB_MODE, VIDEO_MODE_CTRL, VIDEO_MODE_TOTAL,
+        CLK_CTRL, CLKOUT_TIMING_CTRL, CTRL, DSI, EOT_PACKET_CTRL, ERR_INT_MASK0, HS_TIMER_CTRL,
+        INT_CTRL, LANE_CTRL, LANE_SWAP_CTRL, MISR_VIDEO_CTRL, SPLIT_LINK, STATUS, TIMING_DB_MODE,
+        VIDEO_MODE_CTRL, VIDEO_MODE_TOTAL,
     },
 };
 use qcom_dsi_model::Host;
@@ -86,6 +87,74 @@ fn firmware_reserved_bits_do_not_force_a_modeset() {
     readonly(&s, start);
     assert!(c.take_irq().unwrap().unwrap().video);
     s.run(c.stop(&s)).unwrap();
+}
+
+#[test]
+fn firmware_without_receive_checks_is_adopted_if_expected() {
+    let s = Sim::new(Host::default(), DMA_BASE);
+    let rev = firmware(&s, true);
+    let m = s.mmio();
+    m.write(CTRL, m.read(CTRL) & !0x110_0000);
+    let mut c = Controller::new(&m, CFG).unwrap();
+    assert!(matches!(
+        c.adopt(&s, rev),
+        Err(Error::Device(Fault::Engines(0x1f7)))
+    ));
+    let cfg = Config {
+        check_rx: false,
+        ..CFG
+    };
+    let mut c = Controller::new(&m, cfg).unwrap();
+    let start = s.trace().len();
+    c.adopt(&s, rev).unwrap();
+    readonly(&s, start);
+    s.run(c.stop(&s)).unwrap();
+}
+
+#[test]
+fn inherit_leaves_other_choices_of_firmware_alone() {
+    let s = Sim::new(Host::default(), DMA_BASE);
+    let rev = firmware(&s, true);
+    let m = s.mmio();
+    // OnePlus DE2117 (SM4350), as its bootloader leaves them.
+    let other = [
+        (LANE_SWAP_CTRL, 0),
+        (LANE_CTRL, m.read(LANE_CTRL) | 1 << 24),
+        (HS_TIMER_CTRL, 0x4_ea60),
+        (MISR_VIDEO_CTRL, 0),
+        (ERR_INT_MASK0, 0x7fff_fbff),
+    ];
+    for (r, value) in other {
+        let old = m.read(r);
+        m.write(r, value);
+        let mut c = Controller::new(&m, CFG).unwrap();
+        let refused = Error::Device(Fault::Handoff(r.offset as u32));
+        assert_eq!(c.adopt(&s, rev), Err(refused));
+        m.write(r, old);
+    }
+    for (r, value) in other {
+        m.write(r, value);
+    }
+    let mut c = Controller::new(&m, CFG).unwrap();
+    let start = s.trace().len();
+    c.inherit(&s, rev).unwrap();
+    readonly(&s, start);
+    let mut level = [0; 2];
+    s.run(CLIENT.read(&mut c, &s, 0x52, &mut level)).unwrap();
+    assert_eq!(level, [0x12, 0x34]);
+    for (r, value) in other {
+        assert_eq!(m.read(r), value);
+    }
+
+    // The picture still has to be the expected one.
+    for r in [VIDEO_MODE_CTRL, VIDEO_MODE_TOTAL, SPLIT_LINK] {
+        let old = m.read(r);
+        m.write(r, old ^ 1);
+        let mut c = Controller::new(&m, CFG).unwrap();
+        let refused = Error::Device(Fault::Handoff(r.offset as u32));
+        assert_eq!(c.inherit(&s, rev), Err(refused));
+        m.write(r, old);
+    }
 }
 
 #[test]

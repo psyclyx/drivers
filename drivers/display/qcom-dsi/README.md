@@ -49,7 +49,8 @@ after the previous owner posts and completes its last frame. Ensure no
 shadow updates are outstanding. Keep clocks, supplies and mappings live.
 Supply matching settings to `Phy::adopt` with the local PLL and
 `Controller::adopt` with the expected `Revision`. Both check live
-programming without register writes. The host accepts single-link video
+programming without register writes. Use `Controller::inherit` when
+boot firmware chose other lane, timer, signature or error mask settings. The host accepts single-link video
 with idle command engines. It preserves IRQ enables and a pending frame.
 Drain old events before a mode change. If the command gate was closed,
 the first command opens it. Verify the display source and panel separately.
