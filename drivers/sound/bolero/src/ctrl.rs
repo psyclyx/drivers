@@ -216,6 +216,12 @@ pub struct Config {
     pub va_root: Root,
     /// Register window hosting the capture SoundWire controller.
     pub capture_bus: Bank,
+    /// Pulse the reset of each SoundWire host when its clock first runs.
+    /// Wanted once after the subsystem starts. On a host that has been used
+    /// since, the pulse can leave the command FIFO counters inconsistent, so
+    /// clear this if an earlier owner may have run the links. A later
+    /// [`Controller::offline`] requests the pulse regardless.
+    pub reset_links: bool,
     /// Own and sequence the VA frame generator.
     pub frame_sync: bool,
     /// Transmit microphone divider.
@@ -293,7 +299,7 @@ impl<M: Mmio> Controller<M> {
             state: State::Attached,
             chip: None,
             demand: Demand::IDLE,
-            reset: 3,
+            reset: if cfg.reset_links { 3 } else { 0 },
             capture: capture::Paths::new(),
             playback: [None; 3],
             filters: filter::Routes::new(),

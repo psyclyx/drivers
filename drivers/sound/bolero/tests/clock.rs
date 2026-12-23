@@ -501,3 +501,23 @@ fn cancelled_suspend_or_resume_requires_restart() {
         s.run(d.start(&mut m.port(&mut p, 0).unwrap(), &s)).unwrap();
     }
 }
+#[test]
+fn used_links_keep_their_state() {
+    let mut cfg = config();
+    cfg.reset_links = false;
+    let (s, mut d) = world_with(cfg, Version::V2p1);
+    let (mut manager, mut supply) = start(&s, &mut d);
+    let mut slot = manager.port(&mut supply, 0).unwrap();
+    s.run(d.receive_link(&mut slot, &s, Some(Family::Integer)))
+        .unwrap();
+    s.run(d.capture_link(&mut slot, &s, Some(Bank::Va)))
+        .unwrap();
+    s.with_device(|x, _| {
+        assert_eq!(x.resets, [0, 0, 0]);
+        assert_eq!(x.value(r::RX_CLK_RST_CTRL_SWR_CONTROL), 1);
+        assert_eq!(x.value(r::VA_CLK_RST_CTRL_SWR_CONTROL), 1);
+    });
+    s.run(d.capture_link(&mut slot, &s, None)).unwrap();
+    s.run(d.receive_link(&mut slot, &s, None)).unwrap();
+    s.run(d.stop(&mut slot, &s)).unwrap();
+}

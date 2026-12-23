@@ -25,6 +25,7 @@ pub(crate) fn config() -> Config {
         rx_root: Root::Transmit,
         va_root: Root::Dedicated,
         capture_bus: Bank::Va,
+        reset_links: true,
         frame_sync: true,
         tx_dmic: Divider::Div3,
         va_dmic: Divider::Div16,
