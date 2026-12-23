@@ -666,12 +666,29 @@ impl<M: Mmio> Controller<M> {
                 }
             }
             h.fence(Fence::Full);
-            self.route(caps, slot, stream, bank)?;
+            let routed = self.route(caps, slot, stream, bank);
             h.fence(Fence::Full);
-            Ok(())
+            let e = match routed {
+                // A hypervisor may keep a stream for others and drop its
+                // entry. All else is as before, so go back to that.
+                Err(e) if old.is_none() && self.entry(caps, slot)?.is_none() => e,
+                other => return other.map(|()| None),
+            };
+            self.clear(slot)?;
+            self.claim(slot, false);
+            if !shared {
+                self.retire(h, caps, bank).await?;
+            }
+            Ok(Some(e))
         }
         .await;
-        self.finish(h, r)
+        match r {
+            Ok(refused) => {
+                self.finish(h, Ok(()))?;
+                refused.map_or(Ok(()), Err)
+            }
+            Err(e) => self.finish(h, Err(e)),
+        }
     }
     /// What a managed context gets for this domain.
     fn image<D: DmaBuffer, const N: usize>(

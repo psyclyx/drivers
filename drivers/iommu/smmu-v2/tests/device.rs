@@ -213,6 +213,34 @@ fn trapped_routes() {
     }
 }
 
+/// A hypervisor that keeps a stream to itself does not stop the others.
+#[test]
+fn a_refused_stream_leaves_the_rest_alone() {
+    let mut model = Model::default();
+    model.trap();
+    let (sim, mut c) = setup(model, Config::v500(BYTES));
+    let (d, more) = (tables(&sim, &c, 1), tables(&sim, &c, 2));
+    let policy = Policy {
+        stall: false,
+        ..POLICY
+    };
+    sim.run(c.attach(&sim, STREAM, &d, policy)).unwrap();
+    let other = Stream::exact(81);
+    for d in [&more, &d] {
+        let refuse = Injection::Reject(SMR.at(1, 4).offset);
+        sim.with_device(|m, _| m.inject(refuse));
+        let no = sim.run(c.attach(&sim, other, d, policy));
+        let why = Fault::Readback(SMR.at(1, 4).offset);
+        assert_eq!(no, Err(Error::Device(why)));
+        // It still works, and still says who does what is not allowed.
+        assert_eq!(translate(&sim, QUERY), Err(Abort::Translation));
+        assert!(c.irq_handle().unwrap().take_irq(1).unwrap().is_some());
+        assert_eq!(c.lookup(81), Ok(None));
+    }
+    sim.run(c.attach(&sim, other, &more, policy)).unwrap();
+    sim.run(c.stop(&sim)).unwrap();
+}
+
 /// A master that cannot take a bus error is confined all the same.
 #[test]
 fn hidden_faults_still_confine_and_report() {
@@ -624,7 +652,12 @@ fn stop_after_stuck_sync_or_ignored_route() {
         } else {
             assert_eq!(err, Error::Device(Fault::Readback(SMR.offset)));
         }
-        assert_eq!(c.state(), State::Failed);
+        // Without the entry all is as before.
+        let left = match fault {
+            Injection::Context => State::Failed,
+            _ => State::Ready,
+        };
+        assert_eq!(c.state(), left);
         sim.with_device(|m, _| m.repair());
         sim.run(c.stop(&sim)).unwrap();
         sim.run(c.start(&sim)).unwrap();
