@@ -63,6 +63,16 @@ pub struct Config {
     pub log: bool,
     /// Bounded waits.
     pub timeouts: Timeouts,
+    /// The target may sleep while no CE interrupt is pending, after
+    /// [`Radio::IdlePowerSave`] or [`Setting::Sleep`]. Any other access to
+    /// a CE register then faults the bus. Touch them only between an
+    /// interrupt and its acknowledgement, and do not probe for removal.
+    ///
+    /// linux: the note in ath10k_ce_per_engine_service.
+    ///
+    /// [`Radio::IdlePowerSave`]: crate::wmi::setting::Radio::IdlePowerSave
+    /// [`Setting::Sleep`]: crate::wmi::setting::Setting::Sleep
+    pub sleeps: bool,
 }
 impl Config {
     /// WCN3990 SNOC defaults.
@@ -70,10 +80,12 @@ impl Config {
         depths: Depths::LINUX,
         log: false,
         timeouts: Timeouts::LINUX,
+        sleeps: false,
     };
     /// ICNSS2 host rings for use with [`Controller::with_profile`].
     pub const ADRASTEA: Self = Self {
         depths: Depths::ADRASTEA,
+        sleeps: true,
         ..Self::LINUX
     };
 }
@@ -224,7 +236,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     where
         M: Clone,
     {
-        ce::IrqHandle(self.mmio.clone(), self.session())
+        ce::IrqHandle(self.mmio.clone(), self.session(), self.cfg.sleeps)
     }
     pub(crate) fn session(&self) -> Session {
         Session {
@@ -258,7 +270,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             return Err(STATE);
         }
         let check = || {
-            let handle = ce::IrqHandle(&self.mmio, self.session());
+            let handle = ce::IrqHandle(&self.mmio, self.session(), self.cfg.sleeps);
             let irq = handle.take_irq(Engine::Event)?;
             if irq.misc != 0 {
                 return Err(Fault::Engine(irq.engine as u8, irq.misc).into());
@@ -423,13 +435,16 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     // A status probe accompanies every control wait, including waits
-    // with an entirely DMA-based completion condition.
+    // with an entirely DMA-based completion condition. A target that
+    // sleeps cannot be asked.
     #[inline]
     pub(crate) fn present(&self) -> Result<()> {
         if self.state == State::Removed {
             return Err(Error::Gone);
         }
-        ce::read(&self.mmio, regs::CE_WRAP_INTR_SUM)?;
+        if !self.cfg.sleeps {
+            ce::read(&self.mmio, regs::CE_WRAP_INTR_SUM)?;
+        }
         Ok(())
     }
     #[inline]
@@ -525,7 +540,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     #[inline]
     pub fn reclaim(&mut self, h: &(impl Barrier + ?Sized), id: Engine) -> Result<u32> {
         self.traffic()?;
-        self.queues.reclaim(&self.mmio, h, id)
+        self.queues.reclaim(h, id)
     }
 
     /// Submit one WMI or HTT payload without waiting or queueing on
@@ -675,7 +690,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             let mut probe = || {
                 self.present()?;
                 for id in Engine::TX {
-                    self.queues.reclaim(&self.mmio, h, id)?;
+                    self.queues.reclaim(h, id)?;
                 }
                 Ok(self.queues.ready().then_some(()))
             };
@@ -694,6 +709,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
     /// Mask CE interrupts and prevent further submissions before shutting
     /// down the firmware service. This does not revoke remote DMA rights.
+    /// A target that sleeps keeps its own masks, as with Linux: mask the
+    /// external interrupts instead.
     pub fn quiesce(&mut self, h: &(impl Diag + ?Sized)) -> Result<()> {
         if self.state == State::Removed {
             return Err(Error::Gone);
@@ -704,7 +721,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         ) {
             return Ok(());
         }
-        if let Err(e) = self.queues.interrupts(&self.mmio, false) {
+        if !self.cfg.sleeps
+            && let Err(e) = self.queues.interrupts(&self.mmio, false)
+        {
             enter(h, &mut self.state, State::Failed);
             return Err(e);
         }

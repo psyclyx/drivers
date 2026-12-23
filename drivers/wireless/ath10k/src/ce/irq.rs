@@ -18,7 +18,12 @@ pub struct Irq {
 
 /// Register view for the external interrupt context.
 #[derive(Debug, Clone)]
-pub struct IrqHandle<M>(pub(crate) M, pub(crate) Session);
+pub struct IrqHandle<M>(
+    pub(crate) M,
+    pub(crate) Session,
+    /// It may sleep once everything is acknowledged.
+    pub(crate) bool,
+);
 impl<M: Mmio> IrqHandle<M> {
     /// Aggregated interrupt request bits, indexed by engine number.
     pub fn pending(&self) -> Result<u16> {
@@ -44,21 +49,22 @@ impl<M: Mmio> IrqHandle<M> {
     }
     /// Snapshot and acknowledge one IRQ. No DMA access occurs here.
     pub fn take_irq(&self, id: Engine) -> Result<Irq> {
-        status(&self.0, id, self.1)
+        status(&self.0, id, self.1, self.2)
     }
 }
-fn status(m: &impl Mmio, id: Engine, session: Session) -> Result<Irq> {
+fn status(m: &impl Mmio, id: Engine, session: Session, sleeps: bool) -> Result<Irq> {
     let host = r::HOST_IS.at(id as usize, r::STRIDE);
     let misc = r::MISC_IS.at(id as usize, r::STRIDE);
     let host_bits = read(m, host)?.raw() & r::HOST_MASK;
     let misc_bits = read(m, misc)?.raw() & r::ERROR_MASK;
-    if host_bits != 0 {
-        m.write(host, r::Host::from_raw(host_bits));
-    }
+    // The errors do not interrupt, so what does goes last.
     if misc_bits != 0 {
         m.write(misc, r::Misc::from_raw(misc_bits));
     }
-    if host_bits | misc_bits != 0 {
+    if host_bits != 0 {
+        m.write(host, r::Host::from_raw(host_bits));
+    }
+    if host_bits | misc_bits != 0 && !sleeps {
         // Flush posted W1C writes before the host unmasks the level IRQ.
         // Keep any newly arrived status pending for the next pass.
         read(m, host)?;

@@ -1,7 +1,8 @@
 //! WCN3990 SNOC ownership and protocol scenarios.
 mod common;
 use ath10k::{
-    Controller, Engine as E, Error, Escalation, Fault, Invalid, Rx, Service, State, Wait,
+    Config, Controller, Engine as E, Error, Escalation, Fault, Invalid, Profile, Rx, Service,
+    State, Wait,
     ce::{Pipe, Transfer},
     htc::Phase,
     regs as r,
@@ -156,20 +157,72 @@ fn tx_reclaims_from_ddr_and_rejects_regressing_index() {
             Ok(Some(Rx::Htt(&[n])))
         );
     }
-    // The polled CE must never consult this register on a completion.
+    // No CE may consult this register on a completion.
     s.with_device(|m, _| {
         m.set(r::CURRENT_SRRI.at(4, r::STRIDE).offset, 0xffff);
     });
+    let table = |index| {
+        s.with_device(|m, cx| {
+            let [low, high] = [r::CE_RRI_LOW, r::CE_RRI_HIGH].map(|r| m.reg(r.offset));
+            let table = BusAddr(u64::from(high) << 32 | u64::from(low));
+            cx.write_u32_le(table.offset(3 * 4), index);
+        });
+    };
     assert_eq!(c.reclaim(&s, E::Transmit), Ok(2));
     c.send(&s, Service::Wmi, &[12]).unwrap();
-    s.with_device(|m, _| m.set(r::CURRENT_SRRI.at(3, r::STRIDE).offset, 3));
+    table(3);
     assert_eq!(
         c.reclaim(&s, E::Command),
         Err(Error::Device(Fault::Index(3, 3)))
     );
-    s.with_device(|m, _| m.set(r::CURRENT_SRRI.at(3, r::STRIDE).offset, 1));
+    table(1);
     assert_eq!(c.reclaim(&s, E::Command), Ok(1));
     assert_clean(&s);
+}
+
+#[test]
+fn a_sleeping_target_is_only_touched_in_its_interrupts() {
+    let sleeps = Config {
+        sleeps: true,
+        ..config()
+    };
+    let (s, mut c) = profile_world(ModelConfig::default(), &sleeps, Profile::ADRASTEA);
+    bring_up(&s, &mut c);
+    let irq = c.irq_handle();
+    let acknowledge = || {
+        for id in s.asserted_vectors() {
+            let id = E::ALL.into_iter().find(|e| *e as u16 == id).unwrap();
+            assert_eq!(irq.take_irq(id).unwrap().host & 1, 1);
+        }
+    };
+    acknowledge();
+    s.with_device(|m, _| m.rest());
+    let mut dst = [0; FRAME];
+    for n in 0..20u8 {
+        let mut seen = 0;
+        // Waits for the credit of the one before.
+        let word = [n];
+        let send = c.send_wait(&s, Service::Wmi, &word, &mut dst, |_| {
+            seen += 1;
+            Ok(())
+        });
+        s.run(send).unwrap();
+        c.send(&s, Service::Htt, &[n]).unwrap();
+        assert_eq!(seen, u32::from(n > 0));
+        acknowledge();
+        assert_eq!(
+            c.poll_engine(&s, E::Data, &mut dst),
+            Ok(Some(Rx::Htt(&[n])))
+        );
+    }
+    assert_eq!(c.poll(&s, &mut dst), Ok(Some(Rx::Wmi(&[19]))));
+    s.run(c.drain(&s)).unwrap();
+    acknowledge();
+    c.quiesce(&s).unwrap();
+    assert_clean(&s);
+    // The model does notice.
+    let _ = irq.pending();
+    s.with_device(|m, _| assert_eq!(m.violations(), ["touched while asleep"]));
 }
 
 #[test]

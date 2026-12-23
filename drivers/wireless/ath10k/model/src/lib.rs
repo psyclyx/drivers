@@ -19,6 +19,9 @@ mod wmi;
 pub use htt::{DataPlane, Delivery, Reception, Transmitted};
 pub use wmi::{Discovery, Filters, Interface, Path, Radio, Roaming, Service};
 
+/// Below are the shadow registers, which never sleep.
+const ENGINES: usize = 0x24_0000;
+
 /// Target advertisements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -153,6 +156,7 @@ pub struct Model {
     violations: Vec<&'static str>,
     ready: Option<Instant>,
     ready_sent: bool,
+    rests: bool,
     shadow_rx: u16,
     connected: BTreeMap<u16, u8>,
     setup: bool,
@@ -174,6 +178,7 @@ impl Model {
             violations: vec![],
             ready: None,
             ready_sent: false,
+            rests: false,
             shadow_rx: 0,
             connected: BTreeMap::new(),
             setup: false,
@@ -189,6 +194,16 @@ impl Model {
     /// Set a persistent fault.
     pub const fn inject(&mut self, fault: Fault) {
         self.fault = fault;
+    }
+    /// From now on it sleeps while no interrupt is pending. Whoever
+    /// touches its engines then has crashed the machine.
+    pub const fn rest(&mut self) {
+        self.rests = true;
+    }
+    fn touched(&mut self, off: usize) {
+        if self.rests && off >= ENGINES && self.pending() == 0 {
+            self.violations.push("touched while asleep");
+        }
     }
     /// Surprise removal.
     pub fn vanish(&mut self) {
@@ -568,9 +583,11 @@ impl Model {
 }
 impl DwordRegs for Model {
     fn read_dword(&mut self, _: &mut Ctx, off: usize) -> u32 {
+        self.touched(off);
         self.reg(off)
     }
     fn write_dword(&mut self, cx: &mut Ctx, off: usize, v: u32) {
+        self.touched(off);
         for id in Engine::ALL {
             let is = |offset: usize| off == offset + id as usize * r::STRIDE;
             if is(r::HOST_IE.offset) && self.fault == Fault::Mask(id) {

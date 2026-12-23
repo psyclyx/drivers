@@ -150,6 +150,11 @@ isolation before reclaiming the queues.
    and call `Controller::removed`. This stops submissions and quiesce
    attempts without touching the inaccessible register window. Retain
    every DMA buffer until the remote is isolated.
+   With `Config::sleeps`, as for ICNSS2, the target may sleep whenever no CE
+   interrupt is pending, and an access to a CE register then faults the bus.
+   The driver touches them only in `take_irq` after `configure`. Do not call
+   `pending` or `take_owned`, and mask the external interrupts for `quiesce`,
+   which leaves the CE masks as they are.
 9. Drain data and management statuses and stop any active scan before
    suspend. Configure wake triggers, filters or networks and select
    `Sleep::Wireless`. With the parent masked and synchronized and

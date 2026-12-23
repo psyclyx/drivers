@@ -177,15 +177,15 @@ impl<D: DmaBuffer> Pipe<D> {
         b.zero(off, len);
         b.sync_for_device(off, len);
     }
-    /// Reclaim completed source slots. Only CE4 reads the DDR table.
+    /// Reclaim completed source slots. The table in memory has the
+    /// position of every engine, also while the target sleeps.
     /// The HTT packet referenced by a gather remains mapped until the
     /// separate HTT completion.
     ///
-    /// linux: ath10k_ce_src_ring_read_index_get.
+    /// linux: ath10k_ce_src_ring_read_index_from_ddr.
     #[inline]
     pub fn reclaim(
         &mut self,
-        m: &impl Mmio,
         h: &(impl Barrier + ?Sized),
         indices: &impl DmaBuffer,
     ) -> Result<u32> {
@@ -195,14 +195,10 @@ impl<D: DmaBuffer> Pipe<D> {
         if self.ring.is_empty() {
             return Ok(0);
         }
-        let head = if self.id == Engine::Transmit {
-            check(indices, super::INDEX_BYTES, 4)?;
-            let off = self.id as usize * 4;
-            indices.sync_for_cpu(off, 4);
-            DmaBytes(indices).u32_at(off) & 0xffff
-        } else {
-            read(m, r::CURRENT_SRRI.at(self.id as usize, r::STRIDE))?
-        };
+        check(indices, super::INDEX_BYTES, 4)?;
+        let off = self.id as usize * 4;
+        indices.sync_for_cpu(off, 4);
+        let head = DmaBytes(indices).u32_at(off) & 0xffff;
         let old = self.ring.head().0;
         if head >= self.ring.size() || self.ring.ring().distance(old, head) > self.outstanding() {
             return Err(Fault::Index(self.id as u8, head).into());

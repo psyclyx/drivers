@@ -234,7 +234,7 @@ impl<D: DmaBuffer> Engines<D> {
     ) -> Result<()> {
         let pipe = &mut self.pipes[id.index()];
         if pipe.free() < tx.descriptors() {
-            pipe.reclaim(m, h, &self.indices)?;
+            pipe.reclaim(h, &self.indices)?;
         }
         let slot = pipe.state().tail;
         pipe.submit_for(m, h, tx, self.profile, class)?;
@@ -244,13 +244,8 @@ impl<D: DmaBuffer> Engines<D> {
         Ok(())
     }
     #[inline]
-    pub(crate) fn reclaim(
-        &mut self,
-        m: &impl Mmio,
-        h: &(impl Barrier + ?Sized),
-        id: Engine,
-    ) -> Result<u32> {
-        self.pipes[id.index()].reclaim(m, h, &self.indices)
+    pub(crate) fn reclaim(&mut self, h: &(impl Barrier + ?Sized), id: Engine) -> Result<u32> {
+        self.pipes[id.index()].reclaim(h, &self.indices)
     }
 }
 
