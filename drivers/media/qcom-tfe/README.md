@@ -39,9 +39,11 @@ image processing and statistics ranges.
 One owner controls all write masters and the arena. An input submission
 includes every configured output on that input. Two buffers can be in
 flight per write master. Completed frames can remain leased in other
-arena slots. The same hardware address is reused only after the owner
-releases its frame. A coalesced completion retires older pending buffers
-of that write master through the reported address.
+arena slots. The reported address lacks its lower 12 bits, so every slot
+is a multiple of 4 KiB and is recognized by what is left. The same
+hardware address is reused only after the owner releases its frame. A
+coalesced completion retires older pending buffers of that write master
+through the reported address.
 
 ## Integrating
 

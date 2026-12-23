@@ -15,18 +15,20 @@ pub(super) struct Loan<'a, T> {
     ctrl: Controller<'a, SimDma<T>>,
     fw: Model<'a, T>,
 }
+/// Four slots of the smallest size.
+pub(super) const BYTES: usize = 4 * 4096;
 pub(super) fn assign<'a, T: Device>(
     s: &'a Sim<T>,
     regions: &'a mut [Region; 1],
 ) -> Protected<Loan<'a, T>> {
-    let mut image = s.alloc(4096, 4096);
-    image.write_bytes(0, &[0; 4096]);
-    image.sync_for_device(0, 4096);
+    let mut image = s.alloc(BYTES, 4096);
+    image.write_bytes(0, &[0; BYTES]);
+    image.sync_for_device(0, BYTES);
     s.fence(Fence::DmaWrite);
-    let window = Segment::new(image.bus_addr(), 4096);
+    let window = Segment::new(image.bus_addr(), BYTES as u32);
     regions[0] = Region {
         base: window.addr.0,
-        size: 4096,
+        size: BYTES as u64,
     };
     let mut fw = Model::new(s, regions, &HOST);
     let cfg = Config::LINUX;
@@ -40,15 +42,15 @@ pub(super) fn assign<'a, T: Device>(
 }
 
 impl<T: Device> Loan<'_, T> {
-    pub(super) fn reclaim(mut self) -> [u8; 4096] {
+    pub(super) fn reclaim(mut self) -> [u8; BYTES] {
         let s = self.s;
         assert_eq!(self.fw.firmware.grants(0), &CAMERA);
         s.run(self.ctrl.stop(&mut self.fw, s)).unwrap();
         assert_eq!(self.fw.firmware.grants(0), &HOST);
         assert!(self.ctrl.page_accessible(self.image.bus_addr().0));
         s.fence(Fence::DmaRead);
-        self.image.sync_for_cpu(0, 4096);
-        let mut bytes = [0; 4096];
+        self.image.sync_for_cpu(0, BYTES);
+        let mut bytes = [0; BYTES];
         self.image.read_bytes(0, &mut bytes);
         bytes
     }

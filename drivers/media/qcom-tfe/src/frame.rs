@@ -5,7 +5,9 @@
 //! `vfe_queue_buffer_v2` limits each active path to two hardware buffers.
 //! Other frame leases can remain with the caller for processing.
 use crate::arena::{Arena, Bases};
-use crate::{Controller, Fault, Invalid, Outputs, Paths, Plane, Port, Result, regs as r, tuning};
+use crate::{
+    Controller, Fault, Invalid, Layout, Outputs, Paths, Plane, Port, Result, regs as r, tuning,
+};
 use cdm::{Builder, Command};
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio, Reg, Segment, TagSet, dma::View};
 
@@ -79,6 +81,12 @@ impl Frames {
             .filter(|l| l.pending.contains(p.flag()))
             .count() as u8
     }
+}
+
+/// As much of an address as the hardware reports.
+#[inline]
+pub(crate) const fn grain(addr: u32) -> u32 {
+    addr - addr % Layout::GRAIN as u32
 }
 
 impl<M: Mmio, D> Controller<M, D> {
@@ -199,16 +207,22 @@ impl<M: Mmio, D> Controller<M, D> {
         Ok(self.pending(f)?.is_empty())
     }
 
+    /// What the hardware reports for this plane of the first slot.
+    #[inline]
+    pub(crate) fn first(&self, p: Plane) -> u32 {
+        grain(self.base.at(p.port) + p.offset as u32)
+    }
     /// Mark the last consumed address and any coalesced predecessors.
-    /// The status belongs to this write master only.
+    /// The status belongs to this write master only, and says no more than
+    /// which [`Layout::GRAIN`] the buffer began in.
     #[inline]
     pub(crate) fn retire(&mut self, p: Plane, addr: u32) -> Result<u8> {
         let fault = Fault::Address {
             wm: p.port.wm() as u8,
             addr,
         };
-        let first = self.base.at(p.port) + p.offset as u32;
-        let relative = addr.checked_sub(first).ok_or(fault)? as usize;
+        let first = self.first(p);
+        let relative = grain(addr).checked_sub(first).ok_or(fault)? as usize;
         let stride = self.layout.stride(p.port);
         if !relative.is_multiple_of(stride) || relative / stride >= usize::from(self.cfg.slots) {
             return Err(fault.into());

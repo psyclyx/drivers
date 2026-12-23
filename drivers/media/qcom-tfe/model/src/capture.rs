@@ -239,7 +239,8 @@ impl TfeModel {
                 Ok(()) => {
                     result.written |= 1 << wm;
                     let addr = self.substitute.take().unwrap_or(buffer.addr);
-                    self.set(r::WM_ADDR_STATUS_0.at(wm, 0x100), addr);
+                    // The lower bits read as zeros.
+                    self.set(r::WM_ADDR_STATUS_0.at(wm, 0x100), addr & !0xfff);
                     if self.word(r::WM_IRQ_SUBSAMPLE_PATTERN.at(wm, 0x100)) & (1 << phase) != 0 {
                         groups |= 1 << group;
                     }

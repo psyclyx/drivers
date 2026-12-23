@@ -3,7 +3,7 @@ mod common;
 use common::{arena, cfg, fast, produce, raw, world};
 use csi2::{Bayer, Raw};
 use hw::{BusAddr, DmaBuffer, Mmio, dma::HostDma, time::us};
-use qcom_tfe::{Camif, Config, Format, Path, Paths, Pattern, Port, Stream};
+use qcom_tfe::{Camif, Config, Format, Layout, Path, Paths, Pattern, Port, Stream};
 use qcom_tfe::{
     Controller, Error, Fault, Invalid, Mode, Outputs, Pdaf, Sampling, State, Sync, Unsupported,
     Wait, regs,
@@ -20,8 +20,8 @@ fn inject(s: &Sim<TfeModel>, fault: Injection) {
 fn parallel_inputs_grouped_statistics_and_padded_lines() {
     let s = world();
     let layout = cfg().layout().unwrap();
-    assert_eq!(layout.slot_bytes, 256);
-    assert_eq!(layout.bytes, 1024);
+    assert_eq!(layout.slot_bytes, Layout::GRAIN);
+    assert_eq!(layout.bytes, 4 * Layout::GRAIN);
     assert_eq!(layout.groups, 0x25);
     assert_eq!(layout.rup, 3);
     assert_eq!(layout.paths, Paths::CAMIF | Paths::RDI0);
@@ -55,7 +55,7 @@ fn parallel_inputs_grouped_statistics_and_padded_lines() {
     let snap = irq.take_irq().unwrap();
     assert!(!s.irq_asserted());
     assert_eq!(snap.groups(), 5);
-    assert_eq!(snap.consumed(Port::Tintless), Some(DMA_BASE.0 as u32 + 64));
+    assert_eq!(snap.consumed(Port::Tintless), Some(DMA_BASE.0 as u32));
     let e = c.on_irq(&s, snap).unwrap();
     assert_eq!(e.ready, 0);
     assert_eq!(e.sof, Paths::CAMIF);
@@ -92,7 +92,7 @@ fn parallel_inputs_grouped_statistics_and_padded_lines() {
     c.release(f).unwrap();
     assert_eq!(c.completed(f), Err(Invalid::Frame.into()));
     s.run(c.stop(&s)).unwrap();
-    assert_eq!(c.into_buffers().len(), 1024);
+    assert_eq!(c.into_buffers().len(), layout.bytes);
 }
 
 #[test]
@@ -282,11 +282,16 @@ fn bus_errors_quarantine_all_planes_until_reset() {
     assert_eq!(c.held(), 0);
     assert_eq!(c.completed(f), Err(Invalid::Frame.into()));
     let f = c.submit(&s, Paths::RDI0).unwrap();
-    inject(&s, Injection::Address(8));
+    inject(&s, Injection::Address(0x2008));
     raw(&s, 1);
     assert_eq!(
         s.run(c.wait(&s, f)),
-        Err(Fault::Address { wm: 7, addr: 8 }.into())
+        // It never has the lower bits.
+        Err(Fault::Address {
+            wm: 7,
+            addr: 0x2000,
+        }
+        .into())
     );
     s.run(c.recover(&s)).unwrap();
     inject(

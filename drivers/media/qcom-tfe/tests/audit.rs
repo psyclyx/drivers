@@ -4,7 +4,7 @@ use common::{arena, cfg, produce, raw, world};
 use hw::{Mmio, time::ms};
 use probe::{Faulty, Removal, audit};
 use qcom_tfe::{Controller, Error, Result, regs::TFE};
-use qcom_tfe::{Paths, Port};
+use qcom_tfe::{Layout, Paths, Port};
 use qcom_tfe_model::TfeModel;
 use sim::DMA_BASE;
 use sim::Sim;
@@ -87,7 +87,7 @@ fn futures_are_send_and_bounded() {
     };
     let mut c = Controller::new(
         ZeroMmio,
-        hw::dma::HostDma::new([0u8; 1024], DMA_BASE),
+        hw::dma::HostDma::new([0u8; 4 * Layout::GRAIN], DMA_BASE),
         cfg(),
     )
     .unwrap();

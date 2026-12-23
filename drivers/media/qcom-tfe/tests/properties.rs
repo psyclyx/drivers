@@ -2,7 +2,8 @@
 use csi2::{Bayer, Raw};
 use proptest::prelude::*;
 use qcom_tfe::{
-    Block, Camif, Config, Events, Format, Path, Paths, Pattern, Port, Sampling, Stream, Sync,
+    Block, Camif, Config, Events, Format, Layout, Path, Paths, Pattern, Port, Sampling, Stream,
+    Sync,
 };
 proptest! {
     #[test]
@@ -47,19 +48,20 @@ proptest! {
         let layout=cfg.secure_layout().unwrap();
         let image=(stride*height as u32).next_multiple_of(64) as usize;
         let metadata=(stats*8).next_multiple_of(64) as usize+64;
-        prop_assert_eq!(layout.protected_bytes(),image*(1+usize::from(second))*slots as usize);
-        prop_assert_eq!(layout.mapped_bytes(),metadata*slots as usize);
-        prop_assert_eq!(layout.bytes,cfg.layout().unwrap().bytes);
-        let mut ends=[0;2];
+        let strides=[metadata,image*(1+usize::from(second))].map(|n|n.next_multiple_of(Layout::GRAIN));
+        prop_assert_eq!(layout.protected_bytes(),strides[1]*slots as usize);
+        prop_assert_eq!(layout.mapped_bytes(),strides[0]*slots as usize);
+        prop_assert!(layout.bytes>=cfg.layout().unwrap().bytes);
         for slot in 0..slots{
+            let mut ends=strides.map(|n|n*slot as usize);
             for p in layout.planes(){
                 let index=usize::from(layout.protected(p.port));
                 let address=slot as usize*layout.stride(p.port)+p.offset;
                 prop_assert_eq!(address,ends[index]);
+                prop_assert_eq!(layout.stride(p.port),strides[index]);
                 ends[index]+=p.geometry.bytes.next_multiple_of(64) as usize;
             }
         }
-        prop_assert_eq!(ends,[layout.mapped_bytes(),layout.protected_bytes()]);
     }
     #[test]
     fn cyclic_capture_and_notify(n in 1u8..=32,f in any::<u32>(),i in any::<u32>()){

@@ -15,7 +15,7 @@ use qcom_csid_model as decoder;
 use qcom_csiphy as phy;
 use qcom_csiphy_model::{PhyModel, secure::Monitor};
 use qcom_tfe::{
-    Config, Controller, Format, Invalid, Path, Paths, Port, Sampling, Stream,
+    Config, Controller, Format, Invalid, Layout, Path, Paths, Port, Sampling, Stream,
     arena::Secure,
     dual::{Controller as Pair, Side},
     regs,
@@ -25,6 +25,8 @@ use scm::{Mode, memory::Region};
 use scm_model::endpoint::Endpoint;
 use sim::{DMA_BASE, Sim};
 
+/// What each slot takes, however little is in it.
+const SLOT: usize = Layout::GRAIN;
 const EMPTY: [Region; 1] = [Region { base: 0, size: 0 }];
 
 #[test]
@@ -34,7 +36,7 @@ fn protected_receiver_to_secure_images_and_ordinary_statistics() {
     let layout = cfg.secure_layout().unwrap();
     assert_eq!(
         (layout.protected_bytes(), layout.mapped_bytes()),
-        (512, 512)
+        (4 * SLOT, 4 * SLOT)
     );
     let mut regions = EMPTY;
     let image = loan::assign(&s, &mut regions);
@@ -42,7 +44,7 @@ fn protected_receiver_to_secure_images_and_ordinary_statistics() {
     let metadata = s.alloc(layout.mapped_bytes(), 64);
     let stats = metadata.bus_addr();
     s.with_device(|m, _| {
-        m.map_protected(Segment::new(physical, 4096));
+        m.map_protected(Segment::new(physical, loan::BYTES as u32));
         m.protect_images(true);
         m.map(&metadata);
     });
@@ -141,7 +143,7 @@ fn protected_receiver_to_secure_images_and_ordinary_statistics() {
             );
         });
         s.run(c.wait(&s, f)).unwrap();
-        let offset = usize::from(f.tag()) * 128;
+        let offset = usize::from(f.tag()) * SLOT;
         slots[i] = offset;
         for (port, at) in [(Port::Full, offset), (Port::Rdi0, offset + 64)] {
             assert_eq!(c.plane(&s, f, port).unwrap().addr.0, physical.0 + at as u64);
@@ -195,12 +197,12 @@ fn dual_protected_pixels_and_separate_statistics_survive_partial_completion() {
     let physical = image.iova();
     let meta = s.alloc(layout.left.mapped_bytes(), 64);
     s.with_device(|m, _| {
-        m.map_protected(Segment::new(physical, 4096));
+        m.map_protected(Segment::new(physical, loan::BYTES as u32));
         m.protect_images(true);
         m.map(&meta);
     });
-    assert_eq!(layout.left.protected_bytes(), 1024);
-    assert_eq!(layout.left.mapped_bytes(), 1536);
+    assert_eq!(layout.left.protected_bytes(), 4 * SLOT);
+    assert_eq!(layout.left.mapped_bytes(), 4 * 2 * SLOT);
     let mut c = Pair::secure(
         Window::new(s.mmio(), 0),
         Window::new(s.mmio(), SIZE),
@@ -223,11 +225,14 @@ fn dual_protected_pixels_and_separate_statistics_survive_partial_completion() {
         dual::send(&s, Side::Right, 93);
         s.run(c.wait(&s, f)).unwrap();
         let borrowed = c.protected_view(&s, f, Port::Full).unwrap();
-        assert_eq!(borrowed.iova().0, physical.0 + u64::from(f.tag()) * 256);
+        assert_eq!(
+            borrowed.iova().0,
+            physical.0 + u64::from(f.tag()) * SLOT as u64
+        );
         assert_eq!(borrowed.bytes(), 72);
         for (side, seed) in [(Side::Left, 17), (Side::Right, 93)] {
             let seg = c.plane(&s, f, Port::Full, side).unwrap();
-            *offset = f.tag() as usize * 256;
+            *offset = f.tag() as usize * SLOT;
             assert_eq!(seg.addr.0, physical.0 + *offset as u64);
             assert_eq!(
                 c.read(&s, f, Port::Full, side, 0, &mut [0]),
@@ -267,12 +272,12 @@ fn image_only_grant_and_route_must_agree_including_rdi2() {
     let mut regions = EMPTY;
     let image = loan::assign(&s, &mut regions);
     let physical = image.iova();
-    s.with_device(|m, _| m.map_protected(Segment::new(physical, 4096)));
+    s.with_device(|m, _| m.map_protected(Segment::new(physical, loan::BYTES as u32)));
     let mut c = Controller::secure(s.mmio(), Secure::new(image), image_cfg())
         .ok()
         .unwrap();
     assert_eq!(c.layout().mapped_bytes(), 0);
-    assert_eq!(c.layout().protected_bytes(), 128);
+    assert_eq!(c.layout().protected_bytes(), 2 * SLOT);
     s.run(c.start(&s)).unwrap();
     let capture = || {
         s.with_device(|m, cx| {
@@ -332,10 +337,10 @@ fn untrusted_metadata_never_lands_in_the_protected_ring() {
         .unwrap();
     let mut regions = EMPTY;
     let image = loan::assign(&s, &mut regions);
-    let side = s.alloc(128, 64);
+    let side = s.alloc(4 * SLOT, 64);
     s.with_device(|m, _| {
         m.map(&side);
-        m.map_protected(Segment::new(image.iova(), 4096));
+        m.map_protected(Segment::new(image.iova(), loan::BYTES as u32));
         m.protect_images(true);
     });
     let mut c = Controller::secure(s.mmio(), Secure::new(image).with_metadata(side), cfg)
@@ -381,10 +386,10 @@ fn rejected_arenas_return_intact_leases_before_mmio() {
     let s = world();
     let secure = |pa, n| Secure::new(Protected::new(1234u32, Segment::new(BusAddr(pa), n)));
     for (pa, len) in [
-        (0x1000, 127),
-        (0x1001, 128),
-        (0x1_0000_0000, 128),
-        (0xffff_ffc0, 128),
+        (0x1000, 2 * SLOT as u32 - 1),
+        (0x1001, 2 * SLOT as u32),
+        (0x1_0000_0000, 2 * SLOT as u32),
+        (0xffff_ffc0, 2 * SLOT as u32),
     ] {
         let (e, memory) = Controller::secure(s.mmio(), secure(pa, len), image_cfg())
             .err()
@@ -392,38 +397,45 @@ fn rejected_arenas_return_intact_leases_before_mmio() {
         assert_eq!(e, Invalid::Buffer.into());
         assert_eq!(memory.images.into_inner(), 1234);
     }
-    let top = Controller::secure(s.mmio(), secure(0xffff_ff80, 128), image_cfg())
+    let top = Controller::secure(s.mmio(), secure(0xffff_e000, 2 * SLOT as u32), image_cfg())
         .ok()
         .unwrap();
     assert_eq!(top.into_buffers().images.into_inner(), 1234);
     assert_eq!(
-        Controller::secure(s.mmio(), secure(0x1000, 512), cfg())
+        Controller::secure(s.mmio(), secure(0x1000, 4 * SLOT as u32), cfg())
             .err()
             .unwrap()
             .0,
         Invalid::Protection.into()
     );
-    let stats = s.alloc(512, 64);
-    let pa = stats.bus_addr().0 - 512;
+    let stats = s.alloc(4 * SLOT, 64);
+    let pa = stats.bus_addr().0 - 4 * SLOT as u64;
     // The bytes written by the two masters do not intersect, but the
     // ordinary allocation starts inside protected padding.
-    let (e, arena) = Controller::secure(s.mmio(), secure(pa, 1024).with_metadata(stats), cfg())
-        .err()
-        .unwrap();
+    let (e, arena) = Controller::secure(
+        s.mmio(),
+        secure(pa, 8 * SLOT as u32).with_metadata(stats),
+        cfg(),
+    )
+    .err()
+    .unwrap();
     assert_eq!(e, Invalid::Protection.into());
     let stats = arena.metadata.unwrap();
     let address = stats.bus_addr();
-    let (e, arena) =
-        Controller::secure(s.mmio(), secure(address.0, 512).with_metadata(stats), cfg())
-            .err()
-            .unwrap();
+    let (e, arena) = Controller::secure(
+        s.mmio(),
+        secure(address.0, 4 * SLOT as u32).with_metadata(stats),
+        cfg(),
+    )
+    .err()
+    .unwrap();
     assert_eq!(e, Invalid::Protection.into());
     let stats = arena.metadata.unwrap();
     assert_eq!(stats.bus_addr(), address);
     assert_eq!(
         Controller::secure(
             s.mmio(),
-            secure(0x1000, 128).with_metadata(stats),
+            secure(0x1000, 2 * SLOT as u32).with_metadata(stats),
             image_cfg()
         )
         .err()
@@ -431,10 +443,10 @@ fn rejected_arenas_return_intact_leases_before_mmio() {
         .0,
         Invalid::Protection.into()
     );
-    let too_small = s.alloc(511, 64);
+    let too_small = s.alloc(4 * SLOT - 1, 64);
     let (e, arena) = Controller::secure(
         s.mmio(),
-        secure(0x1000, 512).with_metadata(too_small),
+        secure(0x1000, 4 * SLOT as u32).with_metadata(too_small),
         cfg(),
     )
     .err()
@@ -445,13 +457,13 @@ fn rejected_arenas_return_intact_leases_before_mmio() {
     let (e, arena) = Pair::secure(
         s.mmio(),
         s.mmio(),
-        secure(0x1000, 1024).with_metadata(stats),
+        secure(0x1000, 4 * SLOT as u32).with_metadata(stats),
         &dual::pair(Sampling::EVERY),
     )
     .err()
     .unwrap();
     assert_eq!(e, Invalid::Buffer.into());
-    assert_eq!(arena.metadata.unwrap().len(), 511);
+    assert_eq!(arena.metadata.unwrap().len(), 4 * SLOT - 1);
     assert_eq!(arena.images.into_inner(), 1234);
     let io = probe::metrics::Counters::<16>::of(&s.records());
     assert_eq!((io.mmio_reads, io.mmio_writes), (0, 0));
@@ -460,10 +472,10 @@ fn rejected_arenas_return_intact_leases_before_mmio() {
 #[test]
 fn wrong_retirement_address_cannot_cross_regions() {
     let s = world();
-    let image = s.alloc(512, 64);
-    let metadata = s.alloc(512, 64);
+    let image = s.alloc(4 * SLOT, 64);
+    let metadata = s.alloc(4 * SLOT, 64);
     let wrong = metadata.bus_addr().0 as u32;
-    let range = Segment::new(image.bus_addr(), 512);
+    let range = Segment::new(image.bus_addr(), 4 * SLOT as u32);
     s.with_device(|m, _| {
         m.protect_images(true);
         m.map_protected(range);
@@ -494,5 +506,5 @@ fn wrong_retirement_address_cannot_cross_regions() {
     assert!(c.release(f).is_err());
     s.run(c.stop(&s)).unwrap();
     s.with_device(|m, _| m.unmap_all());
-    assert_eq!(c.into_buffers().images.into_inner().len(), 512);
+    assert_eq!(c.into_buffers().images.into_inner().len(), 4 * SLOT);
 }

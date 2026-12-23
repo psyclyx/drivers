@@ -88,7 +88,7 @@ fn futures_are_send_and_bounded() {
         f
     };
     let cfg = pair(Sampling::EVERY);
-    let d = HostDma::new([0u8; 4096], sim::DMA_BASE);
+    let d = HostDma::new(vec![0u8; cfg.layout().unwrap().bytes()], sim::DMA_BASE);
     let mut c = Controller::new(ZeroMmio, ZeroMmio, d, &cfg).unwrap();
     let sizes = [
         measured(c.start(&h)),

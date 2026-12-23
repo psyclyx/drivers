@@ -5,7 +5,7 @@ use csi2::{Bayer, Raw};
 use hw::{BusAddr, dma::HostDma, testing::ZeroMmio};
 use proptest::prelude::*;
 use qcom_tfe::{
-    Camif, Config, Format, Invalid, Pattern, Port, Sampling, Stream, Sync, Unsupported,
+    Camif, Config, Format, Invalid, Layout, Pattern, Port, Sampling, Stream, Sync, Unsupported,
     dual::{
         self,
         Side::{Left, Right},
@@ -55,7 +55,7 @@ fn include_all_secondary_statistics_in_the_arena_limit() {
     let single = cfg.left.layout().unwrap().bytes;
     let layout = cfg.layout().unwrap();
     let bytes = layout.bytes();
-    assert_eq!(bytes, single + 4 * 2 * 128);
+    assert_eq!(bytes, single + 4 * Layout::GRAIN);
     let mapped = |size, base| {
         dual::Controller::new(
             ZeroMmio,

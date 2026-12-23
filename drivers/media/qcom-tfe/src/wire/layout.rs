@@ -203,6 +203,11 @@ impl Layout {
         Ok(())
     }
     pub(crate) fn finish(&mut self, slots: u8) -> Result<()> {
+        // Slots are told apart by an address that lacks its lower bits.
+        let whole = |n: usize| n.checked_next_multiple_of(Self::GRAIN);
+        let other = whole(self.slot_bytes - self.image_slot).ok_or(Invalid::Buffer)?;
+        self.image_slot = whole(self.image_slot).ok_or(Invalid::Buffer)?;
+        self.slot_bytes = self.image_slot.checked_add(other).ok_or(Invalid::Buffer)?;
         self.image_bytes = self
             .image_slot
             .checked_mul(usize::from(slots))
@@ -218,6 +223,9 @@ impl Layout {
     }
     /// Plane boundary in the arena.
     pub const ALIGN: usize = 64;
+    /// Resolution of the last-consumed address. The hardware reports
+    /// zeros below it. Every slot is a multiple of this.
+    pub const GRAIN: usize = 4096;
     /// Device-only allocation size across all slots, zero for ordinary capture.
     #[must_use]
     pub const fn protected_bytes(&self) -> usize {

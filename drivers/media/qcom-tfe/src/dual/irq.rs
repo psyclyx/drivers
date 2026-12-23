@@ -2,6 +2,7 @@
 //! `cam_tfe_bus_start_comp_grp` and `cam_tfe_bus_get_last_consumed_addr`.
 use super::{Controller, Side, ctrl::Identity};
 use crate::arena::Arena;
+use crate::frame::grain;
 use crate::{Events, Fault, Frame, Invalid, Outputs, Result, Wait, irq};
 use hw::{Diag, Mmio, Sleep, wait};
 
@@ -107,7 +108,8 @@ impl<L: Mmio, R: Mmio, D: Arena> Controller<L, R, D> {
             };
             let b = right.consumed(p.port).ok_or(Invalid::Pair)?;
             let other = self.right.layout.plane(p.port).ok_or(Invalid::Pair)?;
-            if !synchronized(a, b, [p.offset, other.offset]) {
+            let first = [self.left.first(p), self.right.first(other)];
+            if !synchronized(grain(a), grain(b), first.map(|n| n as usize)) {
                 return Err(Fault::Skew {
                     wm: p.port.wm() as u8,
                     left: a,
