@@ -159,8 +159,9 @@ impl<'a> Snapshot<'a> {
         }
         // linux: _disp_tz_interrupt_stats reads the preceding word.
         // The illustrative C aggregate may pad before the IRQ array.
+        // It loops over as many as there are. V9.1 on SM4350 has room for 64.
         let interrupts = u32_at(b, irq - 4);
-        if interrupts > 32 {
+        if interrupts > u32::from(u8::MAX) {
             return Err(BAD);
         }
         let irq_bytes = interrupts as usize * features.irq_stride();

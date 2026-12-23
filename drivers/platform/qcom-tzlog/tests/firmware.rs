@@ -262,6 +262,40 @@ fn send() {
     println!("export {}", size_of_val(&f));
 }
 
+/// SM4350's own layout: 64 records of 56 bytes from 0x22c to 0x102c.
+#[test]
+fn many_interrupts() {
+    let mut page = [0; 0x3000];
+    let header = [
+        0x747a_6461,
+        0x9_0001,
+        8,
+        0x28,
+        0xa8,
+        0x1e8,
+        0x22c,
+        0x118c,
+        0x1e70,
+        0x102c,
+    ];
+    for (i, v) in header.into_iter().enumerate() {
+        page[4 * i..4 * i + 4].copy_from_slice(&u32::to_le_bytes(v));
+    }
+    let features = Features {
+        version: 0x140_2000,
+        diag: 0x240_1000,
+        sealed: false,
+    };
+    for (count, fits) in [(33u32, true), (64, true), (65, false), (u32::MAX, false)] {
+        page[0x228..0x22c].copy_from_slice(&count.to_le_bytes());
+        let parsed = Snapshot::parse(&page, Source::Monitor, features);
+        assert_eq!(parsed.is_ok(), fits, "{count}");
+        if let Ok(p) = parsed {
+            p.interrupt(count as u8 - 1).unwrap();
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn damaged_tables(off in (0usize..10),v in any::<u32>(),len in 0usize..=SIZE) {
