@@ -199,24 +199,22 @@ impl<M: Mmio> Controller<M> {
         self.regs.write(SE_GENI_TX_FIFO, u32::from(byte));
         Ok(true)
     }
-    /// Drain queued input. Part of the last dword may stay in this port.
+    /// Drain queued input, one character per word.
     #[inline]
     pub fn read_uart(&mut self, dst: &mut [u8]) -> Result<usize> {
         self.uart()?;
         let mut used = 0;
         while used < dst.len() {
-            if self.left == 0 {
-                let n = self.rx_level()?;
-                if n == 0 {
-                    break;
-                }
-                self.tail = self.rx_word()?;
-                self.left = n.min(4) as u8;
+            let level = read(&self.regs, SE_GENI_RX_FIFO_STATUS)?;
+            let words = wire::rx_words(level, self.det.rx_depth);
+            let words = words.ok_or(Error::Device(Fault::Count))?;
+            if words == 0 {
+                break;
             }
-            dst[used] = self.tail as u8;
-            self.tail >>= 8;
-            self.left -= 1;
-            used += 1;
+            for to in dst[used..].iter_mut().take(words) {
+                *to = self.rx_word()? as u8;
+                used += 1;
+            }
         }
         Ok(used)
     }

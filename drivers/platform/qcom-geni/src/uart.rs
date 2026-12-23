@@ -257,7 +257,12 @@ impl<M: Mmio> Uart for Controller<M> {
     fn read(&mut self, dst: &mut [u8]) -> Result<usize> {
         self.uart()?;
         let secondary = read(&self.regs, SE_GENI_S_IRQ_STATUS)?;
-        Irq { main: 0, secondary }.check_rx()?;
+        if let Err(e) = (Irq { main: 0, secondary }).check_rx() {
+            // Say it once. The bits stay until somebody clears them, and
+            // what follows on the line may be fine.
+            self.regs.write(SE_GENI_S_IRQ_CLEAR, secondary);
+            return Err(e);
+        }
         self.read_uart(dst)
     }
     #[inline]

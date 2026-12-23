@@ -7,10 +7,11 @@ use qcom_geni::regs::{
     GENI_FORCE_DEFAULT_REG, GENI_FW_REVISION_RO, GENI_IF_FIFO_DISABLE_RO, GENI_OUTPUT_CTRL,
     GENI_SER_M_CLK_CFG, SE_GENI_DMA_MODE_EN, SE_GENI_M_CMD_CTRL_REG, SE_GENI_M_CMD0,
     SE_GENI_M_IRQ_CLEAR, SE_GENI_M_IRQ_EN, SE_GENI_M_IRQ_STATUS, SE_GENI_RX_FIFO,
-    SE_GENI_RX_FIFO_STATUS, SE_GENI_RX_PACKING_CFG1, SE_GENI_S_CMD_CTRL_REG, SE_GENI_S_CMD0,
-    SE_GENI_S_IRQ_CLEAR, SE_GENI_S_IRQ_EN, SE_GENI_S_IRQ_STATUS, SE_GENI_STATUS, SE_GENI_TX_FIFO,
-    SE_GENI_TX_PACKING_CFG0, SE_HW_PARAM_0, SE_HW_PARAM_1, SE_IRQ_EN, SE_SPI_DEMUX_SEL,
-    SE_SPI_RX_TRANS_LEN, SE_SPI_TX_TRANS_LEN, SE_SPI_WORD_LEN,
+    SE_GENI_RX_FIFO_STATUS, SE_GENI_RX_PACKING_CFG0, SE_GENI_RX_PACKING_CFG1,
+    SE_GENI_S_CMD_CTRL_REG, SE_GENI_S_CMD0, SE_GENI_S_IRQ_CLEAR, SE_GENI_S_IRQ_EN,
+    SE_GENI_S_IRQ_STATUS, SE_GENI_STATUS, SE_GENI_TX_FIFO, SE_GENI_TX_PACKING_CFG0, SE_HW_PARAM_0,
+    SE_HW_PARAM_1, SE_IRQ_EN, SE_SPI_DEMUX_SEL, SE_SPI_RX_TRANS_LEN, SE_SPI_TX_TRANS_LEN,
+    SE_SPI_WORD_LEN,
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use std::collections::VecDeque;
@@ -132,6 +133,10 @@ impl GeniModel {
             self.get(SE_GENI_M_IRQ_STATUS) | (1 << 31),
         );
     }
+    /// The UART puts one character into each word of the RX FIFO.
+    fn single(&self) -> bool {
+        self.config.protocol == 2 && self.get(SE_GENI_RX_PACKING_CFG0) == 0xf
+    }
     fn get(&self, r: Reg<u32>) -> u32 {
         self.words[r.offset / 4]
     }
@@ -244,6 +249,10 @@ impl DwordRegs for GeniModel {
     fn read_dword(&mut self, _: &mut Ctx, offset: usize) -> u32 {
         if offset == SE_GENI_RX_FIFO_STATUS.offset {
             let bytes = self.rx.len() as u32;
+            if self.single() {
+                let last = if bytes > 0 { 1 << 31 | 1 << 28 } else { 0 };
+                return bytes | last;
+            }
             let last = if bytes > 0 && (self.remaining == 0 || self.config.protocol == 2) {
                 1 << 31 | (bytes % 4) << 28
             } else {
@@ -253,7 +262,8 @@ impl DwordRegs for GeniModel {
         }
         if offset == SE_GENI_RX_FIFO.offset {
             let mut bytes = [0; 4];
-            for b in &mut bytes {
+            let used = if self.single() { 1 } else { 4 };
+            for b in &mut bytes[..used] {
                 *b = self.rx.pop_front().unwrap_or(0);
             }
             if self.config.protocol == 3 && self.remaining > 0 {
@@ -295,6 +305,9 @@ impl DwordRegs for GeniModel {
                 self.finish(v << 3);
             } else {
                 self.cancel_rx();
+                // Seen on SM4350: what is still in the FIFO is gone when the
+                // receiver runs again.
+                self.rx.clear();
                 self.set(SE_GENI_STATUS, self.get(SE_GENI_STATUS) & !0x1000);
             }
         } else if offset == GENI_FORCE_DEFAULT_REG.offset {

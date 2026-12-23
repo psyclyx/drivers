@@ -152,8 +152,6 @@ pub struct Controller<M> {
     pub(crate) cfg: Config,
     pub(crate) det: Detected,
     pub(crate) state: State,
-    pub(crate) tail: u32,
-    pub(crate) left: u8,
 }
 
 #[inline]
@@ -182,8 +180,6 @@ impl<M: Mmio> Controller<M> {
                 rx_depth: 0,
             },
             state: State::Attached,
-            tail: 0,
-            left: 0,
         })
     }
     pub(crate) fn identify(&mut self, gsi: bool) -> Result<()> {
@@ -284,7 +280,6 @@ impl<M: Mmio> Controller<M> {
         self.regs.write(GENI_FORCE_DEFAULT_REG, 1);
         self.regs.write(SE_GENI_M_IRQ_CLEAR, u32::MAX);
         self.regs.write(SE_GENI_S_IRQ_CLEAR, u32::MAX);
-        self.left = 0;
         enter(h, &mut self.state, State::Stopped);
         Ok(())
     }
@@ -303,8 +298,14 @@ impl<M: Mmio> Controller<M> {
         let m = &self.regs;
         let depth = u32::from(self.det.rx_depth);
         let uart = matches!(self.cfg.protocol, Protocol::Uart { .. });
-        let rx = wire::packing(!uart);
-        let tx = if uart && !uart_dma { [0xf, 0] } else { rx };
+        // One character per word. An SM4350 at 3 Mbaud never handed over a
+        // word that the peer had filled in part, however long RX was idle.
+        let rx = if uart && !uart_dma {
+            [0xf, 0]
+        } else {
+            wire::packing(!uart)
+        };
+        let tx = rx;
         m.write(GENI_CGC_CTRL, read(m, GENI_CGC_CTRL)? | 0x7f);
         m.write(SE_DMA_GENERAL_CFG, read(m, SE_DMA_GENERAL_CFG)? | 15);
         m.write(GENI_OUTPUT_CTRL, 0x7f);
@@ -315,7 +316,14 @@ impl<M: Mmio> Controller<M> {
         m.write(SE_GENI_DMA_MODE_EN, 0);
         m.write(SE_GENI_TX_WATERMARK_REG, 0);
         m.write(SE_GENI_RX_WATERMARK_REG, depth - 1);
-        m.write(SE_GENI_RX_RFR_WATERMARK_REG, depth);
+        // linux: rx_fifo_depth - 2, twice that much of single characters.
+        // The peer sends a few more before it sees RFR.
+        let spare = match (uart, uart_dma) {
+            (true, false) => (depth / 2).min(4),
+            (true, true) => 2.min(depth - 1),
+            _ => 0,
+        };
+        m.write(SE_GENI_RX_RFR_WATERMARK_REG, depth - spare);
         m.write(SE_GENI_M_IRQ_EN, 0x7f00_7e3f);
         m.write(SE_GENI_S_IRQ_EN, 0x0f00_7e3f);
         m.write(SE_GENI_CLK_SEL, self.cfg.clock_index.into());

@@ -41,13 +41,21 @@ pub const fn i2c_command(addr: u8, read: bool, more: bool) -> u32 {
     ((1 + read as u32) << 27) | ((addr as u32 & 127) << 9) | ((more as u32) << 2)
 }
 
-/// Number of valid bytes in a FIFO snapshot, including RX_LAST.
-/// The final count of zero denotes four bytes.
-pub const fn rx_bytes(status: u32, depth: u8) -> Option<usize> {
+/// Number of words in a FIFO snapshot.
+pub const fn rx_words(status: u32, depth: u8) -> Option<usize> {
     let words = (status & 0x01ff_ffff) as usize;
     if words > depth as usize {
         return None;
     }
+    Some(words)
+}
+
+/// Number of valid bytes in a FIFO snapshot, including RX_LAST.
+/// The final count of zero denotes four bytes.
+pub const fn rx_bytes(status: u32, depth: u8) -> Option<usize> {
+    let Some(words) = rx_words(status, depth) else {
+        return None;
+    };
     let last = (status >> 28) & 7;
     if status >> 31 == 0 || words == 0 || last == 0 {
         return Some(words * 4);

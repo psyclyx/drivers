@@ -45,8 +45,12 @@ impl GeniModel {
         if self.get(SE_GENI_DMA_MODE_EN) & 1 != 0 {
             self.receive_dma(cx, data, true, 0)
         } else if self.presence.is_present() && self.get(SE_GENI_STATUS) & 0x1000 != 0 {
-            self.receive(data);
-            data.len()
+            // The peer waits while RFR is inactive.
+            let words = usize::from(self.config.depth);
+            let room = if self.single() { words } else { words * 4 };
+            let n = data.len().min(room.saturating_sub(self.rx.len()));
+            self.receive(&data[..n]);
+            n
         } else {
             0
         }

@@ -24,7 +24,8 @@ Pass the mapped SE window to `Controller::new` and await `start`. The
 controller checks the firmware ID before changing anything. It implements
 `i2c::I2c` and `spi::Spi`, rejecting operations for the wrong protocol.
 UART `put` and `read_uart` are synchronous. The cloneable `IrqHandle`
-acknowledges UART IRQs, while the port owner keeps partial RX words.
+acknowledges UART IRQs. In FIFO mode each word holds one character, as
+an SM4350 at 3 Mbaud never handed over a word that was filled in part.
 After a cancelled future, stop and restart before reuse. Do not drop a
 shared-bus vote until the hardware is idle.
 

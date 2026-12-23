@@ -33,7 +33,8 @@ pub(crate) fn fast(protocol: Protocol) -> Config {
 }
 pub(crate) fn world(protocol: Protocol) -> World {
     let mut model = GeniModel::new(ModelConfig {
-        depth: 4,
+        // A UART gets one character per word, so it needs the real depth.
+        depth: if protocol == UART { 16 } else { 4 },
         ..ModelConfig::new(protocol.id())
     });
     model.spi = spi_model::TargetBus::default().with(0, spi_model::Loopback);

@@ -83,10 +83,10 @@ fn retune_and_flow() {
         assert_eq!(m.read(regs::SE_GENI_CLK_SEL), 4);
         s.run(p.set_line(&s, HIGH)).unwrap();
         assert!(p.tx_idle().unwrap());
-        assert_eq!(p.write(b"hello"), Ok(4));
-        assert_eq!(p.write(b"o"), Ok(1));
+        assert_eq!(p.write(b"seventeen letters"), Ok(16));
+        assert_eq!(p.write(b"s"), Ok(1));
         s.with_device(|m, _| {
-            assert_eq!(m.tx, b"\xc0hello");
+            assert_eq!(m.tx, b"\xc0seventeen letters");
             m.receive(&[255, 255, 255, 255, 5, 4]);
         });
         let mut dst = [0; 6];
@@ -120,6 +120,9 @@ fn timeout_fault_and_restart() {
         c.read(&mut [0]),
         Err(Error::Device(Fault::Line(_)))
     ));
+    // Said once. The handler has its own look at a new one.
+    assert_eq!(c.read(&mut [0]), Ok(1));
+    s.with_device(|m, _| m.receive_with_status(&[2], 1 << 9));
     let irq = handle.take_irq().unwrap();
     assert!(matches!(irq.check_rx(), Err(Error::Device(Fault::Line(_)))));
     s.run(c.start(&s)).unwrap();

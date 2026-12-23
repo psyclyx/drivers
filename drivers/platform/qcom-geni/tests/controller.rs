@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use hw::{
-    NopHal,
+    Mmio, NopHal,
     testing::{PresetMmio, assert_send},
 };
 use i2c::{BusError, ErrorKind};
@@ -65,6 +65,45 @@ fn uart_partial_reads_ack_and_cancel_fallback() {
     assert_eq!(c.state(), State::Stopped);
     assert!(s.now() > hw::Instant::ZERO);
     assert_eq!(c.put(22), Err(Error::Invalid(Invalid::State)));
+}
+
+#[test]
+fn a_line_error_is_reported_once() {
+    let (s, mut c) = up(UART);
+    s.with_device(|m, _| m.receive_with_status(b"?", 1 << 9));
+    let mut bytes = [0; 8];
+    assert!(uart::Uart::read(&mut c, &mut bytes).is_err());
+    assert_eq!(uart::Uart::read(&mut c, &mut bytes).unwrap(), 1);
+    s.with_device(|m, _| m.receive(b"fine"));
+    assert_eq!(uart::Uart::read(&mut c, &mut bytes).unwrap(), 4);
+}
+
+#[test]
+fn the_peer_is_stopped_before_the_fifo_is_full() {
+    let (s, mut c) = up(UART);
+    let m = s.mmio();
+    assert_eq!(m.read(regs::SE_GENI_RX_PACKING_CFG0), 0xf);
+    assert_eq!(m.read(regs::SE_GENI_RX_RFR_WATERMARK_REG), 12);
+    let sent: [u8; 40] = core::array::from_fn(|i| i as u8);
+    let (mut from, mut got) = (0, [0; 40]);
+    for part in got.chunks_mut(8) {
+        from += s.with_device(|m, cx| m.receive_burst(cx, &sent[from..]));
+        assert_eq!(c.read_uart(part).unwrap(), 8);
+    }
+    assert_eq!(got, sent);
+}
+
+#[test]
+fn a_new_speed_starts_with_nothing_old() {
+    let (s, mut c) = up(UART);
+    s.with_device(|m, _| m.receive(b"old bytes"));
+    let mut bytes = [0; 8];
+    assert_eq!(c.read_uart(&mut bytes[..1]).unwrap(), 1);
+    let line = uart::Line::new(57_600, uart::Flow::RtsCts);
+    s.run(uart::Uart::set_line(&mut c, &s, line)).unwrap();
+    s.with_device(|m, _| m.receive(b"new"));
+    assert_eq!(c.read_uart(&mut bytes).unwrap(), 3);
+    assert_eq!(&bytes[..3], b"new");
 }
 
 #[test]
