@@ -27,7 +27,7 @@ pub(crate) mod cmd {
     pub(crate) const PEER_SET_PARAM: u32 = 0x6004;
     pub(crate) const PEER_ASSOC: u32 = 0x6005;
     pub(crate) const BCN_TMPL: u32 = 0x7003;
-    pub(crate) const MGMT_TX: u32 = 0x7006;
+    pub(crate) const MGMT_TX_SEND: u32 = 0x7008;
     pub(crate) const PRB_TMPL: u32 = 0x7007;
     pub(crate) const STA_POWERSAVE_MODE: u32 = 0x9001;
     pub(crate) const STA_POWERSAVE_PARAM: u32 = 0x9002;

@@ -32,7 +32,7 @@ pub struct Packet<'a> {
     pub frame: &'a [u8],
 }
 impl Packet<'_> {
-    /// Encode MGMT_TX with the original packet address and a padded
+    /// Encode MGMT_TX_SEND with the original packet address and a padded
     /// prefix of up to 64 bytes.
     pub fn encode(self, out: &mut [u8], id: u32) -> Result<usize> {
         let control = Frame::parse(self.frame).map_err(|_| PARAM)?.control();
@@ -47,7 +47,7 @@ impl Packet<'_> {
         }
         let addr = self.mapping.addr.0;
         let len = n.min(64);
-        let mut w = Command::new(out, cmd::MGMT_TX)?;
+        let mut w = Command::new(out, cmd::MGMT_TX_SEND)?;
         w.words(
             tag::MGMT_TX_CMD,
             &[

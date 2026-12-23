@@ -76,7 +76,7 @@ fn schema(id: u32) -> Option<(u16, usize)> {
         0x6004 => (100, 20),
         0x6005 => (101, 76),
         0x7003 => (103, 12),
-        0x7006 => (422, 28),
+        0x7008 => (422, 28),
         0x7007 => (104, 8),
         0x9001 => (108, 8),
         0x9002 => (109, 12),
@@ -213,7 +213,7 @@ impl Model {
             0x4010 => Reply(0x4008, 343, vec![48, 0]),
             0x5001..=0x5009 | 0x500d => self.interface_command(id, v, body)?,
             0x6001..=0x6005 => self.peer_command(cx, id, v, body)?,
-            0x7003 | 0x7006 | 0x7007 => self.frame_command(cx, id, v, body)?,
+            0x7003 | 0x7008 | 0x7007 => self.frame_command(cx, id, v, body)?,
             0x1300a if x == 0 => {
                 if !self.radio.d0 {
                     return None;
@@ -481,7 +481,7 @@ impl Model {
 
     fn frame_command(&mut self, cx: &mut Ctx, id: u32, v: &[u8], body: &[u8]) -> Option<Answer> {
         let bytes = Tlvs::find(body, 17).ok()?;
-        if id == 0x7006 {
+        if id == 0x7008 {
             let n = v.u32_at(20) as usize;
             let addr = BusAddr(v.u64_at(12));
             if n > 65535
