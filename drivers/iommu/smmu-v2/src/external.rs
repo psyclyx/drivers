@@ -5,9 +5,9 @@
 //! from then on neither compares, remembers nor rewrites the two
 //! registers. Only a fresh attach programs them again.
 use crate::{
-    Controller, Invalid, Policy, Result, State, Stream,
+    Controller, Fault, Invalid, Policy, Result, State, Stream,
     ctrl::Image,
-    regs::{CFCFG, CFIE, FSR, HUPCF, RESUME, RESUME_TERMINATE, SCTLR, SS, read},
+    regs::{CFCFG, CFIE, CONTEXTIDR, FSR, HUPCF, RESUME, RESUME_TERMINATE, SCTLR, SS, TTBR0, read},
     wire::Tlbi,
 };
 use hw::{Barrier, Diag, Fence, Hal, Mmio, lifecycle::enter};
@@ -213,6 +213,52 @@ impl<M: Mmio> Controller<M> {
         }
         .await;
         self.finish(h, r)
+    }
+
+    /// Give a live external bank its next table, for an owner that does the
+    /// switching itself and keeps the master from it. The master must be
+    /// idle: what it has in flight may be translated with either table.
+    /// Everything the bank has cached is invalidated. The stream stays
+    /// routed throughout, so there is no moment without translation.
+    ///
+    /// On failure treat the bank as if it had the new table.
+    pub async fn switch<H: Hal + ?Sized>(&mut self, h: &H, bank: u8, root: &Root) -> Result<()> {
+        let caps = self.owned_bank(bank)?;
+        if !self.is_external(bank) {
+            return Err(Invalid::External.into());
+        }
+        if !root.fits(self.domain(bank)?) {
+            return Err(Invalid::Geometry.into());
+        }
+        if !caps.asid_free(bank, root.asid(), self.cfg.asid_bits) {
+            return Err(Invalid::Asid.into());
+        }
+        let cb = self.m.window(caps.bank(bank));
+        // Publish the tables before the walker can reach them.
+        h.fence(Fence::DmaWrite);
+        cb.write(TTBR0, root.ttbr0);
+        cb.write(CONTEXTIDR, root.contextidr);
+        h.fence(Fence::Full);
+        self.flush(h, caps, bank, Tlbi::All).await?;
+        if (self.current(bank)?.0 ^ root.ttbr0) & !(GRANULE - 1) != 0 {
+            return Err(Fault::Readback(TTBR0.offset).into());
+        }
+        Ok(())
+    }
+
+    /// The table base and tag in the registers of a bank now, whoever wrote
+    /// them and whether or not this driver uses the bank. An owner who keeps
+    /// the master from switching finds out here whether that worked.
+    pub fn current(&self, bank: u8) -> Result<(u64, u32)> {
+        let caps = self.ready()?;
+        if bank >= caps.banks {
+            return Err(Invalid::Bank.into());
+        }
+        let cb = self.m.window(caps.bank(bank));
+        // The narrow register answers for the wide one: a unit that is gone
+        // reads as ones.
+        let tag = read(&cb, CONTEXTIDR)?;
+        Ok((cb.read(TTBR0), tag))
     }
 
     /// The unit lost power, and with it every register. Forgets all

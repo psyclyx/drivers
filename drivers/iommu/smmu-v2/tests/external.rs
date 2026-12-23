@@ -370,6 +370,56 @@ fn the_driver_never_touches_a_switched_table_base() {
     assert_eq!(fetch(&sim, READ), Ok(1));
 }
 
+/// Instead of the master, the owner switches. What the first table left in
+/// the TLB does not survive, even under the same ASID.
+#[test]
+fn an_owner_can_switch_instead_of_the_master() {
+    let (sim, mut c) = unit();
+    let (a, _pa) = process(&sim, &c, 20, 1);
+    let (b, _pb) = process(&sim, &c, 20, 2);
+    let to = |d| Root {
+        contextidr: 7,
+        ..root(d)
+    };
+    assert_eq!(
+        sim.run(c.switch(&sim, 0, &to(&b))),
+        Err(Error::Invalid(Invalid::Bank))
+    );
+    sim.run(c.attach_external(&sim, &external(&a))).unwrap();
+    assert_eq!(fetch(&sim, READ), Ok(1));
+    writes(&sim);
+    sim.run(c.switch(&sim, 0, &to(&b))).unwrap();
+    // The route and the control register stay as they are.
+    for (o, _) in writes(&sim) {
+        assert!((0x8020..0x8038).contains(&o) || o >= 0x8600, "wrote {o:#x}");
+    }
+    assert_eq!(fetch(&sim, READ), Ok(2));
+    assert_eq!(c.current(0), Ok((root(&b).ttbr0, 7)));
+
+    // A master that switches another bank changes nothing here, and is seen.
+    sim.with_device(|m, _| m.switch_table(7, root(&a).ttbr0, 9));
+    assert_eq!(c.current(7), Ok((root(&a).ttbr0, 9)));
+    assert_eq!(c.current(0), Ok((root(&b).ttbr0, 7)));
+    assert_eq!(fetch(&sim, READ), Ok(2));
+    assert_eq!(c.current(8), Err(Error::Invalid(Invalid::Bank)));
+
+    let bad = |root| Root {
+        ttbr0: root,
+        ..to(&a)
+    };
+    assert_eq!(
+        sim.run(c.switch(&sim, 0, &bad(20 << 48 | 8))),
+        Err(Error::Invalid(Invalid::Geometry))
+    );
+    // Bank 3's own.
+    let taken = bad(4 << 48 | root(&a).ttbr0 & 0xffff_ffff_f000);
+    assert_eq!(
+        sim.run(c.switch(&sim, 0, &taken)),
+        Err(Error::Invalid(Invalid::Asid))
+    );
+    assert_eq!(c.current(0), Ok((root(&b).ttbr0, 7)));
+}
+
 #[test]
 fn unmapped_memory_stays_reachable_until_the_flush() {
     let (sim, mut c) = unit();

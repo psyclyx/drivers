@@ -57,6 +57,10 @@ only covers bank 0, and the GPU is stream 0. From then on the driver
 writes the two registers only when the bank is attached again. A
 switch must not change the table geometry.
 
+An owner who does not trust the master to switch points the aperture at a
+bank that no stream uses and calls `switch` itself while the master is
+idle. `current` shows whether the master got at the bank all the same.
+
 - **Unmap.** Pass the table's `Flush` or `arm::Request` to
   `controller.bank(0)?`, also through `iommu::inv::complete`. Return
   retired table pages after it succeeds. The walker sees the unmapped
