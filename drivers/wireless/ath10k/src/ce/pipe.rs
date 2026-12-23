@@ -247,7 +247,7 @@ impl<D: DmaBuffer> Pipe<D> {
     // Read the hardware-owned completion length without advancing the
     // ring. A posted destination with a clear length is still in use.
     #[inline]
-    pub(super) fn completed(&self) -> Result<Option<u16>> {
+    pub(super) fn completed(&self, h: &(impl Barrier + ?Sized)) -> Result<Option<u16>> {
         if self.id.source() {
             return Err(Invalid::Route.into());
         }
@@ -256,8 +256,17 @@ impl<D: DmaBuffer> Pipe<D> {
         }
         let off = self.ring.offset(self.ring.head());
         let b = self.ring.buffer();
-        b.sync_for_cpu(off, Descriptor::SIZE);
-        let bytes = DmaBytes(b).u16_at(off + 8);
+        // A buffer may read byte by byte, and the target writes meanwhile.
+        // Once a part of its length is there, all of it is.
+        let length = || {
+            b.sync_for_cpu(off, Descriptor::SIZE);
+            DmaBytes(b).u16_at(off + 8)
+        };
+        if length() == 0 {
+            return Ok(None);
+        }
+        h.fence(Fence::DmaRead);
+        let bytes = length();
         if usize::from(bytes) > self.id.capacity() {
             return Err(Fault::Transfer(self.id as u8, bytes).into());
         }
@@ -288,7 +297,7 @@ impl<D: DmaBuffer> Pipe<D> {
         dst: &mut [u8],
         profile: Profile,
     ) -> Result<Option<usize>> {
-        let Some(bytes) = self.completed()? else {
+        let Some(bytes) = self.completed(h)? else {
             return Ok(None);
         };
         h.fence(Fence::DmaRead);

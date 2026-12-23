@@ -250,7 +250,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     ///
     /// linux: ath10k_snoc_hif_suspend, ATH10K_SNOC_WAKE_IRQ and
     /// pmo_core_psoc_is_target_wake_up_received in suspend_noirq.
-    pub fn wake_pending(&mut self, h: &(impl Diag + ?Sized)) -> Result<bool> {
+    pub fn wake_pending(&mut self, h: &(impl Barrier + Diag + ?Sized)) -> Result<bool> {
         if self.state == State::Removed {
             return Err(Error::Gone);
         }
@@ -263,7 +263,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             if irq.misc != 0 {
                 return Err(Fault::Engine(irq.engine as u8, irq.misc).into());
             }
-            let ready = self.queues.event_ready()?;
+            let ready = self.queues.event_ready(h)?;
             let pending = handle.pending()?;
             Ok(self.wake_seen || ready || pending & Engine::Event.bit() != 0)
         };

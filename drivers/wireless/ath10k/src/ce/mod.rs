@@ -210,8 +210,8 @@ impl<D: DmaBuffer> Engines<D> {
         read(m, r::CE_WRAP_INTR_SUM)?;
         Ok(())
     }
-    pub(crate) fn event_ready(&self) -> Result<bool> {
-        Ok(self.pipes[Engine::Event.index()].completed()?.is_some())
+    pub(crate) fn event_ready(&self, h: &(impl Barrier + ?Sized)) -> Result<bool> {
+        Ok(self.pipes[Engine::Event.index()].completed(h)?.is_some())
     }
     #[inline]
     pub(crate) fn receive(
