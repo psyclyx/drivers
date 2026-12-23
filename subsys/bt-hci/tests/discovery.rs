@@ -79,6 +79,26 @@ fn passive_scan_keeps_advertising_data() {
 }
 
 #[test]
+fn extended_scan_where_legacy_is_refused() {
+    let mut m = ModelConfig::le_only();
+    m.le_features[1] |= 0x10;
+    m.commands.as_mut().unwrap()[37] |= 0x60;
+    let (sim, mut hci) = bring_up(m, Config::LINUX);
+    for (active, kind) in [(false, 0), (true, 4)] {
+        let mut out = [AdvSummary::default(); 4];
+        let n = sim
+            .run(hci.le_scan(&sim, active, ms(300), &mut out))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!((out[0].addr, out[0].addr_type), (le_peer(), 1));
+        assert_eq!((out[0].rssi, out[0].evt_type), (-70, kind));
+        assert_eq!(out[0].data().is_empty(), active);
+        let ops = opcodes(&hci);
+        assert_eq!(&ops[ops.len() - 3..], &[0x2041, 0x2042, 0x2042]);
+    }
+}
+
+#[test]
 fn acl_connection_credits_and_disconnect() {
     let mut m = ModelConfig::dual_mode();
     m.acl_echo = true;

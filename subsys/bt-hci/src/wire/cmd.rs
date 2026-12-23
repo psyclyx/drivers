@@ -207,6 +207,24 @@ impl LeScanParam {
             self.filter_policy,
         ]
     }
+
+    /// The same scan as `struct hci_cp_le_set_ext_scan_params`, on the
+    /// 1M PHY alone.
+    #[must_use]
+    pub const fn to_ext_bytes(&self) -> [u8; 8] {
+        let i = self.interval.to_le_bytes();
+        let w = self.window.to_le_bytes();
+        [
+            self.own_address_type,
+            self.filter_policy,
+            0x01, // LE_SCAN_PHY_1M
+            self.scan_type,
+            i[0],
+            i[1],
+            w[0],
+            w[1],
+        ]
+    }
 }
 
 /// `struct hci_cp_le_set_scan_enable`.
@@ -223,6 +241,12 @@ impl LeScanEnable {
     #[must_use]
     pub const fn to_bytes(&self) -> [u8; 2] {
         [self.enable, self.filter_dup]
+    }
+
+    /// `struct hci_cp_le_set_ext_scan_enable`: until it is disabled.
+    #[must_use]
+    pub const fn to_ext_bytes(&self) -> [u8; 6] {
+        [self.enable, self.filter_dup, 0, 0, 0, 0]
     }
 }
 

@@ -45,6 +45,8 @@ pub const LE_EV_ADVERTISING_REPORT: u8 = 0x02;
 pub const LE_EV_CONN_UPDATE_COMPLETE: u8 = 0x03;
 /// `HCI_EV_LE_ENHANCED_CONN_COMPLETE`.
 pub const LE_EV_ENHANCED_CONN_COMPLETE: u8 = 0x0a;
+/// `HCI_EV_LE_EXT_ADV_REPORT`.
+pub const LE_EV_EXT_ADV_REPORT: u8 = 0x0d;
 
 /// `struct hci_event_hdr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -482,7 +484,8 @@ pub struct LeConnComplete {
 pub enum LeEvent<'a> {
     /// LE Connection Complete or LE Enhanced Connection Complete.
     ConnComplete(LeConnComplete),
-    /// LE Advertising Report: iterate for the reports.
+    /// LE Advertising Report or LE Extended Advertising Report: iterate
+    /// for the reports.
     AdvertisingReport(AdvReports<'a>),
     /// LE Connection Update Complete.
     ConnUpdateComplete {
@@ -558,6 +561,15 @@ impl<'a> LeEvent<'a> {
                 short(1)?;
                 Self::AdvertisingReport(AdvReports {
                     num: p[0],
+                    extended: false,
+                    body: &p[1..],
+                })
+            }
+            LE_EV_EXT_ADV_REPORT => {
+                short(1)?;
+                Self::AdvertisingReport(AdvReports {
+                    num: p[0],
+                    extended: true,
                     body: &p[1..],
                 })
             }
@@ -582,27 +594,86 @@ impl<'a> LeEvent<'a> {
 /// `HCI_MAX_AD_LENGTH`: a legacy advertising report's data limit.
 pub const MAX_AD_LENGTH: usize = 31;
 
-/// One legacy advertising report (`struct hci_ev_le_advertising_info`).
+/// `ext_evt_type_to_legacy`. `None` is Linux's `LE_ADV_INVALID`.
+#[must_use]
+pub const fn legacy_adv_type(ext: u16) -> Option<u8> {
+    // The data status (bits 5 and 6) says whether more data follows.
+    let pdu = ext & 0x1f;
+    Some(match pdu {
+        0 | 0x10 => 0x03,    // LE_ADV_NONCONN_IND
+        0x13 => 0x00,        // LE_ADV_IND
+        0x15 => 0x01,        // LE_ADV_DIRECT_IND
+        0x12 => 0x02,        // LE_ADV_SCAN_IND
+        0x1a | 0x1b => 0x04, // LE_ADV_SCAN_RSP
+        _ if pdu & 0x10 != 0 => return None,
+        _ if pdu & 0x05 == 0x05 => 0x01,
+        _ if pdu & 0x01 != 0 => 0x00,
+        _ if pdu & 0x08 != 0 => 0x04,
+        _ if pdu & 0x02 != 0 => 0x02,
+        _ => 0x03,
+    })
+}
+
+/// One advertising report (`struct hci_ev_le_advertising_info` or what
+/// `hci_le_ext_adv_report_evt` keeps of `struct hci_ev_le_ext_adv_info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AdvReport<'a> {
-    /// `LE_ADV_IND` ..
+    /// `LE_ADV_IND` .., for extended reports by [`legacy_adv_type`].
     pub evt_type: u8,
     /// Address type.
     pub addr_type: u8,
     /// Address.
     pub addr: BdAddr,
-    /// Advertising data.
+    /// Advertising data: at most [`MAX_AD_LENGTH`] bytes in a legacy
+    /// report. An extended one may carry a part of a longer whole.
     pub data: &'a [u8],
     /// RSSI (127 = not available).
     pub rssi: i8,
 }
 
-/// The reports of an LE Advertising Report event. Iteration stops at the
-/// first report that does not fit (Linux `hci_le_adv_report_evt` drops the
-/// rest: "Malicious advertising data").
+impl<'a> AdvReport<'a> {
+    /// Take a legacy report off the front.
+    fn legacy(b: &'a [u8]) -> Option<(Option<Self>, &'a [u8])> {
+        let (head, rest) = b.split_first_chunk::<9>()?;
+        let len = usize::from(head[8]);
+        // Linux: `info->length <= max_adv_len(hdev)` and room for RSSI.
+        if len > MAX_AD_LENGTH || rest.len() < len + 1 {
+            return None;
+        }
+        let r = Self {
+            evt_type: head[0],
+            addr_type: head[1],
+            addr: BdAddr([head[2], head[3], head[4], head[5], head[6], head[7]]),
+            data: &rest[..len],
+            rssi: rest[len].cast_signed(),
+        };
+        Some((Some(r), &rest[len + 1..]))
+    }
+
+    /// Take an extended report off the front. It comes without a report
+    /// if its type is unknown.
+    fn extended(b: &'a [u8]) -> Option<(Option<Self>, &'a [u8])> {
+        let (head, rest) = b.split_first_chunk::<24>()?;
+        let data = rest.get(..usize::from(head[23]))?;
+        let kind = legacy_adv_type(u16::from_le_bytes([head[0], head[1]]));
+        let r = kind.map(|evt_type| Self {
+            evt_type,
+            addr_type: head[2],
+            addr: BdAddr([head[3], head[4], head[5], head[6], head[7], head[8]]),
+            data,
+            rssi: head[13].cast_signed(),
+        });
+        Some((r, &rest[data.len()..]))
+    }
+}
+
+/// The reports of an LE (Extended) Advertising Report event. Iteration
+/// stops at the first report that does not fit (Linux
+/// `hci_le_adv_report_evt` drops the rest: "Malicious advertising data").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdvReports<'a> {
     num: u8,
+    extended: bool,
     body: &'a [u8],
 }
 
@@ -618,26 +689,25 @@ impl<'a> AdvReports<'a> {
     pub fn iter(&self) -> impl Iterator<Item = AdvReport<'a>> + 'a {
         let mut rest = self.body;
         let mut left = self.num;
+        let extended = self.extended;
         core::iter::from_fn(move || {
-            if left == 0 || rest.len() < 9 {
-                return None;
+            while left != 0 {
+                let next = if extended {
+                    AdvReport::extended(rest)
+                } else {
+                    AdvReport::legacy(rest)
+                };
+                let Some((report, after)) = next else {
+                    left = 0;
+                    return None;
+                };
+                rest = after;
+                left -= 1;
+                if report.is_some() {
+                    return report;
+                }
             }
-            let len = usize::from(rest[8]);
-            // Linux: `info->length <= max_adv_len(hdev)` and room for RSSI.
-            if len > MAX_AD_LENGTH || rest.len() < 9 + len + 1 {
-                left = 0;
-                return None;
-            }
-            let r = AdvReport {
-                evt_type: rest[0],
-                addr_type: rest[1],
-                addr: BdAddr([rest[2], rest[3], rest[4], rest[5], rest[6], rest[7]]),
-                data: &rest[9..9 + len],
-                rssi: rest[9 + len].cast_signed(),
-            };
-            rest = &rest[10 + len..];
-            left -= 1;
-            Some(r)
+            None
         })
     }
 }
@@ -741,6 +811,57 @@ mod tests {
         assert_eq!(r.announced(), 2);
     }
 
+    #[test]
+    fn extended_adv_reports() {
+        let one = |kind: u16, last: u8, data: &[u8]| {
+            let mut r = kind.to_le_bytes().to_vec();
+            r.extend_from_slice(&[1, last, 2, 3, 4, 5, 6, 1, 0, 0xff, 127, 0xc8]);
+            r.extend_from_slice(&[0; 9]);
+            r.push(data.len() as u8);
+            r.extend_from_slice(data);
+            r
+        };
+        let mut p = std::vec![LE_EV_EXT_ADV_REPORT, 4];
+        p.extend(one(0x0013, 1, &[7; 40]));
+        p.extend(one(0x001f, 2, &[1])); // Not a type.
+        p.extend(one(0x001b, 3, &[]));
+        p.extend(one(0x0013, 4, &[1, 2]));
+        p.pop();
+        let Ok(Event::Le(LeEvent::AdvertisingReport(r))) = Event::parse_params(EV_LE_META, &p)
+        else {
+            panic!()
+        };
+        let v: Vec<_> = r.iter().collect();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].evt_type, v[0].addr_type, v[0].rssi), (0, 1, -56));
+        assert_eq!(v[0].addr, BdAddr([1, 2, 3, 4, 5, 6]));
+        assert_eq!(v[0].data, &[7; 40]);
+        assert_eq!((v[1].evt_type, v[1].addr.0[0]), (4, 3));
+        assert!(v[1].data.is_empty());
+    }
+
+    #[test]
+    fn extended_types_as_linux_names_them() {
+        for (ext, legacy) in [
+            (0x00, Some(3)),
+            (0x20, Some(3)),
+            (0x01, Some(0)),
+            (0x05, Some(1)),
+            (0x02, Some(2)),
+            (0x08, Some(4)),
+            (0x04, Some(3)),
+            (0x10, Some(3)),
+            (0x12, Some(2)),
+            (0x13, Some(0)),
+            (0x15, Some(1)),
+            (0x1a, Some(4)),
+            (0x1b, Some(4)),
+            (0x11, None),
+        ] {
+            assert_eq!(legacy_adv_type(ext), legacy, "{ext:#x}");
+        }
+    }
+
     proptest! {
         /// Every byte string decodes or is rejected; nothing panics, and
         /// whatever iterator a decoded event offers stays in bounds.
@@ -752,7 +873,8 @@ mod tests {
                 Ok(Event::InquiryResult(r)) => { prop_assert!(r.iter().count() <= r.len()); }
                 Ok(Event::NumCompPkts(n)) => { prop_assert_eq!(n.iter().count(), n.len()); }
                 Ok(Event::Le(LeEvent::AdvertisingReport(r))) => {
-                    for a in r.iter() { prop_assert!(a.data.len() <= MAX_AD_LENGTH); }
+                    let most = if r.extended { 255 } else { MAX_AD_LENGTH };
+                    for a in r.iter() { prop_assert!(a.data.len() <= most); }
                 }
                 _ => {}
             }

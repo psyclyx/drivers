@@ -193,10 +193,12 @@ held across `send_command` is most of it.
 
 * L2CAP and above, mgmt, pairing/SMP (events are surfaced, not handled),
   `hci_powered_update_sync` beyond `set_le_enabled`.
-* Extended advertising, extended scanning and LE Extended Create
-  Connection (`use_ext_scan`/`use_ext_conn` decide only the event mask
-  here); periodic advertising; ISO/CIS/BIS setup (the CIS host feature bit
-  is written); SCO/eSCO connection setup.
+* Extended advertising and LE Extended Create Connection. A controller
+  that has extended advertising sees an extended command during bring-up
+  and then refuses the legacy LE Create Connection, so LE connections do
+  not work on it. Extended scanning listens on the 1M PHY alone.
+* Periodic advertising; ISO/CIS/BIS setup (the CIS host feature bit is
+  written); SCO/eSCO connection setup.
 * `hci_read_local_codecs_sync`, LE Read All Local Features and the LE
   feature octets past 8 (Shorter Connection Interval / Channel Sounding
   decisions that need them: `le_read_conn_interval`, `le_set_def_rate`).

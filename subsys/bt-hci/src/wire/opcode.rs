@@ -131,6 +131,10 @@ impl Opcode {
     pub const LE_SET_SCAN_PARAM: Self = Self(0x200b);
     /// `HCI_OP_LE_SET_SCAN_ENABLE`.
     pub const LE_SET_SCAN_ENABLE: Self = Self(0x200c);
+    /// `HCI_OP_LE_SET_EXT_SCAN_PARAMS`.
+    pub const LE_SET_EXT_SCAN_PARAMS: Self = Self(0x2041);
+    /// `HCI_OP_LE_SET_EXT_SCAN_ENABLE`.
+    pub const LE_SET_EXT_SCAN_ENABLE: Self = Self(0x2042);
     /// `HCI_OP_LE_CREATE_CONN`.
     pub const LE_CREATE_CONN: Self = Self(0x200d);
     /// `HCI_OP_LE_CREATE_CONN_CANCEL`.

@@ -286,6 +286,7 @@ pub struct HciController {
     inquiry_until: Option<u64>,
     le_scan: Option<(bool, u64)>,
     le_seen: Vec<BdAddr>,
+    extended: Option<bool>,
     pending_le_conn: Option<(u8, BdAddr)>,
     pending_conn: Option<BdAddr>,
     ncmd_stuck: bool,
@@ -320,6 +321,7 @@ impl HciController {
             inquiry_until: None,
             le_scan: None,
             le_seen: Vec::new(),
+            extended: None,
             pending_le_conn: None,
             pending_conn: None,
             ncmd_stuck: false,
@@ -441,6 +443,10 @@ impl HciController {
                         continue;
                     }
                     self.le_seen.push(p.addr);
+                    if self.extended == Some(true) {
+                        self.extended_reports(next, &p, active);
+                        continue;
+                    }
                     let mut r = vec![
                         0x02,
                         1,
@@ -465,6 +471,36 @@ impl HciController {
             }
             self.le_scan = Some((active, next));
         }
+    }
+
+    fn extended_reports(&mut self, at: u64, p: &LePeer, active: bool) {
+        let kind = if p.connectable { 0x13 } else { 0x10 };
+        let mut all = vec![(kind, &p.data[..])];
+        if active {
+            all.push((if p.connectable { 0x1b } else { 0x1a }, &[]));
+        }
+        for (kind, data) in all {
+            let mut r = vec![0x0d, 1, kind, 0, p.addr_type];
+            r.extend_from_slice(&p.addr.0);
+            // PHYs, set, power, RSSI, interval and direct address.
+            r.extend_from_slice(&[1, 0, 0xff, 127, p.rssi as u8]);
+            r.extend_from_slice(&[0; 9]);
+            r.push(data.len() as u8);
+            r.extend_from_slice(data);
+            self.event(at, 0x3e, &r);
+        }
+    }
+
+    /// Core 5.x Vol 4 Part E 3.1.1: the first legacy or extended
+    /// advertising, scanning or connecting command decides which kind is
+    /// allowed until the next reset.
+    fn mixes(&mut self, op: Opcode) -> bool {
+        let extended = match op.0 {
+            0x2006..=0x200d => false,
+            0x2035..=0x2045 => true,
+            _ => return false,
+        };
+        *self.extended.get_or_insert(extended) != extended
     }
 
     /// One command packet from the host at `now_ns`.
@@ -514,10 +550,12 @@ impl HciController {
         };
         let supported = |o: usize, m: u8| c.commands.is_some_and(|t| t[o] & m != 0);
         let rp: Vec<u8> = match op {
+            _ if self.mixes(op) => vec![0x0c], // Command Disallowed
             Opcode::RESET => {
                 self.resets += 1;
                 self.event_mask = None;
                 self.le_event_mask = None;
+                self.extended = None;
                 self.inquiry_until = None;
                 self.le_scan = None;
                 self.conns.clear();
@@ -631,8 +669,10 @@ impl HciController {
                 ok(&[0x1b, 0x00, 0x48, 0x01])
             }
             Opcode::LE_WRITE_DEF_DATA_LEN if c.le_features[0] & 0x20 != 0 => ok(&[]),
+            Opcode::LE_READ_NUM_SUPPORTED_ADV_SETS if c.le_features[1] & 0x10 != 0 => ok(&[4]),
             Opcode::LE_SET_SCAN_PARAM if self.le() => ok(&[]),
-            Opcode::LE_SET_SCAN_ENABLE if self.le() => {
+            Opcode::LE_SET_EXT_SCAN_PARAMS if supported(37, 0x20) && p.len() == 8 => ok(&[]),
+            Opcode::LE_SET_SCAN_ENABLE | Opcode::LE_SET_EXT_SCAN_ENABLE if self.le() => {
                 if p.first() == Some(&1) {
                     self.le_seen.clear();
                     let gap = Self::ns(c.adv_interval);
@@ -740,11 +780,16 @@ impl HciController {
     }
 
     fn last_scan_active(&self) -> bool {
+        let (op, at) = if self.extended == Some(true) {
+            (Opcode::LE_SET_EXT_SCAN_PARAMS, 6)
+        } else {
+            (Opcode::LE_SET_SCAN_PARAM, 3)
+        };
         self.command_packets
             .iter()
             .rev()
-            .find(|p| p.get(..2) == Some(&Opcode::LE_SET_SCAN_PARAM.0.to_le_bytes()[..]))
-            .and_then(|p| p.get(3))
+            .find(|p| p.get(..2) == Some(&op.0.to_le_bytes()[..]))
+            .and_then(|p| p.get(at))
             .is_some_and(|&t| t == 1)
     }
 

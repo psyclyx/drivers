@@ -147,7 +147,7 @@
 //!
 //! L2CAP and everything above it; mgmt; pairing and security (SSP/SMP
 //! events are surfaced, not handled); extended advertising and extended
-//! scanning/create connection; ISO/CIS/BIS setup; the codec list
+//! create connection; ISO/CIS/BIS setup; the codec list
 //! (`hci_read_local_codecs_sync`); Read All Local Features and the LE
 //! feature octets past 8 (Channel Sounding/Shorter Connection Interval
 //! decisions that need them); suspend/resume; the BD address property

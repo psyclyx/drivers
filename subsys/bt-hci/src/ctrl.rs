@@ -295,7 +295,7 @@ pub struct AdvSummary {
     pub addr: BdAddr,
     /// RSSI.
     pub rssi: i8,
-    /// Advertising data.
+    /// Advertising data, the first bytes of a longer extended report.
     pub data: [u8; MAX_AD_LENGTH],
     /// Bytes of `data` used.
     pub len: u8,
@@ -1419,19 +1419,46 @@ impl Control {
             own_address_type: 0,
             filter_policy: 0,
         };
-        self.run(hal, link, Opcode::LE_SET_SCAN_PARAM, &p.to_bytes())
-            .await?;
-        let e = LeScanEnable {
-            enable: 1,
-            filter_dup: 1,
-        };
-        self.run(hal, link, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
-            .await?;
+        if init::use_ext_scan(&self.info, self.quirks()) {
+            let op = Opcode::LE_SET_EXT_SCAN_PARAMS;
+            self.run(hal, link, op, &p.to_ext_bytes()).await?;
+        } else {
+            let op = Opcode::LE_SET_SCAN_PARAM;
+            self.run(hal, link, op, &p.to_bytes()).await?;
+        }
+        self.le_scan_enable(hal, link, true).await?;
         self.le_scan = true;
         Ok(())
     }
 
-    /// LE Set Scan Enable (off).
+    /// `hci_le_set_scan_enable_sync`. A controller that has seen an
+    /// extended command refuses the legacy ones until it is reset.
+    async fn le_scan_enable<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        on: bool,
+    ) -> Result<()>
+    where
+        H: Hal,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        let e = LeScanEnable {
+            enable: u8::from(on),
+            filter_dup: u8::from(on),
+        };
+        if init::use_ext_scan(&self.info, self.quirks()) {
+            let op = Opcode::LE_SET_EXT_SCAN_ENABLE;
+            self.run(hal, link, op, &e.to_ext_bytes()).await?;
+        } else {
+            let op = Opcode::LE_SET_SCAN_ENABLE;
+            self.run(hal, link, op, &e.to_bytes()).await?;
+        }
+        Ok(())
+    }
+
+    /// LE Set (Extended) Scan Enable (off).
     pub async fn le_scan_stop<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
@@ -1443,12 +1470,7 @@ impl Control {
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
         self.require_up()?;
-        let e = LeScanEnable {
-            enable: 0,
-            filter_dup: 0,
-        };
-        self.run(hal, link, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
-            .await?;
+        self.le_scan_enable(hal, link, false).await?;
         self.le_scan = false;
         Ok(())
     }
