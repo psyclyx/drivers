@@ -161,6 +161,8 @@ pub enum Event<'a> {
     Dfs(super::spectral::Dfs),
     /// A page of radio or MAC counters.
     Statistics(super::stats::Statistics<'a>),
+    /// Which of the last beacons a station received.
+    Reception(super::stats::Reception),
     /// One page of detailed peer activity.
     PeerActivity(super::stats::Peers<'a>),
     /// Advertised diagnostic topics.
@@ -258,6 +260,7 @@ impl<'a> Event<'a> {
             id::DFS_RADAR => Self::Dfs(super::spectral::Dfs::parse(m)?),
             id::UPDATE_STATS => Self::Statistics(super::stats::Statistics::parse(m)?),
             id::PEER_STATS_INFO => Self::PeerActivity(super::stats::Peers::parse(m)?),
+            id::VDEV_BCN_RECEPTION_STATS => Self::Reception(super::stats::Reception::parse(m)?),
             id::DIAG_EVENT_LOG_SUPPORTED => Self::Topics(super::diag::Topics::parse(m)?),
             id::DIAG_DATA_CONTAINER => Self::Diagnostics(super::diag::Container::parse(m)?),
             id::DIAG => Self::Diagnostic(m.value(qca_fw::wmi::tag::ARRAY_BYTE, 0)?),

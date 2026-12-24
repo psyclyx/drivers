@@ -70,6 +70,7 @@ fn schema(id: u32) -> Option<(u16, usize)> {
         0x5008 => (95, 12),
         0x5009 => (96, 92),
         0x500d => (199, 116),
+        0x5022 => (772, 4),
         0x6001 => (97, 16),
         0x6002 => (98, 12),
         0x6003 => (99, 16),
@@ -105,6 +106,10 @@ enum Answer {
 use Answer::{Credit, Reply};
 
 impl Model {
+    /// What the next beacon reception report says.
+    pub const fn set_reception(&mut self, words: [u32; 10]) {
+        self.radio.reception = words;
+    }
     /// End the current scan asynchronously.
     pub fn scan_complete(&mut self, cx: &mut Ctx, reason: u32) {
         if let Some([scan, owner, vdev]) = self.radio.scan.take() {
@@ -211,6 +216,13 @@ impl Model {
             }
             0x16001 | 0x1600c => return self.counters(cx, id, v, credit),
             0x4010 => Reply(0x4008, 343, vec![48, 0]),
+            0x5022 => {
+                let port = self.radio.ports.get(&u8::try_from(x).ok()?)?;
+                if port.role[0] != 2 {
+                    return None;
+                }
+                Reply(0x500b, 773, [&[x][..], &self.radio.reception].concat())
+            }
             0x5001..=0x5009 | 0x500d => self.interface_command(id, v, body)?,
             0x6001..=0x6005 => self.peer_command(cx, id, v, body)?,
             0x7003 | 0x7008 | 0x7007 => self.frame_command(cx, id, v, body)?,

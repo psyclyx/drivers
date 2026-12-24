@@ -21,6 +21,7 @@ pub(crate) mod cmd {
     pub(crate) const VDEV_SET_PARAM: u32 = 0x5008;
     pub(crate) const VDEV_INSTALL_KEY: u32 = 0x5009;
     pub(crate) const VDEV_SET_WMM_PARAMS: u32 = 0x500d;
+    pub(crate) const VDEV_GET_BCN_RECEPTION_STATS: u32 = 0x5022;
     pub(crate) const PEER_CREATE: u32 = 0x6001;
     pub(crate) const PEER_DELETE: u32 = 0x6002;
     pub(crate) const PEER_FLUSH_TIDS: u32 = 0x6003;
@@ -102,6 +103,7 @@ pub(crate) mod id {
     pub(crate) const VDEV_STOPPED: u32 = 0x5002;
     pub(crate) const VDEV_INSTALL_KEY_COMPLETE: u32 = 0x5003;
     pub(crate) const VDEV_DELETE_RESP: u32 = 0x5006;
+    pub(crate) const VDEV_BCN_RECEPTION_STATS: u32 = 0x500b;
     pub(crate) const PEER_STA_KICKOUT: u32 = 0x6001;
     pub(crate) const PEER_ASSOC_CONF: u32 = 0x6006;
     pub(crate) const PEER_DELETE_RESP: u32 = 0x6007;
@@ -303,6 +305,8 @@ pub(crate) mod tag {
     pub(crate) const ROAM_SCAN_STATS_EVENT: u16 = 738;
     pub(crate) const ROAM_GET_SCAN_CHANNEL_LIST_CMD: u16 = 870;
     pub(crate) const ROAM_SCAN_CHANNEL_LIST_EVENT: u16 = 871;
+    pub(crate) const GET_BCN_RECV_STATS: u16 = 772;
+    pub(crate) const VDEV_BCN_RECV_STATS_EVENT: u16 = 773;
     pub(crate) const VDEV_DISCONNECT_EVENT: u16 = 917;
     pub(crate) const ROAM_DATA_RSSI_ROAMING_PARAM: u16 = 931;
     pub(crate) const REGULATORY_FCC_RULE_STRUCT: u16 = 1111;

@@ -117,6 +117,8 @@ pub enum Feature {
     Dbm = 178,
     /// Host memory chunks may reside above 4 GiB.
     WideAddress = 179,
+    /// Which of the last beacons a station received.
+    BeaconReception = 180,
     /// Multiple station interfaces performing roam scans concurrently.
     DualRoam = 233,
     /// Host can query the current roaming channel list.

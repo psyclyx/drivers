@@ -326,6 +326,12 @@ impl Management {
             Request::Statistics(q) => {
                 port(q.vdev)?;
             }
+            Request::Reception(i) => {
+                self.services.require(Feature::BeaconReception)?;
+                if ordinary(i)?.interface.role.ap() {
+                    return Err(STATE);
+                }
+            }
             Request::PeerActivity(q) => {
                 self.services.require(Feature::PeerStats)?;
                 port(q.vdev)?;

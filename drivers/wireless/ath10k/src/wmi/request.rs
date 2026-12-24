@@ -84,6 +84,8 @@ pub enum Request<'a> {
     Spectral(u8, super::spectral::Operation),
     /// Request asynchronous WMI statistics pages.
     Statistics(super::stats::Query),
+    /// Ask which of the last beacons a station received.
+    Reception(u8),
     /// Request detailed asynchronous peer activity pages.
     PeerActivity(super::stats::PeerQuery),
     /// Select packet-log records on the HTC log endpoint.
@@ -106,6 +108,12 @@ impl Request<'_> {
             Self::Spectral(i, op) => op.encode(out, i),
             Self::Statistics(q) => q.encode(out),
             Self::PeerActivity(q) => q.encode(out),
+            Self::Reception(i) => single(
+                out,
+                cmd::VDEV_GET_BCN_RECEPTION_STATS,
+                tag::GET_BCN_RECV_STATS,
+                &[checked_vdev(i)?],
+            ),
             Self::PacketLog(log) | Self::HttLog(log) => log.encode(out),
             Self::Subscribe(changes) => super::diag::subscribe(out, changes),
             Self::Offload(id, op) => op.encode(out, id),

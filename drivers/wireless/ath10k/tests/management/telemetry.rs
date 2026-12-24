@@ -452,3 +452,32 @@ fn passive_vdev_uses_radio_address_without_peer_or_tx() {
     t.command(R::Delete(2));
     assert!(t.mlme.port(2).is_none());
 }
+#[test]
+fn beacons_missed_in_a_row() {
+    let mut t = Owner::station();
+    for (words, silent) in [
+        ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0),
+        ([9, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0),
+        // One came, and the two after it did not.
+        ([9, 3, 0b1011, 0, 0, 0, 0, 0, 0, 0], 2),
+        ([200, 36, u32::MAX, 0b10111, 0, 0, 0, 0, 0, 0], 35),
+        // Bits of beacons that never were mean nothing.
+        ([5, 5, u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0], 5),
+        ([255, 255, !0, !0, !0, !0, !0, !0, !0, !0], 255),
+    ] {
+        t.s.with_device(|m, _| m.set_reception(words));
+        t.command(R::Reception(1));
+        let Event::Reception(r) = t.report() else {
+            panic!()
+        };
+        assert_eq!((r.vdev, r.beacons, r.missed), (1, words[0], words[1]));
+        assert_eq!((&r.history[..], r.silent()), (&words[2..], silent));
+    }
+    assert_eq!(
+        t.issue(R::Reception(0)),
+        Err(Error::Invalid(Invalid::State))
+    );
+    // An event that is too short is no answer.
+    t.event(0x500b, 773, &[1; 10]);
+    assert!(t.poll().is_err());
+}

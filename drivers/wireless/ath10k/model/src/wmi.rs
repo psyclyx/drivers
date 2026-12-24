@@ -30,6 +30,8 @@ pub struct Radio {
     pub discovery: Option<[u32; 3]>,
     /// Cellular modem activity.
     pub modem: bool,
+    /// Beacon times, missed ones and their eight words of history.
+    pub reception: [u32; 10],
     /// Coexistence reports requested.
     pub avoidance: bool,
     /// Active SAR profile and explicit committed rows.
@@ -119,7 +121,7 @@ impl Model {
         };
         self.radio.uniform_htt_length =
             self.endpoint(0x301).is_some() && self.fault != Fault::LegacyHttLength;
-        let flags = wide | 1 << 14 | u32::from(self.radio.uniform_htt_length) << 16;
+        let flags = wide | 1 << 14 | 1 << 20 | u32::from(self.radio.uniform_htt_length) << 16;
         self.response(cx, 3, None, |w| {
             w.words(559, &[128, neighbors, flags, 0, channels]).unwrap();
         });

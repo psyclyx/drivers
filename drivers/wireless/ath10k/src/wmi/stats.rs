@@ -2,6 +2,7 @@
 //! linux: ath10k/wmi-tlv.c ath10k_wmi_tlv_op_pull_fw_stats,
 //! Qualcomm wmi_unified_cp_stats_tlv.c extract_all_stats_tlv,
 //! fw-api/fw/wmi_unified.h and wlan_defs.h (v1 debug statistics).
+//! Beacon reception: wmi_vdev_bcn_recv_stats_fixed_param, service 180.
 mod peers;
 use super::{
     Message, PARAM, address, checked_vdev,
@@ -68,6 +69,46 @@ impl Query {
             tag::REQUEST_STATS_CMD,
             &[self.mask.0, checked_vdev(self.vdev)?, lo, hi, self.radio],
         )
+    }
+}
+
+/// The last beacons of a station's network, as the firmware expected them.
+/// The host learns of a receiver that has gone quiet while it sleeps, when
+/// no frame arrives that could tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reception {
+    /// Station interface.
+    pub vdev: u8,
+    /// Beacon times so far. The firmware stops counting at 255.
+    pub beacons: u32,
+    /// How many of the last 255 it missed.
+    pub missed: u32,
+    /// A bit for each missed one, the latest in bit 0 of the first word.
+    /// Only the lowest `beacons` bits have a meaning.
+    pub history: [u32; 8],
+}
+impl Reception {
+    /// VDEV_BCN_RECEPTION_STATS_EVENTID.
+    pub(super) fn parse(m: Message<'_>) -> Result<Self> {
+        let v = m.value(tag::VDEV_BCN_RECV_STATS_EVENT, 44)?;
+        Ok(Self {
+            vdev: super::event::vdev(v)?,
+            beacons: v.u32_at(4),
+            missed: v.u32_at(8),
+            history: words(v, 3),
+        })
+    }
+    /// How many it missed since the last one that it received.
+    #[must_use]
+    pub fn silent(&self) -> u32 {
+        let mut n = 0;
+        for word in self.history {
+            n += word.trailing_ones();
+            if word != u32::MAX {
+                break;
+            }
+        }
+        n.min(self.beacons)
     }
 }
 
