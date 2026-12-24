@@ -372,6 +372,12 @@ fn feedback(pll: &impl Mmio) -> Result<u32> {
         | (read(pll, PLL_FRAC_DIV_START_LOW_1)? & 255))
 }
 
+/// Registers in front of the status words.
+const SAVED: usize = PLL_COMMON_STATUS_ONE.offset / 4;
+/// PLL settings while its bias is off, one byte for each register.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved([u8; SAVED]);
+
 impl<M: Mmio> Phy<M> {
     /// Whether the local PLL clock path has been confirmed.
     pub const fn pll_state(&self) -> PllState {
@@ -487,13 +493,78 @@ impl<M: Mmio> Phy<M> {
         }
         read(pll, PLL_COMMON_STATUS_ONE)?;
         enter(h, &mut self.pll, PllState::Locking);
-        program(&Setup::Program(pll), p)?;
-        h.fence(Fence::Full);
-        m.write(CLK_CFG0, u32::from(p.pixel) << 4 | u32::from(p.bit));
+        // The settings are lost without it. linux: the PHY is enabled anew
+        // before vco_10nm_prepare, which turns it on.
         self.set_bias(h, pll, true)?;
         self.bias.finish(h).await;
+        program(&Setup::Program(pll), p)?;
+        h.fence(Fence::Full);
         let m = &self.regs;
-        update(m, CLK_CFG1, 3, u32::from(p.source))?;
+        m.write(CLK_CFG0, u32::from(p.pixel) << 4 | u32::from(p.bit));
+        self.acquire(h, pll, Some(p.source)).await?;
+        if !self.verify_clocks(pll, p)? {
+            self.unlock(h, pll).await?;
+            return Err(Error::Device(Fault::Clock));
+        }
+        enter(h, &mut self.pll, PllState::Active);
+        Ok(p)
+    }
+    /// The settings of a running PLL, also of a firmware setup that is not
+    /// known. It loses them in [Self::unlock], together with its bias.
+    pub fn save(&self, pll: &impl Mmio) -> Result<Saved> {
+        self.clock_rates(pll)?;
+        let mut saved = Saved([0; SAVED]);
+        for (i, byte) in saved.0.iter_mut().enumerate() {
+            *byte = read(pll, PLL_ANALOG_CONTROLS_ONE.at(i, 4))? as u8;
+        }
+        Ok(saved)
+    }
+    /// Lock again after [Self::unlock] with settings from [Self::save]. The
+    /// PHY supplies must have stayed on, since the dividers in its window are
+    /// used as they are. The reference may have stopped meanwhile.
+    pub async fn relock<H: Hal + ?Sized>(
+        &mut self,
+        h: &H,
+        pll: &impl Mmio,
+        saved: &Saved,
+    ) -> Result<Rates> {
+        if self.pll != PllState::Idle
+            || self.state == PhyState::Failed
+            || self.clamped
+            || self.cfg.external
+            || read(&self.regs, PLL_CNTRL)? & 1 != 0
+        {
+            return Err(Error::Invalid(Invalid::State));
+        }
+        enter(h, &mut self.pll, PllState::Locking);
+        self.set_bias(h, pll, true)?;
+        self.bias.finish(h).await;
+        for (i, byte) in saved.0.iter().enumerate() {
+            pll.write(PLL_ANALOG_CONTROLS_ONE.at(i, 4), u32::from(*byte));
+        }
+        self.acquire(h, pll, None).await?;
+        enter(h, &mut self.pll, PllState::Active);
+        match self.clock_rates(pll) {
+            Ok(rates) => Ok(rates),
+            Err(e) => {
+                if !matches!(e, Error::Gone) {
+                    self.unlock(h, pll).await?;
+                }
+                Err(e)
+            }
+        }
+    }
+    // linux: dsi_pll_enable. Leaves the PLL off if it does not lock.
+    async fn acquire<H: Hal + ?Sized>(
+        &mut self,
+        h: &H,
+        pll: &impl Mmio,
+        source: Option<u8>,
+    ) -> Result<()> {
+        let m = &self.regs;
+        if let Some(source) = source {
+            update(m, CLK_CFG1, 3, u32::from(source))?;
+        }
         h.fence(Fence::Full);
         m.write(PLL_CNTRL, 1);
         h.fence(Fence::Full);
@@ -516,12 +587,7 @@ impl<M: Mmio> Phy<M> {
         update(m, CLK_CFG1, 32, 32)?;
         m.write(RBUF_CTRL, 1);
         h.fence(Fence::Full);
-        if !self.verify_clocks(pll, p)? {
-            self.unlock(h, pll).await?;
-            return Err(Error::Device(Fault::Clock));
-        }
-        enter(h, &mut self.pll, PllState::Active);
-        Ok(p)
+        Ok(())
     }
     fn stopped(&self, pll: &impl Mmio) -> Result<bool> {
         let m = &self.regs;

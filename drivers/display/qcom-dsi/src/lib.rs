@@ -21,7 +21,7 @@
 //! | attach | `new`, `with_dma` | dsi_ctrl_drv_init |
 //! | handoff | `Phy::adopt`, `Controller::adopt` or `stop`, `reset_phy` | dsi_display_cont_splash_config |
 //! | configure | `Phy::enable`, `Phy::reset_lanes` | dsi_phy_hw_v3_0_enable |
-//! | clocks | `Phy::lock`, `Phy::clock_rates` | vco_10nm_set_rate, dsi_pll_enable |
+//! | clocks | `Phy::lock`, `Phy::relock`, `Phy::clock_rates` | vco_10nm_set_rate, dsi_pll_enable |
 //! | start | `start`, panel commands, `stream` | dsi_ctrl_hw_cmn_host_setup |
 //! | refresh | `mode_set`, `take_irq` | dsi_ctrl_async_timing_update |
 //! | retain | `suspend`, optional `collapse` | dsi_pre_clkoff_cb |

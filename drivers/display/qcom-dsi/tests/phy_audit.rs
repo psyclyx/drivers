@@ -46,6 +46,11 @@ fn run(plan: &Removal) -> (Sim<PhyModel>, Result<(), Error>) {
             phy.reset_lanes(&s).await?;
             phy.ulps(&s, true).await?;
             phy.ulps(&s, false).await?;
+            let saved = phy.save(&pll)?;
+            phy.unlock(&s, &pll).await?;
+            phy.relock(&s, &pll, &saved).await?;
+            phy.unlock(&s, &pll).await?;
+            phy.lock(&s, &pll, RATE).await?;
             phy.unlock(&s, &pll).await?;
             phy.disable(&s)?;
             Ok(())
@@ -147,6 +152,38 @@ fn live_phy_checks_lane_receivers_spread_and_active_gates() {
         s.run(phy.unlock(&s, &pll)).unwrap();
         phy.disable(&s).unwrap();
     }
+}
+
+#[test]
+fn firmware_pll_locks_again_with_the_same_rates() {
+    let s = Sim::new(PhyModel::default(), DMA_BASE);
+    firmware(&s, CFG);
+    let pll = Window::new(s.mmio(), PLL_OFFSET);
+    // Nothing is known about it but where it is.
+    let unknown = PhyConfig {
+        timing: [0; 12],
+        lanes: [Lane::default(); 5],
+        ..CFG
+    };
+    let mut phy = Phy::new(s.mmio(), unknown).unwrap();
+    let before = phy.clock_rates(&pll).unwrap();
+    let saved = phy.save(&pll).unwrap();
+    assert!(s.run(phy.relock(&s, &pll, &saved)).is_err());
+    for _ in 0..2 {
+        s.run(phy.unlock(&s, &pll)).unwrap();
+        assert!(phy.clock_rates(&pll).is_err());
+        assert!(phy.save(&pll).is_err());
+        assert_eq!(s.run(phy.relock(&s, &pll, &saved)), Ok(before));
+        assert_eq!(phy.pll_state(), PllState::Active);
+        assert_eq!(phy.save(&pll), Ok(saved.clone()));
+    }
+    // All of it is as the firmware had it, spread included.
+    assert!(
+        Phy::new(s.mmio(), CFG)
+            .unwrap()
+            .adopt(&s, &pll, RATE)
+            .is_ok()
+    );
 }
 
 #[test]

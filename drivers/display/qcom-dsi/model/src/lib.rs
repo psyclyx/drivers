@@ -438,7 +438,15 @@ impl DwordRegs for PhyModel {
         {
             return;
         }
+        // The PLL loses its settings without bias, and takes no others.
+        let supplied = self.get(CTRL0) & 32 != 0;
+        if o >= PLL_OFFSET && !supplied {
+            return;
+        }
         self.words[o / 4] = v;
+        if o == CTRL0.offset && v & 32 == 0 {
+            self.words[PLL_OFFSET / 4..].fill(0);
+        }
         if o == LANE_CTRL3.offset && v != 0 && self.miss != 0 {
             self.miss -= 1;
             return;
