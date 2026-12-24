@@ -29,7 +29,7 @@ pub const SRAM: usize = 0x1_0000;
 pub const GSI: usize = 0x2_0000;
 /// Synthetic firmware reservation.
 pub const RESERVED: usize = 64;
-/// SRAM bytes after the reservation.
+/// Default SRAM bytes after the reservation.
 pub const MEMORY: usize = 8192;
 /// Initial IPA and GSI geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub struct ModelConfig {
     pub version: u32,
     /// Reported transmit and receive layout.
     pub flavor: u32,
+    /// Local SRAM bytes after the reservation.
+    pub memory: u16,
     /// Initial value of reserved and unused local SRAM bytes.
     pub fill: u8,
     /// GSI AP hardware and command timing.
@@ -48,6 +50,7 @@ impl Default for ModelConfig {
         Self {
             version: 0x4_0b01,
             flavor: 0x0808_0810,
+            memory: MEMORY as u16,
             fill: 0xa5,
             gsi: qcom_gsi_model::ModelConfig::default(),
         }
@@ -117,7 +120,7 @@ impl Model {
             mailbox: [0; 2],
             firmware: Firmware::default(),
             gsi: qcom_gsi_model::Model::new(cfg.gsi),
-            sram: vec![cfg.fill; RESERVED + MEMORY],
+            sram: vec![cfg.fill; RESERVED + usize::from(cfg.memory)],
             commands: Vec::new(),
             output: VecDeque::new(),
             stall_close: false,
@@ -135,7 +138,7 @@ impl Model {
         m.set(FLAVOR_0, cfg.flavor);
         m.set(
             SHARED_MEM_SIZE,
-            ((RESERVED / 8) as u32) << 16 | (MEMORY / 8) as u32,
+            ((RESERVED / 8) as u32) << 16 | u32::from(cfg.memory / 8),
         );
         m
     }
