@@ -173,7 +173,17 @@ fn restart_retains_firmware_but_can_require_an_explicit_fresh_load() {
     });
     s.run(link.call(&mut client, &s, B, Request::Initialize(&init), |_| {}))
         .unwrap();
-    assert_eq!(link.state(), State::Starting);
+    // It says so on every boot, and announces no second load.
+    assert_eq!(link.state(), State::Ready);
+    assert!(socket.post(PEER, &registration(6)).unwrap());
+    for _ in 0..4 {
+        link.server(&mut socket, &s).unwrap();
+    }
+    let (_, bytes) = socket.outgoing.pop_back().unwrap();
+    assert_eq!(
+        init::completion(Message::parse(&bytes).unwrap()),
+        Ok(Status::OK)
+    );
     assert!(socket.post(PEER, &loaded(7, false)).unwrap());
     link.server(&mut socket, &s).unwrap();
     link.server(&mut socket, &s).unwrap();

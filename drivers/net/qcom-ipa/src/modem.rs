@@ -107,8 +107,12 @@ impl Session {
         outbox.fill(0);
         enter(h, &mut self.state, State::Failed);
     }
+    // A pending modem driver is no reason to wait. A restarted SM4350 modem
+    // reports it and never sends another load completion. Neither reference
+    // driver reads the field.
+    // linux: ipa_qmi_ready, ipa3_q6_clnt_svc_arrive.
     const fn established(&self) -> bool {
-        matches!(self.remote,Some(r) if r.status.is_ok()&&self.loaded&&(!matches!(r.pending,Some(true))||self.fresh))
+        matches!(self.remote, Some(r) if r.status.is_ok() && self.loaded)
     }
     fn offer(&self) -> Option<Address> {
         self.subscription
@@ -378,7 +382,7 @@ fn handshaking_requires_all_positive_acknowledgements() {
         },
     ));
     session.refresh(&hw::NopHal::new());
-    let established = accepted && loaded && (!pending || fresh);
+    let established = accepted && loaded;
     assert_eq!(
         session.offer().is_some(),
         established && subscribed && !indicated
