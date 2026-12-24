@@ -10,7 +10,7 @@ pub mod rx;
 pub mod stats;
 pub mod tx;
 pub mod wire;
-pub use receive::{Attention, Format, Info};
+pub use receive::{Attention, Format, Info, encryption};
 pub use rx::{Layout, Received, Reorder};
 pub use tx::{Encapsulation, Options, Packet};
 pub use wire::{Aggregation, Completion, Event, Version};

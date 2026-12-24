@@ -24,6 +24,20 @@ pub enum Format {
     Snap = 3,
 }
 
+/// Ciphers as the receive descriptor numbers them, in [`Info::cipher`].
+/// WMI has another list for giving keys, [`crate::wmi::peer::Cipher`], where
+/// CCMP is 4, which is TKIP here.
+///
+/// linux: ath10k/rx_desc.h `htt_rx_mpdu_encrypt_type`.
+pub mod encryption {
+    /// HTT_RX_MPDU_ENCRYPT_TKIP_WPA.
+    pub const TKIP: u8 = 4;
+    /// HTT_RX_MPDU_ENCRYPT_AES_CCM_WPA2.
+    pub const CCMP: u8 = 6;
+    /// HTT_RX_MPDU_ENCRYPT_NONE.
+    pub const NONE: u8 = 7;
+}
+
 hw::flags! {
     /// RX_ATTENTION_FLAGS. Preserve raw bits for consumers with
     /// hardware-specific receive policies.
@@ -94,8 +108,12 @@ pub struct Info {
     pub format: Format,
     /// Optional sequence number.
     pub sequence: Option<u16>,
-    /// Protected MPDU cipher number and packet number when present.
+    /// Protected MPDU cipher, one of [`encryption`], and packet number when
+    /// present.
     pub cipher: Option<(u8, [u8; 6])>,
+    /// Number of the key that the protected MPDU names, zero to three. Absent
+    /// for a profile on which its place has not been measured.
+    pub key: Option<u8>,
     /// Descriptor status.
     pub attention: Attention,
     /// Firmware classification byte.
@@ -114,6 +132,24 @@ pub struct Info {
     pub checksum: bool,
     /// Compact firmware delivery header.
     pub offloaded: bool,
+}
+
+impl Profile {
+    /// The key number in the byte that the headers call key_id_octet (linux:
+    /// ath10k/rx_desc.h rx_msdu_end_common, valid only with first_msdu).
+    ///
+    /// They describe it as that octet of the IV, with the number in bits 6 and
+    /// 7. The WCN3990 with Adrastea firmware writes the plain number: measured
+    /// on a phone, WPA3 with CCMP, frames for everybody with key 1 have 0x01
+    /// there and not 0x60. No other key has been seen yet. Another chip or
+    /// firmware may do as the headers say. Measure it and add it here; the
+    /// byte alone does not tell which of the two it is.
+    const fn key(self, byte: u8) -> Option<u8> {
+        match self {
+            Self::Adrastea { .. } => Some(byte & 3),
+            Self::Ath10k => None,
+        }
+    }
 }
 
 impl Info {
@@ -150,6 +186,7 @@ impl Info {
         };
         let cipher = (mpdu >> 28) as u8;
         let first = end & (1 << 14) != 0;
+        let sealed = first && mpdu & (1 << 13) != 0 && cipher != encryption::NONE;
         let rssi = (profile.phy() && flags.contains(Attention::FIRST_MPDU))
             .then(|| b.u8_at(off + offset::PPDU_START + 16).cast_signed())
             .filter(|&sample| sample != i8::MIN);
@@ -167,8 +204,10 @@ impl Info {
             tid: (b.u32_at(off + offset::MPDU_START + 8) >> 28) as u8,
             format,
             sequence: first.then_some(((mpdu >> 16) & 0xfff) as u16),
-            cipher: (first && mpdu & (1 << 13) != 0 && cipher != 7)
-                .then(|| (cipher, b.array_at(off + offset::MPDU_START + 4))),
+            cipher: sealed.then(|| (cipher, b.array_at(off + offset::MPDU_START + 4))),
+            key: sealed
+                .then(|| profile.key(b.u8_at(off + offset::MSDU_END + 4)))
+                .flatten(),
             attention: flags,
             firmware: b.u8_at(off),
             rssi,
@@ -199,6 +238,7 @@ impl Info {
             format: Format::Native,
             sequence: None,
             cipher: None,
+            key: None,
             attention: Attention::NONE,
             firmware: b.u8_at(off + 6),
             rssi: None,

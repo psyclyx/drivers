@@ -451,6 +451,7 @@ fn rx_status_and_radiotap_in_raw_mode() {
             status,
             first: true,
             last: true,
+            seal: None,
         };
         s.with_device(|m, cx| {
             m.signal([12 << 24, 1 << 10 | 2, 7 << 4 | 1]);

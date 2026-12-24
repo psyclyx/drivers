@@ -1,6 +1,6 @@
 //! Independent target side of the HTT v3 64-bit protocol.
 use super::{BusAddr, ByteSource, Ctx, Engine, Fault, Model, svc};
-use ath10k::htt::{Attention, Format};
+use ath10k::htt::{Attention, Format, encryption};
 mod stats;
 
 /// One transmitted packet reconstructed via the fragment descriptors.
@@ -43,6 +43,8 @@ pub struct Reception<'a> {
     pub first: bool,
     /// Last MSDU in its MPDU.
     pub last: bool,
+    /// Key number and packet number of an MPDU protected with CCMP.
+    pub seal: Option<(u8, u64)>,
 }
 impl<'a> Reception<'a> {
     /// Single Ethernet II MSDU.
@@ -54,6 +56,7 @@ impl<'a> Reception<'a> {
             status: Attention::NONE,
             first: true,
             last: true,
+            seal: None,
         }
     }
 }
@@ -410,8 +413,19 @@ impl Model {
                     self.violations.push("stale RX ownership");
                 }
                 cx.write(base.offset(10), &[chains as u8]);
-                cx.write_u32_le(base.offset(16), (7 << 28) | (9 << 16) | u32::from(peer));
-                cx.write_u32_le(base.offset(24), 6 << 28);
+                let (cipher, key, number) = match p.seal {
+                    Some((key, number)) => (encryption::CCMP, key, number),
+                    None => (encryption::NONE, 0, 0),
+                };
+                let sealed = u32::from(p.seal.is_some()) << 13;
+                cx.write_u32_le(
+                    base.offset(16),
+                    u32::from(cipher) << 28 | sealed | (9 << 16) | u32::from(peer),
+                );
+                cx.write_u32_le(base.offset(20), number as u32);
+                cx.write_u32_le(base.offset(24), 6 << 28 | (number >> 32) as u32 & 0xffff);
+                // As measured on a phone: the plain number, not the octet of the IV.
+                cx.write_u32_le(base.offset(52), u32::from(key));
                 cx.write_u32_le(base.offset(28), len as u32);
                 cx.write_u32_le(base.offset(36), (p.format as u32) << 8 | 0x1400);
                 cx.write_u32_le(

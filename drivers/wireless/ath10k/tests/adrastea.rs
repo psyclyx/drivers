@@ -640,3 +640,62 @@ proptest! {
         }
     }
 }
+
+/// Words that a phone's radio wrote for a frame to everybody, WPA3 with key 1.
+#[test]
+fn a_measured_descriptor_names_its_key() {
+    let mut words = [0u32; 138];
+    words[1] = 1 << 31;
+    words[4..7].copy_from_slice(&[0x6454_287c, 0x007e_4072, 0]);
+    words[12..17].copy_from_slice(&[0, 1, 0, 0, 0xc05e]);
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let info = htt::Info::decode_for(Profile::ADRASTEA, &bytes[..], 0).unwrap();
+    assert!(info.first && info.last);
+    assert_eq!(info.cipher, Some((6, [0x72, 0x40, 0x7e, 0, 0, 0])));
+    assert_eq!((info.key, info.tid), (Some(1), 0));
+    // Nobody has measured where the other firmware has it.
+    let other = htt::Info::decode_for(Profile::Ath10k, &bytes[..], 0).unwrap();
+    assert_eq!((other.key, other.cipher), (None, info.cipher));
+}
+#[test]
+fn protected_frames_name_their_key() {
+    let (s, mut ctl, mut plane) = profile_data_world(SETTINGS, Profile::ADRASTEA);
+    let frame = [0xff; 60];
+    let sealed = |key, number| Reception {
+        seal: Some((key, number)),
+        ..Reception::ethernet(&frame)
+    };
+    let all = [
+        sealed(0, 1),
+        sealed(1, 0x0605_0403_0201),
+        Reception::ethernet(&frame),
+        Reception {
+            last: false,
+            ..sealed(2, 7)
+        },
+        Reception {
+            first: false,
+            ..sealed(3, 9)
+        },
+    ];
+    s.with_device(|m, cx| {
+        assert!(m.receive(cx, Engine::Data, Delivery::Ordered, &all, false));
+    });
+    let mut seen = Vec::new();
+    process(&s, &mut ctl, &mut plane, |report| {
+        if let Report::Received(rx) = report {
+            seen.push((rx.info().key, rx.info().cipher));
+        }
+    })
+    .unwrap();
+    // Neither is valid in the later parts of an aggregate.
+    let expected = [
+        (Some(0), Some((6, [1, 0, 0, 0, 0, 0]))),
+        (Some(1), Some((6, [1, 2, 3, 4, 5, 6]))),
+        (None, None),
+        (Some(2), Some((6, [7, 0, 0, 0, 0, 0]))),
+        (None, None),
+    ];
+    assert_eq!(seen, expected);
+    assert_clean(&s);
+}
