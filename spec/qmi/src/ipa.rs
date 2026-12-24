@@ -59,9 +59,8 @@ pub const ENDPOINTS: u16 = 0x3f;
 pub const ADD: u16 = 0x41;
 /// Remove offload connections.
 pub const REMOVE: u16 = 0x42;
-/// Flags are plain bytes that a peer may leave uninitialized. Neither reference
-/// driver looks at more than whether they are zero, and refusing a message for
-/// one stalls the modem.
+/// Flags are plain bytes. Neither reference driver looks at more than whether
+/// they are zero, and a refused message can stall the modem.
 fn flag(msg: crate::Message<'_>, tag: u8) -> crate::ServiceResult<Option<bool>> {
     Ok(msg.optional_u8(tag)?.map(|v| v != 0))
 }

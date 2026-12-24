@@ -108,7 +108,7 @@ fn initialization_and_notifications() {
         Ok(Status::OK)
     );
 }
-/// A restarted SM4350 modem sends bytes that it has not initialized.
+/// The reference drivers only ask whether they are zero.
 #[test]
 fn flags_are_set_by_any_value() {
     let mut b = [0; 48];
