@@ -84,6 +84,32 @@ fn firmware(s: &Sim<PhyModel>, cfg: PhyConfig) {
         .unwrap();
 }
 
+/// The window of the controller, which can only reset the PHY.
+struct Link<'a>(&'a Sim<PhyModel>);
+impl Mmio for Link<'_> {
+    fn read8(&self, _: usize) -> u8 {
+        unreachable!()
+    }
+    fn write8(&self, _: usize, _: u8) {
+        unreachable!()
+    }
+    fn read16(&self, _: usize) -> u16 {
+        unreachable!()
+    }
+    fn write16(&self, _: usize, _: u16) {
+        unreachable!()
+    }
+    fn read32(&self, _: usize) -> u32 {
+        unreachable!()
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        assert_eq!(offset, 0x12c);
+        if value != 0 {
+            self.0.with_device(|d, _| d.reset());
+        }
+    }
+}
+
 fn readonly(s: &Sim<PhyModel>, start: usize) {
     assert!(
         s.trace()[start..]
@@ -177,6 +203,14 @@ fn firmware_pll_locks_again_with_the_same_rates() {
         assert_eq!(phy.pll_state(), PllState::Active);
         assert_eq!(phy.save(&pll), Ok(saved.clone()));
     }
+    // After its supply was low only a reset helps, and then all is new.
+    s.run(phy.unlock(&s, &pll)).unwrap();
+    s.with_device(|d, _| d.sink());
+    assert!(s.run(phy.relock(&s, &pll, &saved)).is_err());
+    s.run(phy.unlock(&s, &pll)).unwrap();
+    s.run(phy.revive(&s, &Link(&s), &saved)).unwrap();
+    assert_eq!(s.run(phy.relock(&s, &pll, &saved)), Ok(before));
+    assert!(s.run(phy.revive(&s, &Link(&s), &saved)).is_err());
     // All of it is as the firmware had it, spread included.
     assert!(
         Phy::new(s.mmio(), CFG)

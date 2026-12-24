@@ -2,7 +2,9 @@
 use crate::{
     Error, Fault, Invalid, Phy, PhyState, Result, Wait, read,
     regs::{
-        CLK_CFG0, CLK_CFG1, CTRL0, PLL_ALOG_OBSV_BUS_CTRL_1, PLL_ANALOG_CONTROLS_FOUR,
+        CLK_CFG0, CLK_CFG1, CTRL0, CTRL2, GLBL_CTRL, LANE_CFG0, LANE_CFG1, LANE_CTRL0, LN_BOT,
+        LN_CFG0, LN_CFG1, LN_CFG2, LN_CFG3, LN_DCTRL, LN_HSTX, LN_LPRX, LN_LPTX, LN_PIN_SWAP,
+        LN_TOP, PHY_SW_RESET, PLL_ALOG_OBSV_BUS_CTRL_1, PLL_ANALOG_CONTROLS_FOUR,
         PLL_ANALOG_CONTROLS_ONE, PLL_ANALOG_CONTROLS_THREE, PLL_ANALOG_CONTROLS_TWO,
         PLL_BAND_SEL_CAL_SETTINGS, PLL_BAND_SEL_CAL_SETTINGS_FOUR, PLL_BAND_SEL_CAL_SETTINGS_THREE,
         PLL_BAND_SEL_CAL_SETTINGS_TWO, PLL_BAND_SEL_CAL_TIMER_HIGH, PLL_BAND_SEL_CAL_TIMER_LOW,
@@ -21,12 +23,18 @@ use crate::{
         PLL_PASS_OUT_OVERRIDE_ONE, PLL_PASS_OUT_OVERRIDE_TWO, PLL_PFILT, PLL_PROP_GAIN_RATE_1,
         PLL_RATE_CHANGE, PLL_SPARE_AND_JPC_OVERRIDES, PLL_SSC_CONTROL, PLL_SSC_DIV_ADJPER_LOW_1,
         PLL_SSC_DIV_PER_LOW_1, PLL_SSC_MUX_CONTROL, PLL_SSC_STEPSIZE_LOW_1, PLL_SYSTEM_MUXES,
-        RBUF_CTRL,
+        RBUF_CTRL, TIMING, VREG_CTRL,
     },
     update,
 };
+use core::time::Duration;
 use dsi::handoff::Setup;
-use hw::{Barrier, Diag, Fence, Field, Hal, Mmio, lifecycle::enter, wait};
+use hw::{
+    Barrier, Diag, Fence, Field, Hal, Mmio, Reg,
+    lifecycle::enter,
+    time::{ms, us},
+    wait,
+};
 
 /// Reference in Hz at the PLL input, before the prescaler.
 pub const REF: u32 = 19_200_000;
@@ -374,9 +382,39 @@ fn feedback(pll: &impl Mmio) -> Result<u32> {
 
 /// Registers in front of the status words.
 const SAVED: usize = PLL_COMMON_STATUS_ONE.offset / 4;
-/// PLL settings while its bias is off, one byte for each register.
+/// Settings of the lanes, in the order in which they go back.
+const SINGLE: [Reg<u32>; 9] = [
+    CLK_CFG0, CLK_CFG1, GLBL_CTRL, VREG_CTRL, LANE_CFG0, LANE_CFG1, LANE_CTRL0, CTRL2, CTRL0,
+];
+const LANE: [Reg<u32>; 11] = [
+    LN_LPTX,
+    LN_LPRX,
+    LN_PIN_SWAP,
+    LN_HSTX,
+    LN_CFG0,
+    LN_CFG1,
+    LN_CFG2,
+    LN_CFG3,
+    LN_TOP,
+    LN_BOT,
+    LN_DCTRL,
+];
+const WIRES: usize = SINGLE.len() + 12 + 5 * LANE.len();
+fn wires() -> impl Iterator<Item = Reg<u32>> {
+    let timing = (0..12).map(|i| TIMING.at(i, 4));
+    let lanes = (0..5).flat_map(|i| LANE.into_iter().map(move |r| r.at(i, 0x80)));
+    SINGLE.into_iter().chain(timing).chain(lanes)
+}
+/// How long the reset of the PHY takes, and what comes after it. linux:
+/// dsi_ctrl_hw_cmn_phy_sw_reset.
+const RESET: [Duration; 2] = [ms(1), us(100)];
+/// Settings while the bias is off or the PHY in reset, one byte for each
+/// register.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Saved([u8; SAVED]);
+pub struct Saved {
+    pll: [u8; SAVED],
+    wires: [u8; WIRES],
+}
 
 impl<M: Mmio> Phy<M> {
     /// Whether the local PLL clock path has been confirmed.
@@ -509,15 +547,57 @@ impl<M: Mmio> Phy<M> {
         enter(h, &mut self.pll, PllState::Active);
         Ok(p)
     }
-    /// The settings of a running PLL, also of a firmware setup that is not
-    /// known. It loses them in [Self::unlock], together with its bias.
+    /// The settings of a running PLL and its lanes, also of a firmware setup
+    /// that is not known. The PLL loses them in [Self::unlock], together with
+    /// its bias.
     pub fn save(&self, pll: &impl Mmio) -> Result<Saved> {
         self.clock_rates(pll)?;
-        let mut saved = Saved([0; SAVED]);
-        for (i, byte) in saved.0.iter_mut().enumerate() {
+        let mut saved = Saved {
+            pll: [0; SAVED],
+            wires: [0; WIRES],
+        };
+        for (i, byte) in saved.pll.iter_mut().enumerate() {
             *byte = read(pll, PLL_ANALOG_CONTROLS_ONE.at(i, 4))? as u8;
         }
+        for (byte, r) in saved.wires.iter_mut().zip(wires()) {
+            *byte = read(&self.regs, r)? as u8;
+        }
         Ok(saved)
+    }
+    /// Reset the PHY and give it the settings from [Self::save]. It needs this
+    /// before [Self::relock] if its supply went down to retention meanwhile:
+    /// all registers keep what they hold, but the PLL never locks again. The
+    /// controller must be idle, and `link` is its window.
+    pub async fn revive<H: Hal + ?Sized>(
+        &mut self,
+        h: &H,
+        link: &impl Mmio,
+        saved: &Saved,
+    ) -> Result<()> {
+        if self.pll != PllState::Idle
+            || self.state == PhyState::Failed
+            || self.clamped
+            || self.cfg.external
+            || read(&self.regs, PLL_CNTRL)? & 1 != 0
+        {
+            return Err(Error::Invalid(Invalid::State));
+        }
+        // If this is interrupted the next one starts from here again.
+        link.write(PHY_SW_RESET, 0x100_0001);
+        h.fence(Fence::Full);
+        wait::delay(h, RESET[0]).await;
+        link.write(PHY_SW_RESET, 0);
+        h.fence(Fence::Full);
+        wait::delay(h, RESET[1]).await;
+        let m = &self.regs;
+        m.write(CTRL0, 0x60);
+        for (byte, r) in saved.wires.iter().zip(wires()) {
+            // The clock starts with the PLL.
+            let gate = if r == CLK_CFG1 { 32 } else { 0 };
+            m.write(r, u32::from(*byte) & !gate);
+        }
+        h.fence(Fence::Full);
+        crate::verify(m, LANE_CTRL0, 0x1f, u32::from(saved.wires[6]))
     }
     /// Lock again after [Self::unlock] with settings from [Self::save]. The
     /// PHY supplies must have stayed on, since the dividers in its window are
@@ -539,7 +619,7 @@ impl<M: Mmio> Phy<M> {
         enter(h, &mut self.pll, PllState::Locking);
         self.set_bias(h, pll, true)?;
         self.bias.finish(h).await;
-        for (i, byte) in saved.0.iter().enumerate() {
+        for (i, byte) in saved.pll.iter().enumerate() {
             pll.write(PLL_ANALOG_CONTROLS_ONE.at(i, 4), u32::from(*byte));
         }
         self.acquire(h, pll, None).await?;

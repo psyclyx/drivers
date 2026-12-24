@@ -360,6 +360,7 @@ pub struct PhyModel {
     pub unlocked: bool,
     /// Hold the lane states fixed.
     pub stuck: bool,
+    sunk: bool,
     miss: u8,
     ignore_divider: bool,
     ignore_stop: bool,
@@ -383,10 +384,25 @@ impl PhyModel {
             words,
             unlocked: false,
             stuck: false,
+            sunk: false,
             miss: 0,
             ignore_divider: false,
             ignore_stop: false,
         }
+    }
+    /// Have the supply at retention for a while. All registers stay, but the
+    /// PLL does not lock until the next [`Self::reset`].
+    pub fn sink(&mut self) {
+        self.sunk = true;
+    }
+    /// The reset that the controller's window has for the PHY.
+    pub fn reset(&mut self) {
+        let old = self.words;
+        self.words.fill(0);
+        for r in [PHY_STATUS, LANE_STATUS0, LANE_STATUS1] {
+            self.words[r.offset / 4] = old[r.offset / 4];
+        }
+        self.sunk = false;
     }
     /// Original PHY settings.
     #[must_use]
@@ -454,6 +470,7 @@ impl DwordRegs for PhyModel {
         if o == PLL_CNTRL.offset {
             let lock = v & 1 != 0
                 && !self.unlocked
+                && !self.sunk
                 && self.pll(PLL_SYSTEM_MUXES) == 0xc0
                 && self.pll(PLL_DECIMAL_DIV_START_1) > 0
                 && self.get(CTRL0) & 32 != 0;
