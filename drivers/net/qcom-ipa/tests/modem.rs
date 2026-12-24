@@ -212,7 +212,9 @@ fn malformed_wrong_peer_or_duplicate_registrations_do_not_advance_the_session() 
     assert_eq!(link.server(&mut socket, &s), Ok(S::Ignored));
     assert_eq!(link.subscription(), initial);
     let mut packet = registration(1);
-    *packet.last_mut().unwrap() = 7;
+    // The same field twice.
+    let last = packet.len() - 4;
+    packet[last] = 0x10;
     assert!(socket.post(PEER, &packet).unwrap());
     link.server(&mut socket, &s).unwrap();
     link.server(&mut socket, &s).unwrap();

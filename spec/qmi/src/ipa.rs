@@ -2,7 +2,7 @@
 //! service initialization, endpoint reporting, filter provisioning,
 //! datapath control, quotas and statistics. Both peers can issue requests.
 //! linux: drivers/net/ipa/ipa_qmi_msg.c, downstream ipa_v3/ipa_qmi_service_v01.c.
-use crate::service::{flag, response};
+use crate::service::response;
 pub use crate::service::{respond, status};
 pub mod control;
 pub mod filter;
@@ -59,6 +59,12 @@ pub const ENDPOINTS: u16 = 0x3f;
 pub const ADD: u16 = 0x41;
 /// Remove offload connections.
 pub const REMOVE: u16 = 0x42;
+/// Flags are plain bytes that a peer may leave uninitialized. Neither reference
+/// driver looks at more than whether they are zero, and refusing a message for
+/// one stalls the modem.
+fn flag(msg: crate::Message<'_>, tag: u8) -> crate::ServiceResult<Option<bool>> {
+    Ok(msg.optional_u8(tag)?.map(|v| v != 0))
+}
 fn word(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }

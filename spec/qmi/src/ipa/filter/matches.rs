@@ -1,7 +1,7 @@
 //! Packed IPA v01 classifier equations. Array slots have fixed wire
 //! offsets even when the preceding count is zero.
 use crate::ipa::{put, word};
-use crate::{ServiceError, ServiceResult, packed::Record, service};
+use crate::{ServiceError, ServiceResult, packed::Record};
 
 /// Transport half-word range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl Masked {
 }
 impl Record<150> for Matches {
     fn read(b: &[u8; 150], tag: u8) -> ServiceResult<Self> {
-        let present = |i: usize| service::boolean(b[i], tag);
+        let present = |i: usize| b[i] != 0;
         let ranges = pair(b[6], tag, |i| {
             let at = 7 + 5 * i;
             Range {
@@ -137,18 +137,18 @@ impl Record<150> for Matches {
         })?;
         Ok(Self {
             bitmap: short(b, 0),
-            tos: present(2)?.then_some(b[3]),
-            protocol: present(4)?.then_some(b[5]),
+            tos: present(2).then_some(b[3]),
+            protocol: present(4).then_some(b[5]),
             ranges,
             absolute: pair(b[17], tag, |i| Masked::read(b, 18 + 9 * i))?,
-            traffic: present(36)?.then_some(b[37]),
-            flow: present(38)?.then(|| word(b, 39)),
-            half: present(43)?.then(|| (b[44].cast_signed(), short(b, 45))),
-            word: present(47)?.then(|| (b[48].cast_signed(), word(b, 49))),
+            traffic: present(36).then_some(b[37]),
+            flow: present(38).then(|| word(b, 39)),
+            half: present(43).then(|| (b[44].cast_signed(), short(b, 45))),
+            word: present(47).then(|| (b[48].cast_signed(), word(b, 49))),
             transport: pair(b[53], tag, |i| Masked::read(b, 54 + 9 * i))?,
             wide,
-            metadata: present(139)?.then(|| Masked::read(b, 140)),
-            fragment: present(149)?,
+            metadata: present(139).then(|| Masked::read(b, 140)),
+            fragment: present(149),
         })
     }
     fn write(&self, b: &mut [u8; 150], tag: u8) -> ServiceResult<()> {

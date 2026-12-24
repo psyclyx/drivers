@@ -329,7 +329,7 @@ impl<'a> Request<'a> {
             }
             ENABLE_CLIENTS => {
                 msg.validate(&[1], &[])?;
-                Self::Enable(service::boolean(msg.u8(1)?, 1)?)
+                Self::Enable(msg.u8(1)? != 0)
             }
             CLIENTS => {
                 msg.validate(&[1, 2], &[0x10])?;

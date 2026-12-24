@@ -292,7 +292,7 @@ pub fn loaded(dst: &mut [u8], transaction: u16, ready: bool) -> ServiceResult<us
 pub fn load_status(msg: Message<'_>) -> ServiceResult<bool> {
     service::expect(msg, Kind::Request, LOADED)?;
     msg.validate(&[1], &[])?;
-    service::boolean(msg.u8(1)?, 1)
+    Ok(msg.u8(1)? != 0)
 }
 /// Write the final AP initialization indication.
 pub fn complete(dst: &mut [u8], transaction: u16, status: Status) -> ServiceResult<usize> {

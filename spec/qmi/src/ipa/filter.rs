@@ -43,8 +43,8 @@ impl Rule {
             family: word(b, 0),
             matches,
             action: word(b, 154),
-            route: service::boolean(b[158], tag)?.then(|| word(b, 159)),
-            mux: service::boolean(b[163], tag)?.then(|| word(b, 164)),
+            route: (b[158] != 0).then(|| word(b, 159)),
+            mux: (b[163] != 0).then(|| word(b, 164)),
             id: 0,
             hashed: false,
         };
@@ -81,7 +81,7 @@ impl Record<173> for Rule {
     fn read(b: &[u8; 173], tag: u8) -> ServiceResult<Self> {
         Ok(Self {
             id: word(b, 168),
-            hashed: service::boolean(b[172], tag)?,
+            hashed: b[172] != 0,
             ..Self::read_common(b.first_chunk().ok_or(Error::Width(tag))?, tag)?
         })
     }

@@ -74,7 +74,10 @@ fn all_equations_at_packed_offsets() {
     for i in [2, 4, 6, 17, 36, 38, 43, 47, 53, 72, 139, 149] {
         let mut bad = bytes;
         bad[i] = 3;
-        assert!(Matches::read(&bad, 0x16).is_err());
+        // Counts have a limit, and a flag is set by any value.
+        let count = [6, 17, 53, 72].contains(&i);
+        let want = if count { None } else { Some(m) };
+        assert_eq!(Matches::read(&bad, 0x16).ok(), want, "{i}");
     }
     let mut bad = m;
     bad.wide[0] = None;

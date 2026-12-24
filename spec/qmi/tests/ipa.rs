@@ -97,12 +97,34 @@ fn initialization_and_notifications() {
         Ok(true)
     );
     b[10] = 2;
-    assert!(ipa::init::load_status(Message::parse(&b[..n]).unwrap()).is_err());
+    assert_eq!(
+        ipa::init::load_status(Message::parse(&b[..n]).unwrap()),
+        Ok(true)
+    );
     let n = ipa::init::complete(&mut b, 2, Status::OK).unwrap();
     assert_eq!(&b[..n], &[4, 2, 0, 0x22, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0]);
     assert_eq!(
         ipa::init::completion(Message::parse(&b[..n]).unwrap()),
         Ok(Status::OK)
+    );
+}
+/// A restarted SM4350 modem sends bytes that it has not initialized.
+#[test]
+fn flags_are_set_by_any_value() {
+    let mut b = [0; 48];
+    let mut w = Builder::new(&mut b, Header::request(1, ipa::REGISTER)).unwrap();
+    for (tag, value) in [(0x10, 0xa5), (0x11, 0), (0x12, 0xff), (0x7f, 9)] {
+        w.u8(tag, value).unwrap();
+    }
+    let n = w.finish().unwrap();
+    assert_eq!(
+        Registration::parse(Message::parse(&b[..n]).unwrap()),
+        Ok(Registration {
+            complete: Some(true),
+            quota: Some(false),
+            mhi: Some(true),
+            ..Default::default()
+        })
     );
 }
 #[test]
@@ -111,7 +133,7 @@ fn reject_unknown_required_duplicate_and_odd_fields() {
     for (tag, data) in [
         (1, &[][..]),
         (0x11, &[0; 7]),
-        (0x18, &[0xff]),
+        (0x18, &[1, 0]),
         (0x17, &[0; 3]),
         (0x10, &[0; 4]),
     ] {

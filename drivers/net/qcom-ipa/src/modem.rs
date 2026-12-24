@@ -114,9 +114,11 @@ impl Session {
     const fn established(&self) -> bool {
         matches!(self.remote, Some(r) if r.status.is_ok() && self.loaded)
     }
+    // Whoever registers hears of it, whatever the flag for it says.
+    // linux: ipa3_handle_indication_req, ipa_server_indication_register.
     fn offer(&self) -> Option<Address> {
         self.subscription
-            .filter(|(_, r)| self.established() && !self.indicated && r.complete != Some(false))
+            .filter(|_| self.established() && !self.indicated)
             .map(|(p, _)| p)
     }
     fn refresh(&mut self, h: &impl Diag) {
@@ -383,10 +385,7 @@ fn handshaking_requires_all_positive_acknowledgements() {
     ));
     session.refresh(&hw::NopHal::new());
     let established = accepted && loaded;
-    assert_eq!(
-        session.offer().is_some(),
-        established && subscribed && !indicated
-    );
+    assert_eq!(session.offer().is_some(), established && !indicated);
     assert_eq!(
         session.state == State::Ready,
         established && (!first || indicated)
