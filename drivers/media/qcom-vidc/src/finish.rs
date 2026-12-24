@@ -30,7 +30,8 @@ pub enum Event {
     Rejected(Option<Token>, Error, u32),
     /// Private memory release acknowledgement while a command is outstanding.
     Released(u32),
-    /// Source lease returned, including firmware status and statistics.
+    /// Source lease returned, including firmware status and statistics. The
+    /// range is always empty for a decoder.
     Input(Ticket, Status, EmptyDone),
     /// Output lease completed. READ_ONLY reports a firmware reference.
     Output(Ticket, Status, FillDone),
@@ -91,9 +92,24 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
     fn empty<B: Barrier + ?Sized>(
         &mut self,
         b: &B,
-        status: Status,
-        done: EmptyDone,
+        mut status: Status,
+        mut done: EmptyDone,
     ) -> Result<Event> {
+        // Of a packet of VP9 the firmware may leave whatever was there in all
+        // but the address, the tag and the status, and in the status as well
+        // if the packet only ends the stream. linux: msm_vidc_common.c
+        // handle_ebd compares only the planes that a port has, and nothing of
+        // a packet for the end.
+        if self.setup.mode().decoding() {
+            done.address.extra = 0;
+            done.flags = done.flags.without(Flags::EXTRA);
+            (done.offset, done.filled) = (0, 0);
+        }
+        let last = self.input.state().find(done.address.data);
+        if last.is_some_and(|f| Some(f.ticket) == self.end) {
+            status = Status::NONE;
+            done.flags = Flags::EOS;
+        }
         let f = self.returned(
             Port::Input,
             done.address,
@@ -246,6 +262,7 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
         if queues != Flush::Output {
             withdraw(&mut self.input, b)?;
             self.eos = false;
+            self.end = None;
             self.recent = 0;
         }
         if queues != Flush::Input {

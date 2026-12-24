@@ -244,6 +244,7 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
         if let Some(input) = request.input {
             self.publish(b, Port::Input, input.ticket)?;
             self.eos = input.flags.contains(Flags::EOS);
+            self.end = (input.data.len == 0).then_some(input.ticket);
             self.recent = input.data.len.max(self.recent - self.recent / 4);
         }
         if let Some(output) = request.output {

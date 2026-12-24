@@ -289,11 +289,20 @@ fn corrupt_headers_and_peer_motion_cannot_escape_queues() {
 }
 #[test]
 fn bad_frame_address_tag_length_and_plane_preserve_device_ownership() {
-    for (word, bad) in [(4, 4097), (5, 65536), (6, 0), (7, 0), (8, 512), (9, 64)] {
+    let source = encoder;
+    let packet = || decoder(Pixel::Nv12Ubwc);
+    for (setup, word, bad) in [
+        (source(), 4, 0x7fff_f000),
+        (source(), 5, 0x7fff_f000),
+        (packet(), 6, 0),
+        (packet(), 7, 0),
+        (source(), 8, 512),
+        (source(), 9, 64),
+    ] {
         let sim = world();
         let mut buf = [0; SCRATCH_WORDS];
         let (mut driver, mut power) = active(&sim, &mut buf);
-        let id = start(&sim, &mut driver, decoder(Pixel::Nv12Ubwc));
+        let id = start(&sim, &mut driver, setup);
         let request = stage(&sim, &mut driver, id, 0);
         driver.enqueue(&sim, id, request).unwrap();
         let ticket = request.input.unwrap().ticket;
@@ -324,6 +333,44 @@ fn bad_frame_address_tag_length_and_plane_preserve_device_ownership() {
         assert_eq!(driver.instance(id).unwrap().queue(Port::Input).pending(), 1);
         ended(&sim, &mut driver, &mut power);
     }
+}
+#[test]
+fn only_the_address_counts_for_a_packet_without_data() {
+    let sim = world();
+    let mut buf = [0; SCRATCH_WORDS];
+    let (mut driver, mut power) = active(&sim, &mut buf);
+    let id = start(&sim, &mut driver, decoder(Pixel::Nv12Ubwc));
+    let mut request = stage(&sim, &mut driver, id, 0);
+    let mut input = request.input.unwrap();
+    input.data = video::Span::prefix(0);
+    input.flags = Flags::EOS;
+    request.input = Some(input);
+    driver.enqueue(&sim, id, request).unwrap();
+    let queue = driver.instance(id).unwrap().queue(Port::Input);
+    let addr = queue.frame(input.ticket).unwrap().segment.addr;
+    let mut reply = [0; 20];
+    reply[..10].copy_from_slice(&[
+        80,
+        MessageId::Empty as u32,
+        id.raw(),
+        0x100_1005,
+        0x21,
+        0xf_9a55,
+        input.ticket.generation() as u32,
+        addr.0 as u32,
+        0x9_a615,
+        0x42,
+    ]);
+    post(&sim, &reply);
+    let Ok(Some(Event::Input(ticket, status, done))) =
+        driver.poll(&sim).map(|p| p.map(|p| p.event))
+    else {
+        panic!()
+    };
+    assert_eq!((ticket, status), (input.ticket, Status::NONE));
+    assert_eq!((done.filled, done.flags), (0, Flags::EOS));
+    assert_eq!(driver.instance(id).unwrap().queue(Port::Input).pending(), 0);
+    ended(&sim, &mut driver, &mut power);
 }
 #[test]
 fn unsolicited_output_domain_and_metadata_errors() {

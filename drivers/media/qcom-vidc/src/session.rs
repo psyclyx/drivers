@@ -260,6 +260,8 @@ pub struct Instance<D, const N: usize = 16, F = D> {
     pub(crate) returned: [u64; N],
     pub(crate) recent: u32,
     pub(crate) eos: bool,
+    /// The packet that says no more than that.
+    pub(crate) end: Option<Ticket>,
 }
 impl<D: DmaBuffer, const N: usize> Instance<D, N> {
     /// Return ordinary storage after shutdown or a confirmed session end.
@@ -324,6 +326,7 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
             returned: [0; N],
             recent: 0,
             eos: false,
+            end: None,
         })
     }
     /// Return the allocations. Keep live mappings pinned until the
@@ -423,6 +426,7 @@ impl<D: DmaBuffer, const N: usize, F: video::Memory> Instance<D, N, F> {
         self.references = 0;
         self.recent = 0;
         self.eos = false;
+        self.end = None;
         self.prepared.fill(0);
         self.returned.fill(0);
     }

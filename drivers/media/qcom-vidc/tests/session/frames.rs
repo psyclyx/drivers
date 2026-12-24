@@ -66,7 +66,7 @@ fn primary_references_can_outlive_both_client_and_frame() {
     let Event::Input(ticket, Status::NONE, src) = next(&sim, &mut driver) else {
         panic!()
     };
-    assert_eq!((ticket, src.offset, src.filled), (input, 8, 6));
+    assert_eq!((ticket, src.offset, src.filled), (input, 0, 0));
     sim.with_device(|m, _| {
         let sample = &m.samples()[0];
         assert_eq!(sample.data, b"source");
