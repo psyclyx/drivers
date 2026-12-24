@@ -221,6 +221,21 @@ impl<'a, const R: usize> Channel<'a, R> {
         }
         Ok(())
     }
+    /// Take over what an earlier owner has opened and not closed.
+    pub(crate) fn adopt(&mut self) -> Result<()> {
+        if self.state != ChannelState::Closed {
+            return Err(Error::Invalid(Invalid::Busy));
+        }
+        self.opened = true;
+        self.acked = true;
+        self.confirmed = true;
+        self.state = ChannelState::Ready;
+        Ok(())
+    }
+    /// Adopted, and the peer's number for it has not been seen yet.
+    pub(crate) fn nameless(&self) -> bool {
+        self.state == ChannelState::Ready && self.remote.is_none()
+    }
     pub(crate) fn offer(&mut self, remote: u16) -> Result<()> {
         if self.remote.is_some() || self.state == ChannelState::Closing {
             return Err(BAD);

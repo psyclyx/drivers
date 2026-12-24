@@ -113,6 +113,8 @@ pub struct Controller<'a, M, const REMOTE: usize = 16> {
     reply: Option<Header>,
     blocked: bool,
     next: usize,
+    /// Somebody before us had this edge. What was for them can still come.
+    resumed: bool,
 }
 /// Separate TX state so a channel can borrow its receive and staging
 /// storage while determining which packet to send.
@@ -178,6 +180,7 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
             reply: None,
             blocked: false,
             next: 0,
+            resumed: false,
         })
     }
     /// Current edge state.
@@ -237,6 +240,7 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         };
         self.blocked = false;
         self.next = 0;
+        self.resumed = false;
         map.reset(m);
         self.map = Some(map);
         self.reply = Some(Header::new(Command::Version, VERSION, self.features));
@@ -299,6 +303,45 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.inactive()?;
         let map = Mapping::rpm(ram)?;
         self.begin(h, ram, map)
+    }
+    /// Go on with an RPM edge that an earlier controller has started and that
+    /// was not reset since. The RPM takes no second VERSION. It never agrees
+    /// to a feature, so there is nothing to ask for. The cursors stay as they
+    /// are, and what waits there for the earlier owner is dropped. Channels
+    /// that it had open can be taken over with [`Self::adopt`].
+    pub fn resume_rpm<N: Mmio>(
+        &mut self,
+        h: &(impl Barrier + Diag + ?Sized),
+        ram: &mut Rpm<N>,
+    ) -> Result<()> {
+        self.inactive()?;
+        let map = Mapping::rpm(ram)?;
+        self.generation = self.generation.checked_add(1).ok_or(BAD)?;
+        self.features = 0;
+        self.blocked = false;
+        self.next = 0;
+        self.reply = None;
+        self.map = Some(map);
+        self.resumed = true;
+        enter(h, &mut self.state, State::Ready);
+        // No more than fits there can be left over.
+        for _ in 0..map.rx.map_or(0, |rx| rx.len / 8) {
+            if self.pump(h, ram)? == Event::Idle {
+                break;
+            }
+        }
+        Ok(())
+    }
+    /// Take over a channel at the same place of the table that an earlier
+    /// controller had open on this edge. Its remote ID is that of the first
+    /// data that comes from an unknown channel. So exchange a message on one
+    /// before the next is adopted.
+    pub fn adopt(&mut self, index: usize) -> Result<()> {
+        self.active()?;
+        if !self.resumed || self.channels.iter().any(Channel::nameless) {
+            return Err(BAD);
+        }
+        self.channels.get_mut(index).ok_or(INDEX)?.adopt()
     }
     /// Initiate a local open or accept a peer's offer. Service through [Self::pump].
     pub fn request(&mut self, index: usize) -> Result<()> {
@@ -452,7 +495,17 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
                 return Ok(Event::Signals(index, Signals(arg)));
             }
             Command::Data | Command::Continuation => {
-                let index = self.remote(id)?;
+                let index = match self.remote(id) {
+                    Err(_) if self.resumed => {
+                        let new = self.channels.iter().position(Channel::nameless);
+                        let Some(index) = new.filter(|_| command == Command::Data) else {
+                            return Ok(Event::Progress);
+                        };
+                        self.channels[index].remote = Some(id);
+                        index
+                    }
+                    known => known?,
+                };
                 let channel = &mut self.channels[index];
                 if channel.state == ChannelState::Closing {
                     return Ok(Event::Progress);
@@ -731,6 +784,7 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.reply = None;
         self.features = 0;
         self.blocked = false;
+        self.resumed = false;
     }
     /// Forget both halves after a confirmed peer reset. The next startup
     /// publishes fresh local cursors and rediscovers the remote FIFO. Call

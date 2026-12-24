@@ -11,7 +11,8 @@ SM4350 revision `98a38783f42f5588bf00cd933e299aedc589bc10`.
 Select the IPCC signal and SMEM target outside the driver. Supply named
 channels with borrowed receive slots, the maximum number of remote intents
 and optional transmit staging space. Start the edge with `start_smem`
-followed by `wait_fifo`, or with `start_rpm`. Request individual channels
+followed by `wait_fifo`, or with `start_rpm`. The RPM takes one VERSION
+per reset, so a later owner uses `resume_rpm` and `adopt` instead. Request individual channels
 and service incoming opens with `pump`. The bounded `connect` helper waits
 for both sides of the open handshake.
 

@@ -106,3 +106,47 @@ fn notifications_and_unexpected_intents() {
         Err(Error::Unsupported(qcom_glink::Unsupported::Mode))
     );
 }
+#[test]
+fn another_owner_goes_on_with_the_edge() {
+    let w = world();
+    let mut ram = w.rpm(240);
+    let mut buffers = [[0; 40]; 4];
+    let [one, two, three, four] = &mut buffers;
+    let (mut one, mut two) = ([Slot::new(one)], [Slot::new(two)]);
+    let mut channels = [channel(b"echo", &mut one), channel(b"other", &mut two)];
+    let mut first = Controller::new(w.bell(), fast(), &mut channels).unwrap();
+    // Nothing to take over in an edge of our own.
+    first.start_rpm(&w.s, &mut ram).unwrap();
+    assert!(first.adopt(0).is_err());
+    for i in 0..2 {
+        w.s.run(first.connect(&w.s, &mut ram, i)).unwrap();
+    }
+    let ids = [0, 1].map(|i| first.channel(i).unwrap().ids());
+    // The answer to this comes when nobody waits for it any more.
+    let mut port = first.port(&w.s, &mut ram, 0).unwrap();
+    assert_eq!(port.try_send(b"late"), Ok(true));
+
+    let (mut three, mut four) = ([Slot::new(three)], [Slot::new(four)]);
+    let mut channels = [channel(b"echo", &mut three), channel(b"other", &mut four)];
+    let mut next = Controller::new(w.bell(), fast(), &mut channels).unwrap();
+    let versions = |m: &Message| m.command == Command::Version;
+    let count = || {
+        w.s.with_device(|m, _| m.peer.log.iter().filter(|m| versions(m)).count())
+    };
+    let before = count();
+    next.resume_rpm(&w.s, &mut ram).unwrap();
+    assert_eq!(count(), before);
+    for (i, known) in ids.into_iter().enumerate() {
+        next.adopt(i).unwrap();
+        // The number of one has to be known before the other's turn.
+        assert!(next.adopt(1 - i).is_err());
+        for text in [&b"one"[..], b"and two"] {
+            let mut got = [0; 40];
+            let mut port = next.port(&w.s, &mut ram, i).unwrap();
+            assert_eq!(port.try_send(text), Ok(true));
+            assert_eq!(port.try_recv(&mut got), Ok(Some(text.len())));
+            assert_eq!(&got[..text.len()], text);
+        }
+        assert_eq!(next.channel(i).unwrap().ids(), known);
+    }
+}
