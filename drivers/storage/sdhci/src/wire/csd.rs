@@ -108,7 +108,7 @@ impl Csd {
         let e = unstuff_bits(resp, 96, 3) as usize;
         let max_dtr = TRAN_EXP[e] * TRAN_MANT[m];
         let cmdclass = unstuff_bits(resp, 84, 12) as u16;
-        let readonly = unstuff_bits(resp, 13, 1) != 0;
+        let readonly = unstuff_bits(resp, 12, 2) != 0;
         match csd_struct {
             0 => {
                 let m = unstuff_bits(resp, 115, 4) as usize;

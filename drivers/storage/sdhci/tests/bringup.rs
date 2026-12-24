@@ -219,6 +219,23 @@ fn write_protect_switch_marks_card_read_only() {
 }
 
 #[test]
+fn a_card_that_protects_itself_is_read_only() {
+    let card = CardConfig {
+        csd_protect: true,
+        ..CardConfig::sdhc(1 << 16)
+    };
+    let (sim, mut ctrl, c) = sd_ready(with_card(card));
+    // The switch of the slot does not say so.
+    assert!(!ctrl.read_only() && c.readonly);
+    let buf = alloc(&sim, 512);
+    let seg = [sdhci::Segment::new(buf.bus_addr(), 512)];
+    let e = sim
+        .run(card::io::write(&mut ctrl, &sim, &c, 0, 1, &seg))
+        .unwrap_err();
+    assert_eq!(e, Error::Unsupported(sdhci::Unsupported::ReadOnly));
+}
+
+#[test]
 fn power_off_and_reattach() {
     let (sim, mut ctrl, c) = sd_ready(ModelConfig::default());
     sim.run(card::ops::power_off(&mut ctrl, &sim)).expect("off");

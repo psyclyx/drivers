@@ -34,6 +34,9 @@ pub struct CardConfig {
     pub sectors: u64,
     /// The slot's write-protect switch is on.
     pub write_protect: bool,
+    /// SD: the CSD says that the card itself is protected for now
+    /// (`TMP_WRITE_PROTECT`). The switch in the slot does not know.
+    pub csd_protect: bool,
     /// The card answers CMD8 (a v2.00+ SD card). Ignored for MMC.
     pub if_cond: bool,
     /// The card supports high speed (SD CMD6 group 1 function 1; eMMC
@@ -95,6 +98,7 @@ impl CardConfig {
             kind: CardType::Sdhc,
             sectors: sectors & !1023,
             write_protect: false,
+            csd_protect: false,
             if_cond: true,
             high_speed: true,
             cmd23: true,
@@ -713,7 +717,7 @@ impl Card {
                 } else {
                     u64::from(self.block_count.unwrap_or(1))
                 };
-                if self.cfg.write_protect && self.cfg.is_sd() {
+                if (self.cfg.write_protect || self.cfg.csd_protect) && self.cfg.is_sd() {
                     self.pending_err |= R1_WP_VIOLATION;
                     let st = self.status();
                     return Some(Reply::short(st));
@@ -1084,6 +1088,7 @@ impl Card {
     fn csd(&self) -> u128 {
         let mut v = 0u128;
         let ccc: u128 = 0x5b5;
+        put(&mut v, 12, 1, u128::from(self.cfg.csd_protect));
         match self.cfg.kind {
             CardType::Sdhc => {
                 put(&mut v, 126, 2, 1);

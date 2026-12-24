@@ -300,7 +300,8 @@ pub async fn setup_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     card.init_erase();
 
     read_switch(ctrl, hal, card, scratch).await?;
-    if ctrl.read_only() {
+    // The switch of the slot, or the card itself says so.
+    if ctrl.read_only() || card.csd.readonly {
         card.readonly = true;
     }
     Ok(())

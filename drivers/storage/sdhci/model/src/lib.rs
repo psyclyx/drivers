@@ -195,6 +195,8 @@ pub enum Fault {
     /// The command executes on the card but no interrupt is ever raised
     /// and the inhibit bits stay set until a reset.
     LostInterrupt,
+    /// The command works, and its R1 has these bits as well.
+    CardStatus(u32),
 }
 
 /// When a [`Fault`] applies.
@@ -722,7 +724,10 @@ impl SdhciModel {
         if matches!(fault, Some(Fault::CmdCrc)) {
             return self.fail_cmd(int::CMD_CRC);
         }
-        self.set_response(reply.resp);
+        self.set_response(match (reply.resp, fault) {
+            (card::Resp::Short(st), Some(Fault::CardStatus(bits))) => card::Resp::Short(st | bits),
+            (resp, _) => resp,
+        });
         self.raise(int::CMD_COMPLETE);
         self.cmd_inhibit = false;
         if !data {

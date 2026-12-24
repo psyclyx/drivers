@@ -270,3 +270,22 @@ fn op_cond_never_ready_times_out() {
         }
     ));
 }
+
+#[test]
+fn a_write_that_the_card_reports_as_bad_fails() {
+    let (sim, mut ctrl, c) = sd_ready(ModelConfig::default());
+    let mut w = alloc(&sim, 4 * 512);
+    fill(&mut w, 7);
+    // `R1_ERROR` in the answer to the write itself, and gone after that.
+    let bits = 1 << 19;
+    sim.with_device(|d, _| d.inject(rule(Fault::CardStatus(bits), Some(25), 1)));
+    let e = sim
+        .run(card::io::write(&mut ctrl, &sim, &c, 0, 4, &seg(&w)))
+        .unwrap_err();
+    assert!(
+        matches!(e, Error::Device(sdhci::Fault::CardStatus(s)) if s.errors() == bits),
+        "{e:?}"
+    );
+    sim.run(card::io::write(&mut ctrl, &sim, &c, 0, 4, &seg(&w)))
+        .expect("the next one");
+}

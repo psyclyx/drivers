@@ -13,7 +13,7 @@ use hw::{DmaBuffer, Mmio, Segment};
 
 use crate::card::{Card, ops};
 use crate::ctrl::Controller;
-use crate::error::{Error, Invalid, Result, Unsupported};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported};
 use crate::io::{Completion, Data, Request};
 use crate::platform::Platform;
 use crate::wire::Direction;
@@ -170,6 +170,14 @@ pub async fn write<M: Mmio, D: DmaBuffer, H: Hal>(
 ) -> Result<Completion> {
     let req = rw_request(ctrl, card, Direction::Write, lba, blocks, segments)?;
     let c = ctrl.request(hal, &req).await?;
+    // An answer clears what it reports, so the status below would not show
+    // it again (`CMD_ERRORS` in `mmc_blk_rq_error`).
+    for resp in [Some(c.resp), c.stop_resp].into_iter().flatten() {
+        let status = resp.card_status();
+        if status.errors() != 0 {
+            return Err(Fault::CardStatus(status).into());
+        }
+    }
     busy_detect(ctrl, hal, card).await?;
     Ok(c)
 }
