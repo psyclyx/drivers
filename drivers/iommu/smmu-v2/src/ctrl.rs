@@ -772,6 +772,49 @@ impl<M: Mmio> Controller<M> {
         .await;
         self.finish(h, r)
     }
+    /// The opposite of [`Self::take_over`], for whoever comes next: move the
+    /// route back into the firmware's context while the masters keep running.
+    ///
+    /// `control` is what that context had in SCTLR. If it translates, the
+    /// tables of the firmware must still be there. From now on the entry is
+    /// the firmware's again, and [`Self::stop`] leaves it alone.
+    pub async fn give_back<H: Hal + ?Sized>(
+        &mut self,
+        h: &H,
+        slot: u8,
+        old: u8,
+        control: u32,
+    ) -> Result<()> {
+        let caps = self.ready()?;
+        let m = self
+            .entry(caps, slot)?
+            .ok_or(Error::Invalid(Invalid::Missing))?;
+        if m.firmware || old >= caps.banks {
+            return Err(Invalid::Firmware.into());
+        }
+        let Route::Translate(bank) = m.route else {
+            return Err(Fault::Mapping.into());
+        };
+        if self.active & (1 << old) != 0 {
+            return Err(Invalid::Overlap.into());
+        }
+        let last = !self.in_use(caps, bank, slot)?;
+        enter(h, &mut self.state, State::Editing);
+        let r = async {
+            write_need(&self.m.window(caps.bank(old)), SCTLR, control, 1)?;
+            h.fence(Fence::Full);
+            // The entry stays valid all the time, with the same match.
+            self.route(caps, slot, m.stream, old)?;
+            self.global_sync(h).await?;
+            self.claim(slot, false);
+            if last {
+                self.retire(h, caps, bank).await?;
+            }
+            Ok(())
+        }
+        .await;
+        self.finish(h, r)
+    }
     async fn retire<H: Hal + ?Sized>(&mut self, h: &H, caps: Caps, bank: u8) -> Result<()> {
         self.disable(h, caps, bank)?;
         self.flush(h, caps, bank, self.all_of(bank)).await?;

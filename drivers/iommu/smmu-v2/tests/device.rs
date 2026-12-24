@@ -146,28 +146,30 @@ fn a_running_master_never_loses_its_route() {
             sim.run(c.take_over(&sim, 4, &taken, Policy::DEFAULT)),
             Err(Error::Invalid(Invalid::Overlap))
         );
-        let start = sim.trace().len();
-        sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)).unwrap();
-        let routes: Vec<_> = sim.trace()[start..]
-            .iter()
-            .filter_map(|a| match a {
+        // Never invalid, and never another context.
+        let moved = |start: usize, bank: u32| {
+            let trace = sim.trace();
+            let routes = trace[start..].iter().filter_map(|a| match a {
                 sim::Access::Write { offset, value, .. }
                     if [S2CR.at(4, 4).offset, SMR.at(4, 4).offset].contains(offset) =>
                 {
                     Some((*offset == SMR.at(4, 4).offset, *value as u32))
                 }
                 _ => None,
-            })
-            .collect();
-        // Never invalid, and never another context.
-        assert!(routes.iter().any(|r| !r.0));
-        for (key, value) in routes {
-            if key {
-                assert_ne!(value >> 31, 0);
-            } else {
-                assert_eq!((value >> 16 & 3, value & 0xff), (0, 1));
+            });
+            let routes: Vec<_> = routes.collect();
+            assert!(routes.iter().any(|r| !r.0));
+            for (key, value) in routes {
+                if key {
+                    assert_ne!(value >> 31, 0);
+                } else {
+                    assert_eq!((value >> 16 & 3, value & 0xff), (0, bank));
+                }
             }
-        }
+        };
+        let start = sim.trace().len();
+        sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)).unwrap();
+        moved(start, 1);
         assert_eq!(translate(&sim, QUERY), Ok(QUERY.iova));
         let outside = Query {
             iova: 0x2000,
@@ -180,6 +182,26 @@ fn a_running_master_never_loses_its_route() {
             sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)),
             Err(Error::Invalid(Invalid::Firmware))
         );
+        // Whoever comes next finds it the way it was, also after a stop.
+        let start = sim.trace().len();
+        sim.run(c.give_back(&sim, 4, 2, 0)).unwrap();
+        moved(start, 2);
+        assert!(c.mapping(4).unwrap().unwrap().firmware);
+        assert_eq!(
+            sim.run(c.give_back(&sim, 4, 2, 0)),
+            Err(Error::Invalid(Invalid::Firmware))
+        );
+        assert_eq!(translate(&sim, outside), Ok(outside.iova));
+        sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)).unwrap();
+        sim.run(c.give_back(&sim, 4, 2, 0)).unwrap();
+        let start = sim.trace().len();
+        sim.run(c.stop(&sim)).unwrap();
+        assert!(!sim.trace()[start..].iter().any(|a| matches!(a,
+            sim::Access::Write { offset, .. } if *offset == S2CR.at(4, 4).offset)));
+        assert_eq!(translate(&sim, outside), Ok(outside.iova));
+        // Or it does not, if nobody gives it back.
+        sim.run(c.start(&sim)).unwrap();
+        sim.run(c.take_over(&sim, 4, &d, Policy::DEFAULT)).unwrap();
         sim.run(c.detach(&sim, STREAM)).unwrap();
         assert!(translate(&sim, QUERY).is_err());
     }

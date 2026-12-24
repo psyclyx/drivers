@@ -34,7 +34,7 @@
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
 //! | attach | `new`, `identify` | arm_smmu_device_cfg_probe |
-//! | handoff / reset | `start`, `release_firmware`, `take_over` | arm_smmu_handoff_cbs, arm_smmu_device_reset |
+//! | handoff / reset | `start`, `release_firmware`, `take_over`, `give_back` | arm_smmu_handoff_cbs, arm_smmu_device_reset |
 //! | configure | `domain`, `attach` | arm_smmu_init_context_bank, arm_smmu_write_sme |
 //! | configure | `attach_external` | qcom_adreno_smmu_alloc_context_bank, kgsl_iommu_set_pt |
 //! | run | `invalidate`, `ecats` | arm_smmu_tlb_inv_range_s1, qsmmuv500_iova_to_phys |
