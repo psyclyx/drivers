@@ -42,6 +42,14 @@ pub struct Health {
     pub address: u32,
     /// Hardware interface version.
     pub version: u16,
+    /// Last response opcode in shared memory, whether or not it was delivered.
+    pub response: u8,
+    /// Parameter of that response.
+    pub reply: u32,
+    /// Last event opcode in shared memory.
+    pub event: u8,
+    /// Parameter of that event.
+    pub data: u32,
 }
 
 /// One bounded firmware request.
@@ -123,6 +131,9 @@ impl Request {
 /// Single outstanding command, preserved across cancellation.
 #[derive(Debug, Default)]
 pub(crate) struct Control {
+    /// INIT_COMPLETED arrived, whatever the interface version.
+    loaded: bool,
+    /// Commands are possible as well.
     ready: bool,
     request: Option<Request>,
     reply: Option<Response>,
@@ -133,6 +144,7 @@ impl Control {
     }
     pub(crate) fn receive(&mut self, r: Response) -> Result<()> {
         if r.opcode == 1 {
+            self.loaded = true;
             if r.version != VERSION {
                 return Err(Unsupported::Firmware.into());
             }
@@ -171,11 +183,23 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             warnings: area.read(uc::WARNINGS),
             address: area.read(uc::ADDRESS),
             version: area.read(uc::VERSION),
+            response: area.read(uc::RESPONSE),
+            reply: area.read(uc::REPLY),
+            event: area.read(uc::EVENT),
+            data: area.read(uc::DATA),
         };
         self.alive()?;
         Ok(health)
     }
-    /// Firmware sent INIT_COMPLETED or was adopted with an existing lease.
+    /// Firmware sent INIT_COMPLETED or was adopted. A restarted modem must not
+    /// load it again. This holds for unknown interface versions too, which only
+    /// rule out commands.
+    /// linux: ipa3_uc_loaded_check.
+    pub const fn uc_loaded(&self) -> bool {
+        self.control.loaded
+    }
+    /// Firmware with a supported interface sent INIT_COMPLETED or was adopted
+    /// with an existing lease.
     pub const fn uc_ready(&self) -> bool {
         self.control.ready
     }
@@ -188,6 +212,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         if self.health()?.version != VERSION {
             return Err(Unsupported::Firmware.into());
         }
+        self.control.loaded = true;
         self.control.ready = true;
         Ok(())
     }

@@ -329,7 +329,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             filter_v6: Some(start(Area::Plain(Table::Filter(Ip::V6)))?),
             memory: region(Area::Modem)?,
             destination: control.map(u32::from),
-            skip: self.uc_ready().then_some(true),
+            skip: self.uc_loaded().then_some(true),
             contexts: Some(memory(Area::ModemContexts)?),
             compression: None,
             hashed_route_v4: Some(route(Area::Hashed(Table::Route(Ip::V4)))?),

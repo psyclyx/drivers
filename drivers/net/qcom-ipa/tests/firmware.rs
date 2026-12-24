@@ -19,6 +19,9 @@ fn unknown_firmware_and_late_init() {
     let mut c = Controller::new(s.mmio(), Window::new(s.mmio(), SRAM), f::config(&pipes)).unwrap();
     c.configure(&s).unwrap();
     assert_eq!(s.run(c.wait_uc(&s)), Err(Unsupported::Firmware.into()));
+    // It runs all the same, and a modem must not load it twice.
+    assert!(c.uc_loaded() && !c.uc_ready());
+    assert_eq!(c.health().unwrap().response, 1);
     assert!(matches!(
         s.run(c.wait_uc(&s)),
         Err(Error::Timeout {
