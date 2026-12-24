@@ -9249,6 +9249,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-sms"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-sof"
 version = "0.1.0"
 dependencies = [

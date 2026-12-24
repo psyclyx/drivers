@@ -48,6 +48,7 @@ members = [
   "spec/ipa",
   "spec/cpif",
   "spec/raw-ip",
+  "spec/sms",
   "spec/qmap",
   "spec/exynos-color",
   "spec/trusty-ipc",
@@ -807,6 +808,7 @@ venus = { package = "pure-venus", path = "spec/venus" }
 ipa = { package = "pure-ipa", path = "spec/ipa" }
 cpif = { package = "pure-cpif", path = "spec/cpif" }
 raw-ip = { package = "pure-raw-ip", path = "spec/raw-ip" }
+sms = { package = "pure-sms", path = "spec/sms" }
 qmap = { package = "pure-qmap", path = "spec/qmap" }
 exynos-color = { package = "pure-exynos-color", path = "spec/exynos-color" }
 trusty-ipc = { package = "pure-trusty-ipc", path = "spec/trusty-ipc" }
