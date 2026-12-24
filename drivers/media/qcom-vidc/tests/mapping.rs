@@ -216,9 +216,27 @@ fn persistent_state_must_survive_refresh_in_place() {
     let second = plan(s, rows.as_flattened(), Some(&first), 7).unwrap();
     assert_eq!(first.internal[0], second.internal[0]);
     assert!(second.used > first.used);
-    rows[0][1] = 2048;
+    // So do the places of the packets, of which there may be some inside.
+    let large = Setup {
+        size: Size {
+            width: 1280,
+            height: 720,
+        },
+        ..s
+    };
+    let next = plan(large, rows.as_flattened(), Some(&first), 7).unwrap();
+    assert_eq!(next.input, first.input);
+    assert!(next.output.bytes > first.output.bytes);
+    // The firmware goes on with the buffer it has, whatever size it names.
+    for bytes in [512, 0x2000] {
+        rows[0][1] = bytes;
+        let third = plan(s, rows.as_flattened(), Some(&second), 7).unwrap();
+        assert_eq!(third, second);
+    }
+    // One it never had can't come from a refresh.
+    let more = [rows[0], rows[1], row(Buffer::Persist1, 4096, 1)];
     assert_eq!(
-        plan(s, rows.as_flattened(), Some(&second), 7),
+        plan(s, more.as_flattened(), Some(&second), 7),
         Err(Unsupported::Feature.into())
     );
 }

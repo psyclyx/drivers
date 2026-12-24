@@ -227,7 +227,19 @@ impl Memory {
         .into_iter()
         .enumerate()
         {
-            let need = get(kind)?;
+            let mut need = get(kind)?;
+            // The firmware keeps the persistent buffers it has, whatever it
+            // now says about their size. linux: msm_vidc_common.c
+            // reuse_internal_buffers.
+            if let Some((previous, _)) = old
+                && i < 2
+                && previous.internal[i].count != 0
+            {
+                let group = previous.internal[i];
+                need.bytes = group.bytes;
+                need.region = group.stride;
+                need.count = group.count;
+            }
             if need.count == 0 {
                 internal[i] = Group::empty(kind);
             } else {
@@ -303,7 +315,16 @@ impl Memory {
             Buffer::ExtraOutput
         };
         let meta_out = metadata(&mut cursor, kind, Port::Output)?;
-        let input = client(get(Buffer::Input)?, input_bytes, s.input_count, meta_in)?;
+        // Packets are not flushed for a new size, and the firmware only ever
+        // reads as many places as there are buffers. The client has to go on
+        // with those. linux: msm_vidc.c changes only the capture side.
+        let input = match old {
+            Some((previous, _)) => PortPlan {
+                metadata: meta_in,
+                ..previous.input
+            },
+            None => client(get(Buffer::Input)?, input_bytes, s.input_count, meta_in)?,
+        };
         let output = client(out, output_bytes, s.output_count, meta_out)?;
         Ok(Self {
             input,
