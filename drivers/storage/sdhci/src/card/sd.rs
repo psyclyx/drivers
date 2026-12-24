@@ -10,7 +10,7 @@ use hw::Hal;
 use hw::{DmaBuffer, Mmio, log};
 
 use crate::card::ops;
-use crate::card::{Card, CardKind};
+use crate::card::{Card, CardKind, NoUhs};
 use crate::ctrl::Controller;
 use crate::error::{BadRegister, Error, Fault, Result, Unsupported, Wait};
 use crate::ios::{BusWidth, DriverType, SignalVoltage, Timing};
@@ -68,7 +68,9 @@ pub async fn get_cid<M: Mmio, D: DmaBuffer, H: Hal>(
     hal: &H,
     ocr: u32,
 ) -> Result<([u32; 4], u32)> {
-    identify(ctrl, hal, ocr, ctrl.platform().fast_modes()).await
+    identify(ctrl, hal, ocr, ctrl.platform().fast_modes())
+        .await
+        .map(|(cid, rocr, _)| (cid, rocr))
 }
 
 fn max_current<M: Mmio, D: DmaBuffer>(ctrl: &Controller<M, D, impl crate::platform::Host>) -> u32 {
@@ -81,12 +83,17 @@ async fn identify<M: Mmio, D: DmaBuffer, H: Hal>(
     hal: &H,
     ocr: u32,
     allow_uhs: bool,
-) -> Result<([u32; 4], u32)> {
+) -> Result<([u32; 4], u32, Option<NoUhs>)> {
     let mut request_low = allow_uhs
         && ctrl.info().can_uhs()
         && ctrl.info().can_4bit()
         && ctrl.info().signaling_180
         && ctrl.ios().signal_voltage == SignalVoltage::V330;
+    let mut why = if request_low {
+        NoUhs::Refused
+    } else {
+        NoUhs::NotAsked
+    };
     loop {
         ops::go_idle(ctrl, hal).await?;
         let mut arg = ocr & !ocr::SD_OCR_S18R;
@@ -108,7 +115,7 @@ async fn identify<M: Mmio, D: DmaBuffer, H: Hal>(
             match switch_voltage(ctrl, hal).await {
                 Ok(()) => {}
                 Err(
-                    Error::Device(
+                    e @ (Error::Device(
                         Fault::VoltageSwitchFailed
                         | Fault::Command(_)
                         | Fault::CardStatus(_)
@@ -117,7 +124,7 @@ async fn identify<M: Mmio, D: DmaBuffer, H: Hal>(
                             kind: hw::Kind::Device | hw::Kind::Invalid | hw::Kind::Unsupported,
                         },
                     )
-                    | Error::Unsupported(Unsupported::SignalVoltage),
+                    | Error::Unsupported(Unsupported::SignalVoltage)),
                 ) if ctrl.platform().check_power(false).is_ok() => {
                     log!(
                         hal,
@@ -127,6 +134,7 @@ async fn identify<M: Mmio, D: DmaBuffer, H: Hal>(
                     ops::power_off(ctrl, hal).await?;
                     ops::power_up(ctrl, hal, ocr).await?;
                     request_low = false;
+                    why = NoUhs::Failed(e);
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -134,7 +142,8 @@ async fn identify<M: Mmio, D: DmaBuffer, H: Hal>(
         } else {
             rocr &= !ocr::SD_OCR_S18R;
         }
-        return Ok((ops::all_send_cid(ctrl, hal).await?, rocr));
+        let why = (!ocr::Ocr(rocr).s18a()).then_some(why);
+        return Ok((ops::all_send_cid(ctrl, hal).await?, rocr, why));
     }
 }
 
@@ -187,7 +196,7 @@ pub async fn init_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
 ) -> Result<Card> {
     let allow_uhs = ctrl.platform().fast_modes();
     match init_mode(ctrl, hal, ocr, scratch, allow_uhs).await {
-        Err(Error::Device(Fault::TuningFailed | Fault::SwitchRejected { .. })) if allow_uhs => {
+        Err(e @ Error::Device(Fault::TuningFailed | Fault::SwitchRejected { .. })) if allow_uhs => {
             log!(
                 hal,
                 Warn,
@@ -195,7 +204,9 @@ pub async fn init_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
             );
             ops::power_off(ctrl, hal).await?;
             ops::power_up(ctrl, hal, ocr).await?;
-            init_mode(ctrl, hal, ocr, scratch, false).await
+            let mut card = init_mode(ctrl, hal, ocr, scratch, false).await?;
+            card.no_uhs = Some(NoUhs::Failed(e));
+            Ok(card)
         }
         result => result,
     }
@@ -208,9 +219,10 @@ async fn init_mode<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     scratch: &mut S,
     allow_uhs: bool,
 ) -> Result<Card> {
-    let (raw_cid, rocr) = identify(ctrl, hal, ocr, allow_uhs).await?;
+    let (raw_cid, rocr, no_uhs) = identify(ctrl, hal, ocr, allow_uhs).await?;
     let mut card = Card::blank(CardKind::Sd, ocr);
     card.rocr = rocr;
+    card.no_uhs = no_uhs;
     card.raw_cid = raw_cid;
     ctrl.pm.check_cid(raw_cid)?;
     card.rca = ops::send_relative_addr(ctrl, hal).await?;

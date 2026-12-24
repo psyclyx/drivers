@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use sdhci::card::{mmc, sd};
+use sdhci::card::{NoUhs, mmc, ops, sd};
 use sdhci::msm::{Action, regs as r};
 use sdhci::{BusWidth, DriverType, HostCaps, SignalVoltage, Timing};
 use sdhci_model::CardConfig;
@@ -711,4 +711,45 @@ fn runtime_bus_restores_one_fifo_pulse_after_multiple_cancellations() {
         assert_eq!(m.actions().len(), before);
     });
     round_trip(&s, &mut c, &card);
+}
+
+/// Turn it off and on again. A supply that stays on is found out, as the card
+/// keeps 1.8 V signalling and only then reports the fast functions.
+#[test]
+fn a_supply_that_does_not_fall_is_noticed() {
+    for keeps_power in [false, true] {
+        let card = CardConfig {
+            keeps_power,
+            ..CardConfig::uhs(1024)
+        };
+        let (sim, mut c) = world(card_model(card), socket());
+        let mut scratch = sim.alloc(512, 512);
+        let card = sim.run(sd::attach(&mut c, &sim, &mut scratch)).unwrap();
+        assert_eq!((card.timing, card.no_uhs), (Timing::UhsSdr104, None));
+        assert!(!card.kept_low_signals());
+        sim.run(ops::power_off(&mut c, &sim)).unwrap();
+        let card = sim.run(sd::attach(&mut c, &sim, &mut scratch)).unwrap();
+        assert_eq!(card.kept_low_signals(), keeps_power);
+        assert_eq!(card.timing.is_uhs(), !keeps_power);
+        assert_eq!(card.no_uhs, keeps_power.then_some(NoUhs::Refused));
+    }
+}
+
+#[test]
+fn a_card_says_why_it_is_not_fast() {
+    let attach = |model, eye: Option<u16>| {
+        let (sim, mut c) = world(card_model(model), socket());
+        if let Some(eye) = eye {
+            sim.with_device(|m, _| m.set_eye(eye));
+        }
+        let mut scratch = sim.alloc(512, 512);
+        sim.run(sd::attach(&mut c, &sim, &mut scratch)).unwrap()
+    };
+    let refused = attach(CardConfig::sdhc(1024), None);
+    assert_eq!(refused.no_uhs, Some(NoUhs::Refused));
+    let failed = attach(CardConfig::uhs(1024), Some(0));
+    let why = sdhci::Error::Device(sdhci::Fault::TuningFailed);
+    assert_eq!(failed.no_uhs, Some(NoUhs::Failed(why)));
+    // It was power-cycled for that, so it is back at 3.3 V.
+    assert!(!refused.kept_low_signals() && !failed.kept_low_signals());
 }

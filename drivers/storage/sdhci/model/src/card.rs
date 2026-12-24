@@ -75,6 +75,9 @@ pub struct CardConfig {
     pub mmc_rev: u8,
     /// SD UHS-I access functions (CMD6 group 1). Zero declines S18R.
     pub sd_modes: u8,
+    /// The supply never falls, so the card keeps 1.8 V signalling while the
+    /// host believes that it was off.
+    pub keeps_power: bool,
     /// Supported UHS output drivers in CMD6 group 3.
     pub sd_drivers: u8,
     /// Supported current limits in CMD6 group 4.
@@ -117,6 +120,7 @@ impl CardConfig {
             mmc_hpi: false,
             mmc_rev: 8,
             sd_modes: 0,
+            keeps_power: false,
             sd_drivers: 1,
             sd_current: 1,
             mmc_modes: 0,
@@ -446,7 +450,7 @@ impl Card {
         self.hcs = false;
         self.s18a = false;
         self.switching = false;
-        self.low = false;
+        self.low &= self.cfg.keeps_power;
         self.functions = [0; 4];
         self.bad_sample = false;
         self.block_count = None;
@@ -782,7 +786,10 @@ impl Card {
     fn power_off_soft(&mut self) {
         let keep_ext = self.ext_csd;
         let sd = self.cfg.is_sd();
+        let low = self.low;
         self.power_off();
+        // Only a power cycle returns to 3.3 V signalling.
+        self.low = low;
         if !sd {
             // CMD0 does not clear the EXT_CSD's persistent bytes.
             self.ext_csd[179] = keep_ext[179];
@@ -808,7 +815,7 @@ impl Card {
                         ocr |= OCR_BUSY;
                         if matches!(self.cfg.kind, CardType::Sdhc) && self.hcs {
                             ocr |= OCR_CCS;
-                            self.s18a = arg & (1 << 24) != 0 && self.cfg.sd_modes != 0;
+                            self.s18a = arg & (1 << 24) != 0 && self.cfg.sd_modes != 0 && !self.low;
                             if self.s18a {
                                 ocr |= 1 << 24;
                             }
@@ -1175,7 +1182,9 @@ impl Card {
     }
 
     fn access_modes(&self) -> u8 {
-        (if self.cfg.high_speed { 3 } else { 1 }) | self.cfg.sd_modes
+        // SDR50, SDR104 and DDR50 are hidden while signalling at 3.3 V.
+        let uhs = self.cfg.sd_modes & if self.low { 0x1f } else { 3 };
+        (if self.cfg.high_speed { 3 } else { 1 }) | uhs
     }
     fn timing_valid(&self, value: u8) -> bool {
         match value {

@@ -127,6 +127,19 @@ pub struct Card {
     pub poweroff_notify_on: bool,
     /// `mmc->retune_period` from the last tuning (seconds, 0 = none).
     pub retune_period: u32,
+    /// Why an SD card does not run at 1.8 V. `None` for UHS-I and eMMC.
+    pub no_uhs: Option<NoUhs>,
+}
+
+/// Why an SD card came up at 3.3 V signalling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoUhs {
+    /// The host did not ask for it.
+    NotAsked,
+    /// The card did not accept S18R in ACMD41.
+    Refused,
+    /// The switch or a UHS-I mode failed. The card was power-cycled.
+    Failed(crate::Error),
 }
 
 impl Card {
@@ -208,7 +221,17 @@ impl Card {
             erase_group_def: false,
             poweroff_notify_on: false,
             retune_period: 0,
+            no_uhs: None,
         }
+    }
+    /// The card kept 1.8 V signalling, although it was identified at 3.3 V.
+    /// Its supply did not fall when it was turned off. CMD6 only reports
+    /// SDR50, SDR104 and DDR50 after the voltage switch.
+    /// linux: `mmc_sd_card_using_v18`.
+    #[inline]
+    #[must_use]
+    pub const fn kept_low_signals(&self) -> bool {
+        self.is_sd() && self.no_uhs.is_some() && self.sw_caps.sd3_bus_mode & 0x1c != 0
     }
     /// `mmc_card_sd`.
     #[inline]
