@@ -99,6 +99,10 @@ fn management_and_data_permutations() {
     beacon[16..22].fill(3);
     beacon[32] = 100;
     beacon[36..].copy_from_slice(&[0, 3, 1, 2, 3]);
+    // Anybody can send one that claims to have a fourth address.
+    let mut odd = beacon;
+    odd[1] = 3;
+    assert_eq!(Frame::parse(&odd).unwrap().addresses(), None);
     let b = Frame::parse(&beacon).unwrap().beacon().unwrap();
     assert_eq!(b.ssid, Some(&[1, 2, 3][..]));
     assert_eq!(b.interval, 100);

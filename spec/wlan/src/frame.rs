@@ -127,6 +127,8 @@ impl<'a> Frame<'a> {
             0 => (4, 10),
             1 => (16, 10),
             2 => (4, 16),
+            // Only data has a fourth address. Others can claim it all the same.
+            _ if self.header.len() < 30 => return None,
             _ => (16, 24),
         };
         Some((self.header.array_at(to), self.header.array_at(from)))
