@@ -18,6 +18,8 @@ Linux references are `drivers/bluetooth/btfm_slim.c`,
 selects pulled transport for fractional source channels and pushed
 transport for fractional sinks (`drivers/slimbus/slim-msm-ngd.c`).
 Fractional playback disconnects its port before removing the channel.
+Every other port goes with its channel: a disconnect on top of that shuts
+it until the radio is reset (seen on a WCN3988).
 FM uses a stereo reservation even when only one sample is consumed.
 
 ## Integration

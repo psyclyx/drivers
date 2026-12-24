@@ -123,6 +123,13 @@ fn all_voice_rates_and_fractional_disconnect_order() {
                 matches!(first, Event::Manage(_, _, Action::Remove)),
                 !(fractional && playback)
             );
+            // The channel takes its port along. A request for that would
+            // shut the port until the radio is reset.
+            let mut events = m.bus.events.iter();
+            assert_eq!(
+                events.any(|e| matches!(e, Event::Disconnect(_))),
+                fractional && playback
+            );
             assert_eq!(m.bus.used(), 0);
         }
     }

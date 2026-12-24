@@ -300,8 +300,13 @@ impl Model {
         if cost > u32::from(schedule::AVAILABLE) {
             return Err(Kind::Device);
         }
-        self.active
-            .insert(owner, self.pending.remove(&owner).unwrap());
+        let next = self.pending.remove(&owner).unwrap();
+        // The ports of a channel go with it.
+        let old = self.active.get(&owner);
+        self.ports.retain(|_, (_, n)| {
+            next.channels.contains_key(n) || !old.is_some_and(|g| g.channels.contains_key(n))
+        });
+        self.active.insert(owner, next);
         Ok(())
     }
     /// Execute one management operation. A rejected commit leaves the

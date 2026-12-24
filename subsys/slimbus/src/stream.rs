@@ -129,6 +129,11 @@ pub enum Disconnect {
     First,
     /// Disconnect after releasing bandwidth.
     Last,
+    /// Removing the channels disconnects their ports. A request on top of
+    /// that leaves the ports of some peripherals shut until they are reset, so
+    /// it is only made when a failed start may have left no channels.
+    /// linux: btfm_slim_disable_ch.
+    Implied,
 }
 /// Channel group ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +174,8 @@ pub struct Stream<const N: usize> {
     count: u8,
     claimed: u8,
     defined: bool,
+    /// The definition is known to have taken effect.
+    committed: bool,
     state: State,
 }
 impl<const N: usize> Stream<N> {
@@ -204,6 +211,7 @@ impl<const N: usize> Stream<N> {
             count: routes.len() as u8,
             claimed: 0,
             defined: false,
+            committed: false,
             state: State::New,
         })
     }
@@ -310,7 +318,9 @@ impl<const N: usize> Stream<N> {
         )
         .await
         .map_err(adapter)?;
-        self.commit(m, h).await
+        self.commit(m, h).await?;
+        self.committed = true;
+        Ok(())
     }
     async fn commit<M: Manager + ?Sized, H: Hal + ?Sized>(&self, m: &mut M, h: &H) -> Result<()> {
         m.command(h, Command::Reconfigure { owner: self.owner })
@@ -392,6 +402,10 @@ impl<const N: usize> Stream<N> {
         if self.defined {
             self.manage(m, h, Action::Remove).await?;
             self.defined = false;
+            let committed = core::mem::take(&mut self.committed);
+            if self.disconnect == Disconnect::Implied && committed {
+                self.claimed = 0;
+            }
         }
         self.disconnect_all(m, h).await
     }
@@ -415,6 +429,7 @@ impl<const N: usize> Stream<N> {
     pub fn after_reset(&mut self, h: &(impl Diag + ?Sized)) {
         self.claimed = 0;
         self.defined = false;
+        self.committed = false;
         enter(h, &mut self.state, State::Stopped);
     }
 }

@@ -101,7 +101,7 @@ fn idle(m: &Model) {
 #[test]
 fn lost_request_or_response_at_each_path_operation() {
     for closing in [false, true] {
-        for i in 0..if closing { 6 } else { 10 } {
+        for i in 0..if closing { 4 } else { 10 } {
             for fault in [Link::Before(i, Kind::Device), Link::After(i, Kind::Device)] {
                 let s = new_world();
                 let mut cfg = config(Variant::Cherokee3);
@@ -167,7 +167,7 @@ fn suspend_failure_and_retryable_stop() {
 }
 #[test]
 fn removal_at_every_transaction_and_reset() {
-    for i in 0..20 {
+    for i in 0..18 {
         let s = new_world();
         let cfg = config(Variant::Cherokee3);
         let mut c = Controller::new(cfg).unwrap();

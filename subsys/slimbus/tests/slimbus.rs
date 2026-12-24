@@ -188,7 +188,7 @@ fn routes_are_exclusive_and_bounded() {
 #[test]
 fn stereo_group_start_pause_resume_and_stop() {
     let s = Sim::new(FlatRegs::new(0), DMA_BASE);
-    for order in [Disconnect::First, Disconnect::Last] {
+    for order in [Disconnect::First, Disconnect::Last, Disconnect::Implied] {
         let mut m = manager();
         let mut group = stream(order);
         assert_eq!(s.run(group.pause(&mut m, &s)), Err(Invalid::State.into()));
@@ -218,10 +218,13 @@ fn stereo_group_start_pause_resume_and_stop() {
         );
         assert_eq!(
             matches!(m.events[0], Event::Manage(_, _, Action::Remove)),
-            order == Disconnect::Last
+            order != Disconnect::First
         );
         s.run(group.stop(&mut m, &s)).unwrap();
-        assert_eq!(m.events.len(), 4);
+        let requests = if order == Disconnect::Implied { 2 } else { 4 };
+        assert_eq!(m.events.len(), requests);
+        s.run(group.start(&mut m, &s)).unwrap();
+        s.run(group.stop(&mut m, &s)).unwrap();
     }
 }
 #[test]
@@ -258,13 +261,16 @@ fn overbooking_never_replaces_a_live_schedule() {
 #[test]
 fn partial_start_and_lost_commit_rollback() {
     let s = Sim::new(FlatRegs::new(0), DMA_BASE);
-    for i in 0..4 {
+    let last = (0..4).map(|i| (Disconnect::Last, i));
+    // It stops with the first two requests.
+    let implied = (0..2).map(|i| (Disconnect::Implied, i));
+    for (order, i) in last.chain(implied) {
         for f in [
             Inject::Before(i, Kind::Device),
             Inject::After(i, Kind::Timeout),
         ] {
             let mut m = manager();
-            let mut group = stream(Disconnect::Last);
+            let mut group = stream(order);
             m.inject(f);
             assert!(matches!(
                 s.run(group.start(&mut m, &s)),

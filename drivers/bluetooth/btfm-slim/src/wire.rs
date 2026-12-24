@@ -198,7 +198,7 @@ impl Params {
         if self.fractional() && self.dai.flow() == Flow::Sink {
             Disconnect::First
         } else {
-            Disconnect::Last
+            Disconnect::Implied
         }
     }
 }
