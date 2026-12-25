@@ -31,6 +31,10 @@ pub enum Radio {
     VdevStats = 31,
     /// WMI_TLV_PDEV_PARAM_PEER_STATS_UPDATE_PERIOD.
     PeerStats = 32,
+    /// WMI_TLV_PDEV_PARAM_PMF_QOS: one has the hardware mark protected unicast management
+    /// frames in their CCMP nonce, as 802.11 demands. Without it neither side can open those of
+    /// the other. Linux sets it at each start. This driver does not set it by itself.
+    ProtectAction = 34,
     /// WMI_TLV_PDEV_PARAM_ARP_AC_OVERRIDE.
     ArpAccess = 35,
     /// WMI_TLV_PDEV_PARAM_ANI_ENABLE.
