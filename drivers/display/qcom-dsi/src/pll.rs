@@ -415,6 +415,28 @@ pub struct Saved {
     pll: [u8; SAVED],
     wires: [u8; WIRES],
 }
+impl Saved {
+    /// How many bytes it is.
+    pub const BYTES: usize = SAVED + WIRES;
+    /// For somebody who has to find it after a restart, when nobody else can say how the
+    /// PLL was.
+    pub fn bytes(&self) -> [u8; Self::BYTES] {
+        let mut all = [0; Self::BYTES];
+        all[..SAVED].copy_from_slice(&self.pll);
+        all[SAVED..].copy_from_slice(&self.wires);
+        all
+    }
+    /// What [Self::bytes] gave. Any others would be written as they are.
+    pub fn from_bytes(all: &[u8; Self::BYTES]) -> Self {
+        let mut saved = Self {
+            pll: [0; SAVED],
+            wires: [0; WIRES],
+        };
+        saved.pll.copy_from_slice(&all[..SAVED]);
+        saved.wires.copy_from_slice(&all[SAVED..]);
+        saved
+    }
+}
 
 impl<M: Mmio> Phy<M> {
     /// Whether the local PLL clock path has been confirmed.
