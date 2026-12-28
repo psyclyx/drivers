@@ -44,7 +44,9 @@ the enable line. No host MMIO, DMA or interrupt handler.
 3. Without a stored calibration call `calibrate` with a clear view and
    40960 thousand iterations, and keep the returned bytes.
 4. Call `measure`, then `service` for each interrupt or once per period.
-   The phone polls. `reliability` 0 means no object.
+   The phone polls. That blurs the clock correction by the poll interval:
+   the model test at 5 ms allows 8 % of the distance. `reliability` 0 means
+   no object.
 5. `stop` before the bus goes away, then `cut_power` and the supply. The
    phone sleeps 1 ms between the enable line and the supply.
 6. After a dropped call or an error call `start` again, or `cut_power`.
