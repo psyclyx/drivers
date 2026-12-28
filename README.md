@@ -260,6 +260,7 @@ Each row links to a driver or family crate and its model where available.
 | perf | [`pure-arm-memlat`](drivers/perf/arm-memlat/) | Arm memory latency monitor and devfreq clock and bandwidth governors + [`pure-arm-memlat-model`](drivers/perf/arm-memlat/model/) |
 | perf | [`pure-arm-pmu`](drivers/perf/arm-pmu/) | AArch64 PMUv3, DynamIQ DSU and activity monitor counters + [`pure-arm-pmu-model`](drivers/perf/arm-pmu/model/) |
 | perf | [`pure-qcom-gclk`](drivers/perf/qcom-gclk/) | Cycle counter of each Qualcomm CPU cluster + [`pure-qcom-gclk-model`](drivers/perf/qcom-gclk/model/) |
+| perf | [`pure-arm-smmu-pmu`](drivers/perf/arm-smmu-pmu/) | Arm SMMUv2 performance counters and Qualcomm walk statistics + [`pure-arm-smmu-pmu-model`](drivers/perf/arm-smmu-pmu/model/) |
 | trace | [`pure-coresight`](drivers/trace/coresight/) | Family crate for Arm CoreSight component management and trace identifiers + [`pure-coresight-model`](drivers/trace/coresight/model/) |
 | trace | [`pure-coresight-cti`](drivers/trace/coresight-cti/) | Arm CoreSight cross trigger interface and trace fabric channel routing + [`pure-coresight-cti-model`](drivers/trace/coresight-cti/model/) |
 | trace | [`pure-coresight-etm`](drivers/trace/coresight-etm/) | Arm ETMv4 and Embedded Trace Extension CPU sources + [`pure-coresight-etm-model`](drivers/trace/coresight-etm/model/) |
@@ -270,6 +271,7 @@ Each row links to a driver or family crate and its model where available.
 | trace | [`pure-coresight-tmc`](drivers/trace/coresight-tmc/) | Arm CoreSight trace memory controller for ETB and ETF SRAM, FIFO links and ETR DMA rings + [`pure-coresight-tmc-model`](drivers/trace/coresight-tmc/model/) |
 | trace | [`pure-coresight-tpda`](drivers/trace/coresight-tpda/) | Trace, profiling and diagnostics aggregator with 32 independently configured inputs + [`pure-coresight-tpda-model`](drivers/trace/coresight-tpda/model/) |
 | trace | [`pure-coresight-tpdm`](drivers/trace/coresight-tpdm/) | CoreSight Trace Profiling and Diagnostics Monitor for counters, discrete and continuous signals + [`pure-coresight-tpdm-model`](drivers/trace/coresight-tpdm/model/) |
+| trace | [`pure-coresight-trace-noc`](drivers/trace/coresight-trace-noc/) | Qualcomm trace NoC links of the CoreSight fabric + [`pure-coresight-trace-noc-model`](drivers/trace/coresight-trace-noc/model/) |
 | trace | [`pure-coresight-trbe`](drivers/trace/coresight-trbe/) | Arm Trace Buffer Extension per-CPU trace sink + [`pure-coresight-trbe-model`](drivers/trace/coresight-trbe/model/) |
 | trace | [`pure-coresight-uetm`](drivers/trace/coresight-uetm/) | Qualcomm micro-architecture trace monitors of CPU cores and clusters + [`pure-coresight-uetm-model`](drivers/trace/coresight-uetm/model/) |
 | trace | [`pure-exynos-bdu`](drivers/trace/exynos-bdu/) | Exynos bus debug unit and TREX trace selection + [`pure-exynos-bdu-model`](drivers/trace/exynos-bdu/model/) |
@@ -309,6 +311,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-fastrpc`](drivers/platform/qcom-fastrpc/) | Qualcomm FastRPC DSP sessions, calls and shared memory + [`pure-qcom-fastrpc-model`](drivers/platform/qcom-fastrpc/model/) |
 | platform | [`pure-qcom-geni`](drivers/platform/qcom-geni/) | Qualcomm QUPv3 GENI I²C, SPI and UART engines with GPI DMA + [`pure-qcom-geni-model`](drivers/platform/qcom-geni/model/) |
 | platform | [`pure-qcom-glink`](drivers/platform/qcom-glink/) | Qualcomm native GLINK over SMEM and RPM message RAM + [`pure-qcom-glink-model`](drivers/platform/qcom-glink/model/) |
+| platform | [`pure-qcom-imem`](drivers/platform/qcom-imem/) | Qualcomm IMEM records shared with boot and crash firmware + [`pure-qcom-imem-model`](drivers/platform/qcom-imem/model/) |
 | platform | [`pure-qcom-pmic-glink`](drivers/platform/qcom-pmic-glink/) | Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client + [`pure-qcom-pmic-glink-model`](drivers/platform/qcom-pmic-glink/model/) |
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-ipclite`](drivers/platform/qcom-ipclite/) | Qualcomm IPCLite shared memory between fence processors: messages, global locks, crash recovery + [`pure-qcom-ipclite-model`](drivers/platform/qcom-ipclite/model/) |

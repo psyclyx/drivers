@@ -340,6 +340,8 @@ members = [
   "drivers/storage/qcom-ice/model",
   "drivers/platform/qcom-ipcc",
   "drivers/platform/qcom-ipcc/model",
+  "drivers/platform/qcom-imem",
+  "drivers/platform/qcom-imem/model",
   "drivers/platform/qcom-ipclite",
   "drivers/platform/qcom-ipclite/model",
   "drivers/platform/qcom-llcc",
@@ -741,6 +743,8 @@ members = [
   "drivers/sound/q6voice/model",
   "drivers/perf/arm-memlat",
   "drivers/perf/arm-memlat/model",
+  "drivers/perf/arm-smmu-pmu",
+  "drivers/perf/arm-smmu-pmu/model",
   "drivers/interconnect/gs-ppc",
   "drivers/interconnect/gs-ppc/model",
   "drivers/media/pablo-cmdq",
@@ -796,6 +800,8 @@ members = [
   "drivers/trace/coresight-tpdm/model",
   "drivers/trace/coresight-uetm",
   "drivers/trace/coresight-uetm/model",
+  "drivers/trace/coresight-trace-noc",
+  "drivers/trace/coresight-trace-noc/model",
   "drivers/trace/qcom-qdss",
   "drivers/trace/qcom-qdss/model",
   "drivers/trace/coresight-tgu",
@@ -1209,6 +1215,8 @@ qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
+qcom-imem = { package = "pure-qcom-imem", path = "drivers/platform/qcom-imem" }
+qcom-imem-model = { package = "pure-qcom-imem-model", path = "drivers/platform/qcom-imem/model" }
 qcom-ipclite = { package = "pure-qcom-ipclite", path = "drivers/platform/qcom-ipclite" }
 qcom-ipclite-model = { package = "pure-qcom-ipclite-model", path = "drivers/platform/qcom-ipclite/model" }
 qcom-llcc = { package = "pure-qcom-llcc", path = "drivers/platform/qcom-llcc" }
@@ -1609,6 +1617,8 @@ q6voice = { package = "pure-q6voice", path = "drivers/sound/q6voice" }
 q6voice-model = { package = "pure-q6voice-model", path = "drivers/sound/q6voice/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
+arm-smmu-pmu = { package = "pure-arm-smmu-pmu", path = "drivers/perf/arm-smmu-pmu" }
+arm-smmu-pmu-model = { package = "pure-arm-smmu-pmu-model", path = "drivers/perf/arm-smmu-pmu/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 pablo-cmdq = { package = "pure-pablo-cmdq", path = "drivers/media/pablo-cmdq" }
@@ -1664,6 +1674,8 @@ coresight-tpdm = { package = "pure-coresight-tpdm", path = "drivers/trace/coresi
 coresight-tpdm-model = { package = "pure-coresight-tpdm-model", path = "drivers/trace/coresight-tpdm/model" }
 coresight-uetm = { package = "pure-coresight-uetm", path = "drivers/trace/coresight-uetm" }
 coresight-uetm-model = { package = "pure-coresight-uetm-model", path = "drivers/trace/coresight-uetm/model" }
+coresight-trace-noc = { package = "pure-coresight-trace-noc", path = "drivers/trace/coresight-trace-noc" }
+coresight-trace-noc-model = { package = "pure-coresight-trace-noc-model", path = "drivers/trace/coresight-trace-noc/model" }
 qcom-qdss = { package = "pure-qcom-qdss", path = "drivers/trace/qcom-qdss" }
 qcom-qdss-model = { package = "pure-qcom-qdss-model", path = "drivers/trace/qcom-qdss/model" }
 coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresight-tgu" }
