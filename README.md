@@ -288,6 +288,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-rmtfs`](drivers/platform/qcom-rmtfs/) | Qualcomm RMTFS server and guarded shared-memory transport + [`pure-qcom-rmtfs-model`](drivers/platform/qcom-rmtfs/model/) |
 | platform | [`pure-qcom-rpm`](drivers/platform/qcom-rpm/) | Qualcomm Resource Power Manager over the rpm_requests channel + [`pure-qcom-rpm-model`](drivers/platform/qcom-rpm/model/) |
 | platform | [`pure-qcom-rpm-stats`](drivers/platform/qcom-rpm-stats/) | Qualcomm RPM sleep, master and boot timing registers + [`pure-qcom-rpm-stats-model`](drivers/platform/qcom-rpm-stats/model/) |
+| platform | [`pure-qcom-rpmh-rsc`](drivers/platform/qcom-rpmh-rsc/) | Qualcomm RPMh resource state coordinator and its command sets + [`pure-qcom-rpmh-rsc-model`](drivers/platform/qcom-rpmh-rsc/model/) |
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
