@@ -507,6 +507,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-touch`](subsys/touch/) | Type B touch contacts, gestures, settings replay and suspend coordination |
 | [`pure-trusty`](subsys/trusty/) | Trusty service requests and shared memory ownership |
 | [`pure-uart`](subsys/uart/) | 8N1 UART ports, line discipline and resumable byte transfers + [`pure-uart-model`](subsys/uart/model/) |
+| [`pure-ucsi`](subsys/ucsi/) | USB Type-C Connector System Software Interface policy manager + [`pure-ucsi-model`](subsys/ucsi/model/) |
 | [`pure-usb`](subsys/usb/) | USB core over a `HostController` trait: Linux's tolerant descriptor parser, hub driver and `PortMachine`, enumeration, quirks, LPM, streams and isochronous transfers, delegated audio rings with `IsochOffload`, lossless `Backpressure` polling; features `hid` (boot keyboard/mouse over [`pure-hid`](spec/hid/)) and `storage` (Bulk-Only over [`pure-scsi`](spec/scsi/)) (`drivers/usb/core/{hub,message,config,quirks,generic}.c`, `hid/usbhid/usb{kbd,mouse}.c`, `usb/storage/transport.c`) + [`pure-usb-model`](subsys/usb/model/) (HCD-level bus with hubs, keyboards, disks, UAS, NCM and audio devices) |
 | [`pure-video`](subsys/video/) | Shared video codec session types, DMA frame queues and reference retention |
 | [`pure-watchdog`](subsys/watchdog/) | Watchdog refresh and liveness checks |

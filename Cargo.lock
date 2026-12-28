@@ -9748,6 +9748,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ucsi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-ucsi-model",
+]
+
+[[package]]
+name = "pure-ucsi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-ucsi",
+]
+
+[[package]]
 name = "pure-ufs"
 version = "0.1.0"
 dependencies = [

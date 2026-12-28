@@ -136,6 +136,8 @@ members = [
   "subsys/interconnect/model",
   "subsys/charger",
   "subsys/charger/model",
+  "subsys/ucsi",
+  "subsys/ucsi/model",
   "subsys/arm-sysreg",
   "subsys/arm-sysreg/model",
   "subsys/adc",
@@ -896,6 +898,8 @@ interconnect = { package = "pure-interconnect", path = "subsys/interconnect" }
 interconnect-model = { package = "pure-interconnect-model", path = "subsys/interconnect/model" }
 charger = { package = "pure-charger", path = "subsys/charger" }
 charger-model = { package = "pure-charger-model", path = "subsys/charger/model" }
+ucsi = { package = "pure-ucsi", path = "subsys/ucsi" }
+ucsi-model = { package = "pure-ucsi-model", path = "subsys/ucsi/model" }
 arm-sysreg = { package = "pure-arm-sysreg", path = "subsys/arm-sysreg" }
 arm-sysreg-model = { package = "pure-arm-sysreg-model", path = "subsys/arm-sysreg/model" }
 adc = { package = "pure-adc", path = "subsys/adc" }

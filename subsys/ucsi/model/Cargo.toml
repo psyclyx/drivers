@@ -1,0 +1,23 @@
+[package]
+name = "pure-ucsi-model"
+description = "Device model for pure-ucsi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ucsi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ucsi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ucsi.workspace = true
+
+[lints]
+workspace = true
