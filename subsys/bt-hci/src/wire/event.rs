@@ -837,7 +837,7 @@ mod tests {
         assert_eq!(v[0].addr, BdAddr([1, 2, 3, 4, 5, 6]));
         assert_eq!(v[0].data, &[7; 40]);
         assert_eq!((v[1].evt_type, v[1].addr.0[0]), (4, 3));
-        assert!(v[1].data.is_empty());
+        assert_eq!(v[1].data, []);
     }
 
     #[test]
