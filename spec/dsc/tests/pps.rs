@@ -84,3 +84,44 @@ proptest! {
         if let Ok(rc)=Rate::compute(g){prop_assert!(rc.final_offset<8192);}
     }
 }
+/// The OnePlus 15 panels: two slices of 636 by 22 at ten bits.
+#[test]
+fn deep() {
+    let geometry = Geometry {
+        width: 1272,
+        height: 2772,
+        slice_width: 636,
+        slice_height: 22,
+    };
+    let cfg = Config {
+        id: 0,
+        version: Version::V1_2,
+        geometry,
+        profile: Profile::Deep,
+    };
+    // 212 groups, 13 more bits in each of the first line, 240 left over.
+    assert_eq!(
+        Rate::with_profile(geometry, cfg.profile),
+        Ok(Rate {
+            decoder_delay: (6144 + 212 * 13_u16).div_ceil(8) - 512,
+            initial_scale: 32,
+            increment: 558,
+            decrement: 8,
+            non_first: 1268,
+            slice_bpg: 1005,
+            final_offset: 4336,
+        })
+    );
+    let bytes = cfg.pack().unwrap();
+    assert_eq!(&bytes[..6], &[0x12, 0, 0, 0xab, 0x30, 0x80]);
+    assert_eq!((bytes[27], &bytes[36..38]), (13, &[7, 16][..]));
+    assert_eq!(&bytes[40..44], &[6, 15, 15, 0x33]);
+    // 0..8 with 2, and 16..17 with -12.
+    assert_eq!(&bytes[58..60], &[0x02, 0x02]);
+    assert_eq!(&bytes[86..88], &[0x84, 0x74]);
+    assert_eq!(Config::parse(&bytes), Ok(cfg));
+    for (height, bits) in [(2, 2), (7, 12), (8, 12), (20, 13), (31, 14), (42, 15)] {
+        assert_eq!(Profile::Deep.first_line(height), bits);
+        assert_eq!(Profile::Rgb444.first_line(height), 12);
+    }
+}

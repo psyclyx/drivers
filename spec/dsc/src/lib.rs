@@ -38,6 +38,10 @@ pub enum Profile {
     PreScr,
     /// 1.2 RGB 4:4:4.
     Rgb444,
+    /// 1.2 RGB 4:4:4 at ten bits per component. The budget of the first line
+    /// depends on the slice height, which the table for eight bits leaves out.
+    /// linux: techpack/display sde_dsc_helper.c, DSC_V12_444_10BPC_8BPP.
+    Deep,
 }
 /// One signed rate-control range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +73,25 @@ impl Range {
     }
 }
 impl Profile {
-    /// Fifteen RGB 8 bits/component, 8 bits/pixel quantization ranges.
+    /// Bits per component before compression.
+    pub const fn depth(self) -> u8 {
+        match self {
+            Self::PreScr | Self::Rgb444 => 8,
+            Self::Deep => 10,
+        }
+    }
+    /// Additional bits per group in the first line of a slice.
+    /// linux: _get_dsc_v1_2_bpg_offset.
+    pub const fn first_line(self, slice_height: u16) -> u8 {
+        match (self, slice_height) {
+            (Self::PreScr | Self::Rgb444, _) | (_, 8..=19) => 12,
+            (_, 0..=7) => 2 * (slice_height as u8).saturating_sub(1),
+            (_, 20..=30) => 13,
+            (_, 31..=41) => 14,
+            (_, 42..) => 15,
+        }
+    }
+    /// Fifteen RGB quantization ranges at 8 bits/pixel.
     /// linux: rc_parameters_pre_scr, rc_parameters_1_2_444.
     pub fn ranges(self) -> [Range; 15] {
         let mut ranges = [
@@ -97,6 +119,27 @@ impl Profile {
                 (7, 13, -12),
                 (13, 15, -12),
             ]);
+        }
+        if self == Self::Deep {
+            for (range, (min, max)) in ranges.iter_mut().zip([
+                (0, 8),
+                (4, 8),
+                (5, 9),
+                (5, 10),
+                (7, 11),
+                (7, 11),
+                (7, 11),
+                (7, 12),
+                (7, 13),
+                (7, 14),
+                (9, 14),
+                (9, 15),
+                (9, 15),
+                (13, 16),
+                (16, 17),
+            ]) {
+                (range.0, range.1) = (min, max);
+            }
         }
         ranges.map(|(min, max, offset)| Range { min, max, offset })
     }
@@ -141,7 +184,7 @@ impl Geometry {
             .map_err(|_| Error::Rate)
     }
 }
-/// RGB888 at eight compressed bits per pixel.
+/// RGB at eight compressed bits per pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rate {
     /// Initial decoder delay.
@@ -164,24 +207,31 @@ impl Rate {
     /// linux: drm_dsc_compute_rc_parameters, for a 48-bit multiplexer,
     /// 8192-bit buffer, initial offset 6144 and transmit delay 512.
     pub fn compute(geometry: Geometry) -> Result<Self> {
+        Self::with_profile(geometry, Profile::Rgb444)
+    }
+    /// The same for the depth and first line of a profile.
+    pub fn with_profile(geometry: Geometry, profile: Profile) -> Result<Self> {
         geometry.slices()?;
         let width = u64::from(geometry.slice_width);
         let height = u64::from(geometry.slice_height);
         let groups = width.div_ceil(3);
         let bits = 8 * width * height;
-        if bits < 246 {
+        // Three substreams, each with 48 + 4 * depth + 4 - 2 bits.
+        let most = 3 * (50 + 4 * u64::from(profile.depth()));
+        if bits < most {
             return Err(Error::Rate);
         }
-        // Largest mux overhead <= 3*(48+4*8+2) leaving a whole word.
-        let extra = 246 - (246 + 48 - bits % 48) % 48;
+        // Largest mux overhead leaving a whole word.
+        let extra = most - (most + 48 - bits % 48) % 48;
+        let first = u64::from(profile.first_line(geometry.slice_height));
         let final_offset = 4096 + extra;
         let final_scale = 65536 / (8192 - final_offset);
-        let non_first = (12_u64 << 11).div_ceil(height - 1);
+        let non_first = (first << 11).div_ceil(height - 1);
         let slice_bpg = ((2048 + extra) << 11).div_ceil(groups * height);
         let increment = (final_offset << 11) / ((non_first + slice_bpg) * (final_scale - 9));
         let initial_scale = 32_u64.min(groups + 8);
         let decrement = groups / (initial_scale - 8);
-        let delay = (2048 + 4096 + groups * 12).div_ceil(8) - 512;
+        let delay = (2048 + 4096 + groups * first).div_ceil(8) - 512;
         let checked = |value| u16::try_from(value).map_err(|_| Error::Rate);
         if decrement > 0xfff {
             return Err(Error::Rate);
@@ -197,7 +247,7 @@ impl Rate {
         })
     }
 }
-/// RGB888 display stream with 8 compressed bits per pixel.
+/// RGB display stream with 8 compressed bits per pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Picture and slice dimensions.
@@ -215,9 +265,11 @@ impl Config {
     /// linux: drm_dsc_pps_payload_pack.
     pub fn pack(self) -> Result<[u8; SIZE]> {
         let g = self.geometry;
-        let rc = Rate::compute(g)?;
+        let rc = Rate::with_profile(g, self.profile)?;
+        let deep = self.profile.depth() == 10;
+        let bits = if deep { 0xab } else { 0x89 };
         let mut out = [0; SIZE];
-        out[..6].copy_from_slice(&[self.version as u8, self.id, 0, 0x89, 0x30, 0x80]);
+        out[..6].copy_from_slice(&[self.version as u8, self.id, 0, bits, 0x30, 0x80]);
         for (i, value) in [
             (6, g.height),
             (8, g.width),
@@ -237,10 +289,11 @@ impl Config {
             out[i..i + 2].copy_from_slice(&value.to_be_bytes());
         }
         out[21] = rc.initial_scale;
-        out[27] = 12;
-        out[36] = 3;
-        out[37] = 12;
-        out[40..44].copy_from_slice(&[6, 11, 11, 0x33]);
+        out[27] = self.profile.first_line(g.slice_height);
+        let [flat, limit] = if deep { [7, 15] } else { [3, 11] };
+        out[36] = flat;
+        out[37] = flat + 9;
+        out[40..44].copy_from_slice(&[6, limit, limit, 0x33]);
         out[44..58].copy_from_slice(&[
             14, 28, 42, 56, 70, 84, 98, 105, 112, 119, 121, 123, 125, 126,
         ]);
@@ -272,7 +325,7 @@ impl Config {
             0x12 => Version::V1_2,
             _ => return Err(Error::Payload),
         };
-        for profile in [Profile::PreScr, Profile::Rgb444] {
+        for profile in [Profile::PreScr, Profile::Rgb444, Profile::Deep] {
             let cfg = Self {
                 geometry,
                 version,
