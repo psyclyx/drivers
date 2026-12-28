@@ -90,10 +90,12 @@ Each row links to a driver or family crate and its model where available.
 | clock | [`pure-qcom-mmrm`](drivers/clock/qcom-mmrm/) | Qualcomm multimedia peak current budget for camera, video, vision and display clocks |
 | clock | [`pure-qcom-epss`](drivers/clock/qcom-epss/) | Qualcomm EPSS CPU performance domains and CPUCP L3 votes + [`pure-qcom-epss-model`](drivers/clock/qcom-epss/model/) |
 | clock | [`pure-qcom-rpmcc`](drivers/clock/qcom-rpmcc/) | Qualcomm SMD RPM clock and oscillator votes + [`pure-qcom-rpmcc-model`](drivers/clock/qcom-rpmcc/model/) |
+| clock | [`pure-qcom-rpmhcc`](drivers/clock/qcom-rpmhcc/) | Qualcomm RPMh oscillator, clock buffer and IPA clock votes for SM8850 + [`pure-qcom-rpmhcc-model`](drivers/clock/qcom-rpmhcc/model/) |
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
 | irq | [`pure-apic`](drivers/irq/apic/) | x86 local APIC (xAPIC MMIO, x2APIC MSRs behind a caller trait), its timer and IPIs, and the I/O APIC (`arch/x86/kernel/apic/{apic,io_apic,ipi,x2apic_*}.c`) + [`pure-apic-model`](drivers/irq/apic/model/) |
 | irq | [`pure-gic`](drivers/irq/gic/) | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic{-v3,,-common}.c`) + [`pure-gic-model`](drivers/irq/gic/model/) |
 | irq | [`pure-qcom-mpm`](drivers/irq/qcom-mpm/) | Qualcomm Holi 96-source MPM wake controller and RPM sleep handoff + [`pure-qcom-mpm-model`](drivers/irq/qcom-mpm/model/) |
+| irq | [`pure-qcom-pdc`](drivers/irq/qcom-pdc/) | Qualcomm power domain controller of SM8850: wakeable interrupts, also of PCIe + [`pure-qcom-pdc-model`](drivers/irq/qcom-pdc/model/) |
 | rtc | [`pure-pl031`](drivers/rtc/pl031/) | Arm PrimeCell PL031 RTC with the ST variants, calendar from [`pure-rtc`](spec/rtc/) (`drivers/rtc/rtc-pl031.c`) + [`pure-pl031-model`](drivers/rtc/pl031/model/) |
 | rtc | [`pure-rtc-cmos`](drivers/rtc/rtc-cmos/) | MC146818 RTC + CMOS NVRAM: update-safe time read/set, alarms, interrupts, NVRAM, calendar from [`pure-rtc`](spec/rtc/) (`drivers/rtc/{rtc-cmos,rtc-mc146818-lib}.c`) + [`pure-rtc-cmos-model`](drivers/rtc/rtc-cmos/model/) |
 | timer | [`pure-arm-timer`](drivers/timer/arm-timer/) | Arm generic timer: rate, counter width, one-shot clockevent, event stream, frame grants, SPI selection, counter access save and restore, errata table (`drivers/clocksource/arm_arch_timer.c`) + [`pure-arm-timer-model`](drivers/timer/arm-timer/model/) |
@@ -146,6 +148,7 @@ Each row links to a driver or family crate and its model where available.
 | interconnect | [`pure-gs-ppc`](drivers/interconnect/gs-ppc/) | Google system performance counters and alternative DVFS + [`pure-gs-ppc-model`](drivers/interconnect/gs-ppc/model/) |
 | interconnect | [`pure-qcom-bwmon`](drivers/interconnect/qcom-bwmon/) | Qualcomm BIMC bandwidth monitor v4 + [`pure-qcom-bwmon-model`](drivers/interconnect/qcom-bwmon/model/) |
 | interconnect | [`pure-qcom-icc`](drivers/interconnect/qcom-icc/) | Qualcomm Holi RPM interconnect clocks, bandwidth and QoS + [`pure-qcom-icc-model`](drivers/interconnect/qcom-icc/model/) |
+| interconnect | [`pure-qcom-icc-rpmh`](drivers/interconnect/qcom-icc-rpmh/) | Qualcomm RPMh interconnect of SM8850: paths, bus clock manager votes and QoS + [`pure-qcom-icc-rpmh-model`](drivers/interconnect/qcom-icc-rpmh/model/) |
 | iommu | [`pure-amd-iommu`](drivers/iommu/amd-iommu/) | AMD-Vi DMA remapping, host (v1) translation: the ACPI IVRS table, EFR and PCI capability decode with Linux's CPU errata, device table entries written in Linux's half order, the command buffer (`COMPLETION_WAIT` store, DTE/pages/IOTLB/all invalidations; sync submit/poll) and event log, AMD v1 page tables in caller pages with every page size (next-level-7 encoding) and all-or-nothing map/unmap returning `Flush` values under Linux's `NpCache` rules (`drivers/iommu/amd/{init,iommu}.c`, `generic_pt/fmt/amdv1.h`) + [`pure-amd-iommu-model`](drivers/iommu/amd-iommu/model/) (IOMMU with DTE cache and IOTLB, v1 walker, command buffer, event log, faults) |
 | iommu | [`pure-gs-s2mpu`](drivers/iommu/gs-s2mpu/) | Google v9 stage-2 DMA memory protection unit, protection tables and invalidation barriers + [`pure-gs-s2mpu-model`](drivers/iommu/gs-s2mpu/model/) |
 | iommu | [`pure-intel-iommu`](drivers/iommu/intel-iommu/) | Intel VT-d DMA remapping, legacy mode: root/context tables, second-level page tables in caller pages with all-or-nothing map/unmap, register and queued invalidation (sync submit/poll) under Linux's caching-mode rules as returned `Flush` values, fault records, the ACPI DMAR table (`drivers/iommu/intel/{iommu,dmar,cache}.c`) + [`pure-intel-iommu-model`](drivers/iommu/intel-iommu/model/) (unit with context cache and IOTLB, CM, QI, faults) |
@@ -294,6 +297,10 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-rmtfs`](drivers/platform/qcom-rmtfs/) | Qualcomm RMTFS server and guarded shared-memory transport + [`pure-qcom-rmtfs-model`](drivers/platform/qcom-rmtfs/model/) |
 | platform | [`pure-qcom-rpm`](drivers/platform/qcom-rpm/) | Qualcomm Resource Power Manager over the rpm_requests channel + [`pure-qcom-rpm-model`](drivers/platform/qcom-rpm/model/) |
 | platform | [`pure-qcom-rpm-stats`](drivers/platform/qcom-rpm-stats/) | Qualcomm RPM sleep, master and boot timing registers + [`pure-qcom-rpm-stats-model`](drivers/platform/qcom-rpm-stats/model/) |
+| platform | [`pure-qcom-rpmh-rsc`](drivers/platform/qcom-rpmh-rsc/) | Qualcomm RPMh resource state coordinator and its command sets + [`pure-qcom-rpmh-rsc-model`](drivers/platform/qcom-rpmh-rsc/model/) |
+| platform | [`pure-qcom-crm`](drivers/platform/qcom-crm/) | Qualcomm CESTA resource manager for camera, display and PCIe + [`pure-qcom-crm-model`](drivers/platform/qcom-crm/model/) |
+| platform | [`pure-qcom-aoss`](drivers/platform/qcom-aoss/) | Qualcomm AOSS message channel and its debug clock + [`pure-qcom-aoss-model`](drivers/platform/qcom-aoss/model/) |
+| platform | [`pure-qcom-rpmh-stats`](drivers/platform/qcom-rpmh-stats/) | Qualcomm RPMh system sleep and DDR statistics, and the sleep violators + [`pure-qcom-rpmh-stats-model`](drivers/platform/qcom-rpmh-stats/model/) |
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
@@ -331,6 +338,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-qcom-qg`](drivers/power/qcom-qg/) | Qualcomm PMIC5 QG battery monitor, FIFO, ESR and state retention + [`pure-qcom-qg-model`](drivers/power/qcom-qg/model/) |
 | power | [`pure-qcom-refgen`](drivers/power/qcom-refgen/) | Qualcomm reference voltage generator + [`pure-qcom-refgen-model`](drivers/power/qcom-refgen/model/) |
 | power | [`pure-qcom-rpm-regulator`](drivers/power/qcom-rpm-regulator/) | Qualcomm RPM voltage regulators and railway corner votes + [`pure-qcom-rpm-regulator-model`](drivers/power/qcom-rpm-regulator/model/) |
+| power | [`pure-qcom-rpmh-regulator`](drivers/power/qcom-rpmh-regulator/) | Qualcomm RPMh rails: ARC corners, VRM regulators, XOB and PBS switches + [`pure-qcom-rpmh-regulator-model`](drivers/power/qcom-rpmh-regulator/model/) |
 | power | [`pure-qcom-smb5`](drivers/power/qcom-smb5/) | Qualcomm SMB5 charger, USB input and Type-C controls over SPMI + [`pure-qcom-smb5-model`](drivers/power/qcom-smb5/model/) |
 | power | [`pure-ra9530`](drivers/power/ra9530/) | Renesas RA9530 wireless power receiver and transmitter + [`pure-ra9530-model`](drivers/power/ra9530/model/) |
 | power | [`pure-rt6160`](drivers/power/rt6160/) | Richtek RT6160 buck-boost regulator with two programmable voltage selectors + [`pure-rt6160-model`](drivers/power/rt6160/model/) |
@@ -459,6 +467,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-sms`](spec/sms/) | Short messages of 3GPP TS 23.040: delivered, submitted and reported ones, and their alphabets |
 | [`pure-rpmb`](spec/rpmb/) | Legacy JEDEC replay protected memory block frames, routing and response validation + [`pure-rpmb-model`](spec/rpmb/model/) |
 | [`pure-rpmh-stats`](spec/rpmh-stats/) | Qualcomm RPMh subsystem sleep statistics records |
+| [`pure-cmd-db`](spec/cmd-db/) | Qualcomm RPMh command database |
 | [`pure-rtc`](spec/rtc/) | Real-time-clock vocabulary: `RtcTime`, seconds ↔ date over the proleptic Gregorian calendar, leap years, weekday, BCD (`drivers/rtc/lib.c`, `include/linux/bcd.h`) |
 | [`pure-s10b`](spec/s10b/) | Samsung split 8+2 ten-bit image storage and plane arithmetic |
 | [`pure-sbwc`](spec/sbwc/) | Samsung block compression pitch, planes and allocation geometry |
@@ -507,6 +516,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-pwm`](subsys/pwm/) | Pulse width modulation provider and pattern requests |
 | [`pure-regulator`](subsys/regulator/) | Voltage selector ranges, ramp times and common regulator status |
 | [`pure-rpm`](subsys/rpm/) | Qualcomm Resource Power Manager vote interface + [`pure-rpm-model`](subsys/rpm/model/) |
+| [`pure-rpmh`](subsys/rpmh/) | Qualcomm RPMh requests, bus and CRM votes and AOSS messages + [`pure-rpmh-model`](subsys/rpmh/model/) |
 | [`pure-scanout`](subsys/scanout/) | Display planes, DMA extents, crop, rotation and blending |
 | [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests, VM ownership transfers and the GPU SMMU aperture + [`pure-scm-model`](subsys/scm/model/) |
 | [`pure-slimbus`](subsys/slimbus/) | MIPI SLIMbus element access, channel scheduling and grouped stream control + [`pure-slimbus-model`](subsys/slimbus/model/) |

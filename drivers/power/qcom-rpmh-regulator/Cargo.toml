@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-rpmh-regulator"
+description = "Qualcomm RPMh rails: ARC corners, VRM regulators, XOB and PBS switches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rpmh_regulator"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+regulator.workspace = true
+rpmh.workspace = true
+cmd-db.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+qcom-rpmh-regulator-model.workspace = true
+qcom-rpmh-rsc-model.workspace = true
+rpmh-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
