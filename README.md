@@ -85,7 +85,7 @@ Each row links to a driver or family crate and its model where available.
 |-------|-------|------|
 | clock | [`pure-exynos-cmu`](drivers/clock/exynos-cmu/) | Exynos Zuma clock management units, serial clocks and Q-channel control + [`pure-exynos-cmu-model`](drivers/clock/exynos-cmu/model/) |
 | clock | [`pure-gs-dvfs`](drivers/clock/gs-dvfs/) | Google Tensor ACPM frequency and voltage scaling with ECT and FVMAP + [`pure-gs-dvfs-model`](drivers/clock/gs-dvfs/model/) |
-| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC, DISPCC and GPUCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
+| clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi and canoe (SM8850) clock controllers, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
 | clock | [`pure-qcom-epss`](drivers/clock/qcom-epss/) | Qualcomm EPSS CPU performance domains and CPUCP L3 votes + [`pure-qcom-epss-model`](drivers/clock/qcom-epss/model/) |
 | clock | [`pure-qcom-rpmcc`](drivers/clock/qcom-rpmcc/) | Qualcomm SMD RPM clock and oscillator votes + [`pure-qcom-rpmcc-model`](drivers/clock/qcom-rpmcc/model/) |
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |

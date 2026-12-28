@@ -81,6 +81,49 @@ hw::regs! {
     }
 }
 hw::regs! {
+    /// Taycan EKO_T PLL bank.
+    pub map TAYCAN {
+        /// Control, latch and lock.
+        EVO_MODE: u32 = 0x00, unordered;
+        /// Run or standby. Common to the three canoe types.
+        EVO_OPMODE: u32 = 0x04, unordered;
+        /// Integer factor, two calibration factors above it.
+        EVO_L_VAL: u32 = 0x10, unordered;
+        /// Fractional multiplier.
+        TAYCAN_ALPHA_VAL: u32 = 0x14, unordered;
+        /// Outputs, post-dividers and vote mode.
+        TAYCAN_USER_CTL: u32 = 0x18, unordered;
+        /// User controls.
+        TAYCAN_USER_CTL_U: u32 = 0x1c, unordered;
+        /// Configuration words.
+        TAYCAN_CONFIG_CTL: u32 = 0x20, array(3,4), unordered;
+        /// Test words.
+        TAYCAN_TEST_CTL: u32 = 0x2c, array(2,4), unordered;
+    }
+}
+hw::regs! {
+    /// Rivian and Pongo EKO_T PLL banks. Mode, state and L are those of
+    /// [`TAYCAN`].
+    pub map RIVIAN {
+        /// Outputs and vote mode.
+        RIVIAN_USER_CTL: u32 = 0x14, unordered;
+        /// User controls.
+        RIVIAN_USER_CTL_U: u32 = 0x18, unordered;
+        /// Configuration words.
+        RIVIAN_CONFIG_CTL: u32 = 0x1c, array(4,4), unordered;
+        /// Test words. Rivian has the first two.
+        RIVIAN_TEST_CTL: u32 = 0x2c, array(5,4), unordered;
+    }
+}
+hw::regs! {
+    /// One word outside the common banks: a mux, a probe write or a
+    /// memory handshake.
+    pub map WORD {
+        /// The word.
+        WORD_REG: u32 = 0x0, unordered;
+    }
+}
+hw::regs! {
     /// RCG2 and optional DFS performance levels.
     pub map RCG {
         /// Force and update.
@@ -135,6 +178,34 @@ pub const ACK_LATCH: u32 = 1 << 29;
 pub const ACTIVE: u32 = 1 << 30;
 /// PLL locked.
 pub const LOCK: u32 = 1 << 31;
+/// Taycan calibration has not run since power on.
+pub const EVO_PCAL_NOT_DONE: u32 = 1 << 8;
+/// Pongo reference is present.
+pub const PONGO_XO_PRESENT: u32 = 1 << 10;
+/// Pongo runs from its own clock.
+pub const PONGO_CLOCK_SELECT: u32 = 1 << 12;
+/// Taycan multiplier captured.
+pub const EVO_ACK_LATCH: u32 = 1 << 13;
+/// Taycan multiplier load request.
+pub const EVO_LATCH: u32 = 1 << 14;
+/// Integer factor field.
+pub const EVO_L_MASK: u32 = 0xffff;
+/// Integer factor field of Pongo.
+pub const PONGO_L_MASK: u32 = 0xfff;
+/// Taycan enable follows the shared votes.
+pub const TAYCAN_VOTE_RUN: u32 = 1 << 25;
+/// Rivian enable follows the shared votes.
+pub const RIVIAN_VOTE_RUN: u32 = 1 << 21;
+/// Main, even and odd PLL outputs.
+pub const PLL_OUT_MASK: u32 = 7;
+/// Pongo outputs.
+pub const PONGO_OUT_MASK: u32 = 3;
+/// Branch state of the NoC handshake, bits 30 to 28.
+pub const NOC_FSM_STATUS: hw::Field<u32> = hw::Field::new(28, 3);
+/// The branch is running although the NoC reports it idle.
+pub const NOC_FSM_ON: u32 = 2;
+/// Hardware clock control of a root.
+pub const HW_CLK_CTRL: u32 = 1 << 20;
 /// Branch halted.
 pub const CLK_OFF: u32 = 1 << 31;
 /// Root stopped.

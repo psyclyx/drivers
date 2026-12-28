@@ -20,6 +20,8 @@ hw::errors! {
         BranchOn => "Branch to start",
         /// Branch to halt.
         BranchOff => "Branch to halt",
+        /// Memory power acknowledgement of a branch.
+        Memory => "Branch memory power acknowledgement",
     }
     /// Request errors.
     pub enum Invalid {
@@ -50,6 +52,8 @@ hw::errors! {
         Rate(u16) => "unsupported rate on clock {}",
         /// Gate has no controllable rate.
         Gate(u16) => "gate-only clock {}",
+        /// The clock and resource manager hardware runs this clock.
+        Managed(u16) => "clock {} belongs to the resource manager",
         /// Rate selected by serial engine.
         Dfs => "Rate selected by serial engine",
         /// Duty cycle not programmable.

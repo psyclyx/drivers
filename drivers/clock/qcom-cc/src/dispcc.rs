@@ -4,8 +4,8 @@
 // Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
 //! Holi DISPCC bindings, rate tables, voltage levels and register offsets.
 use crate::tree::{
-    Branch, Descriptor, Divider, Frequency, Halt, Init, Input, Kind, Limits, Mode, Mux, Pll, Rail,
-    Root, Source,
+    Branch, Descriptor, Divider, Frequency, Halt, Init, Input, Kind, Layout, Limits, Mode, Mux,
+    Pll, Rail, Root, Source,
 };
 /// pll0.
 pub const DISP_CC_PLL0: u16 = 0;
@@ -162,7 +162,7 @@ pub static CLOCKS: [Descriptor; 23] = [
         Kind::Pll(Pll {
             base: 0x0,
             vote: None,
-            agera: false,
+            layout: Layout::Fabia,
             variable: true,
             nominal: 1_120_000_000,
             init: Some(&DISP_CC_PLL0_INIT)

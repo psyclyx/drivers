@@ -8,8 +8,8 @@
 //! rate change. The graphics and CX domain switches share this aperture
 //! and belong to another owner.
 use crate::tree::{
-    Branch, Descriptor, Frequency, Halt, Init, Input, Kind, Limits, Mode, Mux, Pll, Rail, Root,
-    Source,
+    Branch, Descriptor, Frequency, Halt, Init, Input, Kind, Layout, Limits, Mode, Mux, Pll, Rail,
+    Root, Source,
 };
 /// pll0.
 pub const GPU_CC_PLL0: u16 = 0;
@@ -133,7 +133,7 @@ pub static CLOCKS: [Descriptor; 15] = [
         Kind::Pll(Pll {
             base: 0x0,
             vote: None,
-            agera: false,
+            layout: Layout::Fabia,
             variable: true,
             nominal: 506_000_000,
             init: Some(&GPU_CC_PLL0_INIT)
@@ -145,7 +145,7 @@ pub static CLOCKS: [Descriptor; 15] = [
         Kind::Pll(Pll {
             base: 0x100,
             vote: None,
-            agera: false,
+            layout: Layout::Fabia,
             variable: true,
             nominal: 514_000_000,
             init: Some(&GPU_CC_PLL1_INIT)

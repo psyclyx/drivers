@@ -3,10 +3,10 @@ use super::{Hardware, check, read, update};
 use crate::{
     Error, Fault, Inputs, Invalid, Result, Wait,
     regs::{
-        CFG_MASK, CFG_RCGR, CMD_RCGR, D_REG, M_REG, N_REG, PLL_USER_CTL, ROOT_EN, SE_CMD_DFSR,
-        SE_PERF_DFSR, SE_PERF_M_DFSR, SE_PERF_N_DFSR, UPDATE,
+        CFG_MASK, CFG_RCGR, CMD_RCGR, D_REG, HW_CLK_CTRL, M_REG, N_REG, PLL_USER_CTL, ROOT_EN,
+        SE_CMD_DFSR, SE_PERF_DFSR, SE_PERF_M_DFSR, SE_PERF_N_DFSR, UPDATE,
     },
-    tree::{Frequency, Kind, Post, Root, Source},
+    tree::{Frequency, Kind, Layout, Post, Root, Source},
     wire,
 };
 use hw::{Diag, Field, Mmio, Sleep, Window, wait};
@@ -18,9 +18,15 @@ impl<M: Mmio> Hardware<M> {
         let Kind::Pll(p) = self.block.clock(post.parent)?.kind else {
             return Err(Error::Invalid(Invalid::Config));
         };
+        if p.layout.evo() {
+            // Linux divides by one for a code its table does not hold.
+            let code = self.evo_post(p, shift, post.width)?;
+            let known = code == u32::from(post.div) - 1;
+            return Ok(if known { u32::from(post.div) } else { 1 });
+        }
         let val = read(&self.regs, PLL_USER_CTL.at(p.base, 1))?;
         let code = (val >> shift) & ((1 << post.width) - 1);
-        if p.agera {
+        if p.layout == Layout::Agera {
             return Ok(1 << code.count_ones());
         }
         let expected = if post.div == 2 { 1 } else { 3 };
@@ -44,7 +50,7 @@ impl<M: Mmio> Hardware<M> {
                 let Kind::Pll(p) = self.block.clock(pll_id)?.kind else {
                     return Err(Error::Device(Fault::Parent));
                 };
-                Ok(self.factor(p)?.rate()?.div_ceil(div))
+                Ok(self.pll_rate(p)?.div_ceil(div))
             }
         }
     }
@@ -96,7 +102,11 @@ impl<M: Mmio> Hardware<M> {
         // to a PLL and are terminal here. Reject malformed chains.
         for _ in 0..4 {
             let desc = self.block.clock(id)?;
+            if self.block.managed(id) {
+                return Err(Error::Unsupported(crate::Unsupported::Managed(id)));
+            }
             let hz = match desc.kind {
+                Kind::Mux(s) => self.source(inputs, s.parent(self.chosen(s)?)?)?,
                 Kind::Root(r) => self.frequency(r, inputs, self.dfs(r)?)?.hz,
                 Kind::Pll(_) | Kind::Post(_) => self.source(inputs, Source::Local(id))?,
                 Kind::Divider(d) => {
@@ -116,6 +126,11 @@ impl<M: Mmio> Hardware<M> {
         }
         Err(Error::Device(Fault::Parent))
     }
+    /// The programmed mux selection, whether or not it has taken effect.
+    pub(crate) fn programmed(&self, r: Root) -> Result<u8> {
+        let m = Window::new(&self.regs, r.cmd);
+        Ok(((read(&m, CFG_RCGR)? >> 8) & 7) as u8)
+    }
     /// The live mux selection, or `None` while a change is still pending
     /// and either source may be in use.
     pub(crate) fn selected(&self, r: Root) -> Result<Option<u8>> {
@@ -133,8 +148,12 @@ impl<M: Mmio> Hardware<M> {
         high: u16,
         total: u16,
     ) -> Result<()> {
-        let cfg = f.config()?;
-        let counters = f.counters(r.mnd, high, total)?;
+        let mut cfg = f.config()?;
+        if r.safe && self.block.profile().canoe {
+            // Every parked canoe root has HW_CLK_CTRL_MODE, and no other.
+            cfg |= HW_CLK_CTRL;
+        }
+        let counters = r.counters(f, high, total)?;
         if self.dfs(r)?.is_some() {
             return Err(Error::Unsupported(crate::Unsupported::Dfs));
         }

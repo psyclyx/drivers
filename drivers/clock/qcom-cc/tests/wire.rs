@@ -75,3 +75,14 @@ proptest! {
         prop_assert_eq!(Block::Gcc.table_floor(id,max).ok(),rates.filter(|rate|*rate<=max).max());
     }
 }
+proptest! {
+    /// A canoe multiplier never exceeds the request, misses it by less than
+    /// one step and leaves the calibration factors above L alone.
+    #[test]
+    fn taycan_factor(hz in 249_600_000u32..=2_500_000_000) {
+        let m = qcom_cc::wire::Multiplier::below(hz).unwrap();
+        prop_assert!(m.l <= 0xffff);
+        let real = m.rate().unwrap();
+        prop_assert!(real <= hz && hz - real <= 293);
+    }
+}
