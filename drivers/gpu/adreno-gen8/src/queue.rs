@@ -504,6 +504,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             wait.not_yet_unread().await?;
         }
         self.undelivered = false;
+        wait.ready(());
         Ok(())
     }
 

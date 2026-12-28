@@ -88,6 +88,8 @@ hw::errors! {
         Slices { mask: u32 } => "no usable slice in {mask:#x}",
         /// The secure world refused to set its registers.
         SecureRegisters => "secure world refused the limiter registers",
+        /// The caller could not hold memory bandwidth for the GMU.
+        Bandwidth => "no memory bandwidth for the GMU",
         /// The caller could not open the context bank to the GPU.
         Aperture => "secure world refused the context bank aperture",
         /// The caller could not load the zap image.
