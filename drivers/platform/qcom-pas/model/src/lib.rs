@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 mod firmware;
 pub mod imem;
+pub mod spss;
 mod votes;
 use core::time::Duration;
 pub use firmware::Firmware;
