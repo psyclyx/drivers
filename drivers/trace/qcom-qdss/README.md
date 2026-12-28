@@ -17,6 +17,17 @@ edges since the last service. No CSR interrupt status needs clearing. The driver
 for suspend and restores the previous values of touched event banks.
 An interrupted programming sequence can be unwound by retrying stop.
 
+## SM8850
+
+Both CSR nodes have the known layouts. The main one also selects the trace IDs
+each trace router accepts. Use `admit` before a source with that ID starts.
+`Router` has the two offsets of the board (`csr-atid-offset`). `connect`
+serves the byte counter of the first router. The one of the modem's router
+(`csr-irqctrl-offset` 0x70), the single flush bit and the heartbeat of
+newer chips are left out. The reference is
+`drivers/hwtracing/coresight/coresight-csr.c` in the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+
 ## USB delivery
 
 Use `usb` for the BAM bridge with an externally supplied DMA pipe. For
@@ -58,14 +69,14 @@ boundary in all cases.
 
 ## Checks
 
-Eighteen tests include T1 threshold, packet, overrun and descriptor
+Twenty tests include T1 threshold, packet, overrun and descriptor
 properties. T2 covers timestamp rollover, paired STM events, boot
 ownership, failed teardown, USB write order, power loss and removal at
 188 main and 32 always-on accesses. The [DWC3 integration](tests/usb.rs)
 checks staged bulk transfers from a live ETR as it wraps and overwrites
 the source pages. The CSR model generates edges from injected trace bytes.
 The tests also passed under Miri.
-Six T3 Kani proofs cover count alignment, layout conflicts, output
+Seven T3 Kani proofs cover count alignment, trace ID bits, layout conflicts, output
 fields, ring overrun, partial transfers and USB descriptors. There is
 no physical BAM or USB test here. A comparison across all four blocks
 and all 65,536 periods matched 1,048,576 USB control and flush words

@@ -78,6 +78,24 @@ impl Usb {
         }
     }
 }
+/// A trace router whose accepted trace IDs this CSR selects.
+/// linux: csr-atid-offset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Router {
+    /// Offset 0xf8, of the application processors.
+    Apps,
+    /// Offset 0x108, lent to the modem.
+    Modem,
+}
+impl Router {
+    /// Word index in the array and bit of a trace ID.
+    /// linux: CSR_ATID_REG_OFFSET, CSR_ATID_REG_BIT.
+    pub const fn bit(self, id: coresight::TraceId) -> (usize, u32) {
+        let id = id.get();
+        (self as usize * 4 + (id / 32) as usize, 1 << (id % 32))
+    }
+}
 /// Convert an aligned byte interval to the CSR count. Zero disarms it.
 /// linux: coresight-byte-cntr.c, coresight_csr_set_byte_cntr(..., size / 8).
 pub const fn count(bytes: u64) -> Result<u32> {
