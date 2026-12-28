@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-ipa"
-description = "Qualcomm IP Accelerator 4.11 controller, endpoint pipes and modem service"
+description = "Qualcomm IP Accelerator 4.11 and 5.5 controller, endpoint pipes and modem service"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

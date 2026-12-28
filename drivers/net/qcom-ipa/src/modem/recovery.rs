@@ -11,12 +11,8 @@
 //! ipa3_q6_post_shutdown_cleanup, ipa3_q6_avoid_holb and
 //! ipa_endpoint_modem_exception_reset_all.
 use crate::{
-    Area, Commands, Controller, Data, Delay, Fault, Invalid, Result, State,
-    command::memory,
-    data::Record,
-    error::engine,
-    regs::{ENDP_INIT_HOL_BLOCK_EN, ENDP_STATUS, STRIDE},
-    tables::flush,
+    Area, Commands, Controller, Data, Delay, Fault, Invalid, Result, State, command::memory,
+    data::Record, error::engine, tables::flush_for,
 };
 use hw::{Diag, DmaBuffer, Hal, Mmio, lifecycle::enter};
 use ipa::{
@@ -35,9 +31,12 @@ pub struct Restart {
     /// AP receive pipes to force closed before draining. Include live
     /// tethering bridge consumers to select immediate drop during shutdown.
     pub close: u32,
+    /// AP receive pipes from 32 up to force closed as well, bit zero being
+    /// endpoint 32. Only on IPA 5.5.
+    pub close_high: u32,
     /// Halt both remote producer and consumer GSI channels as on IPA 4.11.
     pub halt: bool,
-    /// Fresh 48-bit LAN completion tag.
+    /// Fresh LAN completion tag, 48 bits or 36 on IPA 5.5.
     pub tag: u64,
 }
 impl Restart {
@@ -47,9 +46,13 @@ impl Restart {
             ee,
             managed: 0,
             close: 0,
+            close_high: 0,
             halt: true,
             tag,
         }
+    }
+    const fn closing(self) -> u64 {
+        self.close as u64 | (self.close_high as u64) << 32
     }
 }
 /// Current replay boundary. An unfinished command stays owned by the
@@ -133,7 +136,8 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             return self.drop_after(id, Some(usb_timeout));
         }
         // Q6 owns its timer. Enable twice, with no disable or timer write.
-        let reg = ENDP_INIT_HOL_BLOCK_EN.at(id as usize, STRIDE);
+        let row = self.row();
+        let reg = row.endpoint(row.ENDP_INIT_HOL_BLOCK_EN, id);
         self.m.write(reg, 1);
         crate::endpoint::program(&self.m, reg, 1, 1)
     }
@@ -190,8 +194,8 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             .filter(|p| p.bit() & producers != 0)
         {
             self.m.write(
-                ENDP_STATUS.at(p.id as usize, STRIDE),
-                p.local()?.status_word(),
+                self.row().endpoint(self.row().ENDP_STATUS, p.id),
+                p.local()?.status_word(self.version),
             );
         }
         self.alive()
@@ -217,9 +221,9 @@ impl<'a, 'p, 'q, 'l, 'b, M: Mmio, S: Mmio, G: Mmio, D: DmaBuffer>
         }
         let cfg = &c.config;
         let (tx, rx) = c.remote_masks(plan.ee)?;
-        if plan.tag >> 48 != 0
+        if c.version.tag(plan.tag).is_err()
             || plan.managed & !(c.ap_producers() & cfg.filtered()) != 0
-            || plan.close & !cfg.consumers(true) != 0
+            || plan.closing() & !cfg.consumers_wide(true) != 0
             || plan.close & (1 << cfg.lan) != 0
         {
             return Err(Invalid::Target.into());
@@ -325,9 +329,10 @@ impl<'a, 'p, 'q, 'l, 'b, M: Mmio, S: Mmio, G: Mmio, D: DmaBuffer>
                         .clear_roots(self.cmd, (self.phase == Phase::Filters).then_some(id))?;
                     self.cmd.submit(h, &cmds, None)?;
                 }
-                Phase::Flush => self.cmd.submit(h, &[flush()], None)?,
+                Phase::Flush => self.cmd.submit(h, &[flush_for(self.c.version)], None)?,
                 Phase::Exceptions => {
-                    let offset = ENDP_STATUS.at(id as usize, STRIDE).offset as u32;
+                    let row = self.c.row();
+                    let offset = row.endpoint(row.ENDP_STATUS, id).offset as u32;
                     let write = Write {
                         offset,
                         mask: u32::MAX,
@@ -370,7 +375,7 @@ impl<'a, 'p, 'q, 'l, 'b, M: Mmio, S: Mmio, G: Mmio, D: DmaBuffer>
                 Phase::Halt if more => self.remote(h, id, RemoteOp::Halt).await?,
                 Phase::Halt => self.advance(h, Phase::Close, 0),
                 Phase::Close => {
-                    self.c.close(h, self.plan.close).await?;
+                    self.c.close_wide(h, self.plan.closing()).await?;
                     self.advance(
                         h,
                         Phase::Filters,

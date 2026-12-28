@@ -1,16 +1,11 @@
-//! IPA 4.11 endpoint parameters. Transmit means toward IPA. Receive
+//! IPA 4.11 and 5.5 endpoint parameters. Transmit means toward IPA. Receive
 //! means away from IPA, including DMA and peripheral consumers.
 //! linux: ipa_endpoint_program, ipa_endpoint_init_hdr,
 //! ipa_endpoint_init_aggr and ipa_endpoint_init_hol_block_en.
 use crate::{
     Invalid, Result,
     regs::{self, Aggr, Extension},
-    regs::{
-        ENDP_INIT_AGGR, ENDP_INIT_CFG, ENDP_INIT_DEAGGR, ENDP_INIT_HDR, ENDP_INIT_HDR_EXT,
-        ENDP_INIT_HDR_METADATA, ENDP_INIT_HDR_METADATA_MASK, ENDP_INIT_HOL_BLOCK_EN,
-        ENDP_INIT_HOL_BLOCK_TIMER, ENDP_INIT_MODE, ENDP_INIT_NAT, ENDP_INIT_RSRC_GRP,
-        ENDP_INIT_SEQ, ENDP_STATUS, STRIDE,
-    },
+    row::{Row, Version},
 };
 use hw::{Mmio, Reg};
 use ipa::status::Format;
@@ -331,12 +326,12 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn word(self) -> Result<u32> {
+    fn word(self, endpoints: u8) -> Result<u32> {
         match self {
             Self::Basic => Ok(0),
             Self::HdlcFraming => Ok(1),
             Self::HdlcDeframing => Ok(2),
-            Self::Dma(id) if id < 32 => Ok(3 | (u32::from(id) << 4)),
+            Self::Dma(id) if id < endpoints => Ok(3 | (u32::from(id) << 4)),
             Self::Dma(_) => Err(Invalid::Target.into()),
         }
     }
@@ -506,8 +501,9 @@ impl Endpoint {
     pub const fn transmit(self) -> bool {
         matches!(self.direction, Direction::Transmit(_))
     }
-    pub(crate) fn validate(self) -> Result<()> {
-        if self.group >= 3 {
+    pub(crate) fn validate(self, version: Version) -> Result<()> {
+        let limit = version.endpoints();
+        if self.group >= version.groups() {
             return Err(Invalid::Resource.into());
         }
         if self.checksum.is_some_and(|v| v >= 16) {
@@ -516,9 +512,9 @@ impl Endpoint {
         self.header.words()?;
         match self.direction {
             Direction::Transmit(tx) => {
-                tx.mode.word()?;
+                tx.mode.word(limit)?;
                 if matches!(tx.mode, Mode::Dma(_)) != (tx.sequence == Sequence::Dma)
-                    || tx.status.is_some_and(|v| v >= 32)
+                    || tx.status.is_some_and(|v| v >= limit)
                 {
                     return Err(Invalid::Direction.into());
                 }
@@ -540,54 +536,70 @@ impl Endpoint {
         }
         Ok(())
     }
-    pub(crate) fn status_word(self) -> u32 {
+    pub(crate) fn status_word(self, version: Version) -> u32 {
+        // Report exceptions only, not every packet.
+        // linux: ipa3_assign_policy in the downstream driver.
+        let quiet = match version {
+            Version::V4_11 => 0,
+            Version::V5_5 => 1 << 9,
+        };
         match self.direction {
-            Direction::Transmit(tx) => tx.status.map_or(0, |dest| 1 | (u32::from(dest) << 1)),
+            Direction::Transmit(tx) => tx
+                .status
+                .map_or(0, |dest| 1 | (u32::from(dest) << 1) | quiet),
             Direction::Receive(rx) => u32::from(rx.status),
         }
     }
-    pub(crate) fn program(self, m: &impl Mmio, id: u8) -> Result<()> {
-        self.validate()?;
-        let reg = |r: Reg<u32>| r.at(id as usize, STRIDE);
+    pub(crate) fn program(self, m: &impl Mmio, id: u8, version: Version) -> Result<()> {
+        self.validate(version)?;
+        let row = version.row();
+        let reg = |r: Reg<u32>| row.endpoint(r, id);
         let cfg = u32::from(self.fragment)
             | (u32::from(self.checksum.is_some()) << 1)
             | (u32::from(self.checksum.unwrap_or_default()) << 3);
-        m.write(reg(ENDP_INIT_CFG), cfg);
+        m.write(reg(row.ENDP_INIT_CFG), cfg);
+        if version == Version::V5_5 && !self.transmit() {
+            // linux: ipa3_cfg_ep_cfg in the downstream driver.
+            m.write(
+                reg(regs::v5::ENDP_INIT_PROD_CFG),
+                u32::from(crate::v5::transmitter(id)),
+            );
+        }
         if let Direction::Transmit(tx) = self.direction {
-            m.write(reg(ENDP_INIT_NAT), tx.nat as u32);
+            m.write(reg(row.ENDP_INIT_NAT), tx.nat as u32);
         }
         let [hdr, ext] = self.header.words()?;
-        m.write(reg(ENDP_INIT_HDR), hdr);
-        m.write(reg(ENDP_INIT_HDR_EXT), ext);
+        m.write(reg(row.ENDP_INIT_HDR), hdr);
+        m.write(reg(row.ENDP_INIT_HDR_EXT), ext);
         match self.direction {
             Direction::Transmit(tx) => {
-                m.write(reg(ENDP_INIT_HDR_METADATA), tx.metadata);
-                m.write(reg(ENDP_INIT_MODE), tx.mode.word()?);
+                m.write(reg(row.ENDP_INIT_HDR_METADATA), tx.metadata);
+                m.write(reg(row.ENDP_INIT_MODE), tx.mode.word(version.endpoints())?);
                 let (agg, deagg) = tx
                     .deaggregation
                     .map(Deaggregation::words)
                     .transpose()?
                     .unwrap_or_default();
-                m.write(reg(ENDP_INIT_AGGR), agg);
-                m.write(reg(ENDP_INIT_DEAGGR), deagg);
+                m.write(reg(row.ENDP_INIT_AGGR), agg);
+                m.write(reg(row.ENDP_INIT_DEAGGR), deagg);
             }
             Direction::Receive(rx) => {
-                m.write(reg(ENDP_INIT_HDR_METADATA_MASK), rx.metadata);
+                m.write(reg(row.ENDP_INIT_HDR_METADATA_MASK), rx.metadata);
                 m.write(
-                    reg(ENDP_INIT_AGGR),
+                    reg(row.ENDP_INIT_AGGR),
                     rx.aggregation
                         .map(Aggregation::word)
                         .transpose()?
                         .unwrap_or_default(),
                 );
-                holb(m, id, rx.drop)?;
+                holb(m, row, id, rx.drop)?;
             }
         }
-        m.write(reg(ENDP_INIT_RSRC_GRP), u32::from(self.group));
+        m.write(reg(row.ENDP_INIT_RSRC_GRP), u32::from(self.group));
         if let Direction::Transmit(tx) = self.direction {
-            m.write(reg(ENDP_INIT_SEQ), tx.sequence as u32);
+            m.write(reg(row.ENDP_INIT_SEQ), tx.sequence as u32);
         }
-        m.write(reg(ENDP_STATUS), self.status_word());
+        m.write(reg(row.ENDP_STATUS), self.status_word(version));
         Ok(())
     }
 }
@@ -600,15 +612,15 @@ pub(crate) fn program(m: &impl Mmio, reg: Reg<u32>, mask: u32, value: u32) -> Re
     Ok(())
 }
 
-pub(crate) fn holb(m: &impl Mmio, id: u8, microseconds: Option<u32>) -> Result<()> {
-    let enable = ENDP_INIT_HOL_BLOCK_EN.at(id as usize, STRIDE);
+pub(crate) fn holb(m: &impl Mmio, row: &Row, id: u8, microseconds: Option<u32>) -> Result<()> {
+    let enable = row.endpoint(row.ENDP_INIT_HOL_BLOCK_EN, id);
     if let Some(us) = microseconds {
         let timer = Rx::holb(us)?;
         // linux: ipa3_cfg_ep_holb disables the live timer before reprogramming it.
         program(m, enable, 1, 0)?;
         program(
             m,
-            ENDP_INIT_HOL_BLOCK_TIMER.at(id as usize, STRIDE),
+            row.endpoint(row.ENDP_INIT_HOL_BLOCK_TIMER, id),
             0x11f,
             timer,
         )?;

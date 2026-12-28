@@ -5,7 +5,8 @@ use crate::{
     command::memory,
     error::wire,
     memory::TABLES,
-    regs::{FILT_ROUT_HASH_FLUSH, LOCAL_PKT_PROC_CNTXT},
+    regs::{FILT_ROUT_HASH_FLUSH, v5},
+    row::Version,
 };
 use hw::{BusAddr, DmaBuffer, Hal, Mmio, lifecycle::enter};
 use ipa::{
@@ -13,12 +14,20 @@ use ipa::{
     command::{Init, Pipeline, Region, Write},
     rule::{self, Pointer, Rule},
 };
-/// Clear route and filter caches in both IP families.
+/// Clear route and filter caches in both IP families on IPA 4.11.
 pub const fn flush() -> Command {
+    flush_for(Version::V4_11)
+}
+/// Clear route and filter caches. IPA 5.5 has one cache for both families.
+pub const fn flush_for(version: Version) -> Command {
+    let (reg, bits) = match version {
+        Version::V4_11 => (FILT_ROUT_HASH_FLUSH, 0x1111),
+        Version::V5_5 => (v5::FILT_ROUT_CACHE_FLUSH, v5::FLUSH),
+    };
     Command::Register(Write {
-        offset: FILT_ROUT_HASH_FLUSH.offset as u32,
-        value: 0x1111,
-        mask: 0x1111,
+        offset: reg.offset as u32,
+        value: bits,
+        mask: bits,
         pipeline: Pipeline::HPS,
     })
 }
@@ -58,6 +67,7 @@ impl Key {
 /// been withdrawn, the hash cache invalidated and the pipeline drained.
 #[derive(Debug)]
 pub struct List<D> {
+    version: Version,
     table: Table,
     buffer: D,
     bytes: usize,
@@ -67,9 +77,24 @@ impl<D: DmaBuffer> List<D> {
     /// storage, then publish it to aligned system memory.
     pub fn build(table: Table, rules: &[Rule<'_>], scratch: &mut [u8], buffer: D) -> Result<Self> {
         let n = rule::list(table, rules, scratch).map_err(wire)?;
-        Self::publish(table, &scratch[..n], buffer)
+        Self::publish(Version::V4_11, table, &scratch[..n], buffer)
     }
-    pub(crate) fn publish(table: Table, encoded: &[u8], mut buffer: D) -> Result<Self> {
+    /// [`Self::build`] with the IPA 5.5 rule header.
+    pub fn build_v5(
+        table: Table,
+        rules: &[rule::v5::Rule<'_>],
+        scratch: &mut [u8],
+        buffer: D,
+    ) -> Result<Self> {
+        let n = rule::v5::list(table, rules, scratch).map_err(wire)?;
+        Self::publish(Version::V5_5, table, &scratch[..n], buffer)
+    }
+    pub(crate) fn publish(
+        version: Version,
+        table: Table,
+        encoded: &[u8],
+        mut buffer: D,
+    ) -> Result<Self> {
         let bytes = encoded.len();
         let total = bytes
             .checked_next_multiple_of(rule::BLOCK)
@@ -84,6 +109,7 @@ impl<D: DmaBuffer> List<D> {
         buffer.zero(bytes, total - bytes);
         buffer.sync_for_device(0, total);
         Ok(Self {
+            version,
             table,
             buffer,
             bytes,
@@ -180,7 +206,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         c.execute(h, self.config.timeouts.transfer, &cmds[..n])
             .await?;
         self.m.write(
-            LOCAL_PKT_PROC_CNTXT,
+            self.row().LOCAL_PKT_PROC_CNTXT,
             u32::from(self.local(Area::ModemContexts, 0, 1)?),
         );
         Ok(())
@@ -195,8 +221,12 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         let n = mask.count_ones() as usize;
         let empty = c.empty().encode().map_err(wire)?;
         let count = routes.max(n);
+        let bitmap = match self.version {
+            Version::V4_11 => u64::from(mask) << 1,
+            Version::V5_5 => rule::v5::bitmap(mask),
+        };
         let base = c.stage(8 + 8 * count, |d| {
-            d.write_u64_le(0, u64::from(mask) << 1);
+            d.write_u64_le(0, bitmap);
             for i in 1..=count {
                 d.write_u64_le(i * 8, empty);
             }
@@ -323,7 +353,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
                 },
                 Pipeline::FULL,
             ),
-            flush(),
+            flush_for(self.version),
         ];
         c.execute(h, self.config.timeouts.transfer, &commands).await
     }
@@ -335,7 +365,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         key: Key,
         list: &List<B>,
     ) -> Result<()> {
-        if list.table() != key.table {
+        if list.table() != key.table || list.version != self.version {
             return Err(Invalid::Table.into());
         }
         self.set_pointer(h, c, key, Some(list.pointer())).await
@@ -363,7 +393,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             let cmds = self.clear_roots(c, None)?;
             c.execute(h, self.config.timeouts.transfer, &cmds).await?;
         }
-        c.execute(h, self.config.timeouts.transfer, &[flush()])
+        c.execute(h, self.config.timeouts.transfer, &[flush_for(self.version)])
             .await
     }
     // A single cancellable batch updates both hash modes and both IP

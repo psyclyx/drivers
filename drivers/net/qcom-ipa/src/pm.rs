@@ -46,7 +46,8 @@ pub struct Client {
     /// A passive client contributes throughput but never holds the
     /// clock on its own. The caller arranges power for passive traffic.
     pub passive: bool,
-    /// Consumer endpoint wake bitmask, or zero for none.
+    /// Consumer endpoint wake bitmask, or zero for none. Endpoints from 32 up
+    /// have no bit. Activate their client on [`crate::Irq::suspended_high`].
     pub consumers: u32,
 }
 /// An alternative trip-point table selected when all listed clients

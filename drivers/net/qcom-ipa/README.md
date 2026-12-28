@@ -1,8 +1,8 @@
 # pure-qcom-ipa
 
-Qualcomm IP Accelerator 4.11 application-processor controller, packet
+Qualcomm IP Accelerator 4.11 and 5.5 application-processor controller, packet
 queues, firmware interface, embedded modem handshake and restart.
-[`pure-qcom-gsi`](../qcom-gsi/) owns the GSI 2.11 execution environment
+[`pure-qcom-gsi`](../qcom-gsi/) owns the GSI 2.11 or 5.x execution environment
 and each DMA ring. [`pure-ipa`](../../../spec/ipa/) defines packet
 status, classification rules, immediate commands, NAT and counters.
 [`pure-qmi`](../../../spec/qmi/) supplies the IPA v01 service codecs.
@@ -31,6 +31,47 @@ Downstream references include
 [endpoint timing](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c),
 [modem service](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c) and
 [embedded filtering](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c).
+
+## Versions
+
+`Version` picks one of two rows. `Controller::new` takes 4.11 and
+`Controller::versioned` takes either. IPA 5.5 is an extension by row, not
+another crate. Endpoint words, immediate commands, the microcontroller
+interface, the modem service and every lifecycle in this file are the same,
+and the 4.11 row performs the accesses it did before.
+
+| Changed in 5.5 | Where |
+| --- | --- |
+| Most register addresses, endpoint stride `0x80`, 36 endpoints | [`regs::v5`](src/regs/v5.rs), [`row.rs`](src/row.rs) |
+| Bitmaps for wake, drop and aggregation have two words | the `_wide` methods, `suspended_high`, `dropped_high`, `close_high` |
+| Rule header, filter bitmap, packet status and a 36-bit tag | [`pure-ipa`](../../../spec/ipa/), `List::build_v5`, `records_for` |
+| One classifier cache, separate filter and route tuples | `flush_for`, `tuple` |
+| Eight resource groups and a transmitter per consumer | [`v5.rs`](src/v5.rs) |
+| Unit errors reported as one fatal cause | `Causes::ERRORS_V5` |
+| No count of open coalescing frames | `suspend` closes them before the first stop |
+| MAP commands follow the modem's routes, not direct DMA | `data::control::routed` |
+| Longer memory description | `Controller::describe`, `Request::Describe` |
+
+Methods that take or return 32 bits still work on 5.5 and cover endpoints
+0 to 31. Use the `_wide` ones once a high endpoint is in use. A
+`Wake::Endpoint(0)` or `Wake::Aggregate(0)` means only high endpoints have
+work. `waking` and `active_wide` name them.
+
+The 5.5 values come from the
+[SM8850 dataipa driver](https://github.com/LineageOS/android_kernel_oneplus_sm8850-modules/tree/68e2422e0ef71e3938f5b545256b53e4807093de/qcom/opensource/dataipa/drivers/platform/msm)
+(`ipa_utils.c`, `ipahal/ipahal_reg.c`, `dump/ipa5.5/ipa_hwio.h`, `ipa_dp.c`,
+`ipa_qmi_service.c`) and
+[Linux](https://github.com/torvalds/linux/blob/97d73c8251226cf27cc6656b4c542869bb8c69fa/drivers/net/ipa/reg/ipa_reg-v5.5.c).
+Where the two disagree, on resource limits and the SRAM layout, the row
+follows the driver of the phone.
+
+[`sm8850`](src/sm8850.rs) holds what the OnePlus 15 firmware and device tree
+fix: SRAM areas, endpoint and channel numbers, clock and bus votes, SMP2P
+bits and the firmware identifier. `sm8850::pipes` returns all 18 endpoints
+of a data call. Give each its queue with `Queues::versioned` and the channel
+from `Row::channel`, and call `Queues::low_latency` for endpoints 10 and 33.
+The host loads `ipa_fws` itself and keeps the SMP2P handshake of
+`modem::signals`. Set `Config::delay` to `Delay::Flow`.
 
 ## Integration and ownership
 
@@ -345,9 +386,10 @@ a 31 ms blocking timer while active and immediate drop during teardown.
 | Retained suspend | 6 tests with late receive, rollback, interrupted stops and starts, mixed GPI and GCI traffic, DMA and fence audits |
 | AP control, SRAM, command DMA and retention | 1 ordering audit and removal sweep over 225 MMIO accesses |
 | Future sizes and Send | 1 test |
-| Kani | 29 harnesses for service loss, demand matching, thresholds, timers, bus vote ordering, DMA apertures, page budgets, scatter/gather, geometry, fields, counters, signals, firmware, retained group ownership and modem prerequisites |
+| IPA 5.5 with the SM8850 endpoints | [18 tests](tests/v5.rs): documented register words, both downlinks with aggregates, the low-latency pair, routed MAP commands, classification, both interrupt banks, suspend with a wake on endpoint 33, modem restart, refused features, and a removal sweep over all 314 MMIO accesses |
+| Kani | 32 harnesses for service loss, demand matching, thresholds, timers, bus vote ordering, DMA apertures, page budgets, scatter/gather, geometry, fields, counters, signals, firmware, retained group ownership and modem prerequisites |
 
-112 native tests cover the paths above. The [RMNET integration](../rmnet/README.md#verification)
+130 native tests cover the paths above. The [RMNET integration](../rmnet/README.md#verification)
 also exercises both control queues across a modem restart.
 
 Debug x86-64 futures using host DMA, zero MMIO and `NopHal` occupy
@@ -366,7 +408,18 @@ target is compiled without benchmark measurements.
 
 ## Limits
 
-The register and descriptor target is IPA 4.11 with GSI 2.11.
+The register and descriptor targets are IPA 4.11 with GSI 2.11 and IPA 5.5
+with GSI 5.x. The 5.5 row is model-only. No SM8850 has run it.
+
+Not implemented on 5.5, and refused where a caller could ask for it:
+
+- External rings and USB bridge pipes (`Unsupported::Version`). The modem's
+  forced clear names endpoints in a longer bitmap, and Wi-Fi uses WDI3.
+- NAT and connection tracking are untested there, WIGIG, segmentation
+  offload, policing and the rule extension half-word are absent.
+- An immediate packet command cannot name an endpoint above 31.
+- Statistics cover endpoints 0 to 31. The upper bank stays disabled.
+
 The simulator drives the production GSI ring code, tracks DMA
 ownership and evaluates a subset of routing and classification
 equations. It does not execute supplied firmware or emulate a full

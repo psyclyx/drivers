@@ -20,18 +20,28 @@ pub fn producer(group: u8, modem: u8) -> Endpoint {
         ..Endpoint::uplink(group, true, None)
     }
 }
+/// Command producer of IPA 5.5. The routes of the modem take each command to
+/// it, and `status` is the modem endpoint that hears of exceptions.
+/// linux: the IPA_HW_v5_5 case of ipa3_setup_apps_low_lat_prod_pipe.
+pub fn routed(group: u8, status: u8) -> Endpoint {
+    Endpoint::uplink(group, true, Some(status))
+}
 /// One incoming QMAP command per receive descriptor.
 pub fn consumer(group: u8) -> Endpoint {
     Endpoint::downlink(group, true, None)
 }
-fn validate(tx: Endpoint, rx: Endpoint) -> Result<()> {
+fn validate(tx: Endpoint, rx: Endpoint, version: qcom_gsi::Version) -> Result<()> {
     let Direction::Transmit(out) = tx.direction else {
         return Err(Invalid::Direction.into());
     };
-    let Mode::Dma(dest) = out.mode else {
-        return Err(Invalid::Target.into());
+    let expected = match (version, out.mode) {
+        (qcom_gsi::Version::V2_11, Mode::Dma(dest)) => producer(tx.group, dest),
+        (qcom_gsi::Version::V5, Mode::Basic) => {
+            routed(tx.group, out.status.ok_or(Invalid::Target)?)
+        }
+        _ => return Err(Invalid::Target.into()),
     };
-    if tx != producer(tx.group, dest) || rx != consumer(rx.group) {
+    if tx != expected || rx != consumer(rx.group) {
         return Err(Invalid::Header.into());
     }
     Ok(())
@@ -97,7 +107,11 @@ impl<'a, 'q, 'p, H: Barrier, M: Mmio, D: DmaBuffer> Link<'a, 'q, 'p, H, M, D> {
         if up.id == down.id || up.channel == down.channel {
             return Err(Invalid::Channel.into());
         }
-        validate(up.local()?, down.local()?)?;
+        let version = tx.queue().version();
+        if rx.queue().version() != version {
+            return Err(crate::Unsupported::Gsi.into());
+        }
+        validate(up.local()?, down.local()?, version)?;
         let outgoing = slots(tx, ChannelKind::Transmit)?;
         let incoming = slots(rx, ChannelKind::Receive)?;
         for a in tx.buffers.iter() {

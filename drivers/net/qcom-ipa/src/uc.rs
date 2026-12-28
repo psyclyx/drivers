@@ -1,15 +1,12 @@
 //! Microcontroller handshake and commands. The caller pins all indirect
 //! argument memory until the reply or a completed hardware reset.
 //! linux: ipa3_uc_send_cmd_64b_param and ipa3_uc_response_hdlr.
-use crate::{
-    Controller, Fault, Invalid, Pipe, Result, Unsupported, Wait,
-    regs::{IPA_IRQ_UC, uc},
-};
+use crate::{Controller, Fault, Invalid, Pipe, Result, Unsupported, Wait, regs::uc};
 use hw::{
     Barrier, Fence, Hal, Mmio,
     wait::{Paced, delay},
 };
-/// Shared-memory interface supported by IPA 4.11.
+/// Shared-memory interface supported by IPA 4.11 and 5.5.
 pub const VERSION: u16 = 0x2000;
 /// Asynchronous firmware notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +238,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         area.write(uc::RESPONSE, 0);
         area.write(uc::REPLY, 0);
         b.fence(Fence::DmaWrite);
-        self.m.write(IPA_IRQ_UC, 1);
+        self.m.write(self.row().IPA_IRQ_UC, 1);
         self.alive()
     }
     /// Begin a command. Non-posted failure requires a fresh request. On

@@ -2,7 +2,7 @@
 //! linux: ipa_endpoint_skb_tx, ipa_endpoint_replenish,
 //! ipa_endpoint_status_parse and ipa_cmd_pipeline_clear_wait.
 use crate::{
-    Commands, Controller, Fault, Invalid, Pipe, Result, State, Wait,
+    Commands, Controller, Fault, Invalid, Pipe, Result, State, Version, Wait,
     command::{overlap, range},
     error::engine,
 };
@@ -56,6 +56,14 @@ impl<'a, D: DmaBuffer> Frame<'a, D> {
         Records {
             frame: self,
             format,
+            version: Version::V4_11,
+        }
+    }
+    /// [`Self::records`] with the status layout of another generation.
+    pub fn records_for(self, format: Format, version: Version) -> Records<'a, D> {
+        Records {
+            version,
+            ..self.records(format)
         }
     }
 }
@@ -75,6 +83,7 @@ pub struct Record<'a, D> {
 pub struct Records<'a, D> {
     frame: Frame<'a, D>,
     format: Format,
+    version: Version,
 }
 impl<'a, D: DmaBuffer> Iterator for Records<'a, D> {
     type Item = Result<Record<'a, D>>;
@@ -85,7 +94,11 @@ impl<'a, D: DmaBuffer> Iterator for Records<'a, D> {
         }
         self.frame.bytes = 0;
         Some((|| {
-            let status = Status::read(&src, 0).map_err(|_| Fault::Report)?;
+            let status = match self.version {
+                Version::V4_11 => Status::read(&src, 0),
+                Version::V5_5 => status::v5::read(&src, 0),
+            }
+            .map_err(|_| Fault::Report)?;
             let (n, total) = self.format.span(status).map_err(|_| Fault::Report)?;
             let trailer = if n != 0 && self.format.trailer { 8 } else { 0 };
             if total > src.len() {
@@ -174,9 +187,13 @@ impl<'a, 'b, M: Mmio, D: DmaBuffer, const N: usize> Data<'a, 'b, M, D, N> {
         if queue.pending() != 0 || buffers.is_empty() {
             return Err(Invalid::Busy.into());
         }
+        let limit = match queue.version() {
+            qcom_gsi::Version::V2_11 => Version::V4_11.endpoints(),
+            qcom_gsi::Version::V5 => Version::V5_5.endpoints(),
+        };
         for (i, &pipe) in pipes.iter().enumerate() {
             let c = queue.channel(i).ok_or(Invalid::Channel)?;
-            if pipe.id >= 32
+            if pipe.id >= limit
                 || pipe.channel != c.id
                 || c.kind == ChannelKind::Command
                 || pipe.local()?.transmit() != c.kind.producer()
@@ -412,6 +429,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             if !lan.queue().published(0) {
                 return Err(Invalid::Capacity.into());
             }
+            self.version.tag(tag)?;
             c.fence(h, config.lan, tag)?;
             self.drain = Some(tag);
         }
@@ -427,7 +445,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
                 }
                 let mut found = false;
                 let mut failure = None;
-                for record in lan.frame(done.slot)?.records(format) {
+                for record in lan.frame(done.slot)?.records_for(format, self.version) {
                     match record {
                         Ok(r)
                             if r.status.tag() == Some((config.command, tag))

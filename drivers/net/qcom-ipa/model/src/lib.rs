@@ -1,4 +1,4 @@
-//! In-memory IPA 4.11 and GSI 2.11 integration. Register writes deliver
+//! In-memory IPA 4.11 and GSI 2.11 or IPA 5.5 and GSI 5.x integration. Register writes deliver
 //! firmware requests, drive the real GSI model and execute immediate
 //! commands against the simulated DMA bus.
 #![forbid(unsafe_code)]
@@ -6,19 +6,17 @@
 use hw::{BusAddr, Reg, time::Instant};
 use ipa::Command;
 use qcom_ipa::{
-    Pipe,
-    regs::{
-        self, AGGR_FORCE_CLOSE, Causes, FLAVOR_0, HOLB_DROP_IRQ_CLR, HOLB_DROP_IRQ_EN,
-        HOLB_DROP_IRQ_INFO, IPA_IRQ_CLR, IPA_IRQ_EN, IPA_IRQ_STTS, IPA_IRQ_UC, IPA_VERSION,
-        IRQ_SUSPEND_CLR, IRQ_SUSPEND_EN, IRQ_SUSPEND_INFO, SHARED_MEM_SIZE, STATE_AGGR_ACTIVE, uc,
-    },
+    Pipe, Version,
+    regs::{self, Causes, uc},
 };
+use row::Row;
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use std::collections::VecDeque;
 mod engine;
 mod firmware;
 pub mod fixture;
 pub mod modem;
+mod row;
 pub use engine::{Hit, Output};
 pub use firmware::Firmware;
 /// Firmware event mailbox in this model.
@@ -44,6 +42,22 @@ pub struct ModelConfig {
     pub fill: u8,
     /// GSI AP hardware and command timing.
     pub gsi: qcom_gsi_model::ModelConfig,
+}
+impl ModelConfig {
+    /// The SM8850 with 36 endpoints, of which 16 go toward IPA.
+    pub fn v5() -> Self {
+        Self {
+            version: 0x5_0500,
+            flavor: 0x1014_1024,
+            memory: fixture::v5::MEMORY,
+            gsi: qcom_gsi_model::ModelConfig {
+                channels: 26,
+                events: 27,
+                ..qcom_gsi_model::ModelConfig::default()
+            },
+            ..Self::default()
+        }
+    }
 }
 impl Default for ModelConfig {
     fn default() -> Self {
@@ -78,10 +92,12 @@ pub enum Fault {
 /// independently of register accesses.
 pub struct Model {
     cfg: ModelConfig,
+    version: Version,
+    row: Row,
     presence: Presence,
     discard: Option<Reg<u32>>,
     registers: Vec<u32>,
-    mapping: [Option<u8>; 32],
+    mapping: [Option<u8>; 36],
     ring: Option<(BusAddr, usize)>,
     mailbox: [u32; 2],
     /// Firmware mailbox and its fault configuration.
@@ -110,16 +126,27 @@ impl Model {
     }
     /// Use a specific advertised hardware profile with the selected AP pipes.
     pub fn with_config(pipes: &[Pipe], cfg: ModelConfig) -> Self {
+        Self::versioned(pipes, cfg, Version::V4_11)
+    }
+    /// [`Self::with_config`] with the registers and packet formats of another
+    /// generation.
+    pub fn versioned(pipes: &[Pipe], cfg: ModelConfig, version: Version) -> Self {
+        let row = Row::new(version);
         let mut m = Self {
             cfg,
-            presence: Presence::new(GSI + qcom_gsi::regs::BYTES),
-            registers: vec![0; regs::BYTES / 4],
+            version,
+            row,
+            presence: Presence::new(GSI + row.dma),
+            registers: vec![0; row.core / 4],
             discard: None,
-            mapping: [None; 32],
+            mapping: [None; 36],
             ring: None,
             mailbox: [0; 2],
             firmware: Firmware::default(),
-            gsi: qcom_gsi_model::Model::new(cfg.gsi),
+            gsi: match version {
+                Version::V4_11 => qcom_gsi_model::Model::new(cfg.gsi),
+                Version::V5_5 => qcom_gsi_model::Model::v5(cfg.gsi),
+            },
             sram: vec![cfg.fill; RESERVED + usize::from(cfg.memory)],
             commands: Vec::new(),
             output: VecDeque::new(),
@@ -134,10 +161,10 @@ impl Model {
             }
         }
         m.sram[RESERVED..RESERVED + 128].fill(0);
-        m.set(IPA_VERSION, cfg.version);
-        m.set(FLAVOR_0, cfg.flavor);
+        m.set(row.revision, cfg.version);
+        m.set(row.flavor, cfg.flavor);
         m.set(
-            SHARED_MEM_SIZE,
+            row.shared,
             ((RESERVED / 8) as u32) << 16 | u32::from(cfg.memory / 8),
         );
         m
@@ -168,19 +195,36 @@ impl Model {
     }
     /// Latch interrupt causes.
     pub fn raise(&mut self, causes: Causes) {
-        self.set(IPA_IRQ_STTS, self.get(IPA_IRQ_STTS) | causes.0);
+        self.set(self.row.status, self.get(self.row.status) | causes.0);
     }
     /// Signal suspended endpoints and drop events.
     pub fn activity(&mut self, wake: u32, drop: u32) {
-        let wake = wake & self.get(IRQ_SUSPEND_EN);
-        let drop = drop & self.get(HOLB_DROP_IRQ_EN);
-        if wake != 0 {
-            self.set(IRQ_SUSPEND_INFO, self.get(IRQ_SUSPEND_INFO) | wake);
+        self.activity_wide(u64::from(wake), u64::from(drop));
+    }
+    /// [`Self::activity`] for every endpoint.
+    pub fn activity_wide(&mut self, wake: u64, drop: u64) {
+        let row = self.row;
+        if self.latch(row.wake, row.wake_en, wake) {
             self.raise(Causes::SUSPEND);
         }
-        if drop != 0 {
-            self.set(HOLB_DROP_IRQ_INFO, self.get(HOLB_DROP_IRQ_INFO) | drop);
+        if self.latch(row.drop, row.drop_en, drop) {
             self.raise(Causes::DROP);
+        }
+    }
+    fn latch(&mut self, info: Reg<u32>, enable: Reg<u32>, mask: u64) -> bool {
+        let mut any = false;
+        for bank in 0..self.row.banks {
+            let (info, enable) = (info.at(bank, 4), enable.at(bank, 4));
+            let bits = (mask >> (32 * bank)) as u32 & self.get(enable);
+            self.set(info, self.get(info) | bits);
+            any |= bits != 0;
+        }
+        any
+    }
+    /// Open these aggregates.
+    pub fn aggregate(&mut self, mask: u64) {
+        for bank in 0..self.row.banks {
+            self.set(self.row.active.at(bank, 4), (mask >> (32 * bank)) as u32);
         }
     }
     /// Corrupt or advance a firmware event producer.
@@ -205,17 +249,18 @@ impl Model {
             self.discard = None;
             return;
         }
-        if r == IPA_IRQ_CLR {
-            self.clear(IPA_IRQ_STTS, v);
-        } else if r == IRQ_SUSPEND_CLR {
-            self.clear(IRQ_SUSPEND_INFO, v);
-        } else if r == HOLB_DROP_IRQ_CLR {
-            self.clear(HOLB_DROP_IRQ_INFO, v);
-        } else if r == AGGR_FORCE_CLOSE {
+        let row = self.row;
+        if r == row.ack {
+            self.clear(row.status, v);
+        } else if let Some(i) = row.bank(row.wake_clr, r) {
+            self.clear(row.wake.at(i, 4), v);
+        } else if let Some(i) = row.bank(row.drop_clr, r) {
+            self.clear(row.drop.at(i, 4), v);
+        } else if let Some(i) = row.bank(row.close, r) {
             if !self.stall_close {
-                self.clear(STATE_AGGR_ACTIVE, v);
+                self.clear(row.active.at(i, 4), v);
             }
-        } else if r == IPA_IRQ_UC {
+        } else if r == row.doorbell {
             self.command(cx);
         } else {
             self.set(r, v);
@@ -241,7 +286,7 @@ impl DwordRegs for Model {
     fn write_dword(&mut self, cx: &mut Ctx, offset: usize, value: u32) {
         if (MAILBOX..MAILBOX + 8).contains(&offset) {
             self.mailbox[(offset - MAILBOX) / 4] = value;
-        } else if offset < regs::BYTES {
+        } else if offset / 4 < self.registers.len() {
             self.write(cx, Reg::new(offset), value);
         } else {
             self.violations.push("invalid IPA aperture");
@@ -292,6 +337,7 @@ impl Device for Model {
     }
     fn irq_asserted(&self) -> bool {
         self.presence.is_present()
-            && (self.gsi.irq_asserted() || self.get(IPA_IRQ_EN) & self.get(IPA_IRQ_STTS) != 0)
+            && (self.gsi.irq_asserted()
+                || self.get(self.row.enable) & self.get(self.row.status) != 0)
     }
 }

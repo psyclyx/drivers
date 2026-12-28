@@ -9,6 +9,7 @@ use qcom_ipa::{
     Limit, Partition as P, Pipe, Resources, Tx, command::Buffers,
 };
 use sim::{DMA_BASE, Sim, SimDma, SimMmio};
+pub mod v5;
 /// Immediate command producer.
 pub const CMD: u8 = 1;
 /// Exception consumer.
@@ -212,34 +213,41 @@ pub fn start<'a, 'b>(
     lan
 }
 
-/// All four synthetic MMIO windows, for the trace ordering oracles.
-pub const MAP: hw::RegMap = &{
-    let parts = [
-        (0, qcom_ipa::regs::IPA),
-        (SRAM + RESERVED, qcom_ipa::regs::uc::UC),
-        (crate::MAILBOX, qcom_ipa::monitor::MAILBOX),
-        (GSI, qcom_gsi::regs::GSI),
-    ];
-    let mut dst = [qcom_ipa::regs::IPA[0];
-        qcom_ipa::regs::IPA.len()
-            + qcom_ipa::regs::uc::UC.len()
-            + qcom_ipa::monitor::MAILBOX.len()
-            + qcom_gsi::regs::GSI.len()];
-    let mut window = 0;
-    let mut n = 0;
-    while window < parts.len() {
-        let (base, map) = parts[window];
-        let mut i = 0;
-        while i < map.len() {
-            dst[n] = map[i];
-            dst[n].offset += base;
-            n += 1;
-            i += 1;
+macro_rules! windows {
+    ($core:path, $dma:path) => {
+        &{
+            let parts = [
+                (0, $core),
+                (SRAM + RESERVED, qcom_ipa::regs::uc::UC),
+                (crate::MAILBOX, qcom_ipa::monitor::MAILBOX),
+                (GSI, $dma),
+            ];
+            let mut dst = [$core[0];
+                $core.len()
+                    + qcom_ipa::regs::uc::UC.len()
+                    + qcom_ipa::monitor::MAILBOX.len()
+                    + $dma.len()];
+            let mut window = 0;
+            let mut n = 0;
+            while window < parts.len() {
+                let (base, map) = parts[window];
+                let mut i = 0;
+                while i < map.len() {
+                    dst[n] = map[i];
+                    dst[n].offset += base;
+                    n += 1;
+                    i += 1;
+                }
+                window += 1;
+            }
+            dst
         }
-        window += 1;
-    }
-    dst
-};
+    };
+}
+/// All four synthetic MMIO windows, for the trace ordering oracles.
+pub const MAP: hw::RegMap = windows!(qcom_ipa::regs::IPA, qcom_gsi::regs::GSI);
+/// The same windows with the 5.5 registers.
+pub const MAP5: hw::RegMap = windows!(qcom_ipa::regs::v5::IPA5, qcom_gsi::regs::v5::GSI5);
 
 /// Event-ring doorbells in `group` return credits to a 256-byte event
 /// ring below 4 GiB. They never publish packet memory or another queue.

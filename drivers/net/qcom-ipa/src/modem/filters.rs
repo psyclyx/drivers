@@ -7,14 +7,14 @@
 //! linux: ipa3_copy_ul_filter_rule_to_ipa, ipa3_wwan_add_ul_flt_rule_to_ipa,
 //! ipahal_fltrt.c and ipa_qmi_service_v01.h.
 use crate::{
-    Controller, Invalid, Result,
+    Controller, Invalid, Result, Version,
     error::wire,
     tables::{Key, List},
 };
 use hw::{DmaBuffer, Mmio};
 use ipa::{
     Ip, MISS, Table,
-    rule::{Action, Attributes, Equation as E, Filter, Masked, Range, Rule, Target, Wide},
+    rule::{Action, Attributes, Equation as E, Filter, Masked, Range, Rule, Target, Wide, v5},
 };
 use qmi::{
     Status,
@@ -59,6 +59,7 @@ pub struct Policy {
     /// Local filtered producer. Any explicit source in the request must agree.
     pub source: u8,
     /// Lowest numeric priority value. Later rules have lower precedence.
+    /// The last rule must stay below 1024, or 256 on IPA 5.5.
     pub priority: u16,
     /// First hardware rule ID assigned to legacy handle-based commands.
     pub first_legacy_id: u16,
@@ -115,6 +116,7 @@ impl Bank {
 pub struct Plan<'a> {
     request: Install<'a>,
     policy: Policy,
+    version: Version,
     routes: u8,
     sizes: [usize; 4],
     counts: [u32; 2],
@@ -204,6 +206,20 @@ impl Compiled {
             equations: &self.entries[..self.n],
         }
     }
+    fn bytes(&self, version: Version, table: Table) -> Result<usize> {
+        match version {
+            Version::V4_11 => self.rule().bytes(table),
+            Version::V5_5 => v5::Rule::from(self.rule()).bytes(table),
+        }
+        .map_err(wire)
+    }
+    fn encode(&self, version: Version, table: Table, dst: &mut [u8]) -> Result<usize> {
+        match version {
+            Version::V4_11 => self.rule().encode(table, dst),
+            Version::V5_5 => v5::Rule::from(self.rule()).encode(table, dst),
+        }
+        .map_err(wire)
+    }
 }
 impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
     /// Check every rule, list, selector and count before any DMA publication.
@@ -217,7 +233,12 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         {
             return Err(Invalid::Target.into());
         }
-        Plan::check(request, policy, self.config.layout.modem_routes)
+        Plan::check(
+            request,
+            policy,
+            self.version,
+            self.config.layout.modem_routes,
+        )
     }
 }
 impl<'a> Plan<'a> {
@@ -265,7 +286,7 @@ impl<'a> Plan<'a> {
         result.comparisons(&v.matches)?;
         Ok(result)
     }
-    fn check(request: Install<'a>, policy: Policy, routes: u8) -> Result<Self> {
+    fn check(request: Install<'a>, policy: Policy, version: Version, routes: u8) -> Result<Self> {
         let count = request.list.len();
         let limit = match (request.list, request.extended) {
             (spec::List::Legacy(_), true) => return Err(Invalid::Message.into()),
@@ -288,6 +309,7 @@ impl<'a> Plan<'a> {
         let mut plan = Self {
             request,
             policy,
+            version,
             routes,
             sizes: [8; 4],
             counts: [0; 2],
@@ -311,7 +333,7 @@ impl<'a> Plan<'a> {
                     ip,
                     hashed: v.hashed,
                 };
-                plan.sizes[bank.index()] += eq.rule().bytes(Table::Filter(ip)).map_err(wire)?;
+                plan.sizes[bank.index()] += eq.bytes(version, Table::Filter(ip))?;
                 plan.counts[family] += 1;
             }
         }
@@ -370,11 +392,11 @@ impl<'a> Plan<'a> {
             if v.hashed == bank.hashed && self.policy.encoding.families(v.family)?[bank.index() / 2]
             {
                 let eq = self.compile(index, &v)?;
-                n += eq.rule().encode(table, &mut dst[n..]).map_err(wire)?;
+                n += eq.encode(self.version, table, &mut dst[n..])?;
             }
         }
         dst[n..].fill(0);
-        List::publish(table, dst, buffer)
+        List::publish(self.version, table, dst, buffer)
     }
     /// Build a success receipt after validation. Only legacy commands use
     /// the handle and index arrays. Other commands only use the ID array.
