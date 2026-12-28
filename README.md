@@ -42,14 +42,17 @@ Each row links to a driver or family crate and its model where available.
 | sound | [`pure-hda`](drivers/sound/hda/) | Intel HD Audio controller and codecs with the scoped generic parser; sync verb submit/poll, `Escalation` command-mode ladder (`sound/hda/{core,common,controllers/intel.c,codecs/generic.c}`) + [`pure-hda-model`](drivers/sound/hda/model/) (controller, virtual codec, stream DMA) |
 | sound | [`pure-hda-core`](drivers/sound/hda-core/) | Family crate for hda/sof: the HD Audio controller and stream descriptor register layouts, the `LLCH` capability walk, the shared stream descriptor steps (`include/sound/hda_register.h`, `sound/hda/core/ext`) |
 | sound | [`pure-q6audio`](drivers/sound/q6audio/) | Qualcomm QDSP6 audio service clients over APR for AFE, ASM and ADM + [`pure-q6audio-model`](drivers/sound/q6audio/model/) |
+| sound | [`pure-q6apm`](drivers/sound/q6apm/) | Qualcomm AudioReach graphs, shared memory streams and LPASS resource votes + [`pure-q6apm-model`](drivers/sound/q6apm/model/) |
 | sound | [`pure-q6listen`](drivers/sound/q6listen/) | Qualcomm Listen Stream Manager for keyword detection and look-ahead capture over APR + [`pure-q6listen-model`](drivers/sound/q6listen/model/) |
 | sound | [`pure-q6voice`](drivers/sound/q6voice/) | Qualcomm ADSP CVD voice manager, vocoder stream and voice processor + [`pure-q6voice-model`](drivers/sound/q6voice/model/) |
 | sound | [`pure-qcom-swr`](drivers/sound/qcom-swr/) | Qualcomm LPASS SoundWire bus manager, command FIFO and banked streams + [`pure-qcom-swr-model`](drivers/sound/qcom-swr/model/) |
 | sound | [`pure-qcom-uaudio`](drivers/sound/qcom-uaudio/) | Qualcomm USB audio QMI stream service and DSP DMA leases + [`pure-qcom-uaudio-model`](drivers/sound/qcom-uaudio/model/) |
 | sound | [`pure-sia8109`](drivers/sound/sia8109/) | SI-IN SIA8109 amplifier with one-wire mode selection + [`pure-sia8109-model`](drivers/sound/sia8109/model/) |
+| sound | [`pure-tfa98xx`](drivers/sound/tfa98xx/) | NXP/Goodix TFA986x, TFA9873 and TFA9874 smart amplifiers with container tuning + [`pure-tfa98xx-model`](drivers/sound/tfa98xx/model/) |
 | sound | [`pure-sof`](drivers/sound/sof/) | Sound Open Firmware host side for Intel cAVS 1.5–2.5 / ACE 1.0–3.0 DSPs: chip rows, core power/reset/stall, ROM handshake and HD Audio code-loader download (Skylake/Kabylake: the code-loader DMA in BAR 4), `FW_READY`, IPC3 and IPC4 channels (sync submit/poll + `async` wrapper), IPC4 library loading, D0i3, firmware image parsing (`XMan`, Reef, `$AE1`/`$AM1`), panic/oops decode → `Escalation` (`sound/soc/sof/{ipc3,ipc4,loader,core}*.c`, `sound/soc/sof/intel/{hda-dsp,hda-loader,hda-ipc,hda-stream,hda-ctrl,hda-loader-skl,cnl,mtl,lnl}.c`) + [`pure-sof-model`](drivers/sound/sof/model/) (DSP, ROM incl. Skylake's code-loader DMA, minimal IPC3/IPC4 firmware with library loading) |
 | sound | [`pure-usb-audio`](drivers/sound/usb-audio/) | USB Audio Class 1/2 over [`pure-usb`](subsys/usb/): class descriptors, format/rate selection, the UAC2 clock walk, isochronous sizing with feedback (`sound/usb/{card,stream,format,clock,endpoint,pcm,quirks}.c`); model in [`pure-usb-model`](subsys/usb/model/) |
 | sound | [`pure-wcd937x`](drivers/sound/wcd937x/) | Qualcomm WCD9370 and WCD9375 SoundWire codec, microphone and headset control + [`pure-wcd937x-model`](drivers/sound/wcd937x/model/) |
+| sound | [`pure-wcd939x`](drivers/sound/wcd939x/) | Qualcomm WCD9395 SoundWire codec with headphone, earpiece, four converters and microphone supplies + [`pure-wcd939x-model`](drivers/sound/wcd939x/model/) |
 
 #### Buses and peripherals · I²C, PCI, serial, SPI, USB and virtio (24)
 
@@ -295,6 +298,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-intel-lpss`](drivers/platform/intel-lpss/) | Intel LPSS glue for the I2C/UART/SPI functions: identification, reset and remap, the fractional clock divider, LTR, SSP DMA glue, suspend context, the PCI and ACPI tables; hands the host controller window to its own driver (`drivers/mfd/intel-lpss{,-pci,-acpi}.c`) + [`pure-intel-lpss-model`](drivers/platform/intel-lpss/model/); model-only |
 | platform | [`pure-lpass-lpi`](drivers/platform/lpass-lpi/) | Qualcomm LPASS low-power island pinmux, GPIO and slew controls + [`pure-lpass-lpi-model`](drivers/platform/lpass-lpi/model/) |
 | platform | [`pure-qcom-apr`](drivers/platform/qcom-apr/) | Shared Qualcomm Asynchronous Packet Router service ports + [`pure-qcom-apr-model`](drivers/platform/qcom-apr/model/) |
+| platform | [`pure-qcom-gpr`](drivers/platform/qcom-gpr/) | Shared Qualcomm Generic Packet Router channel for AudioReach clients + [`pure-qcom-gpr-model`](drivers/platform/qcom-gpr/model/) |
 | platform | [`pure-qcom-dsp-dma`](drivers/platform/qcom-dsp-dma/) | Qualcomm DSP DMA mappings, context tags and page retirement for audio and FastRPC + [`pure-qcom-dsp-dma-model`](drivers/platform/qcom-dsp-dma/model/) |
 | platform | [`pure-qcom-dsprm`](drivers/platform/qcom-dsprm/) | Qualcomm ADSP low-power voting and CDSP resource management + [`pure-qcom-dsprm-model`](drivers/platform/qcom-dsprm/model/) |
 | platform | [`pure-qcom-fastrpc`](drivers/platform/qcom-fastrpc/) | Qualcomm FastRPC DSP sessions, calls and shared memory + [`pure-qcom-fastrpc-model`](drivers/platform/qcom-fastrpc/model/) |
@@ -453,6 +457,8 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-afbc`](spec/afbc/) | Packed AFBC superblock grids and header and payload extents |
 | [`pure-aoc-command`](spec/aoc-command/) | AoC command and container headers |
 | [`pure-apr`](spec/apr/) | Qualcomm Asynchronous Packet Router v2 headers, replies and routing |
+| [`pure-gpr`](spec/gpr/) | Qualcomm Generic Packet Router headers, replies and port addresses |
+| [`pure-audioreach`](spec/audioreach/) | Qualcomm AudioReach graph, media, shared memory and resource messages |
 | [`pure-arm-mpidr`](spec/arm-mpidr/) | Arm affinity fields shared by CPU and interrupt controllers |
 | [`pure-binary32`](spec/binary32/) | Integer conversion of IEEE 754 binary32 protocol fields |
 | [`pure-binary64`](spec/binary64/) | Integer conversion of IEEE 754 binary64 fields |

@@ -23,6 +23,18 @@ pub enum Cpu {
     Primary,
     /// CPU1 command FIFO on revision 1.6.
     Secondary,
+    /// Registers of execution environment one on revision 2.x.
+    Environment,
+}
+
+impl Cpu {
+    /// Largest manager port number.
+    const fn ports(self) -> u8 {
+        match self {
+            Self::Primary | Self::Secondary => 8,
+            Self::Environment => 14,
+        }
+    }
 }
 
 /// SWRM hardware revision.
@@ -37,6 +49,12 @@ pub enum Version {
     V1p5p1 = 0x0105_0001,
     /// 1.6.
     V1p6 = 0x0106_0000,
+    /// 2.0.
+    V2p0 = 0x0200_0000,
+    /// 2.1.
+    V2p1 = 0x0201_0000,
+    /// 2.2.
+    V2p2 = 0x0202_0000,
 }
 
 #[derive(Clone, Copy)]
@@ -46,14 +64,26 @@ struct Features {
     continuation: bool,
     bus_reset: bool,
     special_delay: bool,
+    environment: bool,
 }
-const REVISIONS: [Features; 4] = [
+const fn second(version: Version) -> Features {
+    Features {
+        version,
+        link: true,
+        continuation: true,
+        bus_reset: true,
+        special_delay: false,
+        environment: true,
+    }
+}
+const REVISIONS: [Features; 7] = [
     Features {
         version: Version::V1p3,
         link: false,
         continuation: false,
         bus_reset: false,
         special_delay: true,
+        environment: false,
     },
     Features {
         version: Version::V1p5,
@@ -61,6 +91,7 @@ const REVISIONS: [Features; 4] = [
         continuation: false,
         bus_reset: false,
         special_delay: false,
+        environment: false,
     },
     Features {
         version: Version::V1p5p1,
@@ -68,6 +99,7 @@ const REVISIONS: [Features; 4] = [
         continuation: true,
         bus_reset: true,
         special_delay: false,
+        environment: false,
     },
     Features {
         version: Version::V1p6,
@@ -75,7 +107,11 @@ const REVISIONS: [Features; 4] = [
         continuation: true,
         bus_reset: true,
         special_delay: false,
+        environment: false,
     },
+    second(Version::V2p0),
+    second(Version::V2p1),
+    second(Version::V2p2),
 ];
 impl Version {
     fn info(self) -> Features {
@@ -84,10 +120,18 @@ impl Version {
             Self::V1p5 => REVISIONS[1],
             Self::V1p5p1 => REVISIONS[2],
             Self::V1p6 => REVISIONS[3],
+            Self::V2p0 => REVISIONS[4],
+            Self::V2p1 => REVISIONS[5],
+            Self::V2p2 => REVISIONS[6],
         }
     }
     pub(crate) fn special_delay(self) -> bool {
         self.info().special_delay
+    }
+    /// Control through the registers of one execution environment, with
+    /// PCM on every port.
+    pub(crate) fn environment(self) -> bool {
+        self.info().environment
     }
 }
 /// Hardware capability limits after applying platform constraints.
@@ -120,7 +164,9 @@ impl Detected {
             .find(|i| i.version as u32 == version)
             .ok_or(Error::Unsupported(Unsupported::Version(version)))?
             .version;
-        if cfg.cpu == Cpu::Secondary && version != Version::V1p6 {
+        if cfg.cpu == Cpu::Secondary && version != Version::V1p6
+            || (cfg.cpu == Cpu::Environment) != version.environment()
+        {
             return Err(Error::Unsupported(Unsupported::Cpu));
         }
         let read_depth = p.get(Params::RD_FIFO_DEPTH) as u8;
@@ -221,6 +267,9 @@ pub struct Config {
     pub devices: u8,
     /// Maximum manager port number.
     pub ports: u8,
+    /// Generate the frame synchronization in the manager, as the
+    /// Bluetooth link does. The bus reset of the start is left out.
+    pub self_sync: bool,
     /// Issue implementation-defined clock divider writes.
     pub div2: bool,
     /// All peers support clock stop mode zero.
@@ -240,6 +289,7 @@ impl Config {
             cpu,
             devices: 6,
             ports: 8,
+            self_sync: false,
             div2: true,
             mode_zero: false,
             timeouts: Timeouts::LINUX,
@@ -250,7 +300,7 @@ impl Config {
         if self.devices == 0
             || self.devices > wire::DEVICES
             || self.ports == 0
-            || self.ports > 8
+            || self.ports > self.cpu.ports()
             || self.retries.hardware > 15
         {
             return Err(Error::Invalid(Invalid::Config));
@@ -313,9 +363,10 @@ pub struct Controller<M, const N: usize> {
     pub(crate) status: u32,
     pub(crate) bank: Bank,
     pub(crate) live: [Option<Active>; N],
-    pub(crate) words: [Option<u8>; 8],
-    pub(crate) pcm: u8,
-    pub(crate) managers: u8,
+    pub(crate) words: [Option<u8>; 14],
+    pub(crate) pcm: u16,
+    pub(crate) broadcast: bool,
+    pub(crate) managers: u16,
 }
 impl<M: Mmio, const N: usize> Controller<M, N> {
     /// Attach an AHB window and an optional independent HCTL window.
@@ -338,9 +389,10 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             status: 0,
             bank: Bank::Zero,
             live: [None; N],
-            words: [None; 8],
+            words: [None; 14],
             pcm: 0,
             managers: 0,
+            broadcast: false,
         })
     }
     /// Integration parameters.
@@ -370,7 +422,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.bank
     }
     /// Mask of active manager ports, bit zero for port one.
-    pub const fn active(&self) -> u8 {
+    pub const fn active(&self) -> u16 {
         self.managers
     }
     pub(crate) fn caps(&self) -> Result<Detected> {
@@ -446,12 +498,17 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.finish(h, result, State::Ready)
     }
     async fn link<H: Sleep + Diag + ?Sized>(&self, h: &H, active: bool) -> Result<()> {
-        if self.caps()?.version.info().link {
+        let flags = self.caps()?.version.info();
+        if flags.link {
             wait::bit(
                 h,
                 Wait::Clock,
                 &self.io,
-                regs::COMP_STATUS,
+                if flags.environment {
+                    regs::EE1_LINK_STATUS
+                } else {
+                    regs::COMP_STATUS
+                },
                 Field::bit(0),
                 active,
                 self.cfg.timeouts.clock,
@@ -484,7 +541,12 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             self.enable_irqs(0);
             self.io.write(regs::COMP_SW_RESET, 1);
             self.io.write(regs::COMP_SW_RESET, 1);
-            if self.caps()?.version.info().bus_reset {
+            let flags = self.caps()?.version.info();
+            if flags.environment {
+                self.settle(h, Wait::Reset, regs::COMP_SW_RESET, Field::range(0, 32))
+                    .await?;
+            }
+            if flags.bus_reset && !self.cfg.self_sync {
                 self.io.write(regs::MCP_BUS_CTRL, 1);
             }
             delay(h, self.cfg.timeouts.reset).await;
@@ -514,6 +576,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
     }
     fn clear_live(&mut self) {
         self.pending = false;
+        self.broadcast = false;
         self.status = 0;
         self.bank = Bank::Zero;
         self.rtag = 0;
@@ -523,23 +586,69 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.words.fill(None);
         self.live.fill(None);
     }
+    async fn settle<H: Sleep + Diag + ?Sized>(
+        &self,
+        h: &H,
+        what: Wait,
+        reg: Reg<u32>,
+        field: Field<u32>,
+    ) -> Result<()> {
+        wait::field(h, what, &self.io, reg, field, 0, self.cfg.timeouts.clock).await?;
+        Ok(())
+    }
+    /// Start the link of a revision before 2.0.
+    async fn start_link<H: Sleep + Diag + ?Sized>(&self, h: &H) -> Result<()> {
+        self.io.write(regs::MCP_BUS_CTRL, 2);
+        self.io.write(regs::COMP_CFG, 2);
+        self.clear_irqs(u32::MAX);
+        self.enable_irqs(self.cfg.cpu.irq_mask());
+        self.io.write(regs::COMP_CFG, 3);
+        self.link(h, true).await
+    }
+    /// Revision 2.x starts the link twice. Enumeration and interrupts stay
+    /// off while a bus reset and a clock stop bring all peripherals to a
+    /// known state.
+    async fn start_environment<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
+        self.io.write(regs::LINK_MANAGER_EE, 1);
+        if self.cfg.self_sync {
+            self.io.write(regs::SELF_GENERATE_FRAME_SYNC, 1);
+        }
+        self.io.write(regs::COMP_CFG, 2);
+        self.clear_irqs(u32::MAX);
+        self.enable_irqs(0);
+        self.io.write(regs::COMP_FEATURE_CFG, 0x140e);
+        self.io.write(regs::COMP_CFG, 3);
+        self.io.write(regs::EE1_CLK_CTRL, 1);
+        self.link(h, true).await?;
+        self.io.write(regs::MCP_BUS_CTRL, 1);
+        self.settle(h, Wait::Reset, regs::COMP_STATUS, Field::bit(1))
+            .await?;
+        self.stop_clock(h).await?;
+        self.link(h, false).await?;
+        self.io.write(regs::ENUMERATOR_CFG, 1);
+        self.io.write(regs::COMP_FEATURE_CFG, 0x40e);
+        self.clear_irqs(self.cfg.cpu.done() | regs::IGNORED);
+        self.enable_irqs(self.cfg.cpu.irq_mask());
+        self.io.write(regs::EE1_CLK_CTRL, 1);
+        self.link(h, true).await
+    }
     async fn initialize<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         let flags = self.caps()?.version.info();
         let clock = self.cfg.clock;
         let control = clock.control(clock as u32, clock.shape(0)?, regs::FrameControl(0))?;
         let old = self.get(regs::MCP_CFG)?;
         self.io.write(regs::frame(Bank::Zero), control);
-        self.io.write(regs::ENUMERATOR_CFG, 1);
+        self.io
+            .write(regs::ENUMERATOR_CFG, u32::from(!flags.environment));
         self.io
             .write(regs::MCP_CFG, (old & !0x003e_0002) | (0x1f << 17));
         self.io
             .write(regs::CMD_FIFO_CFG, u32::from(self.cfg.retries.hardware));
-        self.io.write(regs::MCP_BUS_CTRL, 2);
-        self.io.write(regs::COMP_CFG, 2);
-        self.clear_irqs(u32::MAX);
-        self.enable_irqs(self.cfg.cpu.irq_mask());
-        self.io.write(regs::COMP_CFG, 3);
-        self.link(h, true).await?;
+        if flags.environment {
+            self.start_environment(h).await?;
+        } else {
+            self.start_link(h).await?;
+        }
         if flags.continuation {
             let val = self.get(regs::CMD_FIFO_CFG)?;
             self.io.write(regs::CMD_FIFO_CFG, val | 1 << 31);
@@ -596,7 +705,11 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         enter(h, &mut self.state, State::Changing);
         let result = async {
             self.claim_gate(h).await?;
-            self.io.write(regs::MCP_BUS_CTRL, 2);
+            if self.caps()?.version.environment() {
+                self.io.write(regs::EE1_CLK_CTRL, 1);
+            } else {
+                self.io.write(regs::MCP_BUS_CTRL, 2);
+            }
             self.clear_irqs(regs::CLASH);
             self.enable_irqs(self.cfg.cpu.irq_mask());
             delay(h, self.cfg.timeouts.reset).await;

@@ -18,6 +18,8 @@ hw::errors! {
         Port => "Channel prepare status",
         /// Peripheral enumeration.
         Enumerate => "Peripheral enumeration",
+        /// Manager or bus reset.
+        Reset => "Manager or bus reset",
         /// Automatic enumerator idle.
         Idle => "Automatic enumerator idle",
     }

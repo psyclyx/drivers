@@ -35,6 +35,30 @@ follow [the Qualcomm pinctrl-lpi driver](https://github.com/LineageOS/android_ke
   another `offline`. On normal `stop`, supply the original firmware
   snapshots or an empty slice to leave the configured state.
 
+## SM8850
+
+The island of SM8850 (`lpi_pinctrl@07760000` in the OnePlus 15
+devicetree) is a table for the existing programming model, so there is
+no new code. It has 23 pads in slots 0 through 22. Every slew field is
+in the control word of its pad at bit 11, `Slew::Local(11)`, and no
+auxiliary window exists. The vendor driver differs from the Holi one
+only in runtime power management of the two hardware votes.
+`tests/canoe.rs` holds the table and the groups the board uses.
+
+| Pads | Signals | Selector |
+| --- | --- | --- |
+| 0, 1, 2, 14 | Capture SoundWire clock and three data lanes | 1 |
+| 3, 4, 5 | Receive SoundWire clock and two data lanes | 1 |
+| 15, 16 | Second speaker SoundWire, for the haptics | 2 |
+| 19, 20 | Bluetooth SoundWire | 3 |
+| 19, 20 | SLIMbus, not used by the board | 2 |
+
+Selectors up to 3 exist on some pads and 5 only on pad 13, a debug
+clock. The capture link wakes through a dedicated chip bit instead of a
+TLMM pin (`qcom,chip-wakeup-reg`), which the caller supplies as the
+checked gate provider. The board disables all digital microphone
+groups and has no LPI speaker amplifier.
+
 ## Codec pin groups
 
 The [codec pinctrl driver](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/msm-cdc-pinctrl.c)
@@ -77,9 +101,10 @@ keep those gates off.
 | Drive strength, selector, slew and control fields | T1/T3 | Two property tests and five Kani harnesses |
 | Pin programming | T2 | Simulated levels, glitch checks, local and shared slew, blocked writes, invalid groups, restart and state restoration |
 | Codec groups | T2 | Shared clients, alternate profiles, gate ordering, lost updates, partial transitions, LPASS restart and restoration |
+| SM8850 table | T2 | Control words of all four board groups, refused selectors |
 | MMIO | T2 | Fence and sync audits, removal over all 67 pad and 147 combined pad and TLMM accesses |
 
-18 tests passed natively and under Miri with four property cases.
+20 tests passed natively and the 18 of Holi under Miri with four property cases.
 The x86-64 debug `Send` resume future is 144 bytes.
 The WASI demo restores a pad after power loss. Criterion covers the
 GPIO data path. No benchmark measurements.

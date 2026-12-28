@@ -13,7 +13,7 @@ use soundwire_model::{Command as Transfer, Memory, Model as Bus, Peripheral, Tar
 use std::collections::{BTreeMap, VecDeque};
 
 /// Optional hardware control window in this synthetic BAR.
-pub const GATE: usize = 0x2000;
+pub const GATE: usize = 0x6000;
 /// Manager resources and operation latency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -90,6 +90,7 @@ pub struct Model<T = Memory> {
     flags: u32,
     gate: u32,
     boot: Option<Instant>,
+    bus_reset: Option<Instant>,
     job: Option<Job>,
     link: bool,
     ready: VecDeque<u32>,
@@ -121,6 +122,7 @@ impl<T: Target> Model<T> {
             flags: 0,
             gate: 0xaf,
             boot: None,
+            bus_reset: None,
             job: None,
             link: false,
             ready: VecDeque::new(),
@@ -194,6 +196,7 @@ impl<T: Target> Model<T> {
     fn clear(&mut self) {
         self.flags = 0;
         self.boot = None;
+        self.bus_reset = None;
         self.job = None;
         self.link = false;
         self.ready.clear();
@@ -201,6 +204,29 @@ impl<T: Target> Model<T> {
         for node in self.bus.devices.values_mut() {
             node.reset();
         }
+    }
+    fn second(&self) -> bool {
+        self.cfg.cpu == Cpu::Environment
+    }
+    /// Offsets of the first interface for those of execution environment
+    /// one. The first interface itself is not usable on revision 2.x.
+    fn alias(&self, o: usize) -> Option<usize> {
+        const PAIRS: [(usize, usize); 7] = [
+            (0x5000, 0x200),
+            (0x5004, 0x210),
+            (0x5008, 0x208),
+            (0x5020, 0x300),
+            (0x5024, 0x304),
+            (0x5040, 0x318),
+            (0x5050, 0x30c),
+        ];
+        if !self.second() {
+            return (o < 0x4000 || o == GATE).then_some(o);
+        }
+        if (0x200..0x214).contains(&o) || matches!(o, 0x300 | 0x304 | 0x30c | 0x318..0x338) {
+            return None;
+        }
+        Some(PAIRS.iter().find(|p| p.0 == o).map_or(o, |p| p.1))
     }
     fn enumerated(&self) -> bool {
         self.link && self.value(regs::ENUMERATOR_CFG) & 1 != 0
@@ -237,8 +263,16 @@ impl<T: Target> Model<T> {
             reg,
             value: (!read).then_some(value),
         };
+        let second = self.second();
+        if second && device == wire::BROADCAST && self.bus.devices.is_empty() {
+            self.raise(regs::IGNORED);
+        }
         let Ok(v) = self.bus.command(command) else {
-            self.raise(regs::CMD_ERROR);
+            self.raise(if second {
+                regs::IGNORED
+            } else {
+                regs::CMD_ERROR
+            });
             return;
         };
         if read {
@@ -306,7 +340,14 @@ impl<T: Target> Model<T> {
     }
 }
 impl<T: Target> DwordRegs for Model<T> {
-    fn read_dword(&mut self, _: &mut Ctx, o: usize) -> u32 {
+    fn read_dword(&mut self, cx: &mut Ctx, o: usize) -> u32 {
+        let Some(o) = self.alias(o) else { return 0 };
+        if o == regs::EE1_LINK_STATUS.offset {
+            return u32::from(self.link);
+        }
+        if self.second() && o == regs::COMP_STATUS.offset {
+            return u32::from(self.bus_reset.is_some_and(|t| cx.now() < t)) << 1;
+        }
         if o == GATE {
             return self.gate;
         }
@@ -360,6 +401,10 @@ impl<T: Target> DwordRegs for Model<T> {
         self.registers.get(&o).copied().unwrap_or(0)
     }
     fn write_dword(&mut self, cx: &mut Ctx, o: usize, v: u32) {
+        let Some(o) = self.alias(o) else {
+            self.raise(regs::CMD_ERROR);
+            return;
+        };
         if o == GATE {
             if self.fault != Some(Fault::Gate) {
                 self.gate = v;
@@ -382,14 +427,25 @@ impl<T: Target> DwordRegs for Model<T> {
         }
         self.registers.insert(o, v);
         if o == regs::COMP_CFG.offset {
-            if v & 1 != 0 {
+            if v & 1 != 0 && !self.second() {
                 self.start(cx);
-            } else {
+            } else if v & 1 == 0 {
                 self.link = false;
                 self.boot = None;
             }
         }
-        if o == regs::MCP_BUS_CTRL.offset && v == 2 && self.value(regs::COMP_CFG) & 1 != 0 {
+        if self.second() && o == regs::MCP_BUS_CTRL.offset && v == 1 && self.link {
+            self.bus_reset = Some(cx.now() + self.cfg.startup);
+            for d in self.bus.devices.values_mut() {
+                d.reset();
+            }
+        }
+        if (if self.second() {
+            o == regs::EE1_CLK_CTRL.offset && v == 1 && self.value(regs::LINK_MANAGER_EE) == 1
+        } else {
+            o == regs::MCP_BUS_CTRL.offset && v == 2
+        }) && self.value(regs::COMP_CFG) & 1 != 0
+        {
             for d in self.bus.devices.values_mut() {
                 d.stopped = false;
             }
@@ -438,7 +494,7 @@ impl<T: Target> Device for Model<T> {
             self.raise(regs::RESET_DONE);
             if self.fault == Some(Fault::Enumerate) {
                 self.raise(regs::ENUM_FAILED);
-            } else if !self.bus.devices.is_empty() {
+            } else if self.enumerated() && !self.bus.devices.is_empty() {
                 self.raise(regs::CHANGED);
             }
         }

@@ -47,8 +47,8 @@ enum Active {
 /// alongside the consumer-side `lpass_clock::Manager`.
 #[must_use]
 pub struct Clocks {
-    sources: [Option<Source>; 10],
-    active: [Option<Active>; 10],
+    sources: [Option<Source>; Clock::ORDER.len()],
+    active: [Option<Active>; Clock::ORDER.len()],
     enabled: Mask,
     generation: u64,
 }
@@ -56,7 +56,7 @@ impl Clocks {
     /// Bind logical resources to caller-supplied hardware blocks or
     /// rates. Omitted resources report unsupported on acquisition.
     pub fn new(entries: &[(Clock, Source)]) -> Result<Self> {
-        let mut sources: [Option<Source>; 10] = [None; 10];
+        let mut sources: [Option<Source>; Clock::ORDER.len()] = [None; Clock::ORDER.len()];
         for &(clock, source) in entries {
             source.check()?;
             let i = clock as usize;
@@ -72,7 +72,7 @@ impl Clocks {
         }
         Ok(Self {
             sources,
-            active: [None; 10],
+            active: [None; Clock::ORDER.len()],
             enabled: Mask::NONE,
             generation: 0,
         })

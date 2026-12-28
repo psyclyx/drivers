@@ -167,6 +167,43 @@ hw::regs! {
 }
 
 hw::regs! {
+    /// Registers that only codec 2.8 has, or keeps elsewhere.
+    /// linux: lpass-cdc-registers.h.
+    pub map LPASS_CDC {
+        /// Bypass of the voice activity detector of a decimator.
+        TX0_TX_PATH_CFG2: u32 = 0x0430, array(8,0x80), unordered;
+        /// Adaptive block of a decimator, by dword.
+        TX_ADPT0_ADPT_CTRL: u32 = 0x0800, array(0x100,4), unordered;
+        /// Receive SoundWire data format.
+        RX_TOP_SWR_CTRL: u32 = 0x1008, unordered;
+        /// Second interpolator, by dword.
+        RX_RX1_RX_PATH: u32 = 0x14c0, array(20,4), unordered;
+        /// Third interpolator, by dword.
+        RX_RX2_RX_PATH: u32 = 0x1580, array(20,4), unordered;
+        /// Battery current decoder clock, path and request.
+        RX_CB_DECODE_CB_DECODE_CTL1: u32 = 0x1600, array(3,4), unordered;
+        /// First compander zone.
+        RX_COMPANDER0_CTL10: u32 = 0x1828, array(9,4), unordered;
+        /// Second compander, by dword.
+        RX_COMPANDER1: u32 = 0x1860, array(20,4), unordered;
+    }
+}
+
+hw::regs! {
+    /// Clock registers of the second speaker macro, in its own window.
+    pub map WSA2 {
+        /// Master clock.
+        WSA2_CLK_RST_CTRL_MCLK_CONTROL: u32 = 0x00, unordered;
+        /// Frame counter.
+        WSA2_CLK_RST_CTRL_FS_CNT_CONTROL: u32 = 0x04, unordered;
+        /// SoundWire host clock and reset.
+        WSA2_CLK_RST_CTRL_SWR_CONTROL: u32 = 0x08, unordered;
+        /// Clock frequency selector.
+        WSA2_TOP_FREQ_MCLK: u32 = 0x88, unordered;
+    }
+}
+
+hw::regs! {
     /// Receive clock source mux.
     pub map MUX {
         /// Select receive core clock.
@@ -174,8 +211,10 @@ hw::regs! {
     }
 }
 
-/// Path stride for interpolators and decimators.
+/// Path stride for decimators and filters, and for interpolators before 2.8.
 pub const PATH: usize = 0x80;
+/// Dbg PDM rate controls of the adaptive block, from its control.
+pub(crate) const ADAPT_PDM: usize = 0x34;
 /// Logical start of the RX register map.
 pub const RX_BASE: usize = 0x1000;
 /// Logical start of the VA register map.

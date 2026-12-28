@@ -233,3 +233,45 @@ fn replaced_target_never_receives_an_old_bank_teardown() {
     s.run(c.configure(&s, schedule)).unwrap();
     s.run(c.disable(&s)).unwrap();
 }
+#[test]
+fn second_generation_ports() {
+    let cfg = Config {
+        cpu: Cpu::Environment,
+        ports: 14,
+        ..config()
+    };
+    let hardware = ModelConfig {
+        revision: qcom_swr::Version::V2p0 as u32,
+        cpu: Cpu::Environment,
+        params: ModelConfig::default()
+            .params
+            .with(regs::Params::DOUT_PORTS, 12)
+            .with(regs::Params::DIN_PORTS, 0),
+        ..ModelConfig::default()
+    };
+    let (s, mut c) = world_with(&cfg, hardware);
+    s.run(c.start(&s)).unwrap();
+    let mut path = route(1, 3);
+    path.manager.port = port(12);
+    let paths = [path];
+    let schedule = Clock::Mhz9p6.schedule(9_600_000, &paths).unwrap();
+    s.run(c.configure(&s, schedule)).unwrap();
+    assert_eq!(c.active(), 1 << 11);
+    s.with_device(|m, _| {
+        assert_eq!(m.value(regs::port(regs::DP_PCM_PORT_CTRL, port(12))), 3);
+        assert_eq!(m.value(regs::COMP_FEATURE_CFG), 0x40e);
+        let control = regs::banked(regs::DP_PORT_CTRL_BANK, port(12), Bank::One);
+        assert_eq!(m.value(control) >> 24, 3);
+    });
+    s.run(c.disable(&s)).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.value(regs::port(regs::DP_PCM_PORT_CTRL, port(12))), 0);
+    });
+    path.manager.port = port(13);
+    let paths = [path];
+    let schedule = Clock::Mhz9p6.schedule(9_600_000, &paths).unwrap();
+    assert_eq!(
+        s.run(c.configure(&s, schedule)),
+        Err(Error::Invalid(Invalid::Port))
+    );
+}

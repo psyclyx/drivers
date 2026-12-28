@@ -18,7 +18,7 @@ pub(super) struct Mics {
     bcs: Option<u8>,
 }
 impl Mics {
-    pub(super) fn add(&mut self, cfg: Config, c: Capture) {
+    pub(super) fn add(&mut self, cfg: Config, version: Version, c: Capture) {
         let div = match c.path.bank {
             Bank::Tx => cfg.tx_dmic,
             Bank::Va if c.rate > 16000 && cfg.va_dmic == Divider::Div16 => Divider::Div8,
@@ -32,17 +32,23 @@ impl Mics {
                 if n < 4 {
                     return;
                 }
-                &mut self.wire[usize::from((n - 4) / 2)]
+                // linux: lpass_cdc_tx_macro_enable_dec counts from one and
+                // has three dividers for the twelve channels.
+                &mut self.wire[usize::from(match (version, n) {
+                    (Version::V2p8, 4..=6) => 1,
+                    (Version::V2p8, _) => 2,
+                    _ => (n - 4) / 2,
+                })]
             }
         };
         *pair = Some(pair.map_or(div, |old| old.min(div)));
     }
 }
 impl Paths {
-    pub(super) fn mics(&self, cfg: Config) -> Mics {
+    pub(super) fn mics(&self, cfg: Config, version: Version) -> Mics {
         let mut mics = Mics::default();
         for a in self.slots.iter().flatten() {
-            mics.add(cfg, a.settings);
+            mics.add(cfg, version, a.settings);
         }
         mics
     }
@@ -95,7 +101,11 @@ impl<M: Mmio> Windows<M> {
                     self.bits(VA_TOP_CSR_DMIC_CFG, 0x80, false)?;
                 }
                 self.set(
-                    TX_TOP_CSR_SWR_MIC2_CTL.at(i, 4),
+                    match (version, i) {
+                        (Version::V2p8, 0 | 1) => TX_TOP_CSR_SWR_MIC0_CTL.at(i, 4),
+                        (Version::V2p8, _) => TX_TOP_CSR_SWR_MIC2_CTL.at(i - 2, 4),
+                        _ => TX_TOP_CSR_SWR_MIC2_CTL.at(i, 4),
+                    },
                     0xe,
                     next.wire[i].map_or(0, |d| (d as u8) << 1),
                 )?;
@@ -105,7 +115,7 @@ impl<M: Mmio> Windows<M> {
             let ch = next.bcs.unwrap_or(0);
             match version {
                 Version::V2p0 => self.latch(TX_TOP_CSR_SWR_CTRL, 0xf0, ch << 4)?,
-                Version::V2p1 => self.latch(VA_TOP_CSR_SWR_CTRL, 0xf, ch)?,
+                Version::V2p1 | Version::V2p8 => self.latch(VA_TOP_CSR_SWR_CTRL, 0xf, ch)?,
             }
             self.latch(
                 TX0_TX_PATH_SEC7,

@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-gpr-model"
+description = "Device model for pure-qcom-gpr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_gpr_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-gpr"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+gpr.workspace = true
+ipc.workspace = true
+ipc-model.workspace = true
+
+[dev-dependencies]
+qcom-gpr.workspace = true
+
+[lints]
+workspace = true

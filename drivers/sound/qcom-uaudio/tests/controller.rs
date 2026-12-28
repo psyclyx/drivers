@@ -386,3 +386,38 @@ fn pending_reply_is_never_sent_to_a_replacement_peer() {
     assert_eq!(w.issue(&mut c, PLAY, 1), Outcome::Enabled(PLAY.token));
     w.shutdown(&mut c);
 }
+/// The OnePlus 15 gives the service stream 11 and interrupter 2. Its USB
+/// core reports a freed transfer ring, which ends the stream like a
+/// disconnect.
+#[test]
+fn canoe_stream_and_ring_loss() {
+    let mut m = Memory::default();
+    let mut slots = [Slot::EMPTY];
+    let mut cfg = config();
+    cfg.interrupter = 2;
+    cfg.window.sid = 0x0b;
+    cfg.window.base = 0x1000;
+    let mut c = Controller::new(
+        &mut slots,
+        Bus {
+            domain: &mut m.domain,
+            invalidator: &mut m.flush,
+        },
+        cfg,
+    )
+    .unwrap();
+    let mut w = World::new();
+    c.start(&w.sim).unwrap();
+    assert_eq!(w.issue(&mut c, PLAY, 1), Outcome::Enabled(PLAY.token));
+    let reply = w.port.reply(0);
+    assert_eq!(reply.u8(0x1b), Ok(2));
+    let pages = reply.bytes(0x1a).unwrap();
+    assert_eq!(&pages[..8], &0xb_0000_1000u64.to_le_bytes());
+    w.port.post(stop(PLAY), 2);
+    w.disconnect(&mut c).unwrap();
+    assert_eq!(c.leases(), 0);
+    // The same device can stream again.
+    assert_eq!(w.issue(&mut c, PLAY, 3), Outcome::Enabled(PLAY.token));
+    w.shutdown(&mut c);
+    assert_eq!(m.domain.maps.len(), 0);
+}

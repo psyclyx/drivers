@@ -1,15 +1,15 @@
 //! Hardware identity, shared policy and restart.
 //! linux: bolero_soc_codec_probe, tx_macro_init, va_macro_init,
-//! rx_macro_init and rx_macro_init_bcl_pmic_reg.
+//! rx_macro_init and rx_macro_init_bcl_pmic_reg. Codec 2.8: the
+//! lpass_cdc functions of the same names.
 use crate::{
-    Error, Fault, Invalid, Result, Unsupported, Windows, capture,
+    Adaptive, Channel, Error, Fault, Invalid, Result, Unsupported, Windows, capture,
     clock::{Demand, vote},
     error::{BUSY, RATE, STATE},
     filter, playback,
     regs::{
-        PATH, RX_BCL_VBAT_DECODE_CFG1, RX_BCL_VBAT_DECODE_CTL1, RX_RX0_RX_PATH_CFG3,
-        RX_RX0_RX_PATH_SEC7, RX_RX2_RX_PATH_SEC7, TX0_TX_PATH_SEC7, VA_TOP_CSR_CORE_ID_0,
-        VA_TOP_CSR_SWR_MIC_CTL0,
+        PATH, RX_BCL_VBAT_DECODE_CFG1, RX_BCL_VBAT_DECODE_CTL1, TX0_TX_PATH_SEC7,
+        VA_TOP_CSR_CORE_ID_0, VA_TOP_CSR_SWR_MIC_CTL0,
     },
 };
 use core::time::Duration;
@@ -24,6 +24,24 @@ pub enum Version {
     V2p0,
     /// 2.1.
     V2p1,
+    /// 2.8, the LPASS codec of SM8850.
+    V2p8,
+}
+impl Version {
+    /// Distance between two interpolators.
+    pub const fn interpolator(self) -> usize {
+        match self {
+            Self::V2p0 | Self::V2p1 => PATH,
+            Self::V2p8 => 0xc0,
+        }
+    }
+    /// Distance between two companders.
+    pub const fn compander(self) -> usize {
+        match self {
+            Self::V2p0 | Self::V2p1 => 0x40,
+            Self::V2p8 => 0x60,
+        }
+    }
 }
 
 /// Revision and decimator capacities.
@@ -54,6 +72,19 @@ impl Detected {
             _ => Err(Error::Unsupported(Unsupported::Version(
                 u16::from_le_bytes([id0, id1]),
             ))),
+        }
+    }
+    /// Decode the core ID bytes including the revision, which tells 2.8
+    /// from 2.1. linux: lpass-cdc.c lpass_cdc_set_version, and
+    /// lpass-va-macro.c for the macro bits of the second byte.
+    pub const fn identify(ids: [u8; 3]) -> Result<Self> {
+        match ids {
+            [2, macros, revision] if revision >> 4 == 8 && macros & 0xe == 0xe => Ok(Self {
+                version: Version::V2p8,
+                tx: 8,
+                va: 4,
+            }),
+            [id0, id1, _] => Self::decode(id0, id1),
         }
     }
     /// Available paths in a capture bank.
@@ -122,6 +153,19 @@ pub enum Root {
     Transmit,
     /// Its own clock.
     Dedicated,
+    /// A copy of the receive core at the transmit rate, on codec 2.8.
+    /// Receive only.
+    Paired,
+}
+impl Root {
+    /// Clock behind the integer rates of the receive macro.
+    pub(crate) const fn receive(self) -> Mask {
+        match self {
+            Self::Transmit => Mask::TX,
+            Self::Dedicated => Mask::RX,
+            Self::Paired => Mask::RX_TX,
+        }
+    }
 }
 
 /// Digital microphone clock divider from 9.6 MHz.
@@ -238,6 +282,7 @@ impl Config {
     fn check(self) -> Result<()> {
         if !(Mask::MACRO | Mask::AUDIO).contains(self.hardware)
             || !(Mask::TX_NPL | Mask::RX_NPL | Mask::VA_NPL).contains(self.npl)
+            || self.va_root == Root::Paired
             || self.bcl.is_some_and(|b| b.group > 1 || b.sid > 15)
         {
             return Err(Error::Invalid(Invalid::Config));
@@ -285,6 +330,9 @@ pub struct Controller<M> {
     pub(crate) chip: Option<Detected>,
     pub(crate) demand: Demand,
     pub(crate) reset: u8,
+    pub(crate) haptics: Option<M>,
+    pub(crate) adaptive: Option<Adaptive>,
+    pub(crate) pcm: bool,
     pub(crate) capture: capture::Paths,
     pub(crate) playback: [Option<playback::Active>; 3],
     pub(crate) filters: filter::Routes,
@@ -299,11 +347,26 @@ impl<M: Mmio> Controller<M> {
             state: State::Attached,
             chip: None,
             demand: Demand::IDLE,
-            reset: if cfg.reset_links { 3 } else { 0 },
+            reset: if cfg.reset_links { 7 } else { 0 },
+            haptics: None,
+            adaptive: None,
+            pcm: false,
             capture: capture::Paths::new(),
             playback: [None; 3],
             filters: filter::Routes::new(),
         })
+    }
+    /// Own the clock registers of the second speaker macro too. Codec 2.8
+    /// runs the SoundWire link of the haptic amplifier there.
+    pub fn with_haptics(mut self, window: M) -> Self {
+        self.haptics = Some(window);
+        self
+    }
+    /// Run the TX decimators of codec 2.8 through their adaptive block.
+    pub fn with_adaptive(mut self, adaptive: Adaptive) -> Result<Self> {
+        adaptive.check()?;
+        self.adaptive = Some(adaptive);
+        Ok(self)
     }
     /// Caller policy.
     pub const fn config(&self) -> Config {
@@ -341,7 +404,26 @@ impl<M: Mmio> Controller<M> {
     fn identify(&self) -> Result<Detected> {
         let low = self.io.read(VA_TOP_CSR_CORE_ID_0)?;
         let high = self.io.read(VA_TOP_CSR_CORE_ID_0.at(1, 4))?;
-        Detected::decode(low, high)
+        let revision = if low == 2 {
+            self.io.read(VA_TOP_CSR_CORE_ID_0.at(2, 4))?
+        } else {
+            0
+        };
+        let id = Detected::identify([low, high, revision])?;
+        // The other revisions lack the clocks and the block.
+        if id.version != Version::V2p8
+            && (self.cfg.rx_root == Root::Paired
+                || self.haptics.is_some()
+                || self.adaptive.is_some()
+                || self.pcm)
+        {
+            return Err(Error::Unsupported(Unsupported::Extension));
+        }
+        // The second input of its receive mux is the paired clock.
+        if id.version == Version::V2p8 && self.cfg.rx_root == Root::Transmit {
+            return Err(Error::Invalid(Invalid::Config));
+        }
+        Ok(id)
     }
     pub(crate) fn check_decoder(&self) -> Result<()> {
         let Some(b) = self.cfg.bcl else {
@@ -357,16 +439,13 @@ impl<M: Mmio> Controller<M> {
     }
     fn setup(&self, id: Detected) -> Result<()> {
         self.io.latch(TX0_TX_PATH_SEC7, TX_MASK, TX_SETUP)?;
-        for r in [
-            RX_RX0_RX_PATH_SEC7,
-            RX_RX0_RX_PATH_SEC7.at(1, PATH),
-            RX_RX2_RX_PATH_SEC7,
-        ] {
-            self.io.set(r, 7, 2)?;
+        let paths = Channel::ALL.map(|c| playback::Regs::new(c, id.version));
+        for r in &paths {
+            self.io.set(r.sec7, 7, 2)?;
         }
-        for i in 0..3 {
-            self.io.set(RX_RX0_RX_PATH_CFG3.at(i, PATH), 3, 2)?;
-            if id.version == Version::V2p1 {
+        for (i, r) in paths.iter().enumerate() {
+            self.io.set(r.cfg3, 3, 2)?;
+            if id.version != Version::V2p0 {
                 self.io.set(VA_TOP_CSR_SWR_MIC_CTL0.at(i, 4), 0xee, 0xcc)?;
             }
         }
@@ -391,13 +470,13 @@ impl<M: Mmio> Controller<M> {
         vote(c, h, self.cfg.hardware).await?;
         let id = match self.identify() {
             Ok(id) => id,
-            Err(e @ Error::Unsupported(_)) => {
+            Err(e @ (Error::Unsupported(_) | Error::Invalid(_))) => {
                 vote(c, h, Mask::NONE).await?;
                 return Err(e);
             }
             Err(e) => return Err(e),
         };
-        if restart && self.cfg.rx_root == Root::Transmit && self.io.rx_mux.is_some() {
+        if restart && self.cfg.rx_root != Root::Dedicated && self.io.rx_mux.is_some() {
             self.reset_mux(c, h).await?;
         }
         self.setup(id)?;
@@ -432,7 +511,7 @@ impl<M: Mmio> Controller<M> {
         self.playback = [None; 3];
         self.filters = filter::Routes::new();
         self.chip = None;
-        self.reset = 3;
+        self.reset = 7;
         enter(h, &mut self.state, State::Offline);
     }
     fn idle<C: Clocks + ?Sized>(&self, c: &C) -> Result<()> {

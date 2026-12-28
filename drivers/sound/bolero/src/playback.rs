@@ -2,16 +2,17 @@
 //! rx_macro_enable_interp_clk, rx_macro_enable_{main,mix}_path,
 //! rx_macro_enable_rx_path_clk and rx_macro_event_handler.
 use crate::{
-    Controller, Error, Family, Iir, Result, Windows,
+    Controller, Error, Family, Iir, Result, Unsupported, Version, Windows,
     ctrl::gain,
-    error::{BUSY, CONFLICT, INPUT, LINK, PATH_ERROR, RATE},
+    error::{BUSY, CONFLICT, INPUT, LINK, PATH_ERROR, RATE, STATE},
     rate_code,
     regs::{
-        PATH, RX_COMPANDER0_CTL0, RX_INP_MUX_RX_INT0_CFG0, RX_INP_MUX_RX_INT0_CFG1,
-        RX_INP_MUX_SIDETONE_SRC_CFG0, RX_RX0_RX_PATH_CFG0, RX_RX0_RX_PATH_CFG1,
-        RX_RX0_RX_PATH_CFG2, RX_RX0_RX_PATH_CTL, RX_RX0_RX_PATH_DSM_CTL, RX_RX0_RX_PATH_MIX_CTL,
-        RX_RX0_RX_PATH_SEC1, RX_RX0_RX_VOL_CTL, RX_RX0_RX_VOL_MIX_CTL, RX_RX2_RX_PATH_DSM_CTL,
-        RX_SIDETONE_SRC0_ST_SRC_PATH_CTL,
+        PATH, RX_COMPANDER0_CTL0, RX_COMPANDER0_CTL7, RX_COMPANDER0_CTL10, RX_INP_MUX_RX_INT0_CFG0,
+        RX_INP_MUX_RX_INT0_CFG1, RX_INP_MUX_SIDETONE_SRC_CFG0, RX_RX0_RX_PATH_CFG0,
+        RX_RX0_RX_PATH_CFG1, RX_RX0_RX_PATH_CFG2, RX_RX0_RX_PATH_CFG3, RX_RX0_RX_PATH_CTL,
+        RX_RX0_RX_PATH_DSM_CTL, RX_RX0_RX_PATH_MIX_CTL, RX_RX0_RX_PATH_SEC1, RX_RX0_RX_PATH_SEC3,
+        RX_RX0_RX_PATH_SEC7, RX_RX0_RX_VOL_CTL, RX_RX0_RX_VOL_MIX_CTL, RX_RX2_RX_PATH_DSM_CTL,
+        RX_RX2_RX_PATH_SEC7, RX_SIDETONE_SRC0_ST_SRC_PATH_CTL,
     },
 };
 use hw::{Diag, Mmio, Reg};
@@ -29,6 +30,7 @@ pub enum Channel {
 }
 
 impl Channel {
+    pub(crate) const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Aux];
     pub(crate) const fn index(self) -> usize {
         self as usize
     }
@@ -211,64 +213,90 @@ impl Active {
         (gain, mix, half)
     }
 }
-struct Regs {
+pub(crate) struct Regs {
     control: Reg<u32>,
     mix: Reg<u32>,
     cfg: Reg<u32>,
     cfg1: Reg<u32>,
     cfg2: Reg<u32>,
+    pub(crate) cfg3: Reg<u32>,
+    volume: Reg<u32>,
+    mix_volume: Reg<u32>,
+    half: Reg<u32>,
+    harmonic: Reg<u32>,
+    pub(crate) sec7: Reg<u32>,
     dsm: Reg<u32>,
     mux: Reg<u32>,
     mux1: Reg<u32>,
+    compander: Reg<u32>,
+    delay: Reg<u32>,
+    zones: Option<Reg<u32>>,
 }
 impl Regs {
-    fn new(ch: Channel) -> Self {
+    pub(crate) fn new(ch: Channel, version: Version) -> Self {
         let i = ch.index();
+        let path = version.interpolator();
+        let (sec7, dsm) = if ch == Channel::Aux {
+            let shift = 2 * (path - PATH);
+            (
+                RX_RX2_RX_PATH_SEC7.at(1, shift),
+                RX_RX2_RX_PATH_DSM_CTL.at(1, shift),
+            )
+        } else {
+            (
+                RX_RX0_RX_PATH_SEC7.at(i, path),
+                RX_RX0_RX_PATH_DSM_CTL.at(i, path),
+            )
+        };
         Self {
-            control: RX_RX0_RX_PATH_CTL.at(i, PATH),
-            mix: RX_RX0_RX_PATH_MIX_CTL.at(i, PATH),
-            cfg: RX_RX0_RX_PATH_CFG0.at(i, PATH),
-            cfg1: RX_RX0_RX_PATH_CFG1.at(i, PATH),
-            cfg2: RX_RX0_RX_PATH_CFG2.at(i, PATH),
-            dsm: if ch == Channel::Aux {
-                RX_RX2_RX_PATH_DSM_CTL
-            } else {
-                RX_RX0_RX_PATH_DSM_CTL.at(i, PATH)
-            },
+            control: RX_RX0_RX_PATH_CTL.at(i, path),
+            mix: RX_RX0_RX_PATH_MIX_CTL.at(i, path),
+            cfg: RX_RX0_RX_PATH_CFG0.at(i, path),
+            cfg1: RX_RX0_RX_PATH_CFG1.at(i, path),
+            cfg2: RX_RX0_RX_PATH_CFG2.at(i, path),
+            cfg3: RX_RX0_RX_PATH_CFG3.at(i, path),
+            volume: RX_RX0_RX_VOL_CTL.at(i, path),
+            mix_volume: RX_RX0_RX_VOL_MIX_CTL.at(i, path),
+            half: RX_RX0_RX_PATH_SEC1.at(i, path),
+            harmonic: RX_RX0_RX_PATH_SEC3.at(i, path),
+            sec7,
+            dsm,
+            compander: RX_COMPANDER0_CTL0.at(i, version.compander()),
+            delay: RX_COMPANDER0_CTL7.at(i, version.compander()),
+            zones: (version == Version::V2p8)
+                .then(|| RX_COMPANDER0_CTL10.at(i, version.compander())),
             mux: RX_INP_MUX_RX_INT0_CFG0.at(i, 8),
             mux1: RX_INP_MUX_RX_INT0_CFG1.at(i, 8),
         }
     }
 }
 impl<M: Mmio> Windows<M> {
-    fn check_gains(&self, a: Active) -> Result<()> {
+    fn check_gains(&self, a: Active, r: &Regs) -> Result<()> {
         let (main, mix, half) = a.gains();
-        let i = a.channel().index();
-        self.expect(RX_RX0_RX_VOL_CTL.at(i, PATH), 0xff, main.cast_unsigned())?;
+        self.expect(r.volume, 0xff, main.cast_unsigned())?;
         if a.settings.mix.is_some() {
-            self.expect(RX_RX0_RX_VOL_MIX_CTL.at(i, PATH), 0xff, mix.cast_unsigned())?;
+            self.expect(r.mix_volume, 0xff, mix.cast_unsigned())?;
         }
         if a.channel() != Channel::Aux {
-            self.expect(RX_RX0_RX_PATH_SEC1.at(i, PATH), 1, u8::from(half))?;
+            self.expect(r.half, 1, u8::from(half))?;
         }
         Ok(())
     }
     fn verify_output(&self, a: Active, r: &Regs) -> Result<()> {
         self.expect(r.control, 0x20, 0x20)?;
         self.expect(r.mix, 0x20, if a.settings.mix.is_some() { 0x20 } else { 0 })?;
-        self.check_gains(a)
+        self.check_gains(a, r)
     }
-    fn gains(&self, a: Active) -> Result<()> {
+    fn gains(&self, a: Active, r: &Regs) -> Result<()> {
         let (main, mix, half) = a.gains();
-        let i = a.channel().index();
-        self.write(RX_RX0_RX_VOL_CTL.at(i, PATH), main.cast_unsigned());
+        self.write(r.volume, main.cast_unsigned());
         if a.settings.mix.is_some() {
-            self.write(RX_RX0_RX_VOL_MIX_CTL.at(i, PATH), mix.cast_unsigned());
+            self.write(r.mix_volume, mix.cast_unsigned());
         }
         if a.channel() != Channel::Aux {
-            self.bits(RX_RX0_RX_PATH_SEC1.at(i, PATH), 1, half)?;
+            self.bits(r.half, 1, half)?;
         }
-        self.check_gains(a)
+        self.check_gains(a, r)
     }
     fn quiet(&self, r: &Regs, on: bool) -> Result<()> {
         // Attempt both mute gates even if one bank rejects the
@@ -321,6 +349,23 @@ impl<M: Mmio> Windows<M> {
     }
 }
 impl<M: Mmio> Controller<M> {
+    fn regs(&self, ch: Channel) -> Result<Regs> {
+        Ok(Regs::new(ch, self.chip.ok_or(STATE)?.version))
+    }
+    /// Feed the headphones PCM instead of delta-sigma data, for an analog
+    /// codec 2.8 that takes both. The headphone options for the compander,
+    /// harmonic correction and idle detection then have no effect. Change
+    /// it while nothing plays.
+    pub fn set_pcm(&mut self, on: bool) -> Result<()> {
+        if self.running()?.version != Version::V2p8 {
+            return Err(Error::Unsupported(Unsupported::Extension));
+        }
+        if self.playback.iter().any(Option::is_some) {
+            return Err(BUSY);
+        }
+        self.pcm = on;
+        Ok(())
+    }
     fn verify(&self, s: Playback) -> Result<[u8; 2]> {
         self.running()?;
         let mux = s.mux(self.demand.rx.ok_or(LINK)?)?;
@@ -357,8 +402,7 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(mux)
     }
-    fn sidetone(&self, ch: Channel, route: Sidetone, on: bool) -> Result<()> {
-        let i = ch.index();
+    fn sidetone(&self, r: &Regs, route: Sidetone, on: bool) -> Result<()> {
         for id in Iir::BOTH {
             if route.uses(id)
                 && !self
@@ -374,7 +418,7 @@ impl<M: Mmio> Controller<M> {
                 )?;
             }
         }
-        self.io.bits(RX_RX0_RX_PATH_CFG1.at(i, PATH), 0x10, on)
+        self.io.bits(r.cfg1, 0x10, on)
     }
     fn enable(&mut self, s: Playback, mux: [u8; 2]) -> Result<()> {
         let a = Active {
@@ -385,16 +429,16 @@ impl<M: Mmio> Controller<M> {
             impedance: None,
         };
         let ch = a.channel();
-        let r = Regs::new(ch);
+        let r = self.regs(ch)?;
         self.io.route(s, &r, mux)?;
         self.processing(s, &r, true)?;
         self.verify_power(s, &r)?;
         if s.sidetone != Sidetone::Off {
-            self.sidetone(ch, s.sidetone, true)?;
+            self.sidetone(&r, s.sidetone, true)?;
         }
         self.io.bits(r.control, 0x20, true)?;
         self.io.bits(r.mix, 0x20, s.mix.is_some())?;
-        self.io.gains(a)?;
+        self.io.gains(a, &r)?;
         self.playback[ch.index()] = Some(a);
         Ok(())
     }
@@ -429,7 +473,7 @@ impl<M: Mmio> Controller<M> {
             let quiet = if result == Err(Error::Gone) {
                 result
             } else {
-                self.io.quiet(&Regs::new(ch), true)
+                self.regs(ch).and_then(|r| self.io.quiet(&r, true))
             };
             a.muted = quiet.is_ok();
             if quiet == Err(Error::Gone) {
@@ -443,7 +487,7 @@ impl<M: Mmio> Controller<M> {
         if a.pending {
             return Err(BUSY);
         }
-        let result = self.io.gains(a);
+        let result = self.io.gains(a, &self.regs(a.channel())?);
         self.commit_output(a, result)
     }
     /// Apply the analog codec mute event to both mixer branches.
@@ -454,12 +498,16 @@ impl<M: Mmio> Controller<M> {
         if a.pending && !mute {
             return Err(BUSY);
         }
-        let r = Regs::new(ch);
+        let r = self.regs(ch)?;
         a.muted = mute;
         let result = if mute {
-            self.io
-                .quiet(&r, true)
-                .and_then(|()| if a.pending { self.io.gains(a) } else { Ok(()) })
+            self.io.quiet(&r, true).and_then(|()| {
+                if a.pending {
+                    self.io.gains(a, &r)
+                } else {
+                    Ok(())
+                }
+            })
         } else {
             self.io
                 .verify_output(a, &r)
@@ -502,16 +550,16 @@ impl<M: Mmio> Controller<M> {
         if !a.settings.output.headphone().is_some_and(|h| h.compander) {
             return Err(INPUT);
         }
-        let r = RX_COMPANDER0_CTL0.at(ch.index(), 0x40);
+        let r = self.regs(ch)?.compander;
         self.io.write(r, self.io.read(r)?);
         Ok(())
     }
     fn disable(&mut self, s: Playback) -> Result<()> {
         let ch = s.output.channel();
-        let r = Regs::new(ch);
+        let r = self.regs(ch)?;
         self.playback[ch.index()] = None;
         if s.sidetone != Sidetone::Off {
-            self.sidetone(ch, s.sidetone, false)?;
+            self.sidetone(&r, s.sidetone, false)?;
         }
         self.io.reset_interpolator(&r, s.mix.is_some())?;
         self.processing(s, &r, false)?;

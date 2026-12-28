@@ -26,7 +26,7 @@ pub use stream::{Phase, Remote};
 /// Independent synthetic clock IDs and a pair of hardware blocks for
 /// tests with the LPASS manager. Override physical aliases or rate IDs
 /// in the returned array for providers that share sources.
-pub fn clock_sources() -> [(lpass_clock::Clock, q6audio::Source); 10] {
+pub fn clock_sources() -> [(lpass_clock::Clock, q6audio::Source); lpass_clock::Clock::ORDER.len()] {
     use lpass_clock::Clock;
     use q6audio::Source;
     Clock::ORDER.map(|clock| {

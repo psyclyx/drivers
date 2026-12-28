@@ -27,6 +27,8 @@ members = [
   "spec/usb-pd",
   "spec/dsc",
   "spec/apr",
+  "spec/gpr",
+  "spec/audioreach",
   "spec/aoc-command",
   "spec/qrtr",
   "spec/qmi",
@@ -308,6 +310,8 @@ members = [
   "drivers/display/qcom-dsi/model",
   "drivers/sound/sia8109",
   "drivers/sound/sia8109/model",
+  "drivers/sound/tfa98xx",
+  "drivers/sound/tfa98xx/model",
   "drivers/usb/qusb2",
   "drivers/usb/qusb2/model",
   "drivers/display/mdss-panel",
@@ -380,6 +384,8 @@ members = [
   "drivers/usb/dwc3-exynos/model",
   "drivers/sound/wcd937x",
   "drivers/sound/wcd937x/model",
+  "drivers/sound/wcd939x",
+  "drivers/sound/wcd939x/model",
   "drivers/misc/at24",
   "drivers/misc/at24/model",
   "drivers/display/exynos-decon",
@@ -434,6 +440,8 @@ members = [
   "drivers/media/qcom-ppi/model",
   "drivers/sound/q6audio",
   "drivers/sound/q6audio/model",
+  "drivers/sound/q6apm",
+  "drivers/sound/q6apm/model",
   "drivers/media/qcom-tpg",
   "drivers/media/qcom-tpg/model",
   "drivers/clock/gs-dvfs",
@@ -711,6 +719,8 @@ members = [
   "drivers/platform/qcom-apr/model",
   "drivers/platform/qcom-pmic-glink",
   "drivers/platform/qcom-pmic-glink/model",
+  "drivers/platform/qcom-gpr",
+  "drivers/platform/qcom-gpr/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
   "drivers/usb/qcom-eud",
@@ -874,6 +884,8 @@ nci = { package = "pure-nci", path = "spec/nci" }
 usb-pd = { package = "pure-usb-pd", path = "spec/usb-pd" }
 dsc = { package = "pure-dsc", path = "spec/dsc" }
 apr = { package = "pure-apr", path = "spec/apr" }
+gpr = { package = "pure-gpr", path = "spec/gpr" }
+audioreach = { package = "pure-audioreach", path = "spec/audioreach" }
 aoc-command = { package = "pure-aoc-command", path = "spec/aoc-command" }
 qrtr = { package = "pure-qrtr", path = "spec/qrtr" }
 qmi = { package = "pure-qmi", path = "spec/qmi" }
@@ -1153,6 +1165,8 @@ qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 sia8109 = { package = "pure-sia8109", path = "drivers/sound/sia8109" }
 sia8109-model = { package = "pure-sia8109-model", path = "drivers/sound/sia8109/model" }
+tfa98xx = { package = "pure-tfa98xx", path = "drivers/sound/tfa98xx" }
+tfa98xx-model = { package = "pure-tfa98xx-model", path = "drivers/sound/tfa98xx/model" }
 qusb2 = { package = "pure-qusb2", path = "drivers/usb/qusb2" }
 qusb2-model = { package = "pure-qusb2-model", path = "drivers/usb/qusb2/model" }
 mdss-panel = { package = "pure-mdss-panel", path = "drivers/display/mdss-panel" }
@@ -1227,6 +1241,8 @@ dwc3-exynos = { package = "pure-dwc3-exynos", path = "drivers/usb/dwc3-exynos" }
 dwc3-exynos-model = { package = "pure-dwc3-exynos-model", path = "drivers/usb/dwc3-exynos/model" }
 wcd937x = { package = "pure-wcd937x", path = "drivers/sound/wcd937x" }
 wcd937x-model = { package = "pure-wcd937x-model", path = "drivers/sound/wcd937x/model" }
+wcd939x = { package = "pure-wcd939x", path = "drivers/sound/wcd939x" }
+wcd939x-model = { package = "pure-wcd939x-model", path = "drivers/sound/wcd939x/model" }
 at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 exynos-decon = { package = "pure-exynos-decon", path = "drivers/display/exynos-decon" }
@@ -1281,6 +1297,8 @@ qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
 qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
 q6audio = { package = "pure-q6audio", path = "drivers/sound/q6audio" }
 q6audio-model = { package = "pure-q6audio-model", path = "drivers/sound/q6audio/model" }
+q6apm = { package = "pure-q6apm", path = "drivers/sound/q6apm" }
+q6apm-model = { package = "pure-q6apm-model", path = "drivers/sound/q6apm/model" }
 qcom-tpg = { package = "pure-qcom-tpg", path = "drivers/media/qcom-tpg" }
 qcom-tpg-model = { package = "pure-qcom-tpg-model", path = "drivers/media/qcom-tpg/model" }
 gs-dvfs = { package = "pure-gs-dvfs", path = "drivers/clock/gs-dvfs" }
@@ -1557,6 +1575,8 @@ qcom-apr = { package = "pure-qcom-apr", path = "drivers/platform/qcom-apr" }
 qcom-apr-model = { package = "pure-qcom-apr-model", path = "drivers/platform/qcom-apr/model" }
 qcom-pmic-glink = { package = "pure-qcom-pmic-glink", path = "drivers/platform/qcom-pmic-glink" }
 qcom-pmic-glink-model = { package = "pure-qcom-pmic-glink-model", path = "drivers/platform/qcom-pmic-glink/model" }
+qcom-gpr = { package = "pure-qcom-gpr", path = "drivers/platform/qcom-gpr" }
+qcom-gpr-model = { package = "pure-qcom-gpr-model", path = "drivers/platform/qcom-gpr/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }
