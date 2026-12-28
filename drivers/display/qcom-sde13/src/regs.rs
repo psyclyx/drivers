@@ -1,6 +1,6 @@
 //! SDE 13.0 block layout from canoe-sde-common.dtsi and sde_hw_*.c.
 //! Offsets are relative to the MDSS window at 0x9800000.
-/// Distance between DMA pipes.
+/// Distance between source pipes. DMA0 is twelve of them above VIG0.
 pub const PIPE: usize = 0x9000;
 /// Distance between mixers and between ping-pong buffers.
 pub const MIXER: usize = 0x8000;
@@ -19,7 +19,7 @@ pub const MERGE: usize = 0x1000;
 /// Distance between the protected halves of control paths.
 pub const HYP: usize = 0x80;
 hw::regs! {
-    /// CTL0, DMA0 to DMA5, LM0, LM1, PP0, PP1, DSC0, DSC1, INTF1, INTF0,
+    /// CTL0, VIG0 to VIG3, DMA0 to DMA5, LM0, LM1, PP0, PP1, DSC0, DSC1, INTF1, INTF0,
     /// the mergers and WB2. The other paths see their CTL, mixers and
     /// ping-pong buffers at the offsets of the first path.
     pub map SDE {
@@ -89,6 +89,134 @@ hw::regs! {
         CTL_CESTA_FLUSH: u32 = 0x20300, array(9, 4), unordered;
         /// Vote clients that did not take their word yet.
         CTL_CESTA_FLUSH_COMPLETE: u32 = 0x20340, unordered;
+        /// Video pipes: force-on gate of a pipe.
+        VIG_CLK_CTRL: u32 = 0x2c000, array(4, 0x9000), unordered;
+        /// Video pipes: rectangle multiplexing.
+        VIG_MULTI_REC_OP_MODE: u32 = 0x2c010, array(4, 0x9000), unordered;
+        /// Video pipes: danger and safe enable.
+        VIG_QOS_CTRL: u32 = 0x2c028, array(4, 0x9000), unordered;
+        /// Video pipes: underrun threshold.
+        VIG_DANGER_LUT: u32 = 0x2c02c, array(4, 0x9000), unordered;
+        /// Video pipes: safe threshold.
+        VIG_SAFE_LUT: u32 = 0x2c030, array(4, 0x9000), unordered;
+        /// Video pipes: request priority low.
+        VIG_CREQ_LUT_0: u32 = 0x2c034, array(4, 0x9000), unordered;
+        /// Video pipes: request priority high.
+        VIG_CREQ_LUT_1: u32 = 0x2c038, array(4, 0x9000), unordered;
+        /// Video pipes: pixel format.
+        VIG_SRC_FORMAT: u32 = 0x2d000, array(4, 0x9000), unordered;
+        /// Video pipes: component order.
+        VIG_SRC_UNPACK_PATTERN: u32 = 0x2d004, array(4, 0x9000), unordered;
+        /// Video pipes: reflection and compression.
+        VIG_SRC_OP_MODE: u32 = 0x2d008, array(4, 0x9000), unordered;
+        /// Video pipes: crop dimensions.
+        VIG_SRC_SIZE: u32 = 0x2d014, array(4, 0x9000), unordered;
+        /// Video pipes: crop origin.
+        VIG_SRC_XY: u32 = 0x2d018, array(4, 0x9000), unordered;
+        /// Video pipes: destination dimensions.
+        VIG_OUT_SIZE: u32 = 0x2d01c, array(4, 0x9000), unordered;
+        /// Video pipes: destination origin.
+        VIG_OUT_XY: u32 = 0x2d020, array(4, 0x9000), unordered;
+        /// Video pipes: first component horizontal extensions.
+        VIG_SW_PIX_EXT_LR: u32 = 0x2d024, array(4, 0x9000), unordered;
+        /// Video pipes: first component vertical extensions.
+        VIG_SW_PIX_EXT_TB: u32 = 0x2d028, array(4, 0x9000), unordered;
+        /// Video pipes: other components horizontal extensions.
+        VIG_SW_PIX_EXT_LR_ODX: u32 = 0x2d040, array(4, 0x9000), unordered;
+        /// Video pipes: other components vertical extensions.
+        VIG_SW_PIX_EXT_TB_ODX: u32 = 0x2d044, array(4, 0x9000), unordered;
+        /// Video pipes: first plane address.
+        VIG_SRC0_ADDR: u32 = 0x2d04c, array(4, 0x9000), unordered;
+        /// Video pipes: second plane address.
+        VIG_SRC1_ADDR: u32 = 0x2d050, array(4, 0x9000), unordered;
+        /// Video pipes: third plane or metadata.
+        VIG_SRC2_ADDR: u32 = 0x2d054, array(4, 0x9000), unordered;
+        /// Video pipes: fourth plane or metadata.
+        VIG_SRC3_ADDR: u32 = 0x2d058, array(4, 0x9000), unordered;
+        /// Video pipes: pitches of planes zero and two.
+        VIG_SRC_YSTRIDE0: u32 = 0x2d05c, array(4, 0x9000), unordered;
+        /// Video pipes: pitches of planes one and three.
+        VIG_SRC_YSTRIDE1: u32 = 0x2d060, array(4, 0x9000), unordered;
+        /// Video pipes: address protection per plane.
+        VIG_SRC_ADDR_SW_STATUS: u32 = 0x2d074, array(4, 0x9000), unordered;
+        /// Video pipes: prefetch options.
+        VIG_CDP_CNTL: u32 = 0x2d078, array(4, 0x9000), unordered;
+        /// Video pipes: decoder options.
+        VIG_UBWC_STATIC_CTRL: u32 = 0x2d090, array(4, 0x9000), unordered;
+        /// Video pipes: decimation, in the register named after the statistics window.
+        VIG_UBWC_STATS_ROI: u32 = 0x2d098, array(4, 0x9000), unordered;
+        /// Video pipes: exclusion rectangle enable.
+        VIG_EXCL_REC_CTRL: u32 = 0x2d0b4, array(4, 0x9000), unordered;
+        /// Video pipes: panel stacking.
+        VIG_LINE_INSERTION_CTRL: u32 = 0x2d0c0, array(4, 0x9000), unordered;
+        /// Video pipes: panel stacking height.
+        VIG_LINE_INSERTION_OUT_SIZE: u32 = 0x2d0c4, array(4, 0x9000), unordered;
+        /// Video pipes: decoder status and clear.
+        VIG_UBWC_ERROR_STATUS: u32 = 0x2d0d0, array(4, 0x9000), unordered;
+        /// Video pipes: matrix conversion enable.
+        VIG_CSC_10_OP_MODE: u32 = 0x2d800, array(4, 0x9000), unordered;
+        /// Video pipes: conversion matrix, two coefficients.
+        VIG_CSC_COEFF_0: u32 = 0x2d804, array(4, 0x9000), unordered;
+        /// Video pipes: conversion matrix, two coefficients.
+        VIG_CSC_COEFF_1: u32 = 0x2d808, array(4, 0x9000), unordered;
+        /// Video pipes: conversion matrix, two coefficients.
+        VIG_CSC_COEFF_2: u32 = 0x2d80c, array(4, 0x9000), unordered;
+        /// Video pipes: conversion matrix, two coefficients.
+        VIG_CSC_COEFF_3: u32 = 0x2d810, array(4, 0x9000), unordered;
+        /// Video pipes: conversion matrix, two coefficients.
+        VIG_CSC_COEFF_4: u32 = 0x2d814, array(4, 0x9000), unordered;
+        /// Video pipes: input limits of a component.
+        VIG_CSC_PRE_CLAMP_0: u32 = 0x2d818, array(4, 0x9000), unordered;
+        /// Video pipes: input limits of a component.
+        VIG_CSC_PRE_CLAMP_1: u32 = 0x2d81c, array(4, 0x9000), unordered;
+        /// Video pipes: input limits of a component.
+        VIG_CSC_PRE_CLAMP_2: u32 = 0x2d820, array(4, 0x9000), unordered;
+        /// Video pipes: output limits of a component.
+        VIG_CSC_POST_CLAMP_0: u32 = 0x2d824, array(4, 0x9000), unordered;
+        /// Video pipes: output limits of a component.
+        VIG_CSC_POST_CLAMP_1: u32 = 0x2d828, array(4, 0x9000), unordered;
+        /// Video pipes: output limits of a component.
+        VIG_CSC_POST_CLAMP_2: u32 = 0x2d82c, array(4, 0x9000), unordered;
+        /// Video pipes: input offset of a component.
+        VIG_CSC_PRE_BIAS_0: u32 = 0x2d830, array(4, 0x9000), unordered;
+        /// Video pipes: input offset of a component.
+        VIG_CSC_PRE_BIAS_1: u32 = 0x2d834, array(4, 0x9000), unordered;
+        /// Video pipes: input offset of a component.
+        VIG_CSC_PRE_BIAS_2: u32 = 0x2d838, array(4, 0x9000), unordered;
+        /// Video pipes: output offset of a component.
+        VIG_CSC_POST_BIAS_0: u32 = 0x2d83c, array(4, 0x9000), unordered;
+        /// Video pipes: output offset of a component.
+        VIG_CSC_POST_BIAS_1: u32 = 0x2d840, array(4, 0x9000), unordered;
+        /// Video pipes: output offset of a component.
+        VIG_CSC_POST_BIAS_2: u32 = 0x2d844, array(4, 0x9000), unordered;
+        /// Video pipes: scaler enable and filters.
+        VIG_QSEED3_OP_MODE: u32 = 0x2e004, array(4, 0x9000), unordered;
+        /// Video pipes: luma or RGB columns per output column.
+        VIG_QSEED3_PHASE_STEP_Y_H: u32 = 0x2e010, array(4, 0x9000), unordered;
+        /// Video pipes: luma or RGB lines per output line.
+        VIG_QSEED3_PHASE_STEP_Y_V: u32 = 0x2e014, array(4, 0x9000), unordered;
+        /// Video pipes: chroma columns per output column.
+        VIG_QSEED3_PHASE_STEP_UV_H: u32 = 0x2e018, array(4, 0x9000), unordered;
+        /// Video pipes: chroma lines per output line.
+        VIG_QSEED3_PHASE_STEP_UV_V: u32 = 0x2e01c, array(4, 0x9000), unordered;
+        /// Video pipes: samples loaded before the first output.
+        VIG_QSEED3_PRELOAD: u32 = 0x2e020, array(4, 0x9000), unordered;
+        /// Video pipes: luma or RGB source dimensions.
+        VIG_QSEED3_SRC_SIZE_Y_RGB_A: u32 = 0x2e040, array(4, 0x9000), unordered;
+        /// Video pipes: chroma source dimensions.
+        VIG_QSEED3_SRC_SIZE_UV: u32 = 0x2e044, array(4, 0x9000), unordered;
+        /// Video pipes: output dimensions.
+        VIG_QSEED3_DST_SIZE: u32 = 0x2e048, array(4, 0x9000), unordered;
+        /// Video pipes: weights of the detail filter.
+        VIG_QSEED3_DE_LPF_BLEND: u32 = 0x2e064, array(4, 0x9000), unordered;
+        /// Video pipes: first luma or RGB column.
+        VIG_QSEED3_PHASE_INIT_Y_H: u32 = 0x2e090, array(4, 0x9000), unordered;
+        /// Video pipes: first luma or RGB line.
+        VIG_QSEED3_PHASE_INIT_Y_V: u32 = 0x2e094, array(4, 0x9000), unordered;
+        /// Video pipes: first chroma column.
+        VIG_QSEED3_PHASE_INIT_UV_H: u32 = 0x2e098, array(4, 0x9000), unordered;
+        /// Video pipes: first chroma line.
+        VIG_QSEED3_PHASE_INIT_UV_V: u32 = 0x2e09c, array(4, 0x9000), unordered;
         /// Force-on gate of a pipe.
         SSPP_CLK_CTRL: u32 = 0x98000, array(6, 0x9000), unordered;
         /// Rectangle multiplexing.

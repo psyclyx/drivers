@@ -222,8 +222,7 @@ impl Frame<'_> {
                     let f = Factors::calculate(p.blend);
                     w(CONST_ALPHA, f.alpha);
                     w(OP, f.op | OUTPUT_ALPHA);
-                    // Pipe type zero is DMA and rectangle zero.
-                    source = (VACANT & 0xff00) | p.pipe as u32;
+                    source = (VACANT & 0xff00) | p.pipe.source();
                 } else if let Some((f, (rect, exterior))) = self
                     .fills
                     .iter()

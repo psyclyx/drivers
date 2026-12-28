@@ -62,6 +62,7 @@ pub mod pipe;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
+pub mod scaler;
 pub mod tear;
 pub mod writeback;
 pub use arbiter::Flush;

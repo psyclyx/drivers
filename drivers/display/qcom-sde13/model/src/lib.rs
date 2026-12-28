@@ -25,6 +25,46 @@ use qcom_sde13::{
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use std::collections::BTreeMap;
 
+mod video;
+use video::QSEED3_OP_MODE;
+
+/// How the other blocks name a pipe.
+struct Source {
+    base: usize,
+    /// Bit in the masks of a control path.
+    active: u32,
+    /// Bus client.
+    client: u32,
+    /// Mixer input.
+    select: u32,
+}
+const fn source(base: usize, active: u32, client: u32, select: u32) -> Source {
+    Source {
+        base,
+        active,
+        client,
+        select,
+    }
+}
+impl Source {
+    /// A register that the driver lists for DMA0.
+    const fn at(&self, r: Reg<u32>) -> usize {
+        r.offset - 0x9_8000 + self.base
+    }
+}
+const SOURCES: [Source; 10] = [
+    source(0x9_8000, 0, 1, 0),
+    source(0xa_1000, 1, 5, 1),
+    source(0xa_a000, 2, 9, 2),
+    source(0xb_3000, 3, 13, 3),
+    source(0xb_c000, 4, 14, 4),
+    source(0xc_5000, 5, 15, 5),
+    source(0x2_c000, 16, 0, 0x40),
+    source(0x3_5000, 17, 4, 0x41),
+    source(0x3_e000, 18, 8, 0x42),
+    source(0x4_7000, 19, 12, 0x43),
+];
+
 /// Simulation-only placement of the bus window.
 pub const BUS: usize = 0x30_0000;
 /// Split one simulated mapping.
@@ -171,9 +211,10 @@ impl Display {
     }
     fn starved(&self, fetch: u32, more: u32) -> bool {
         let halted = self.bus(VBIF_XIN_HALT_CTRL0);
-        let clients = [1, 5, 9, 13, 14, 15];
         halted & more != 0
-            || (0..6).any(|i| fetch & (1 << i) != 0 && halted & (1 << clients[i]) != 0)
+            || SOURCES
+                .iter()
+                .any(|s| fetch >> s.active & 1 != 0 && halted >> s.client & 1 != 0)
     }
     // Blanks that have passed since the last access. The configuration
     // changes at the blank, and a stopped engine reports one more.
@@ -287,14 +328,16 @@ impl DwordRegs for Display {
                 self.clear(status, v);
             }
         }
-        if (0..6).any(|i| o == SSPP_UBWC_ERROR_STATUS.at(i, PIPE).offset) && v >> 31 != 0 {
+        if SOURCES.iter().any(|s| o == s.at(SSPP_UBWC_ERROR_STATUS)) && v >> 31 != 0 {
             self.words.insert(o, 0);
             return;
         }
         // Blocks of the panel path. The others have their own flush.
         let fetch = self.reg(CTL_FETCH_PIPE_ACTIVE);
         let shadow = (0x10_4000..0x11_4000).contains(&o)
-            || (0x9_8000..0xc_e000).contains(&o) && fetch >> ((o - 0x9_8000) / PIPE) & 1 != 0;
+            || SOURCES
+                .iter()
+                .any(|s| (s.base..s.base + PIPE).contains(&o) && fetch >> s.active & 1 != 0);
         if shadow && self.reg(CTL_FLUSH) != 0 && self.reg(CTL_START) & 1 != 0 {
             self.late.push(o);
         }
@@ -367,21 +410,27 @@ const fn color(gb: u32, ra: u32) -> [u32; 4] {
     [gb & 0x3ff, gb >> 16 & 0x3ff, ra & 0x3ff, ra >> 16 & 0x3ff]
 }
 impl Display {
-    /// Clocks of pipes that software forces on.
+    /// Clocks of pipes that software forces on, as bits of
+    /// `CTL_FETCH_PIPE_ACTIVE`.
     #[must_use]
     pub fn forced(&self) -> u32 {
-        (0..6).fold(0, |v, i| v | (self.reg(SSPP_CLK_CTRL.at(i, PIPE)) & 1) << i)
+        SOURCES.iter().fold(0, |v, s| {
+            v | (self.reg(Reg::new(s.at(SSPP_CLK_CTRL))) & 1) << s.active
+        })
     }
     fn sample_pipe(
         cx: &Ctx,
         bank: &BTreeMap<usize, u32>,
         (x, y): (u32, u32),
-        p: usize,
+        source: &Source,
     ) -> Option<[u32; 4]> {
-        let get = |r: Reg<u32>| bank.get(&r.at(p, PIPE).offset).copied().unwrap_or(0);
+        let get = |r: Reg<u32>| bank.get(&source.at(r)).copied().unwrap_or(0);
         let size = get(SSPP_OUT_SIZE);
         let (mut col, mut row) = region(x, y, get(SSPP_OUT_XY), size)?;
         let (format, mode) = (get(SSPP_SRC_FORMAT), get(SSPP_SRC_OP_MODE));
+        if source.active >= 16 && get(QSEED3_OP_MODE) & 1 != 0 {
+            return video::sample(cx, &get, (col, row));
+        }
         // Only linear 32-bit pixels.
         if format & 0xc080_80ff != 0xff || format >> 9 & 7 != 3 {
             return None;
@@ -474,13 +523,13 @@ impl Display {
                 .is_some();
                 (inside != (op & (1 << 17) != 0))
                     .then(|| color(get(LM_FG_COLOR_FILL_COLOR_0), get(LM_FG_COLOR_FILL_COLOR_1)))
-            } else if source & 0xf0 == 0
-                && (ctl(CTL_PIPE_ACTIVE) & ctl(CTL_FETCH_PIPE_ACTIVE)) >> (source & 15) & 1 != 0
-            {
-                // Pipes use panel coordinates.
-                Self::sample_pipe(cx, bank, (x, y), (source & 15) as usize)
             } else {
-                None
+                let active = ctl(CTL_PIPE_ACTIVE) & ctl(CTL_FETCH_PIPE_ACTIVE);
+                // Pipes use panel coordinates.
+                SOURCES
+                    .iter()
+                    .find(|s| s.select == source & 0xff && active >> s.active & 1 != 0)
+                    .and_then(|s| Self::sample_pipe(cx, bank, (x, y), s))
             };
             let Some(src) = src else { continue };
             let [fg, bg] =

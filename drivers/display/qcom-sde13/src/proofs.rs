@@ -3,6 +3,8 @@ use crate::{
     Fill, Pipe,
     mixer::{Color, Factors, half},
     pipe::fetching,
+    regs::{PIPE, SSPP_CLK_CTRL, SSPP_UBWC_ERROR_STATUS},
+    scaler::{PHASE, step},
 };
 use scanout::{Alpha, Blend, Rect};
 
@@ -33,17 +35,41 @@ fn factors() {
 #[kani::proof]
 fn pipe_masks() {
     let [a, b]: [usize; 2] = kani::any();
-    kani::assume(a < 6 && b < 6 && a != b);
+    kani::assume(a < 10 && b < 10 && a != b);
     let (a, b) = (Pipe::ALL[a], Pipe::ALL[b]);
     assert_eq!(a.flush() & b.flush(), 0);
     assert_ne!(a.client(), b.client());
     assert_eq!(a.flush() & (1 << 31 | 1 << 22 | 1 << 17 | 3 << 6), 0);
     assert!(a.client() < 16);
+    assert_ne!(a.source(), b.source());
+    // The registers of a pipe are in its own window.
+    let base = |p: Pipe| p.register(SSPP_CLK_CTRL).offset;
+    assert!(base(a).abs_diff(base(b)) >= PIPE);
+    assert_eq!(
+        a.register(SSPP_UBWC_ERROR_STATUS).offset - base(a),
+        SSPP_UBWC_ERROR_STATUS.offset - SSPP_CLK_CTRL.offset
+    );
+}
+
+/// The last output of a scaler starts inside the source. The division
+/// limits this proof to sizes below 64; a property covers the others.
+#[kani::proof]
+#[kani::solver(cadical)]
+fn scaler_steps() {
+    let [src, dst]: [u8; 2] = kani::any();
+    let (src, dst) = (u32::from(src & 63), u32::from(dst & 63));
+    match step(src, dst) {
+        Some(v) => {
+            assert!((v * (dst - 1)) >> PHASE < src);
+            assert!(v < 1 << 24);
+        }
+        None => assert!(src == 0 || dst == 0 || src > 4 * dst || dst > 20 * src),
+    }
 }
 
 /// A drain covers the clients of every fetching pipe and no other.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(12)]
 fn drain_mask() {
     let active: u32 = kani::any();
     let clients = fetching(active);

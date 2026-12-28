@@ -15,9 +15,9 @@ use crate::{
         INTF_TEAR_INT_COUNT_VAL, INTF_TEAR_LINE_COUNT, INTF_TEAR_SYNC_CONFIG_VSYNC,
         INTF_TEAR_TEAR_CHECK_EN, INTF_UNDERRUN_COUNT, INTR_CLEAR, INTR_EN, INTR_STATUS,
         INTR2_CLEAR, INTR2_EN, INTR2_STATUS, LM_BLEND0_FG_SRC_SEL, LM_BLEND0_OP,
-        LM1_BLEND0_FG_SRC_SEL, LM1_BLEND0_OP, MDSS_HW_VERSION, MIXER, PIPE, PP_DITHER,
-        PPB_FIFO_SIZE_CFG, PPB_SIZE_OVERLAP, SSPP_UBWC_ERROR_STATUS, STAGE, TEAR_INTR_CLEAR,
-        TEAR_INTR_EN, TEAR_INTR_STATUS,
+        LM1_BLEND0_FG_SRC_SEL, LM1_BLEND0_OP, MDSS_HW_VERSION, MIXER, PP_DITHER, PPB_FIFO_SIZE_CFG,
+        PPB_SIZE_OVERLAP, SSPP_UBWC_ERROR_STATUS, STAGE, TEAR_INTR_CLEAR, TEAR_INTR_EN,
+        TEAR_INTR_STATUS,
     },
     tear::{self, EXTERNAL, Tear, Timing},
     update,
@@ -475,7 +475,7 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
     pub fn check_bus(&self) -> Result<()> {
         bus::errors(&self.vbif, self.cfg.pipes.clients())?;
         for p in self.cfg.pipes.iter() {
-            let r = SSPP_UBWC_ERROR_STATUS.at(p as usize, PIPE);
+            let r = p.register(SSPP_UBWC_ERROR_STATUS);
             let status = read(&self.m, r)? & 0x7fff_ffff;
             if status != 0 {
                 self.m.write(r, 1 << 31);

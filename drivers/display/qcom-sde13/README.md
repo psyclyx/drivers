@@ -54,7 +54,8 @@ as for a display whose clock the bootloader left on.
 ## Scope and Linux files
 
 `android_kernel_oneplus_sm8850-modules`, `display-drivers/msm/sde`:
-`sde_hw_sspp_v1.c`, `sde_hw_lm.c`, `sde_crtc.c`, `sde_hw_ctl.c`,
+`sde_hw_sspp_v1.c`, `sde_plane.c`, `sde_hw_util.c`, `sde_formats.c`,
+`sde_hw_lm.c`, `sde_crtc.c`, `sde_hw_ctl.c`,
 `sde_hw_dsc_1_2.c`, `sde_encoder_dce.c`, `sde_hw_intf.c`,
 `sde_encoder_phys_cmd.c`, `sde_vbif.c`, `sde_hw_top.c` and
 `sde_hw_interrupts.c`, `sde_encoder_phys_vid.c`, `sde_encoder_phys_wb.c`,
@@ -63,6 +64,12 @@ as for a display whose clock the bootloader left on.
 
 * DMA0 to DMA5, one unscaled rectangle each, linear 8888, 2101010 and 565
   or UBWC 8888 and 2101010, crop and both reflections.
+* VIG0 to VIG3 for video, from the same formats and NV12, NV21, NV16, NV61,
+  P010, YUYV, UYVY and three-plane 4:2:0. NV12 and P010 also with UBWC,
+  as is the packed ten-bit TP10. They scale from 4:1 to 1:20 in each
+  direction with the bilinear filter that Linux uses without tables from
+  user space, and convert BT.601, BT.709 and BT.2020 to RGB. The conversion
+  for limited BT.601 is the table of Linux.
 * CTL0, LM0 and LM1 with eleven stages, ten-bit alpha, solid fills and
   their exterior, split at the seam between the mixers.
 * PP0 and PP1, DSC0 and DSC1 as a multiplexed pair with one slice each.
@@ -90,6 +97,10 @@ A failed or cancelled `stop` has not released any buffer. Retry it with
 clocks on. To change the refresh rate, wait for completion, then call
 `retime`, switch the panel and set the DSI clock before the next frame.
 
+`Pipes::ALL` are the DMA pipes. Add `Pipes::VIDEO` or single video pipes to
+the set of a path that shows video. Scaling down needs a higher core clock
+than the raster, up to four times. The caller votes for it.
+
 Give each path its own pipes. The paths share interrupt enables and bus
 words: never run a setup, stop or recovery of two paths at once. For a
 monitor, start the video of `pure-qcom-dp` first and pass the same mode and
@@ -103,22 +114,24 @@ Model-only. No hardware has run this code.
 
 | Tier | Coverage |
 | --- | --- |
-| [T1](tests/properties.rs) | 3 properties: layer bounds, tile storage, encoder latency |
-| [T2](tests/) | 35 tests: register image of the panel, sampled scenes across the seam, firmware takeover, faults, timeouts, lost writes, removal at every access, a monitor beside the panel, pictures composed in memory, frames with hardware votes on all paths |
-| [T3](src/proofs.rs) | 6 Kani harnesses: blend factors, pipe masks, drain mask, split fills, raster lines for all widths, raster frames for totals below 64 |
+| [T1](tests/) | 5 properties: layer bounds, tile storage, encoder latency, conversion coefficients, scaler steps |
+| [T2](tests/) | 45 tests: register image of the panel, sampled scenes across the seam, firmware takeover, faults, timeouts, lost writes, removal at every access, a monitor beside the panel, pictures composed in memory, frames with hardware votes on all paths, nine YUV formats that show the same picture on all paths, scaled and mirrored RGB |
+| [T3](src/proofs.rs) | 7 Kani harnesses: blend factors, pipe masks and windows, drain mask, scaler steps for sizes below 64, split fills, raster lines for all widths, raster frames for totals below 64 |
 
 The model keeps shadow and live banks, starves a halted client and samples
-linear pixels from simulated memory with ten-bit blending. It checks DSC
-and UBWC only as register values. The futures of `reset`, `configure`,
-`commit`, `stop` and `recover` use 392, 344, 288, 328 and 432 bytes in a
+linear pixels from simulated memory with its own bilinear scaler, color
+conversion and ten-bit blending. The rounding of the real scaler is not
+known. DSC and UBWC are checked only as register values. The futures of `reset`, `configure`,
+`commit`, `stop` and `recover` use 392, 424, 288, 360 and 464 bytes in a
 debug x86-64 build with `ZeroMmio` and `NopHal`. `start`, `finish` and
 `stop` of a monitor use 528, 256 and 512 bytes, `start`, `write` and `stop`
 of the writeback path 544, 272 and 536.
 
 ## Known gaps
 
-* VIG pipes, scaling, YUV and inline rotation. The device tree does not
-  give the scaler offsets.
+* Scaler tables from user space, detail enhancement, inline rotation, and
+  the color processing of the video pipes, including HDR tone mapping.
+* Interlaced pictures and lossy UBWC.
 * Second rectangles, 3D merge, DSC with two slices per encoder, DSC 1.1,
   uncompressed panels, panels in video mode, INTF2, and the second
   DisplayPort stream on INTF3.
