@@ -16,8 +16,29 @@ DP supports RBR through HBR3 and one, two or four lanes. The driver
 applies the maximum requested swing and pre-emphasis over the active
 lanes using the rate-specific hardware tables.
 
+## SM8850
+
+`Config::sm8850` drives the USB half of the SM8850's PHY (OnePlus 15,
+`ssphy@88e8000`). It is a row of this crate because the common block, the
+start sequence and the wake selection are the same. What differs sits in
+`layout::Layout`:
+
+| | v3 | SM8850 |
+|---|---|---|
+| USB PCS | 0x1c00 | 0x1e00, wake registers at 0x2100 (`qcom,qmp-phy-reg-offset`, `phy-qcom-qmp-pcs-usb-v8.h`) |
+| Tuning | built-in tables or the caller's | the caller's `qcom,qmp-phy-init-seq`, as `Write::new(offset, value)` pairs |
+| Power domain | none | `Resource::Domain`, first on, last off, released in suspend (`msm_ssusb_qmp_ldo_enable`, `msm_ssphy_qmp_set_suspend`) |
+| Common reset | released after tuning | also pulsed before the port select (`usb_qmp_update_portselect_phymode`) |
+| DP | v3 tables | `Unsupported::Dp`. The display driver owns it. Join it with `Mode::ExternalDp` |
+
+Beside a live display the vendor driver still pulses the common reset and
+rewrites the port select. This driver leaves the common block alone there
+and refuses a route that does not match. This row is model-only: it has
+not run on the phone.
+
 ## Layout and ownership
 
+* `layout` places the USB PCS registers and tuning banks of each version.
 * `regs` describes the MMIO window starting at the DP common block.
 * `wire` checks routing, tuning, wake selection, DP clocks and drive levels.
 * `tuning` contains V3 SerDes, TX, RX and PCS register programs.
@@ -63,9 +84,10 @@ lanes using the rate-specific hardware tables.
 | PHY control | T2 | 10 model scenarios covering both orientations, all DP rates and widths, mux ownership, suspend, timing and fault recovery |
 | Cancellation | T2 | 76 provider boundaries spanning power, both resets, autonomous suspend and resume, DP clocks and shutdown. Removal with an active DP link and suspended USB |
 | Lifecycle | T2 | 2 audits covering fences, sync and surprise removal at every access |
-| Future placement | T1 | 1 Send test and the full suite under Miri with four property cases |
+| SM8850 row | T2, T3 | 6 tests: an audited session, the domain across suspend, an external display owner, refusals before I/O, removal at every access and every interrupted request. 1 more Kani harness for the tuning ranges |
+| Future placement | T1 | 1 Send test. The v3 suite also ran under Miri with four property cases |
 
-19 integration tests total. `qmp_usbdp_wasm_demo` runs under Wasmtime
+25 integration tests total. `qmp_usbdp_wasm_demo` runs under Wasmtime
 on `wasm32-wasip1`. Debug future sizes in bytes with a ready callback,
 `NopHal` and `ZeroMmio` are 512 for start, 328 for suspend, 472 for
 resume, 344 for stop, 568 for start_dp, 272 for stop_dp and 296 for
@@ -76,7 +98,8 @@ benchmarks. No timings have been recorded.
 
 ## Known gaps
 
-Only the v3 combo layout is covered. The link controllers own USB
+DP is covered on v3 only, and firmware-managed power domains are not. The
+link controllers own USB
 traffic, DPCD, HPD and DP training patterns. Cable detection and mux
 policy belong to the Type-C owner. The analogue eye, reference quality
 and external clocks require hardware validation. No physical PHY or
