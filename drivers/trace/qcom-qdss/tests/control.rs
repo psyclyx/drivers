@@ -3,9 +3,9 @@ use coresight::regs::{CLAIMCLR, CLAIMSET};
 use probe::query;
 use proptest::prelude::*;
 use qcom_qdss::{
-    Block, Controller, Error, Fault, Features, Invalid, State, Unsupported, Usb,
+    Block, Controller, Error, Fault, Features, Invalid, Router, State, Unsupported, Usb,
     regs::{
-        CSR_BYTECNTVAL as COUNT, CSR_STMEXTHWCTRL as EVENTS, CSR_USBBAMCTRL as BAM,
+        CSR_ATID, CSR_BYTECNTVAL as COUNT, CSR_STMEXTHWCTRL as EVENTS, CSR_USBBAMCTRL as BAM,
         CSR_USBFLSHCTRL as FLUSH,
     },
     wire,
@@ -182,6 +182,55 @@ fn counter() {
     let len = h.trace().len();
     c.stop(&h).unwrap();
     assert_eq!(len, h.trace().len());
+}
+#[test]
+fn trace_ids_of_a_router() {
+    use coresight::TraceId;
+    let h = Sim::new(Model::default(), DMA_BASE);
+    let mut c = Controller::new(h.mmio(), Features::COUNT).unwrap();
+    let id = |n| TraceId::new(n).unwrap();
+    assert_eq!(
+        c.admit(&h, Router::Apps, id(1), true),
+        Err(Invalid::State.into())
+    );
+    c.start(&h).unwrap();
+    let word = |i: usize| h.with_device(|m, _| m.word(CSR_ATID.at(i, 4)));
+    c.admit(&h, Router::Apps, id(33), true).unwrap();
+    c.admit(&h, Router::Apps, id(35), true).unwrap();
+    c.admit(&h, Router::Modem, id(0x6f), true).unwrap();
+    assert_eq!((word(1), word(7)), (0b1010, 1 << 15));
+    let trace = h.trace();
+    assert_eq!(query::count_writes(&trace, 0x108 + 12), 1);
+    // Power loss across suspend.
+    c.suspend(&h).unwrap();
+    assert_eq!((word(1), word(7)), (0, 0));
+    h.with_device(|m, _| m.inject(Inject::PowerLoss));
+    c.resume(&h).unwrap();
+    assert_eq!((word(1), word(7)), (0b1010, 1 << 15));
+    c.admit(&h, Router::Apps, id(33), false).unwrap();
+    assert_eq!(word(1), 0b1000);
+    // A write that did not land leaves the bit to stop.
+    h.with_device(|m, _| m.inject(Inject::Ignore(CSR_ATID.at(1, 4).offset)));
+    assert!(c.admit(&h, Router::Apps, id(35), false).is_err());
+    assert_eq!(c.state(), State::Failed);
+    c.stop(&h).unwrap();
+    assert_eq!((word(1), word(7)), (0, 0));
+}
+#[test]
+fn trace_ids_need_the_main_window() {
+    let h = Sim::new(
+        Model::new(ModelConfig {
+            features: Features::ALWAYS_ON,
+            ..ModelConfig::default()
+        }),
+        DMA_BASE,
+    );
+    let mut c = Controller::new(h.mmio(), Features::ALWAYS_ON).unwrap();
+    c.start(&h).unwrap();
+    assert_eq!(
+        c.admit(&h, Router::Apps, coresight::TraceId::new(1).unwrap(), true),
+        Err(Unsupported::Function.into())
+    );
 }
 #[test]
 fn stm() {

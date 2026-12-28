@@ -7,8 +7,9 @@ use hw::{Reg, time::ns_to_ticks};
 use qcom_qdss::{
     Features,
     regs::{
-        AO_QDSSTIMEVAL0, AO_QDSSTIMEVAL1, AO_TIMESTAMPCTRL, CSR_BYTECNTVAL, CSR_QDSSTIMEVAL0,
-        CSR_QDSSTIMEVAL1, CSR_STMEXTHWCTRL, CSR_TIMESTAMPCTRL, CSR_USBBAMCTRL, CSR_USBFLSHCTRL,
+        AO_QDSSTIMEVAL0, AO_QDSSTIMEVAL1, AO_TIMESTAMPCTRL, CSR_ATID, CSR_BYTECNTVAL,
+        CSR_QDSSTIMEVAL0, CSR_QDSSTIMEVAL1, CSR_STMEXTHWCTRL, CSR_TIMESTAMPCTRL, CSR_USBBAMCTRL,
+        CSR_USBFLSHCTRL,
     },
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
@@ -63,7 +64,7 @@ pub struct Model {
     cfg: ModelConfig,
     /// Software lock and claim state.
     pub block: Management,
-    regs: [u32; 28],
+    regs: [u32; 70],
     partial: u64,
     ignore: Option<usize>,
 }
@@ -75,7 +76,7 @@ impl Default for Model {
 impl Model {
     /// Create a fresh aperture.
     pub fn new(cfg: ModelConfig) -> Self {
-        let mut regs = [0; 28];
+        let mut regs = [0; 70];
         if cfg.features.contains(Features::EVENTS) {
             regs[8..12].copy_from_slice(&cfg.events);
         }
@@ -167,7 +168,8 @@ impl DwordRegs for Model {
         } else if !(f.contains(Features::EVENTS)
             && (CSR_STMEXTHWCTRL.offset..CSR_USBBAMCTRL.offset).contains(&o)
             || f.contains(Features::USB)
-                && (o == CSR_USBBAMCTRL.offset || o == CSR_USBFLSHCTRL.offset))
+                && (o == CSR_USBBAMCTRL.offset || o == CSR_USBFLSHCTRL.offset)
+            || !f.contains(Features::AO) && (CSR_ATID.offset..CSR_ATID.offset + 32).contains(&o))
         {
             return;
         }

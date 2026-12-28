@@ -7,6 +7,8 @@ hw::regs! {
     pub map GR0 {
         /// Client fault, translation and stream policy.
         SCR0: u32 = 0x00, unordered;
+        /// Auxiliary control, implementation defined.
+        ACR: u32 = 0x10, unordered;
         /// Translation features and stream matching.
         ID0: u32 = 0x20, unordered;
         /// Page layout and context banks.
@@ -125,6 +127,31 @@ hw::regs! {
     }
 }
 hw::regs! {
+    /// Qualcomm QTB500 translation buffer unit.
+    pub map QTB {
+        /// Block identification.
+        SWID: u64 = 0x000, unordered;
+        /// Fence request.
+        FENCE: u64 = 0x410, unordered;
+        /// Fence acknowledgement.
+        FENCE_ACK: u64 = 0x418, unordered;
+        /// Stream of a translation request.
+        INFLD0: u64 = 0x430, unordered;
+        /// Access of a translation request.
+        INFLD1: u64 = 0x438, unordered;
+        /// Address of a translation request.
+        INFLD2: u64 = 0x440, unordered;
+        /// Start of a translation request.
+        TRIGGER: u64 = 0x448, unordered;
+        /// Completion of a translation request.
+        STATUS: u64 = 0x450, unordered;
+        /// Translation result.
+        OUTFLD0: u64 = 0x458, unordered;
+        /// Outstanding transactions of a port.
+        SNAPSHOT: u64 = 0xc10, array(2, 0x10), unordered;
+    }
+}
+hw::regs! {
     /// Per-TBU ECATS lock window.
     pub map LOCK {
         /// Read to lock, write zero to release.
@@ -138,6 +165,8 @@ hw::regs! {
         HW_VERSION: u32 = 0x18, unordered;
     }
 }
+/// Keeps the non-secure ACTLR of every context bank from being written.
+pub const CACHE_LOCK: u32 = 1 << 26;
 /// Disable client translation.
 pub const CLIENTPD: u32 = 1;
 /// Fault unmatched streams.

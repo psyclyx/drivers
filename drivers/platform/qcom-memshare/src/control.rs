@@ -83,6 +83,25 @@ impl<'a, A: Copy + Eq, D: DmaBuffer> Controller<'a, A, D> {
     pub fn client(&self, index: usize) -> Option<&Client<A, D>> {
         self.clients.get(index)
     }
+    /// Memory of a [shared](Client::shared) client while the remote VM has
+    /// it too. The peer writes at any time, so treat the contents as
+    /// hostile. linux: qcom_glink_mem_entry_init
+    pub fn shared(&self, index: usize) -> Option<&D> {
+        let c = self.clients.get(index)?;
+        let lease = c.lease.as_ref()?;
+        (c.shared && lease.owner == Owner::Remote).then_some(&lease.buffer)
+    }
+    /// Offer another size than the maximum, and hand out exactly this much
+    /// for any request. `None` returns to the maximum. An existing
+    /// allocation keeps its size. linux: dynamic_size_store
+    pub fn offer(&mut self, index: usize, bytes: Option<u32>) -> Result<()> {
+        let c = self.clients.get_mut(index).ok_or(INDEX)?;
+        if bytes.is_some_and(|n| n == 0 || n > c.profile.maximum) {
+            return Err(RANGE);
+        }
+        c.offer = bytes;
+        Ok(())
+    }
     /// Last ownership transition that failed without a reliable reply.
     pub const fn uncertain(&self) -> Option<Uncertain> {
         self.uncertain
@@ -129,8 +148,10 @@ impl<'a, A: Copy + Eq, D: DmaBuffer> Controller<'a, A, D> {
         if self.clients[index].lease.is_some() {
             return Ok(());
         }
-        let p = self.clients[index].profile;
-        let visible = bytes.min(p.maximum);
+        let Client {
+            profile: p, offer, ..
+        } = self.clients[index];
+        let visible = offer.unwrap_or(bytes.min(p.maximum));
         if visible == 0 {
             return Err(MEMORY);
         }
@@ -167,7 +188,20 @@ impl<'a, A: Copy + Eq, D: DmaBuffer> Controller<'a, A, D> {
         if lease.owner == target {
             return Ok(());
         }
-        let (mut owners, grant) = match target {
+        let host = Grant {
+            vmid: HLOS,
+            permissions: RW,
+        };
+        let remote = Grant {
+            vmid: c.profile.vmid,
+            permissions: RW,
+        };
+        let shared = [host, remote];
+        let own = [Grant {
+            permissions: RWX,
+            ..host
+        }];
+        let (mut owners, grants) = match target {
             Owner::Remote => {
                 let size = lease.region.size as usize;
                 lease.buffer.zero(0, size);
@@ -175,21 +209,15 @@ impl<'a, A: Copy + Eq, D: DmaBuffer> Controller<'a, A, D> {
                 h.fence(Fence::DmaWrite);
                 (
                     1u64 << HLOS,
-                    Grant {
-                        vmid: c.profile.vmid,
-                        permissions: RW,
-                    },
+                    if c.shared { &shared[..] } else { &shared[1..] },
                 )
             }
             Owner::Host => (
-                1u64 << c.profile.vmid,
-                Grant {
-                    vmid: HLOS,
-                    permissions: RWX,
-                },
+                1u64 << c.profile.vmid | u64::from(c.shared) << HLOS,
+                &own[..],
             ),
         };
-        match memory::assign(s, h, self.scratch, &[lease.region], &mut owners, &[grant]).await {
+        match memory::assign(s, h, self.scratch, &[lease.region], &mut owners, grants).await {
             Ok(()) => {
                 lease.owner = target;
                 Ok(())

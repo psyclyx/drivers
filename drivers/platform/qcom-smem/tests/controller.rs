@@ -81,7 +81,7 @@ fn fallback_and_private_routing() {
         Err(Error::Invalid(Invalid::Host))
     );
     assert_eq!(
-        s.run(c.get(&s, Target::Remote(14), 9)),
+        s.run(c.get(&s, Target::Remote(30), 9)),
         Err(Error::Invalid(Invalid::Host))
     );
     for (id, n, e) in [
@@ -250,4 +250,24 @@ let item=s.run(c.get(&s,Target::Private(5),8)).unwrap().unwrap();
 prop_assert_eq!(item.offset(),data);
 prop_assert_eq!(item.len(),size);
 }
+}
+/// SM8850 has partitions for the SoCCP and DCP above the 16th host.
+#[test]
+fn high_hosts_and_a_crashed_lock_owner() {
+    let (s, mut c) = world();
+    map(&s, |b| firmware::partitioned(b, &[2, 19, 22], 1024));
+    let info = s.run(c.start(&s)).unwrap();
+    assert_eq!(info.private, 1 << 2 | 1 << 19 | 1 << 22);
+    let item = s
+        .run(c.allocate(&s, Target::Private(19), 617, 340))
+        .unwrap();
+    assert_eq!(s.run(c.get(&s, Target::Private(22), 617)), Ok(None));
+    // Another owner keeps it, and so does the local processor.
+    s.with_device(|m, _| m.owner = 20);
+    assert_eq!(c.bust(&s, 22), Ok(false));
+    assert_eq!(c.bust(&s, 0), Err(Error::Invalid(Invalid::Host)));
+    assert_eq!(c.bust(&s, 30), Err(Error::Invalid(Invalid::Host)));
+    assert_eq!(s.with_device(|m, _| m.owner), 20);
+    assert_eq!(c.bust(&s, 19), Ok(true));
+    assert_eq!(s.run(c.get(&s, Target::Remote(19), 617)), Ok(Some(item)));
 }

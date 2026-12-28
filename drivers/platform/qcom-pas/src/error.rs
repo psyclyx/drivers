@@ -6,6 +6,10 @@ hw::errors! {
         Ready => "Remote processor readiness",
         /// Force-stop acknowledgment.
         Stop => "Force-stop acknowledgment",
+        /// Answer to a ping.
+        Pong => "Answer to a ping",
+        /// Modem memory release.
+        Decrypt => "Modem memory release",
     }
     /// Request errors.
     pub enum Invalid {
@@ -32,6 +36,8 @@ hw::errors! {
     pub enum Unsupported {
         /// No force-stop output.
         ForceStop => "No force-stop output",
+        /// Sideband without a ping output.
+        Ping => "Sideband without a ping output",
     }
     /// Device faults.
     pub enum Fault {

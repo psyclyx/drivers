@@ -62,6 +62,7 @@ pub(crate) const fn profile() -> Profile<'static> {
         camera: true,
         priority: Some(Priority::Balanced),
         thermal: Thermal { hvx: 3, cdsp: 1 },
+        ..Profile::EMPTY
     }
 }
 pub(crate) fn world() -> Sim<FlatRegs> {

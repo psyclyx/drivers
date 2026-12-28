@@ -5,6 +5,9 @@ use hw::{Barrier, DmaBuffer, Fence};
 pub const MAGIC: u32 = 0x504d_5324;
 /// Version 1 offers restart acknowledgment.
 pub const VERSION: u8 = 1;
+/// Same layout. A restart of the peer clears the signals it had set.
+/// linux: SMP2P_VERSION_2.
+pub const VERSION_2: u8 = 2;
 /// SMP2P_FEATURE_SSR_ACK.
 pub const SSR_ACK: u32 = 1;
 /// Remote signals completion of a restart by toggling bit 0.
@@ -62,6 +65,8 @@ impl Entry {
 pub struct Snapshot {
     entries: [Entry; MAX],
     count: u8,
+    /// Protocol version of the peer.
+    pub version: u8,
     /// Peer protocol capabilities.
     pub features: u32,
     /// Restart signaling flags.
@@ -79,7 +84,7 @@ impl Snapshot {
             .find(|e| e.name == name)
             .map(|e| e.value)
     }
-    /// Read a complete snapshot. Returns None until the version is
+    /// Read a complete version 1 snapshot. Returns None until the version is
     /// published. The remote's local ID must be this endpoint's remote ID.
     pub fn read(
         mem: &impl DmaBuffer,
@@ -87,17 +92,27 @@ impl Snapshot {
         local: u16,
         remote: u16,
     ) -> Result<Option<Self>> {
+        Self::read_up_to(mem, h, local, remote, VERSION)
+    }
+    /// Like [`Snapshot::read`], accepting protocol versions up to `newest`.
+    pub fn read_up_to(
+        mem: &impl DmaBuffer,
+        h: &(impl Barrier + ?Sized),
+        local: u16,
+        remote: u16,
+        newest: u8,
+    ) -> Result<Option<Self>> {
         let bad = Error::Device(Fault::Header);
         if mem.len() < FIRST {
             return Err(bad);
         }
         mem.sync_for_cpu(4, 4);
         let v = mem.read_u32_le(4);
-        match v as u8 {
+        let version = match v as u8 {
             0 => return Ok(None),
-            VERSION => (),
+            n if n <= newest => n,
             other => return Err(Error::Unsupported(Unsupported::Version(other))),
-        }
+        };
         h.fence(Fence::DmaRead);
         mem.sync_for_cpu(0, FIRST);
         if mem.read_u32_le(0) != MAGIC
@@ -113,6 +128,7 @@ impl Snapshot {
         }
         h.fence(Fence::DmaRead);
         let mut state = Self {
+            version,
             features: v >> 8,
             flags: mem.read_u32_le(16),
             count: count as u8,
@@ -135,7 +151,7 @@ impl Snapshot {
         // Reinitialization invalidates the entry set.
         h.fence(Fence::DmaRead);
         mem.sync_for_cpu(4, 4);
-        if mem.read_u32_le(4) as u8 != VERSION {
+        if mem.read_u32_le(4) as u8 != version {
             return Ok(None);
         }
         Ok(Some(state))
@@ -157,6 +173,7 @@ pub(crate) fn publish(
     h: &(impl Barrier + ?Sized),
     local: u16,
     remote: u16,
+    version: u8,
     features: u32,
     entries: &[Entry],
 ) {
@@ -176,10 +193,10 @@ pub(crate) fn publish(
     }
     mem.sync_for_device(0, SIZE);
     h.fence(Fence::DmaWrite);
-    set_features(mem, features);
+    set_features(mem, version, features);
 }
-pub(crate) fn set_features(mem: &mut impl DmaBuffer, features: u32) {
-    mem.write_u32_le(4, features << 8 | u32::from(VERSION));
+pub(crate) fn set_features(mem: &mut impl DmaBuffer, version: u8, features: u32) {
+    mem.write_u32_le(4, features << 8 | u32::from(version) | u32::from(VERSION));
     mem.sync_for_device(4, 4);
 }
 pub(crate) const fn replace(old: u32, mask: u32, value: u32) -> u32 {

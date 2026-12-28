@@ -100,6 +100,8 @@ pub struct Model {
     pub capabilities: Vec<u32>,
     /// One-shot descriptor release list, in addition to automatic releases.
     pub releases: Vec<u64>,
+    /// Signals the host raised, by client and number.
+    pub signals: Vec<(u32, u32)>,
     /// Number of transport operations.
     pub accesses: usize,
     gone_at: Option<usize>,
@@ -121,6 +123,7 @@ impl Model {
             cpu_info: None,
             capabilities: Vec::new(),
             releases: Vec::new(),
+            signals: Vec::new(),
             accesses: 0,
             gone_at: None,
             present: Presence::new(0),
@@ -232,6 +235,13 @@ impl Model {
         if self.config.busy != 0 {
             self.config.busy -= 1;
             return Ok(false);
+        }
+        if self.config.protocol == Protocol::Modern
+            && let Ok(raw) = <[u8; 8]>::try_from(raw)
+        {
+            let v = u64::from_le_bytes(raw);
+            self.signals.push(((v >> 32) as u32, v as u32));
+            return Ok(true);
         }
         let msg = Invocation::parse(self.config.protocol, raw).map_err(|_| Kind::Invalid)?;
         let request = Request::decode(cx, msg, self.config)?;

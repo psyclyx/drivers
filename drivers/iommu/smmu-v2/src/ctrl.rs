@@ -3,10 +3,10 @@ use crate::{
     Caps, Error, Fault, Ids, Invalid, Mapping, Policy, Result, Route, Setup, Stream, Unsupported,
     Wait,
     regs::{
-        ACTLR, ATS1PR, ATSR, BYPASS, CBA2R, CBAR, CLIENTPD, CONTEXTIDR, DUMMY, EXIDENABLE,
-        EXIDVALID, FAULT, GFSR, ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0, SCTLR, SMR,
-        SMR_VALID, TCR, TCR2, TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH, TLBIASID,
-        TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0, TTBR1, TYPE, USFCFG,
+        ACR, ACTLR, ATS1PR, ATSR, BYPASS, CACHE_LOCK, CBA2R, CBAR, CLIENTPD, CONTEXTIDR, DUMMY,
+        EXIDENABLE, EXIDVALID, FAULT, GFSR, ID0, ID1, ID2, MAIR0, MAIR1, NSH, PAR, S2CR, SCR0,
+        SCTLR, SMR, SMR_VALID, TCR, TCR2, TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLH, TLBIALLNSNH,
+        TLBIASID, TLBIVAL, TLBSTATUS, TLBSYNC, TTBR0, TTBR1, TYPE, USFCFG,
     },
     regs::{EPD1_A1_TG0_T0SZ, SCTLR_CHECK, TCR2_CHECK, faults, read, write_check, write_need},
     wire::{self, Tlbi},
@@ -62,6 +62,8 @@ pub struct Config {
     pub atos: bool,
     /// Width of an ASID in the table base of an externally switched bank.
     pub asid_bits: u8,
+    /// Allow writes to ACTLR of the banks, which an MMU-500 can lock.
+    pub unlock: bool,
     /// Implementation defined writes of every start.
     pub setup: Setup,
     /// Default context policy for Attach.
@@ -84,6 +86,7 @@ impl Config {
             retention: true,
             atos: true,
             asid_bits: 16,
+            unlock: false,
             setup: Setup::NONE,
             policy: Policy::DEFAULT,
             retries: Retries::LINUX,
@@ -103,6 +106,19 @@ impl Config {
                 ..Policy::DEFAULT
             },
             ..Self::cold(bytes)
+        }
+    }
+    /// The application SMMU of the SM8850. Like [`Config::v500`], but its
+    /// walks are coherent (`dma-coherent`), and the lock on the auxiliary
+    /// control registers is lifted.
+    /// linux: qsmmuv500_cfg_probe
+    #[must_use]
+    pub const fn canoe(bytes: usize) -> Self {
+        Self {
+            coherent: Some(true),
+            policy: Policy::DEFAULT,
+            unlock: true,
+            ..Self::v500(bytes)
         }
     }
     /// The private SMMUv2 of the Adreno 619 on SM4350. Everything in it
@@ -367,6 +383,18 @@ impl<M: Mmio> Controller<M> {
         let fault = read(m, GFSR)?;
         if fault != 0 {
             m.write(GFSR, fault);
+        }
+        if self.cfg.unlock {
+            // Without the consent of the secure copy the write is dropped.
+            // linux: qsmmuv500_cfg_probe() warns and goes on.
+            let acr = read(m, ACR)?;
+            if acr & CACHE_LOCK != 0 {
+                let r = write_need(m, ACR, acr & !CACHE_LOCK, CACHE_LOCK);
+                if r == Err(Error::Gone) {
+                    return r;
+                }
+                hw::ignore(h, Wait::Unlock, r);
+            }
         }
         let mut control = (prev & !((7 << 13) | (3 << 22) | CLIENTPD | EXIDENABLE))
             | 3 << 22

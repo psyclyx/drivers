@@ -10,7 +10,9 @@ use crate::{
     job::Job,
     request::Origin,
 };
-use fastrpc::{COUNTERS, CRCS, Domain, EXTENDED, MAX_SEQUENCE, Reply, Signal};
+use fastrpc::{
+    COUNTERS, CRCS, Domain, EXTENDED, Incoming, MAX_SEQUENCE, Reply, SIGNALS, Signal, signal,
+};
 use hw::{
     Barrier, Bound, Diag, DmaBuffer, Fence, Hal,
     lifecycle::enter,
@@ -84,6 +86,11 @@ impl Config {
         pending: 64,
         polling: false,
         timeouts: Timeouts::LINUX,
+    };
+    /// The dsp-kernel module of the SM8850. Use [`Space::Wide`](crate::Space::Wide) there.
+    pub const SM8850: Self = Self {
+        protocol: Protocol::Modern,
+        ..Self::LINUX
     };
     /// Mainline 8-bit context profile. Enable polling explicitly only
     /// when the remote firmware advertises support.
@@ -372,6 +379,29 @@ impl<'a, 'r, D: DmaBuffer> Controller<'a, 'r, D> {
             Err(e) => Err(self.fail(h, transport(e))),
         }
     }
+    /// Raise a signal on the DSP side of a user process. A false result
+    /// indicates backpressure. linux: fastrpc_dspsignal_signal
+    pub fn try_signal(
+        &mut self,
+        p: &mut (impl Packet + ?Sized),
+        h: &(impl Barrier + Diag + ?Sized),
+        session: usize,
+        number: u32,
+    ) -> Result<bool> {
+        self.verify(h, p.generation())?;
+        if self.config.protocol != Protocol::Modern {
+            return Err(Error::Unsupported(crate::Unsupported::Protocol));
+        }
+        let owner = self.pool.sessions.get(session).ok_or(SESSION)?;
+        self.available(session)?;
+        if owner.domain != Some(Domain::User) || number >= SIGNALS {
+            return Err(Invalid::Argument.into());
+        }
+        // Whatever the application wrote before has to be visible.
+        h.fence(Fence::DmaWrite);
+        p.try_send(&signal(owner.identity.client, number))
+            .map_err(|e| self.fail(h, transport(e)))
+    }
     fn response(&mut self, h: &(impl Barrier + ?Sized), reply: Reply) -> Result<Event> {
         if reply.notification() {
             return Ok(Event::Notification(reply.status));
@@ -429,8 +459,12 @@ impl<'a, 'r, D: DmaBuffer> Controller<'a, 'r, D> {
             return Ok(Event::Idle);
         };
         let bytes = rx.get(..n).ok_or(Error::Device(Fault::Length))?;
-        let reply = Reply::parse(bytes).map_err(|e| Error::Device(Fault::Wire(e)))?;
-        self.response(h, reply)
+        match Incoming::parse(self.config.protocol, bytes) {
+            Ok(Incoming::Reply(reply)) => self.response(h, reply),
+            Ok(Incoming::Status { client, state }) => Ok(Event::Process(client, state)),
+            Ok(Incoming::Signal { client, number }) => Ok(Event::Signal(client, number)),
+            Err(e) => Err(Error::Device(Fault::Wire(e))),
+        }
     }
     /// Check eligible poll words and consume at most one completion or
     /// packet. The host may dispatch jobs in any completion order.

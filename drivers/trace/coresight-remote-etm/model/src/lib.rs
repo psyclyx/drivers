@@ -6,7 +6,7 @@ pub use ipc_model::radio::Mode as Fault;
 use ipc_model::radio::{Peer, Service};
 use qmi::{
     Message, ServiceResult, Status,
-    coresight::{self, SetEtm},
+    coresight::{self, AssignEtr, AssignIds, SetEtm},
 };
 
 /// Initial firmware state.
@@ -23,11 +23,27 @@ pub struct Firmware {
     pub enabled: bool,
     /// Successfully applied commands.
     pub changes: Vec<bool>,
+    /// Router assignments in order.
+    pub routers: Vec<AssignEtr>,
+    /// Source names with their trace IDs.
+    pub ids: Vec<(Vec<u8>, Vec<u8>)>,
 }
 impl Service for Firmware {
     fn respond(&mut self, request: Message<'_>, dst: &mut [u8]) -> ServiceResult<usize> {
-        let SetEtm(enabled) = SetEtm::parse(request)?;
         let len = coresight::respond(dst, request.header, Status::OK)?;
+        match request.header.id {
+            coresight::ASSIGN_ETR => {
+                self.routers.push(AssignEtr::parse(request)?);
+                return Ok(len);
+            }
+            coresight::ASSIGN_IDS => {
+                let v = AssignIds::parse(request)?;
+                self.ids.push((v.name.to_vec(), v.ids.to_vec()));
+                return Ok(len);
+            }
+            _ => {}
+        }
+        let SetEtm(enabled) = SetEtm::parse(request)?;
         self.enabled = enabled;
         self.changes.push(enabled);
         Ok(len)
@@ -51,6 +67,8 @@ impl Model {
             Firmware {
                 enabled: cfg.enabled,
                 changes: Vec::new(),
+                routers: Vec::new(),
+                ids: Vec::new(),
             },
             coresight::REPLY,
         );

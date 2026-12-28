@@ -1,7 +1,7 @@
 //! Allocation policy, VM transitions, sender binding and recovery.
 mod common;
 use common::{ALLOC, CONFIG, KEY, PEER, PROFILE, QUERY, fixture, free, world};
-use hw::{BusAddr, Kind, NopHal, dma::HostDma, time::us};
+use hw::{BusAddr, DmaBuffer, Kind, NopHal, dma::HostDma, time::us};
 use ipc_model::Socket;
 use proptest::prelude::*;
 use qcom_memshare::{
@@ -544,5 +544,57 @@ fn all_processors_on_a_replaced_edge_must_be_fenced() {
         r.request(PEER, QUERY),
         Outcome::Capacity(0, PROFILE.maximum)
     );
+    r.stop().unwrap();
+}
+/// The modem's QMC and IMS clients on the SM8850.
+#[test]
+fn shared_memory_stays_with_the_host() {
+    let sim = world();
+    let mut clients = [Client::new(PROFILE).shared()];
+    let mut scratch = sim.alloc(qcom_memshare::SCRATCH, 64);
+    let mut r = common::Rig::new(&sim, &mut clients, &mut scratch);
+    r.start().unwrap();
+    assert!(r.c.shared(0).is_none());
+    let Outcome::Allocated(0, 7, b) = r.request(PEER, ALLOC) else {
+        unreachable!()
+    };
+    let call = &r.monitor.calls[0];
+    assert_eq!(call.owners, 1 << 3);
+    assert_eq!(call.grants, [(3, 6), (u32::from(PROFILE.vmid), 6)]);
+    sim.with_bus(|bus| bus.region_mut(BusAddr(b.address))[..4].fill(0x39));
+    let memory = r.c.shared(0).unwrap();
+    memory.sync_for_cpu(0, 4);
+    assert_eq!(memory.read_u32_le(0), 0x3939_3939);
+    // A lost answer leaves the owner open, so the host loses it as well.
+    r.monitor.fault = Some(Remote::Lost);
+    r.submit(PEER, free(&[b]));
+    assert!(r.service().is_err());
+    let change = r.c.uncertain().unwrap();
+    r.c.resolve(&sim, change, Owner::Host).unwrap();
+    assert!(r.c.shared(0).is_none());
+    assert_eq!(r.service(), Ok(Some(Outcome::Released(0))));
+    assert_eq!(r.monitor.calls[1].owners, 1 << 3 | 1 << PROFILE.vmid);
+    assert_eq!(r.monitor.calls[1].grants, [(3, 7)]);
+    assert!(r.monitor.shared.is_empty());
+    r.stop().unwrap();
+}
+#[test]
+fn an_offer_replaces_the_requested_size() {
+    fixture!(r, PROFILE);
+    assert_eq!(r.c.offer(1, None).unwrap_err().kind(), Kind::Invalid);
+    for n in [0, PROFILE.maximum + 1] {
+        assert_eq!(r.c.offer(0, Some(n)).unwrap_err().kind(), Kind::Invalid);
+    }
+    r.start().unwrap();
+    r.c.offer(0, Some(5500)).unwrap();
+    assert_eq!(r.request(PEER, QUERY), Outcome::Capacity(0, 5500));
+    // More than the 5001 bytes it asks for.
+    let Outcome::Allocated(_, _, b) = r.request(PEER, ALLOC) else {
+        unreachable!()
+    };
+    assert_eq!(b.bytes, 5500);
+    r.c.offer(0, None).unwrap();
+    assert_eq!(r.request(PEER, QUERY), Outcome::Capacity(0, 6000));
+    assert_eq!(r.request(PEER, ALLOC), Outcome::Allocated(0, 7, b));
     r.stop().unwrap();
 }

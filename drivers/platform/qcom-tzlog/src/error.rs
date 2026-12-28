@@ -21,6 +21,8 @@ hw::errors! {
         Plain => "Firmware does not provide encrypted export",
         /// Legacy firmware provides a string in place of a ring.
         Legacy => "Legacy firmware provides a string in place of a ring",
+        /// Firmware exports only what is new.
+        Extent => "Firmware exports only what is new",
     }
     /// Device faults.
     pub enum Fault {

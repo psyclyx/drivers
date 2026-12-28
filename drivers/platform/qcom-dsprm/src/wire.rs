@@ -197,6 +197,9 @@ pub enum Command<'a> {
     Camera(bool),
     /// Set, remove or test a VTCM partition table.
     Partition(Vtcm, Table<'a>),
+    /// Let the resource manager of the DSP end processes ("PD kill"), from
+    /// version three. linux: cdsprm_resmgr_pdkill_config
+    Kill(bool),
 }
 pub(crate) fn simple(dst: &mut [u8], feature: u32, value: u32) -> Result<usize> {
     let bytes = dst.get_mut(..TX).ok_or(Error::Invalid(Invalid::Space))?;
@@ -204,6 +207,22 @@ pub(crate) fn simple(dst: &mut [u8], feature: u32, value: u32) -> Result<usize> 
     bytes[4..8].copy_from_slice(&value.to_le_bytes());
     bytes[8..12].copy_from_slice(&(TX as u32).to_le_bytes());
     Ok(TX)
+}
+fn extended(dst: &mut [u8], feature: u32, value: u32) -> Result<&mut [u8]> {
+    let bytes = dst
+        .get_mut(..EXTENDED)
+        .ok_or(Error::Invalid(Invalid::Space))?;
+    bytes.fill(0);
+    for (word, v) in
+        bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([EXTENDED as u32, 2, feature, value])
+    {
+        *word = v.to_le_bytes();
+    }
+    Ok(bytes)
 }
 impl Command<'_> {
     /// Check command fields independently of firmware support.
@@ -224,15 +243,11 @@ impl Command<'_> {
             Self::Thermal(t) => (10, u32::from(t.hvx) | (u32::from(t.cdsp) << 16)),
             Self::Camera(on) => (11, u32::from(on)),
             Self::Partition(action, table) => {
-                let bytes = dst
-                    .get_mut(..EXTENDED)
-                    .ok_or(Error::Invalid(Invalid::Space))?;
-                bytes.fill(0);
-                bytes[..4].copy_from_slice(&(EXTENDED as u32).to_le_bytes());
-                bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
-                bytes[8..12].copy_from_slice(&13u32.to_le_bytes());
-                bytes[12..16].copy_from_slice(&(action as u32).to_le_bytes());
-                table.fill(bytes);
+                table.fill(extended(dst, 13, action as u32)?);
+                return Ok(EXTENDED);
+            }
+            Self::Kill(on) => {
+                extended(dst, 16, u32::from(on))?;
                 return Ok(EXTENDED);
             }
         };
@@ -269,6 +284,8 @@ pub enum Message {
     Partition(u32),
     /// VTCM test status.
     Test(u32),
+    /// Status of [`Command::Kill`].
+    Kill(u32),
 }
 
 impl Message {
@@ -296,6 +313,7 @@ impl Message {
             12 if value != 0 => Self::Version(value),
             14 => Self::Partition(value),
             15 => Self::Test(value),
+            17 => Self::Kill(value),
             _ => return Err(WIRE),
         })
     }

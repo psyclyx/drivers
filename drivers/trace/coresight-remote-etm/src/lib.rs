@@ -28,6 +28,7 @@
 //! | --- | --- | --- |
 //! | attach | new, service, bind | remote_etm_probe, service_remote_etm_new_server |
 //! | start | execute with Action::Start | remote_etm_enable |
+//! | configure | assign_router, assign_ids | secure_etr_assign_to_mpss, qmi_assign_remote_etm_atid |
 //! | stop | execute with Action::Stop | remote_etm_disable |
 //! | suspend | Action::Suspend, Action::Resume | SET_ETM off and on |
 //! | recover | finish, cancel_unsent, disconnect, reset | service_remote_etm_del_server, remote_etm_remove |
@@ -48,5 +49,6 @@ pub mod error;
 mod proofs;
 pub use ctrl::{Action, Controller, LINUX, State, service};
 pub use error::{Error, Fault, Invalid, Result, Wait};
+pub use qmi::coresight::{AssignEtr, AssignIds, Owner};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-remote-etm";

@@ -173,6 +173,28 @@ impl<D: DmaBuffer> Shared<D> {
         h: &(impl Hal + ?Sized),
         target: Target,
     ) -> Result<usize> {
+        self.request(s, h, target, false).await
+    }
+    /// Ask for everything that the firmware still has, not only for what
+    /// is new since the last export.
+    pub async fn export_all(
+        &mut self,
+        s: &mut (impl Scm + ?Sized),
+        h: &(impl Hal + ?Sized),
+        target: Target,
+    ) -> Result<usize> {
+        if !self.features.selective() {
+            return Err(Unsupported::Extent.into());
+        }
+        self.request(s, h, target, true).await
+    }
+    async fn request(
+        &mut self,
+        s: &mut (impl Scm + ?Sized),
+        h: &(impl Hal + ?Sized),
+        target: Target,
+        all: bool,
+    ) -> Result<usize> {
         if !self.features.sealed {
             return Err(Unsupported::Plain.into());
         }
@@ -185,14 +207,14 @@ impl<D: DmaBuffer> Shared<D> {
             Target::Monitor => 0,
             Target::Applications => 1,
         };
-        let req = Request::new(
-            EXPORT,
-            [
-                Arg::ReadWrite(self.buf.bus_addr()),
-                Arg::Value(self.buf.len() as u64),
-                Arg::Value(id),
-            ],
-        );
+        let to = Arg::ReadWrite(self.buf.bus_addr());
+        let len = Arg::Value(self.buf.len() as u64);
+        let req = if self.features.selective() {
+            let args = [to, len, Arg::Value(id), Arg::Value(u64::from(all))];
+            Request::new(EXPORT, args)
+        } else {
+            Request::new(EXPORT, [to, len, Arg::Value(id)])
+        };
         self.submit(s, h, req, Ownership::Ready).await?;
         self.buf.sync_for_cpu(0, self.buf.len());
         self.envelope_size()

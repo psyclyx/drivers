@@ -4,9 +4,11 @@
 
 [Arm SMMUv2](https://support.arm.com/documentation/ihi0062/dc)
 AArch64 stage-1 DMA translation with 4 KiB tables, stream matching
-and the Qualcomm v500 TBU. See the LineageOS
+and the Qualcomm v500 TBU or its successor, the QTB500. See the LineageOS
 [Arm controller](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/iommu/arm-smmu.c)
 and [Qualcomm backend](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/iommu/arm-smmu-qcom.c).
+The QTB500 and the SM8850 settings follow `qtb500_*` and `qsmmuv500_*` in
+`drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c` of the OnePlus SM8850 kernel.
 Shares the LPAE walker, table recycling, mapping preflight and TLB
 request format with SMMUv3 in `iommu::arm`.
 
@@ -40,6 +42,22 @@ cannot release a new stalled transaction. The worker verifies the
 original fault cause cleared before issuing `RESUME`. For a timeout
 or a dropped bank programming future, quiesce DMA, call `stop` and
 wait for success before reusing any memory.
+
+### The application SMMU of the SM8850
+
+It is a `qcom,qsmmu-v500` with coherent walks and nine QTB500s in place of
+the older TBUs. This crate drives it as a revision: the control unit, banks
+and streams are the same. `Config::canoe` also lifts the lock on the auxiliary
+control registers. If the secure world keeps it, the start goes on and leaves
+an ignored-result event, as Linux does. Take the `Actlr` entries from
+`qcom,actlr` of the node.
+
+`Unit::CANOE` lists the units with their stream IDs, address widths and
+ports. `ecats_qtb` asks a unit to translate an address. It fences off the
+masters behind it for that time, unless the node says `qcom,no-qtb-atos-halt`
+(`Halt::Skip`). The PCIe unit must never be halted, so the call refuses it.
+`Qtb::outstanding` tells which port still waits for an answer after a
+TLB synchronization timed out.
 
 ### A bank the GPU switches
 
@@ -117,21 +135,21 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Fifty-six tests cover extended IDs, handoff, wildcard ACTLR selection,
+Sixty-one tests cover extended IDs, handoff, wildcard ACTLR selection,
 retargeting and sharing,
 empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
 faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
-the translation and fault path with removal at 151 MMIO boundaries.
-The external bank has its own audit and a removal sweep over 296
+the translation and fault path with removal at 154 MMIO boundaries, and the QTB500 path at 128.
+The external bank has its own audit and a removal sweep over 304
 boundaries through attach, fault recovery and restart. It is cancelled
 at every sleep, and a property test compares three switching tables
 with an oracle. WASI runs a translated read through the same table bytes as the
-hardware model, then faults after unmap. Eight Kani harnesses check wildcard
+hardware model, then faults after unmap. Nine Kani harnesses check wildcard
 intersection, geometry, ACTLR agreement, VA operand packing,
-invalidation plans, external roots and ASID ownership. Criterion covers those two
+invalidation plans, external roots, ASID ownership and QTB500 requests. Criterion covers those two
 operations. On x86-64 with zero MMIO, Send futures measure 616 bytes
-for start, 816 for attach, 768 for an external attach, 824 for restart,
-504 for invalidate, 544 for ECATS, 664 for detach and 488 for stop.
+for start, 848 for attach, 776 for an external attach, 824 for restart,
+504 for invalidate, 544 for ECATS, 576 for the same through a QTB500, 664 for detach and 488 for stop.
 
 ## Known gaps
 
@@ -144,5 +162,8 @@ every process table.
 
 Handoff, route reclaim, attach, mapping and detach have run on an
 SM4350 (Snapdragon 480) with its hypervisor in place, for its USB and
-UFS controllers. External banks, TBUs, stalls, cold reset, and clock and
+UFS controllers. The SM8850 settings and the QTB500 are
+model-only. When a synchronization times out, Linux also reads three
+registers through the secure monitor to name the unit, which is left to the
+caller. External banks, TBUs, stalls, cold reset, and clock and
 power sequencing still need validation on silicon.

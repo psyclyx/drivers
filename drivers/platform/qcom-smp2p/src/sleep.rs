@@ -24,6 +24,8 @@ pub struct Config {
     pub awake: u32,
     /// Remote-to-AP wake request, rising edge.
     pub wake: u32,
+    /// Wake on the falling edge as well.
+    pub both: bool,
     /// Minimum time to remain awake after the latest wake interrupt.
     pub hold: Duration,
 }
@@ -35,14 +37,25 @@ impl Config {
         Self {
             awake: AWAKE,
             wake,
+            both: false,
             hold: ms(200),
         }
     }
-    /// Add the rising wake subscription, retaining other clients' masks.
+    /// The same with both edges, as the 6.12 kernel of SM8850 asks for.
+    pub const fn canoe(wake: u32) -> Self {
+        let mut cfg = Self::linux(wake);
+        cfg.both = true;
+        cfg
+    }
+    /// Add the wake subscription, retaining other clients' masks.
     pub const fn edges(self, other: Edges) -> Edges {
         Edges {
             rising: other.rising | self.wake,
-            falling: other.falling & !self.wake,
+            falling: if self.both {
+                other.falling | self.wake
+            } else {
+                other.falling & !self.wake
+            },
             enabled: other.enabled | self.wake,
         }
     }
@@ -151,7 +164,7 @@ impl SleepState {
         }
     }
     /// After [`Controller::on_irq`] or [`Controller::poll`], consume only
-    /// the configured rising edge. Return true if the host must signal a
+    /// the configured edge. Return true if the host must signal a
     /// wakeup event. Other clients can still take their pending pins.
     pub fn on_irq<M: Mmio>(
         &mut self,

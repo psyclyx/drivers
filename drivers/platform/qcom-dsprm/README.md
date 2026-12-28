@@ -45,6 +45,16 @@ reacquire active client votes. For residency pass the remote
 partition's SMEM item 634 to `stats::read`. It scans complete feature
 blocks and checks two observations for equality.
 
+## SM8850
+
+The board has the same channel, the same quality of service limits (70 us
+for 20 ms at most) and no power corner coordination, so `Config` covers
+it. Its driver adds one setting, `Command::Kill`. It allows the resource
+manager on the DSP to end processes and needs firmware version three. The
+board leaves it off. The DCVS client dump of version five is a debug
+aid and left out. The reference is `drivers/soc/qcom/cdsprm.c` in the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+
 ## Verification
 
 [T1 properties](tests/power.rs) cover timestamp and message parsing.
@@ -58,7 +68,7 @@ blocks and checks two observations for equality.
 | SMEM | Byte vectors, malformed lengths and stable reads through the SMEM driver. Removal at ten register accesses. |
 | Invariants | Six Kani harnesses for hold intervals, vote counts, feature extents, corner acknowledgements, thermal levels and partition identifiers. |
 
-23 tests include property checks and DMA synchronization audits.
+24 tests include property checks and DMA synchronization audits.
 With `NopHal`, host DMA and a packet queue on x86-64, the future sizes
 in bytes are 280 for compute startup, 320 for execution, 240 for
 continuation, 368 for vote adjustment, 328 for vote completion and 408

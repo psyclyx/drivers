@@ -16,6 +16,9 @@ hw::regs! {
         CSR_QDSSTIMEVAL1: u32 = 0x048, unordered;
         /// Byte counter interval in eight-byte units.
         CSR_BYTECNTVAL: u32 = 0x06c, unordered;
+        /// Trace IDs a router accepts, four words for each of two routers.
+        /// SM8850 only.
+        CSR_ATID: u32 = 0x0f8, array(8,4), unordered;
     }
 }
 hw::regs! {

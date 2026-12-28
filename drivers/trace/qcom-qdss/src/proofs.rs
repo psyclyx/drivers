@@ -168,3 +168,22 @@ fn software_usb() {
         assert!(out.iter().all(|b| *b == 0));
     }
 }
+/// Two routers share no word and every valid ID has a bit of its own.
+#[kani::proof]
+fn trace_id_bits() {
+    use crate::Router;
+    let any = || {
+        let id: u8 = kani::any();
+        kani::assume(id > 0 && id < 0x70);
+        let router = if kani::any() {
+            Router::Apps
+        } else {
+            Router::Modem
+        };
+        (router, id)
+    };
+    let (a, b) = (any(), any());
+    let bit = |(r, id): (Router, u8)| r.bit(coresight::TraceId::new(id).unwrap());
+    assert!(bit(a).0 < 8);
+    assert_eq!(bit(a) == bit(b), a == b);
+}

@@ -21,6 +21,10 @@ pub enum Space {
     Direct,
     /// Four-bit SMMU context bank tag above a 32-bit IOVA.
     Bank(u8),
+    /// SMMU context bank from bit 56 up, for chips with
+    /// `qcom,dsp-iova-format`. The host keeps the IOVA within the bus width
+    /// of the bank (`ubs`). linux: `SID_POS_IN_IOVA`
+    Wide(u8),
 }
 
 impl Space {
@@ -35,6 +39,12 @@ impl Space {
                 Page::new(base.0, size)
             }
             Self::Bank(_) => Err(Error::Address),
+            Self::Wide(bank) => {
+                if address >= WIDE || size > WIDE - address {
+                    return Err(Error::Address);
+                }
+                Page::new(u64::from(bank) << 56 | address, size)
+            }
         }
     }
     /// Remove the context bank only if the entire extent belongs to it.
@@ -46,9 +56,18 @@ impl Space {
                 .map(|a| a.0)
                 .ok_or(Error::Address),
             Self::Bank(_) => Err(Error::Address),
+            Self::Wide(bank) => {
+                let low = page.address & (WIDE - 1);
+                if page.address >> 56 != u64::from(bank) || page.size > WIDE - low {
+                    return Err(Error::Address);
+                }
+                Ok(low)
+            }
         }
     }
 }
+/// First address that reaches into the tag of [`Space::Wide`].
+const WIDE: u64 = 1 << 56;
 /// A nonempty, page-aligned peer mapping. Construction checks its exclusive end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
@@ -164,7 +183,7 @@ impl Layout {
     /// Offset of the unaligned downstream performance array, when present.
     pub const fn counters(self) -> Option<usize> {
         match self.protocol {
-            Protocol::Downstream => Some(self.poll() + 4),
+            Protocol::Downstream | Protocol::Modern => Some(self.poll() + 4),
             Protocol::Mainline => None,
         }
     }
@@ -187,7 +206,7 @@ impl Layout {
             return Err(Error::Length);
         }
         let len = match self.protocol {
-            Protocol::Downstream => self.metadata(),
+            Protocol::Downstream | Protocol::Modern => self.metadata(),
             Protocol::Mainline => used,
         };
         allocated.span(0, len as u64)

@@ -26,7 +26,9 @@ impl Context {
             return Err(Error::Context);
         }
         let index = match protocol {
-            Protocol::Downstream => ((slot as u64) << 6) | ((asynchronous as u64) << 4),
+            Protocol::Downstream | Protocol::Modern => {
+                ((slot as u64) << 6) | ((asynchronous as u64) << 4)
+            }
             Protocol::Mainline if !asynchronous => (slot as u64) << 8,
             Protocol::Mainline => return Err(Error::Context),
         };
@@ -52,7 +54,7 @@ impl Context {
     pub const fn slot(self, protocol: Protocol) -> u16 {
         let low = self.0 as u16;
         match protocol {
-            Protocol::Downstream => low >> 6,
+            Protocol::Downstream | Protocol::Modern => low >> 6,
             Protocol::Mainline => low >> 8,
         }
     }
@@ -241,5 +243,86 @@ impl Reply {
             signal,
             early_us,
         })
+    }
+}
+/// Size of a signal.
+pub const SIGNAL: usize = 8;
+/// Signals of one process.
+pub const SIGNALS: u32 = 1024;
+/// A packet with a number instead of a call, for either direction. The
+/// numbers belong to the application and its half on the DSP.
+/// linux: fastrpc_dspsignal_signal, fastrpc_handle_signal_rpmsg
+#[must_use]
+pub fn signal(client: u32, number: u32) -> [u8; SIGNAL] {
+    (u64::from(client) << 32 | u64::from(number)).to_le_bytes()
+}
+/// What the DSP reports about a user process. linux: struct dsp_notif_rsp,
+/// enum fastrpc_status_flags
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Process {
+    /// It runs.
+    Up,
+    /// It ended by itself.
+    Exit,
+    /// The DSP ended it.
+    Killed,
+    /// It crashed.
+    Exception,
+    /// Any other value.
+    Other(u32),
+}
+/// Any packet from the DSP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incoming {
+    /// The answer to a call.
+    Reply(Reply),
+    /// A user process changed its state.
+    Status {
+        /// Process identifier of the host.
+        client: u32,
+        /// New state.
+        state: Process,
+    },
+    /// The DSP side of a process raised a signal.
+    Signal {
+        /// Process identifier of the host.
+        client: u32,
+        /// Not checked. The host has [`SIGNALS`] of them.
+        number: u32,
+    },
+}
+impl Incoming {
+    /// Decode a packet. Only [`Protocol::Modern`] has more than replies.
+    pub fn parse(protocol: Protocol, bytes: &[u8]) -> Result<Self> {
+        /// `STATUS_RESPONSE`
+        const STATUS: i32 = 4;
+        if protocol == Protocol::Modern {
+            if bytes.len() == SIGNAL {
+                return Ok(Self::Signal {
+                    client: bytes.u32_at(4),
+                    number: bytes.u32_at(0),
+                });
+            }
+            // The end of the structure is padding, not a version.
+            if bytes.len() == EXTENDED && bytes.u64_at(0) == NOTIFY {
+                let kind = bytes.u32_at(8).cast_signed();
+                if kind != STATUS {
+                    // Linux ignores these.
+                    let reply = Reply::normal(Context::from_raw(NOTIFY), kind);
+                    return Ok(Self::Reply(reply));
+                }
+                return Ok(Self::Status {
+                    client: bytes.u32_at(12),
+                    state: match bytes.u32_at(16) {
+                        0 => Process::Up,
+                        1 => Process::Exit,
+                        2 => Process::Killed,
+                        3 => Process::Exception,
+                        n => Process::Other(n),
+                    },
+                });
+            }
+        }
+        Reply::parse(bytes).map(Self::Reply)
     }
 }

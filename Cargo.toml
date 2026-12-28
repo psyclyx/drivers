@@ -336,6 +336,8 @@ members = [
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
   "drivers/platform/qcom-smp2p/model",
+  "drivers/platform/qcom-spcom",
+  "drivers/platform/qcom-spcom/model",
   "drivers/sound/aoc-audio",
   "drivers/sound/aoc-audio/model",
   "drivers/platform/qcom-glink",
@@ -517,6 +519,8 @@ members = [
   "drivers/media/exynos-smfc/model",
   "drivers/iommu/gs-s2mpu",
   "drivers/iommu/gs-s2mpu/model",
+  "drivers/iommu/qcom-smmu-proxy",
+  "drivers/iommu/qcom-smmu-proxy/model",
   "drivers/platform/qcom-pas",
   "drivers/platform/qcom-pas/model",
   "drivers/dma/qcom-gpi",
@@ -583,6 +587,8 @@ members = [
   "drivers/misc/qcom-qfprom/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
+  "drivers/security/qcom-tme",
+  "drivers/security/qcom-tme/model",
   "drivers/net/qcom-gsi",
   "drivers/net/qcom-gsi/model",
   "drivers/security/qcom-hwkm",
@@ -740,6 +746,8 @@ members = [
   "drivers/trace/coresight-tpda/model",
   "drivers/trace/coresight-tpdm",
   "drivers/trace/coresight-tpdm/model",
+  "drivers/trace/coresight-uetm",
+  "drivers/trace/coresight-uetm/model",
   "drivers/trace/qcom-qdss",
   "drivers/trace/qcom-qdss/model",
   "drivers/trace/coresight-tgu",
@@ -1149,6 +1157,8 @@ qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
 qcom-smp2p-model = { package = "pure-qcom-smp2p-model", path = "drivers/platform/qcom-smp2p/model" }
+qcom-spcom = { package = "pure-qcom-spcom", path = "drivers/platform/qcom-spcom" }
+qcom-spcom-model = { package = "pure-qcom-spcom-model", path = "drivers/platform/qcom-spcom/model" }
 aoc-audio = { package = "pure-aoc-audio", path = "drivers/sound/aoc-audio" }
 aoc-audio-model = { package = "pure-aoc-audio-model", path = "drivers/sound/aoc-audio/model" }
 qcom-glink = { package = "pure-qcom-glink", path = "drivers/platform/qcom-glink" }
@@ -1329,6 +1339,8 @@ exynos-smfc = { package = "pure-exynos-smfc", path = "drivers/media/exynos-smfc"
 exynos-smfc-model = { package = "pure-exynos-smfc-model", path = "drivers/media/exynos-smfc/model" }
 gs-s2mpu = { package = "pure-gs-s2mpu", path = "drivers/iommu/gs-s2mpu" }
 gs-s2mpu-model = { package = "pure-gs-s2mpu-model", path = "drivers/iommu/gs-s2mpu/model" }
+qcom-smmu-proxy = { package = "pure-qcom-smmu-proxy", path = "drivers/iommu/qcom-smmu-proxy" }
+qcom-smmu-proxy-model = { package = "pure-qcom-smmu-proxy-model", path = "drivers/iommu/qcom-smmu-proxy/model" }
 qcom-pas = { package = "pure-qcom-pas", path = "drivers/platform/qcom-pas" }
 qcom-pas-model = { package = "pure-qcom-pas-model", path = "drivers/platform/qcom-pas/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
@@ -1395,6 +1407,8 @@ qcom-qfprom = { package = "pure-qcom-qfprom", path = "drivers/misc/qcom-qfprom" 
 qcom-qfprom-model = { package = "pure-qcom-qfprom-model", path = "drivers/misc/qcom-qfprom/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
+qcom-tme = { package = "pure-qcom-tme", path = "drivers/security/qcom-tme" }
+qcom-tme-model = { package = "pure-qcom-tme-model", path = "drivers/security/qcom-tme/model" }
 qcom-gsi = { package = "pure-qcom-gsi", path = "drivers/net/qcom-gsi" }
 qcom-gsi-model = { package = "pure-qcom-gsi-model", path = "drivers/net/qcom-gsi/model" }
 qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }
@@ -1552,6 +1566,8 @@ coresight-tpda = { package = "pure-coresight-tpda", path = "drivers/trace/coresi
 coresight-tpda-model = { package = "pure-coresight-tpda-model", path = "drivers/trace/coresight-tpda/model" }
 coresight-tpdm = { package = "pure-coresight-tpdm", path = "drivers/trace/coresight-tpdm" }
 coresight-tpdm-model = { package = "pure-coresight-tpdm-model", path = "drivers/trace/coresight-tpdm/model" }
+coresight-uetm = { package = "pure-coresight-uetm", path = "drivers/trace/coresight-uetm" }
+coresight-uetm-model = { package = "pure-coresight-uetm-model", path = "drivers/trace/coresight-uetm/model" }
 qcom-qdss = { package = "pure-qcom-qdss", path = "drivers/trace/qcom-qdss" }
 qcom-qdss-model = { package = "pure-qcom-qdss-model", path = "drivers/trace/qcom-qdss/model" }
 coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresight-tgu" }

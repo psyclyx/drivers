@@ -9,7 +9,9 @@
 //!
 //! [`Buffers`] validates physical ranges and publishes MDT data. [`power`]
 //! implements regulator and clock votes. [`Controller`] sequences the
-//! secure monitor, ownership transfers, IRQs and stop requests.
+//! secure monitor, ownership transfers, IRQs and stop requests. [`Paired`]
+//! adds the separate device tree image of newer processors, [`canoe`]
+//! lists those of the SM8850 and [`spss`] signals with the secure one.
 //!
 //! ## Who owns what
 //!
@@ -34,6 +36,8 @@
 //! | Discover | [`Controller::supported`] | qcom_scm_pas_supported |
 //! | Record | [`Controller::publish_record`] | pil_setup_region |
 //! | Boot | [`Controller::boot`] | pil_boot, subsys_powerup |
+//! | Boot with device tree | [`Paired::boot`] | adsp_load, adsp_start |
+//! | Take over | [`Controller::attach`], [`Paired::attach`] | adsp_attach, spss_attach |
 //! | Monitor | [`Controller::poll`] | proxy_unvote_intr_handler, subsys_wdog_bite_irq_handler |
 //! | Stop | [`Controller::shutdown`] | subsys_shutdown, pil_shutdown |
 //! | Retire | [`Controller::clear_record`] | pil_release_mmap |
@@ -55,20 +59,26 @@ pub const DEVICE: &str = "qcom-pas";
 #[cfg(kani)]
 mod proofs;
 
+pub mod canoe;
 mod control;
 pub mod error;
 mod image;
 pub mod imem;
+mod paired;
 pub mod power;
 mod signal;
+pub mod spss;
+pub use canoe::Subsystem;
 pub use control::{Controller, Operation, Outcome, State, Stop};
 use core::time::Duration;
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use hw::{Bound, time::ms};
 pub use image::Buffers;
+pub use paired::Paired;
 pub use power::{Power, Vote};
 use scm::service::Pas;
 pub use signal::{Lines, Sideband, Signals, Smp2p};
+pub use spss::Spss;
 /// When to release the temporary startup vote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handover {
@@ -127,6 +137,11 @@ pub struct Config {
     pub handover: Handover,
     /// Control deadlines.
     pub timeouts: Timeouts,
+    /// Repeat a refused secure shutdown, for a modem that is still
+    /// encrypting its memory.
+    pub decrypt: Option<Bound>,
+    /// Ping the processor when attaching to it and wait this long.
+    pub pong: Option<Bound>,
 }
 
 impl Config {
@@ -141,6 +156,8 @@ impl Config {
             stop: false,
             handover: Handover::Ready,
             timeouts: Timeouts::LINUX,
+            decrypt: None,
+            pong: None,
         }
     }
     /// Processor with ready, proxy-unvote and force-stop signaling.

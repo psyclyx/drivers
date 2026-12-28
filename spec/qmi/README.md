@@ -228,7 +228,7 @@ forwarded directly from its original bytes without materializing the rows.
 
 ## Verification
 
-182 tests and a typed request example cover framing, service commands
+183 tests and a typed request example cover framing, service commands
 and events. They include byte vectors, malformed lengths, repeated
 fields, maximum messages, host capability quirks and property checks.
 The service suites include 16 tests on network access, 11 on voice and
@@ -238,7 +238,7 @@ services. Location tests check the maximum v02 packet lengths for
 positions, satellite and verification reports, orbit parts, raw
 observations, polynomial data, external samples and batches.
 
-64 Kani harnesses cover header bounds, reply matching, transaction
+65 Kani harnesses cover header bounds, reply matching, transaction
 rollover, failed appends and individual services. They check nested
 lengths, tag identities, packed record fields, address arithmetic,
 integer widths, status codes, bit masks and bounded subscriber data.

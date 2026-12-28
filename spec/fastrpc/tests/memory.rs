@@ -121,3 +121,13 @@ proptest! {
  }
  }
 }
+#[test]
+fn wide_bank_holds_large_addresses() {
+    let space = Space::Wide(13);
+    let page = space.region(0x3_ffff_f000, 4096).unwrap();
+    assert_eq!(page.address(), 0x0d00_0003_ffff_f000);
+    assert_eq!(space.untag(page), Ok(0x3_ffff_f000));
+    assert_eq!(Space::Wide(12).untag(page), Err(Error::Address));
+    assert_eq!(space.region((1 << 56) - 4096, 8192), Err(Error::Address));
+    assert_eq!(space.region(1 << 56, 4096), Err(Error::Address));
+}

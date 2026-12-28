@@ -39,6 +39,20 @@ impl<M: Mmio> Mutex<M> {
         h.fence(Fence::Full);
         Ok(true)
     }
+    /// Take the slot away from a processor that died holding it. Returns
+    /// whether it did. Only call this once that processor is halted.
+    /// linux: qcom_hwspinlock_bust.
+    pub fn bust(&mut self, h: &(impl Barrier + ?Sized), owner: u32) -> Result<bool> {
+        if owner == 0 || owner == self.id || owner == u32::MAX {
+            return Err(Error::Invalid(Invalid::Config));
+        }
+        if self.owner()? != owner {
+            return Ok(false);
+        }
+        h.fence(Fence::Full);
+        self.m.write(OWNER, 0);
+        Ok(true)
+    }
     fn release(&self, h: &(impl Barrier + ?Sized)) -> Result<()> {
         let id = self.owner()?;
         if id != self.id {

@@ -5,7 +5,7 @@ use hw::{BusAddr, DmaBuffer, Kind, NopHal, dma::HostDma, testing::ZeroMmio, time
 use proptest::prelude::*;
 use qcom_memdump::{
     Controller, Error, Fault, Invalid, Record, Request, State,
-    cpu::{Bank, Command, Plan},
+    cpu::{Bank, Command, Plan, special},
     regs, wire,
 };
 use qcom_memdump_model::{Injection, Model, ModelConfig, provider};
@@ -288,4 +288,24 @@ proptest! {
         prop_assert_eq!(n%4096,0);
         prop_assert!((raw..raw+4096).contains(&n));
     }
+}
+#[test]
+fn special_registers() {
+    let mut img = HostDma::new([0x77; 64], DMA_BASE);
+    for (list, e) in [
+        (&[1, 0][..], Invalid::Command),
+        (&[1; 4], Invalid::Capacity),
+    ] {
+        assert_eq!(special(&mut img, list), Err(e.into()));
+        assert_eq!(img.bytes(), [0x77; 64]);
+    }
+    assert_eq!(special(&mut img, &[]), Ok(24));
+    let words = |d: &HostDma<[u8; 64]>| (0..16).map(|i| d.read_u32_le(i * 4)).collect::<Vec<_>>();
+    assert_eq!(words(&img)[..7], [0x00c0_ffee, 1, 5, 24, 0, 0, 0xdede_dede]);
+    assert_eq!(special(&mut img, &[0xc220, 9, 7]), Ok(36));
+    assert_eq!(
+        words(&img)[..10],
+        [0x00c0_ffee, 1, 5, 36, 0, 0xc220, 9, 7, 0, 0xdede_dede]
+    );
+    assert_eq!(words(&img)[15], 0xdede_dede);
 }
