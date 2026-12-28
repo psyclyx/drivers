@@ -53,13 +53,27 @@ This crate excludes trusted commands, image access, identity matching,
 Linux character devices, netlink sockets, synthetic key injection and
 board-specific rail voltage selection. Hardware validation is pending.
 
+## OnePlus 15
+
+The phone binds `oplus,fp_spi` to the unified driver in
+`oplus/secure/biometrics/fingerprints/bsp/uff` (`fp_driver.c`,
+`fp_platform.c`, `fingerprint_event.c`). It serves the ultrasonic sensor
+exactly as its Goodix ancestor does, so use `Chip::Goodix` with
+`Timeouts::UFF`. The device tree gives one 3.2 V regulator at 150 mA with
+no delay, reset on GPIO 82 (active low) and a rising interrupt on GPIO 99.
+It has no `uff,gpio_intr3`, so that contact strobe is left out. `Notice`
+encodes the 272-byte record its reader receives. The driver's second
+variant `ree_spi` gives the host the SPI bus and is not selected here.
+The sensor protocol itself is not in the sources: it runs in the trusted
+environment.
+
 ## Verification
 
 | [T1 properties](tests/controller.rs) | [T2 model tests](tests/) | [T3 Kani proofs](src/proofs.rs) |
 | --- | --- | --- |
 | Wake holds and event detail | Sensor power and interrupt sequencing | Wake expiration and pin assignment |
 
-25 tests passed natively and under Miri with four property cases.
+27 tests passed natively, the first 25 also under Miri with four property cases.
 Tests cover both families, supply timing, clock
 ordering, event payloads, wake management and recovery after failed or
 cancelled writes and dropped transitions. The IRQ integration test
@@ -67,8 +81,8 @@ uses the TLMM controller with checked reset and enable outputs,
 DMA and fence audits, and removal at each of 86 MMIO accesses. A
 second test powers the same sensor interface from a real RPM LDO driver
 through GLINK and IPCC alongside TLMM, with all 169 transport accesses
-covered by removal injection. Six Kani harnesses check wake expiry,
-contact visibility, rate selection, resource aliases and interrupt gating. The WASI example powers a sensor, services an IRQ
+covered by removal injection. Seven Kani harnesses check wake expiry,
+contact visibility, record bounds, rate selection, resource aliases and interrupt gating. The WASI example powers a sensor, services an IRQ
 and shuts down. The payload benchmark compiled without a timing run.
 
 Debug x86-64 futures with NopHal and the synthetic providers are Send.

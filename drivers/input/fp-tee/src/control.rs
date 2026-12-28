@@ -272,6 +272,8 @@ impl<'a, P: Copy + Eq, I: Copy + Eq> Controller<'a, P, I> {
                 self.settle.finish(h).await;
                 t.release
             } else {
+                self.settle.arm(t.restore);
+                self.settle.finish(h).await;
                 t.restart
             };
             self.reset_edge(power.gpio, h, reset, false, after).await?;
