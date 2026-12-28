@@ -1,0 +1,34 @@
+[package]
+name = "pure-qcom-rpmh-stats"
+description = "Qualcomm RPMh system sleep and DDR statistics, and the sleep violators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rpmh_stats"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+rpmh.workspace = true
+rpmh-stats.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+rpmh-model.workspace = true
+qcom-rpmh-stats-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -7665,6 +7665,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-rpmh-stats"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rpmh-stats-model",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-stats-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-rpmh-stats",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-rpmhcc"
 version = "0.1.0"
 dependencies = [

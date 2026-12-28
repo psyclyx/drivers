@@ -294,6 +294,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-rpmh-rsc`](drivers/platform/qcom-rpmh-rsc/) | Qualcomm RPMh resource state coordinator and its command sets + [`pure-qcom-rpmh-rsc-model`](drivers/platform/qcom-rpmh-rsc/model/) |
 | platform | [`pure-qcom-crm`](drivers/platform/qcom-crm/) | Qualcomm CESTA resource manager for camera, display and PCIe + [`pure-qcom-crm-model`](drivers/platform/qcom-crm/model/) |
 | platform | [`pure-qcom-aoss`](drivers/platform/qcom-aoss/) | Qualcomm AOSS message channel and its debug clock + [`pure-qcom-aoss-model`](drivers/platform/qcom-aoss/model/) |
+| platform | [`pure-qcom-rpmh-stats`](drivers/platform/qcom-rpmh-stats/) | Qualcomm RPMh system sleep and DDR statistics, and the sleep violators + [`pure-qcom-rpmh-stats-model`](drivers/platform/qcom-rpmh-stats/model/) |
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
