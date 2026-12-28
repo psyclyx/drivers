@@ -394,12 +394,18 @@ members = [
   "drivers/i2c/i2c-acpm/model",
   "drivers/media/qcom-csiphy",
   "drivers/media/qcom-csiphy/model",
+  "drivers/media/qcom-icp",
+  "drivers/media/qcom-icp/model",
+  "drivers/media/qcom-jpeg",
+  "drivers/media/qcom-jpeg/model",
   "drivers/pci/exynos-pcie",
   "drivers/pci/exynos-pcie/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
   "drivers/media/qcom-csid/model",
+  "drivers/media/qcom-csid1080",
+  "drivers/media/qcom-csid1080/model",
   "drivers/thermal/gs-tmu",
   "drivers/thermal/gs-tmu/model",
   "drivers/media/qcom-ppi",
@@ -426,6 +432,8 @@ members = [
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
   "drivers/media/qcom-tfe/model",
+  "drivers/media/qcom-tfe1080",
+  "drivers/media/qcom-tfe1080/model",
   "drivers/input/google-tbn",
   "drivers/input/google-tbn/model",
   "drivers/platform/qcom-rpm",
@@ -583,6 +591,8 @@ members = [
   "drivers/uwb/qm35/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
+  "drivers/media/tof8806",
+  "drivers/media/tof8806/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
   "drivers/nfc/sn-nci",
@@ -1197,12 +1207,18 @@ i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
 i2c-acpm-model = { package = "pure-i2c-acpm-model", path = "drivers/i2c/i2c-acpm/model" }
 qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy" }
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
+qcom-icp = { package = "pure-qcom-icp", path = "drivers/media/qcom-icp" }
+qcom-icp-model = { package = "pure-qcom-icp-model", path = "drivers/media/qcom-icp/model" }
+qcom-jpeg = { package = "pure-qcom-jpeg", path = "drivers/media/qcom-jpeg" }
+qcom-jpeg-model = { package = "pure-qcom-jpeg-model", path = "drivers/media/qcom-jpeg/model" }
 exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
 exynos-pcie-model = { package = "pure-exynos-pcie-model", path = "drivers/pci/exynos-pcie/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
 qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
+qcom-csid1080 = { package = "pure-qcom-csid1080", path = "drivers/media/qcom-csid1080" }
+qcom-csid1080-model = { package = "pure-qcom-csid1080-model", path = "drivers/media/qcom-csid1080/model" }
 gs-tmu = { package = "pure-gs-tmu", path = "drivers/thermal/gs-tmu" }
 gs-tmu-model = { package = "pure-gs-tmu-model", path = "drivers/thermal/gs-tmu/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
@@ -1229,6 +1245,8 @@ ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
 qcom-tfe-model = { package = "pure-qcom-tfe-model", path = "drivers/media/qcom-tfe/model" }
+qcom-tfe1080 = { package = "pure-qcom-tfe1080", path = "drivers/media/qcom-tfe1080" }
+qcom-tfe1080-model = { package = "pure-qcom-tfe1080-model", path = "drivers/media/qcom-tfe1080/model" }
 google-tbn = { package = "pure-google-tbn", path = "drivers/input/google-tbn" }
 google-tbn-model = { package = "pure-google-tbn-model", path = "drivers/input/google-tbn/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
@@ -1385,6 +1403,8 @@ qm35 = { package = "pure-qm35", path = "drivers/uwb/qm35" }
 qm35-model = { package = "pure-qm35-model", path = "drivers/uwb/qm35/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
+tof8806 = { package = "pure-tof8806", path = "drivers/media/tof8806" }
+tof8806-model = { package = "pure-tof8806-model", path = "drivers/media/tof8806/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
 sn-nci = { package = "pure-sn-nci", path = "drivers/nfc/sn-nci" }

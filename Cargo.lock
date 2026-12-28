@@ -6162,6 +6162,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-csid1080"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-csid1080-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-csid1080-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-csid1080",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-csiphy"
 version = "0.1.0"
 dependencies = [
@@ -6798,6 +6821,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-icp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-icp-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-icp",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ipa"
 version = "0.1.0"
 dependencies = [
@@ -6896,6 +6940,28 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-qcom-ipclite",
+]
+
+[[package]]
+name = "pure-qcom-jpeg"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cdm",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-jpeg-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-jpeg-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-jpeg",
+ "pure-sim",
 ]
 
 [[package]]
@@ -8396,6 +8462,30 @@ dependencies = [
  "pure-csi2",
  "pure-hw",
  "pure-qcom-tfe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tfe1080"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cdm",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-tfe1080-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tfe1080-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-tfe1080",
  "pure-sim",
 ]
 
@@ -10126,6 +10216,34 @@ dependencies = [
  "pure-hw",
  "pure-sim",
  "pure-thunderbolt",
+]
+
+[[package]]
+name = "pure-tof8806"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-sim",
+ "pure-tof8806-model",
+]
+
+[[package]]
+name = "pure-tof8806-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+ "pure-tof8806",
 ]
 
 [[package]]

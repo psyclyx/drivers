@@ -104,7 +104,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if e == Error::Gone {
             enter(h, &mut self.state, State::Gone);
         } else {
-            if self.version.is_some_and(|v| v & 0xffff_0000 == r::V21) {
+            if self.version.is_some_and(r::known) {
                 self.regs.write(r::CORE_EN, 3);
                 for f in Fifo::ALL {
                     self.regs.write(f.reg(r::IRQ_MASK), 0);
@@ -143,15 +143,35 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         self.regs.write(r::IRQ_CLEAR_CMD, 1);
     }
+    /// Wait for the pause to take effect. As in Linux
+    /// `cam_hw_cdm_pause_core` a core that never acknowledges is reset
+    /// all the same, because the reset is the way out of a hung list.
+    async fn paused<H: Sleep + Diag + ?Sized>(&self, h: &H) -> Result<()> {
+        let bound = self.cfg.timeouts.paused;
+        match wait::until(h, Wait::Pause, bound, || {
+            match read(&self.regs, r::CORE_STATUS) {
+                Ok(v) if v & r::PAUSED == 0 => None,
+                v => Some(v),
+            }
+        })
+        .await
+        {
+            Ok(v) => v.map(drop),
+            Err(_) => Ok(()),
+        }
+    }
     async fn reset<H: Sleep + Diag + ?Sized>(&mut self, h: &H, run: bool) -> Result<()> {
         let version = read(&self.regs, r::HW_VERSION)?;
         self.version = Some(version);
-        if version & 0xffff_0000 != r::V21 {
+        if !r::known(version) {
             return Err(Unsupported::Version(version).into());
         }
         let generation = self.generation.checked_add(1).ok_or(Invalid::Exhausted)?;
         enter(h, &mut self.state, State::Resetting);
         self.regs.write(r::CORE_EN, 3);
+        if r::reports_pause(version) {
+            self.paused(h).await?;
+        }
         wait::delay(h, self.cfg.timeouts.pause).await;
         self.clear();
         for f in Fifo::ALL {

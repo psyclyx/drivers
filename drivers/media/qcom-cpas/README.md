@@ -1,8 +1,10 @@
 # pure-qcom-cpas
 
 Qualcomm camera power and AHB subsystem for Titan 520 and 545 with
-CPAS 1.0 or 1.1, and Titan 540 with CPAS 1.0. One owner handles the
-CPAS top window and a separate CAMNOC window. The driver and traffic
+CPAS 1.0 or 1.1, Titan 540 with CPAS 1.0 and, in the module `v1080`,
+Titan 1080 with CPAS 1.0 (SM8850). Model-only: no silicon has run this
+code. One owner handles the CPAS top window and a separate CAMNOC
+window, or the two CAMNOC windows of Titan 1080. The driver and traffic
 planner are allocation-free. There is no DMA.
 
 ## Scope
@@ -29,10 +31,18 @@ planner are allocation-free. There is no DMA.
   clock requests and per-path delayed bandwidth reductions. Publish
   direct clock requests and grouped bus votes with cancellation recovery.
 
+- On Titan 1080 (`v1080::Controller`) handshake the real-time, offline and
+  PDX NoC, set the arbitration of all 14 ports, capture slave and UBWC
+  codec errors of both NoCs per interrupt line, move the priority tables
+  of the front-end ports with their bandwidth (`SmartQos`), translate the
+  addresses of ICP1, and request the power collapse of IPE and OFE. Votes
+  and publication are the common modules. Their tree and tables come from
+  the device tree of the board.
+
 Register facts and algorithms come from downstream Linux
 `techpack/camera/drivers/cam_cpas`, especially `cam_cpastop_hw.c`,
 `cpastop_v520_{100,110}.h`, `cpastop_v540_100.h`,
-`cpastop_v545_{100,110}.h`, `cam_cpas_api.h` and `cam_cpas_hw.c`.
+`cpastop_v545_{100,110}.h`, `cpastop_v1080_100.h`, `cam_cpas_api.h` and `cam_cpas_hw.c`.
 The dynamic level lookup follows `cam_cpas_util_get_ahb_level` and
 `enum cam_vote_level` in `cam_utils/cam_soc_util.h`.
 The TFE history window follows `cam_tfe_top_delay_bw_reduction` in
@@ -114,14 +124,15 @@ All bindings and traffic values in tests are synthetic.
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Register and traffic arithmetic | T3 | Nine Kani harnesses and six property tests cover fuses, revision pairs, fault fields, overflow, clock bounds and client isolation |
+| Register and traffic arithmetic | T3 | Eleven Kani harnesses and seven property tests cover fuses, revision pairs, fault fields, overflow, clock bounds and client isolation |
 | Voting | T2 | Six tests cover interleaving, external and direct modes, rollback, malformed topologies, independent clients and history |
 | Publication | T2 | Nine deterministic tests cover two clock modes, missing slots, OPP fallback, partial failures, rollback, cancellation, `Send` and provider integration |
 | Control | T2 | Seven scenarios cover five hardware pairs, live fuse checks, QoS overrides, logger capture, invalid versions, cancellation, QDENY, timeouts, readback and removal |
 | Integration | T2 | Three tests cover fence and sync audits, removal across 91 accesses, `Send` and future sizes |
+| Titan 1080 | T2 | Seven scenarios cover arbitration values, forced second handshakes, a busy NoC, errors of both lines, wrong revisions and dead enables, priority tables, address translation and engine collapse. Fence and sync audits with removal across 105 accesses, `Send` and future sizes |
 
 On x86-64 debug with `ZeroMmio` and `NopHal`, start and stop futures
-measure 424 and 320 B. A two-path publication over recording providers
+measure 424 and 320 B. Those of `v1080` measure 600 and 552 B. A two-path publication over recording providers
 uses 256 B. `qcom_cpas_wasm_demo` exercises vote publication,
 arbitration, fault capture and shutdown. Criterion targets compile for
 fault handling and voting. No benchmark numbers are available.
@@ -134,3 +145,13 @@ throughput remain unverified. The driver omits private test interrupts,
 unsupported camera families and kernel-specific debug overrides.
 Power domains, access gates, operating point tables, bandwidth provider
 IDs, client wiring and secure services belong to the caller.
+
+On Titan 1080 these parts of the Linux driver are left out:
+
+- System cache slice activation. It belongs to the last-level cache driver.
+- The domain resource voter and the CESTA debug readout of the camera
+  resource manager, another device.
+- Secure QoS programming through the secure monitor. The phone does not
+  ask for it.
+- The private test interrupts, the disabled AHB timeout source and the
+  occupancy counters of the NoC, all debug features.

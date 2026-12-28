@@ -4,6 +4,8 @@ hw::errors! {
     pub enum Wait{
         /// Confirm the new enable bitmap.
         Enable(u8)=>"CSIPHY lane enable {:#04x}",
+        /// Reference generator ready, revision 2.4.0.
+        Refgen=>"CSIPHY reference generator",
     }
     /// Invalid parameters or sequencing.
     pub enum Invalid{

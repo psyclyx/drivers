@@ -1,6 +1,6 @@
 # pure-qcom-tpg
 
-Qualcomm top CSI-2 test pattern generator v1.0.1.
+Qualcomm top CSI-2 test pattern generator v1.0.1 and v1.0.4.
 
 ## Scope and Linux files covered
 
@@ -16,6 +16,14 @@ With the 1.0.1 register header that would overwrite the first slot's
 other fields. This driver uses the individually named offsets in the
 header, spaced four bytes apart within each bank. Multi-slot operation
 and patterned output beyond the first data type need a hardware check.
+
+The `v14` module is revision 1.0.4, the generators 13 to 15 of SM8850
+(OnePlus 15). It follows `tpg_hw_v_1_4.c` and `tpg_hw_v_1_4_0.h`, with the
+framework order of `tpg_hw.c`. The register model is another one, with
+four virtual channel slots of four data types, an interrupt, a counted run
+and an update at the frame boundary, but the stream description
+(`Slot`) is shared, so it is a module here. There is no TOP mux: the
+decoder selects the generator by PHY number.
 
 ## Layout and ownership
 
@@ -41,6 +49,7 @@ readback. A disconnected mapping requires platform recovery.
 | --- | --- | --- |
 | Fields | T3 | Three properties and three Kani harnesses cover packet sizing, blanking, source and lane encoding |
 | Control | T2 | Six scenarios cover four-slot programming, C-PHY packetized RAW10 through a CSID decoder, fault injection, cancellation and ownership |
+| Revision 1.0.4 | T3 | Eight tests against its own model: slots, counted run, update at the frame boundary, stuck update, refused programs, `Send`, clean audits and removal at every access. One Kani proof and one property |
 | Integration | T2 | Three tests cover `Send`, fence and sync audits and removal over 30 accesses spanning both mappings |
 
 On x86-64 debug with `NopHal` and `ZeroMmio` the start and stop futures
@@ -48,6 +57,11 @@ use 488 and 456 B. `qcom_tpg_wasm_demo` generates and unpacks RAW12.
 The Criterion target covers four-slot preparation. No measurements.
 
 ## Known gaps
+
+Revision 1.0.4 has run only against its model. The free colour filter
+arrays (`xcfa`), the overlapped SHDR switch, the look-up table upload and
+raw register lists (`tpg_hw_write_settings`) are not implemented. A zero
+frame count is taken to mean an endless run, as the framework uses it.
 
 The model derives dimensions and data types from MMIO and emits packed
 samples. Random, complex and color patterns are illustrative. Frame

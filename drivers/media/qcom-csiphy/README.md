@@ -1,6 +1,6 @@
 # pure-qcom-csiphy
 
-Qualcomm CSI PHY v1.2.5 for D-PHY pairs and C-PHY trios. The driver
+Qualcomm CSI PHY v1.2.5 and v2.4.0 for D-PHY pairs and C-PHY trios. The driver
 takes a receiver register mapping, a physical lane description and
 timings for each sensor. No platform pin or receiver selection is stored.
 
@@ -22,6 +22,18 @@ and 1 use the dedicated clock. Lane 2 uses bank 6 as a second clock.
 C-PHY supports a multi-trio source or up to three separate single-trio
 sources. Each configured source retains its own settle count and data
 rate. Shared clock and lane conflicts fail before MMIO.
+
+The `v24` module is revision 2.4.0, the six receivers of SM8850 (OnePlus
+15). It is a module and not a table row because the register map and the
+start order differ. Digital and analogue words share a lane bank, a
+reference generator must settle first, a second sensor is programmed
+without a reset, and reset is released last.
+
+- `include/cam_csiphy_2_4_0_hwreg.h`, `_infiniti_main.h` and
+  `_infiniti_tele.h` give the lane programs, 29 C-PHY rates up to 6
+  Gsymbols/s (folded into 13 rows) and the per-camera analogue words.
+- `cam_csiphy_core.c`: `CAM_START_DEV`, `cam_csiphy_config_dev`,
+  `cam_csiphy_release_from_reset_state`, `cam_csiphy_get_settle_count`.
 
 ## Layout and ownership
 
@@ -55,6 +67,13 @@ Keep split IRQ snapshots ordered with respect to resets.
    Recovery after a failed or cancelled operation requires quiet
    sources and a complete reset.
 
+For revision 2.4.0 use `v24::Config::new(board, source)` with
+`v24::Board::for_compatible` of the node's first compatible string.
+`v24::dphy_settle` and `v24::cphy_settle` compute a settle count that the
+sensor's settings leave at zero, from the PHY timer clock. The clock vote
+needs a receiver clock above the lane rate divided by 8 (D-PHY) or 32
+(C-PHY). After `start`, `trio_status` should read 0 or 8 on used trios.
+
 ## Protected sensor lanes
 
 After obtaining platform authorization and checking the secure camera
@@ -85,6 +104,7 @@ Protection of downstream routes, memory and consumers is separate.
 | Lane and rate planning | T3 | Four properties and six Kani proofs covering assignment, split clocks, tuning, counter truncation and diagnostic merging |
 | Control | T2 | Nine model scenarios for ordinary and split links, per-trio bands, delays, interrupts, dropped writes, recovery and cancellation |
 | Protection | T2 | Nine tests cover split and mixed-policy sources, cancellation, unavailable monitors, failed disable, retry, isolation and removal at all eight simulated SMCCC accesses |
+| Revision 2.4.0 | T3 | Twelve tests against its own model: start order and power-up delays, split D-PHY without a reset, rate rows, dead reference generator, cancellation, status, `Send`, clean audits and removal at every access. Two Kani proofs and one property |
 | Integration | T2 | Three tests covering `Send`, fence and sync audits and removal over 412 accesses through both PHY modes |
 
 On x86-64 debug with `ZeroMmio` and `NopHal`, start, set-active and
@@ -95,6 +115,12 @@ protected source. The Criterion target compiles idle IRQ and
 plan-generation cases. No benchmark numbers are available.
 
 ## Known gaps
+
+Revision 2.4.0 has run only against its model. Its table has no reset
+release for split C-PHY or for C-PHY beside D-PHY, so both are refused.
+The vendor's preamble checker (BIST), CDR sweep, always-on camera
+selection and lane protection through the TrustZone object interface are
+not implemented, and `secure` covers 1.2.5 only.
 
 No combined D-PHY and C-PHY mode or cross-PHY register broadcast.
 Whole-camera secure setup remains external. The v1.2.5 Linux tables provide separate

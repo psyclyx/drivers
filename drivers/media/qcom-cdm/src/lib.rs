@@ -1,6 +1,6 @@
 //! # pure-qcom-cdm
 //!
-//! Qualcomm camera command dispatcher v2.1 with four independent
+//! Qualcomm camera command dispatcher v2.1 and v2.2 with four independent
 //! command-list FIFOs and inline tag completion.
 //!
 //! ## Layers
