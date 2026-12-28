@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-bwmon"
-description = "Qualcomm BIMC bandwidth monitor v4"
+description = "Qualcomm BIMC bandwidth monitors v4 and v5"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
