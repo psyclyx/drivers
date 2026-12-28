@@ -65,7 +65,7 @@ a final `Content::End` when requested.
 | Second generation | T3 | Literal messages, every payload form, malformed sizes and counts, generated sequences and arbitrary words |
 | Invariants | T3 | Eleven Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions and second-generation messages |
 
-Thirty tests include eight generated properties. The Criterion target
+Thirty-two tests include eight generated properties. The Criterion target
 covers frame commands, completions and ring wrap. No measurements were run.
 
 ## Known gaps
