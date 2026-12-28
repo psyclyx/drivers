@@ -62,8 +62,6 @@ hw::errors! {
         Codec => "Iris codec",
         /// Picture layout or depth.
         Format => "Iris surface",
-        /// Protected content.
-        Protection => "Iris protected session",
         /// Wrapper revision other than the configured one.
         Product(u32) => "Iris wrapper {:#x}",
     }

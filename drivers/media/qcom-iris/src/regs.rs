@@ -108,8 +108,8 @@ pub const NO_PIPE0: u32 = 1 << 29;
 
 /// Quality-of-service and arbitration values the tuning tables of the canoe
 /// platform write after each power-up.
-/// linux: `canoe_reg_preset` in `msm_vidc_canoe.c`.
-pub const CANOE_PRESETS: [(u32, u32); 14] = [
+/// linux: `canoe_reg_preset_table` in `msm_vidc_canoe.c`.
+pub const CANOE_PRESETS: [(u32, u32); 15] = [
     (0x000b_0088, 0),
     (0x0001_3030, 0x3333_2211),
     (0x0001_3034, 0x4444_4444),
@@ -124,6 +124,5 @@ pub const CANOE_PRESETS: [(u32, u32); 14] = [
     (0x0001_3830, 0x3333_2211),
     (0x0001_3834, 0x4444_4444),
     (0x0001_3838, 0x1010),
+    (0x000a_013c, 0x99),
 ];
-/// Last preset, separate since it belongs to the controller.
-pub const CANOE_CONTROLLER_PRESET: (u32, u32) = (0x000a_013c, 0x99);

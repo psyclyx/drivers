@@ -48,6 +48,26 @@ impl References {
             3
         }
     }
+    /// Temporal layers above the base layer.
+    pub const fn enhancement(self) -> u32 {
+        let layers = if self.forward_layers > self.bidirectional_layers {
+            self.forward_layers
+        } else {
+            self.bidirectional_layers
+        };
+        layers.saturating_sub(1) as u32
+    }
+    /// Bidirectional pictures the layers imply. The engine makes them only
+    /// for hierarchical prediction.
+    /// linux: `msm_vidc_adjust_b_frame`.
+    pub const fn expected(self) -> u8 {
+        match self.bidirectional_layers {
+            0 | 1 => 0,
+            2 => 1,
+            3 => 3,
+            _ => 7,
+        }
+    }
     const fn valid(self) -> bool {
         self.bidirectional <= 7
             && self.long_term <= 5

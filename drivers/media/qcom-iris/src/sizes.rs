@@ -196,7 +196,7 @@ impl Decode {
         let d = self.check()?;
         Ok(match kind {
             Kind::Bin => d.bin(),
-            Kind::Comv => d.comv(),
+            Kind::Comv => d.vector_bytes(d.vectors()),
             Kind::NonComv => d.non_comv(),
             Kind::Line => d.line(),
             Kind::Partial if d.codec == Codec::Av1 => dma(d.surface(false)?.max(d.surface(true)?)),
@@ -253,8 +253,9 @@ impl Decode {
         part(header) + part(residue)
     }
 
-    fn comv(self) -> u32 {
-        let n = self.vectors();
+    /// Motion vector memory for `n` pictures. The host tells the firmware
+    /// the number, so a session can keep more than one stream needs.
+    pub fn vector_bytes(self, n: u32) -> u32 {
         let (w, h) = self.shape.blocks(16);
         match self.codec {
             Codec::H264 => {
