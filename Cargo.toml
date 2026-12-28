@@ -433,6 +433,7 @@ members = [
   "drivers/power/qcom-gdsc/model",
   "drivers/clock/qcom-cc",
   "drivers/clock/qcom-cc/model",
+  "drivers/clock/qcom-mmrm",
   "drivers/media/exynos-csiphy",
   "drivers/media/exynos-csiphy/model",
   "drivers/sensors/chre",
