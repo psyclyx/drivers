@@ -314,6 +314,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-hl7603`](drivers/power/hl7603/) | HL7603 and HL7603A bypass boost converters + [`pure-hl7603-model`](drivers/power/hl7603/model/) |
 | power | [`pure-ln8411`](drivers/power/ln8411/) | Lion Semiconductor LN8411 direct charging and reverse charge pump + [`pure-ln8411-model`](drivers/power/ln8411/model/) |
 | power | [`pure-max77779`](drivers/power/max77779/) | Maxim MAX77779 interface PMIC, GPIO, fuel gauge and charger + [`pure-max77779-model`](drivers/power/max77779/model/) |
+| power | [`pure-nu1669`](drivers/power/nu1669/) | NuVolta NU1669 wireless power receiver with direct charging and reverse transmitter + [`pure-nu1669-model`](drivers/power/nu1669/model/) |
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |

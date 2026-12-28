@@ -1,0 +1,26 @@
+[package]
+name = "pure-nu1669-model"
+description = "Device model for pure-nu1669"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "nu1669_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-nu1669"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+gpio.workspace = true
+nu1669.workspace = true
+
+[lints]
+workspace = true

@@ -411,6 +411,8 @@ members = [
   "drivers/power/ln8411/model",
   "drivers/power/hl7603",
   "drivers/power/hl7603/model",
+  "drivers/power/nu1669",
+  "drivers/power/nu1669/model",
   "drivers/power/ra9530",
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
@@ -1176,6 +1178,8 @@ ln8411 = { package = "pure-ln8411", path = "drivers/power/ln8411" }
 ln8411-model = { package = "pure-ln8411-model", path = "drivers/power/ln8411/model" }
 hl7603 = { package = "pure-hl7603", path = "drivers/power/hl7603" }
 hl7603-model = { package = "pure-hl7603-model", path = "drivers/power/hl7603/model" }
+nu1669 = { package = "pure-nu1669", path = "drivers/power/nu1669" }
+nu1669-model = { package = "pure-nu1669-model", path = "drivers/power/nu1669/model" }
 ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
