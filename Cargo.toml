@@ -327,6 +327,8 @@ members = [
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
   "drivers/platform/qcom-smp2p/model",
+  "drivers/platform/qcom-spcom",
+  "drivers/platform/qcom-spcom/model",
   "drivers/sound/aoc-audio",
   "drivers/sound/aoc-audio/model",
   "drivers/platform/qcom-glink",
@@ -1088,6 +1090,8 @@ qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
 qcom-smp2p-model = { package = "pure-qcom-smp2p-model", path = "drivers/platform/qcom-smp2p/model" }
+qcom-spcom = { package = "pure-qcom-spcom", path = "drivers/platform/qcom-spcom" }
+qcom-spcom-model = { package = "pure-qcom-spcom-model", path = "drivers/platform/qcom-spcom/model" }
 aoc-audio = { package = "pure-aoc-audio", path = "drivers/sound/aoc-audio" }
 aoc-audio-model = { package = "pure-aoc-audio-model", path = "drivers/sound/aoc-audio/model" }
 qcom-glink = { package = "pure-qcom-glink", path = "drivers/platform/qcom-glink" }

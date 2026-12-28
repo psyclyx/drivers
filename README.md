@@ -291,6 +291,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P v1 and v2 signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
+| platform | [`pure-qcom-spcom`](drivers/platform/qcom-spcom/) | Qualcomm secure processor message channels, image choice and measurements + [`pure-qcom-spcom-model`](drivers/platform/qcom-spcom/model/) |
 | platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
 | platform | [`pure-qcom-ssr`](drivers/platform/qcom-ssr/) | Qualcomm remote subsystem restart, SSCTL and GLINK cleanup + [`pure-qcom-ssr-model`](drivers/platform/qcom-ssr/model/) |
 | platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm Holi TLMM pin controller, GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |

@@ -7799,6 +7799,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-spcom"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-spcom-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-spcom-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-spcom",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-spmi"
 version = "0.1.0"
 dependencies = [
