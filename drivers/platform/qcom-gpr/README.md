@@ -39,7 +39,7 @@ Sources: OnePlus SM8850 modules `68e2422e`, `audio-kernel/ipc/gpr-lite.c`
 | Component | Tier | Evidence |
 | --- | --- | --- |
 | Selectors, queues | T1, T3 | 1 property test, 4 Kani harnesses |
-| Routing, reset, faults | T2 | 13 model tests |
+| Routing, reset, faults | T2 | 11 model tests |
 | Removal, fences, DMA | T2 | Direct sweep, GLINK, SMEM and IPCC sweep with audit |
 
 Known gaps: user-space access rules, the character device of `audio-pkt`

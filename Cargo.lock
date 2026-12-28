@@ -5535,6 +5535,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-q6apm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-audioreach",
+ "pure-gpr",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-lpass-clock",
+ "pure-probe",
+ "pure-q6apm-model",
+ "pure-qcom-glink-model",
+ "pure-qcom-gpr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-q6apm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-audioreach",
+ "pure-gpr",
+ "pure-hw",
+ "pure-ipc",
+ "pure-q6apm",
+ "pure-qcom-gpr-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-q6audio"
 version = "0.1.0"
 dependencies = [
