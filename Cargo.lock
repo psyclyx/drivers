@@ -6652,6 +6652,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ipclite"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-ipclite-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ipclite-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-ipclite",
+]
+
+[[package]]
 name = "pure-qcom-lcdb"
 version = "0.1.0"
 dependencies = [
