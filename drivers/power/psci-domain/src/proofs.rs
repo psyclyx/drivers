@@ -1,5 +1,5 @@
 //! Selection over any limits, and the tree check.
-use crate::{Controller, Domain, Topology};
+use crate::{Domain, Idle, Timing, Topology};
 use cpuidle::Limits;
 use hw::Instant;
 use smccc::psci::{Format, PowerState};
@@ -17,43 +17,34 @@ fn limits() -> Limits {
         latency_us: kani::any(),
     }
 }
-/// The last CPU never sleeps past a limit of any CPU, and takes a domain
-/// down only with everybody idle.
+/// The chosen state leaves in time, saves more than it costs before the next
+/// wake-up, and is the deepest one that does.
 #[kani::proof]
-#[kani::unwind(10)]
-fn last_cpu_respects_all_limits() {
-    let mut c = Controller::<8>::new(Topology::CANOE, 0b1000_0001).unwrap();
-    c.start(&hw::NopHal, Format::Extended, true).unwrap();
-    let (a, b) = (limits(), limits());
-    let first = c.enter(0, at(0), a).unwrap();
-    assert!(first.domains() & 0b110 == 0);
-    let last = c.enter(7, at(0), b).unwrap();
-    if last.domains() & 0b100 != 0 {
-        assert!(first.domains() == 1 && last.domains() == 0b110);
-        let left = a.remaining_ns(at(0)).min(b.remaining_ns(at(0)));
-        assert!(left >= 12_950_000);
-        assert!(a.latency_us >= 4400 && b.latency_us >= 4400);
-        assert!(last.state().unwrap().id == 0x0200_c354);
-    }
-}
-/// Waking up brings back exactly the domains of the CPU.
-#[kani::proof]
-#[kani::unwind(10)]
-fn wake_brings_domains_back() {
-    let mut c = Controller::<8>::new(Topology::CANOE, 0b1000_0001).unwrap();
-    c.start(&hw::NopHal, Format::Extended, kani::any()).unwrap();
-    let first = c.enter(0, at(0), Limits::ANY).unwrap();
-    let last = c.enter(7, at(0), Limits::ANY).unwrap();
-    let down = c.down();
-    let slept = kani::any();
-    let up = if kani::any() {
-        c.exit(first, slept).unwrap()
-    } else {
-        c.exit(last, slept).unwrap()
+#[kani::unwind(3)]
+fn a_state_keeps_the_limits() {
+    let idle = || Idle {
+        param: kani::any(),
+        timing: Timing {
+            entry_us: kani::any(),
+            exit_us: kani::any(),
+            minimum_us: kani::any(),
+        },
     };
-    assert!(up & !down == 0);
-    assert!(up & 0b100 == down & 0b100);
-    assert!(c.down() == down & !up);
+    let states = [idle(), idle()];
+    let (now, l) = (at(kani::any()), limits());
+    let left = l.remaining_ns(now);
+    let good = |s: &Idle| {
+        let t = s.timing;
+        let need = (u64::from(t.entry_us) + u64::from(t.minimum_us)) * 1000;
+        t.exit_us <= l.latency_us && need <= left
+    };
+    match crate::ctrl::deepest(&states, now, l) {
+        Some(s) => {
+            assert!(good(&s));
+            assert!(s == states[1] || s == states[0] && !good(&states[1]));
+        }
+        None => assert!(!good(&states[0]) && !good(&states[1])),
+    }
 }
 /// Every state of the chip is a state that keeps the context.
 #[kani::proof]

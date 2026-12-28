@@ -97,7 +97,7 @@ pub struct Controller<const N: usize> {
 }
 // Deepest state that pays off. linux: cpu_power_down_ok(). The time of the
 // entry comes on top of the shortest useful time.
-fn deepest(states: &[Idle], now: Instant, limits: Limits) -> Option<Idle> {
+pub(crate) fn deepest(states: &[Idle], now: Instant, limits: Limits) -> Option<Idle> {
     let left = limits.remaining_ns(now);
     states.iter().rev().copied().find(|s| {
         let t = s.timing;
