@@ -1,6 +1,6 @@
 //! # pure-qcom-tsens
 //!
-//! Qualcomm TSENS 2.6 digital temperature monitors.
+//! Qualcomm TSENS version 2 digital temperature monitors.
 //!
 //! ## Layers
 //!
@@ -35,6 +35,7 @@
 //! | read only | `Reader` | the same, without a hand-off |
 //! | interrupt | `take_irq`, `on_irq` | tsens_tm_irq_thread, tsens_tm_critical_irq_thread |
 //! | recover | `recover` | qcom_scm_tsens_reinit |
+//! | resume | `resume` | tsens_reinit in qcom/tsens.c |
 //! | stop | `stop` | return interrupt settings to firmware |
 //!
 //! ## Wiring it into a kernel
@@ -58,6 +59,6 @@ pub use ctrl::{Config, Controller, Detected, Reader, State, Thermometer, Timeout
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use irq::{Events, Irq, IrqHandle};
 pub use recovery::{Recovery, recover};
-pub use wire::{Quality, Sample, Trips, Zero};
+pub use wire::{Peak, Quality, Sample, Trips, Version, Zero};
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-tsens";

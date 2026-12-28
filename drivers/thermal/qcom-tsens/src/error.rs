@@ -34,6 +34,8 @@ hw::errors! {
         Disabled => "TSENS disabled in SROT",
         /// No freezing comparator.
         Zero => "No freezing comparator",
+        /// No record of the highest and lowest temperature.
+        Peaks => "No temperature record",
     }
     /// Device faults.
     pub enum Fault {

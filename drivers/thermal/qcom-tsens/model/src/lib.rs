@@ -3,14 +3,15 @@
 use hw::{Hal, Instant, mmio::Reg};
 use qcom_tsens::{
     regs::{
-        TSENS_CTRL, TSENS_TM_0C_INT_STATUS, TSENS_TM_0C_THRESHOLDS,
+        TSENS_CTRL, TSENS_HW_VER, TSENS_TM_0C_INT_STATUS, TSENS_TM_0C_THRESHOLDS,
         TSENS_TM_CRITICAL_CYCLE_MONITOR, TSENS_TM_CRITICAL_INT_CLEAR, TSENS_TM_CRITICAL_INT_MASK,
         TSENS_TM_CRITICAL_INT_STATUS, TSENS_TM_CRITICAL_WD_BARK, TSENS_TM_INT_EN,
-        TSENS_TM_SN_CRITICAL_THRESHOLD, TSENS_TM_SN_STATUS, TSENS_TM_SN_STATUS_CRITICAL_STATUS,
-        TSENS_TM_SN_STATUS_LOWER_STATUS, TSENS_TM_SN_STATUS_UPPER_STATUS,
-        TSENS_TM_SN_STATUS_VALID_BIT, TSENS_TM_SN_UPPER_LOWER_THRESHOLD, TSENS_TM_TRDY,
-        TSENS_TM_TRDY_FIRST_ROUND_COMPLETE, TSENS_TM_UPPER_LOWER_INT_CLEAR,
-        TSENS_TM_UPPER_LOWER_INT_MASK, TSENS_TM_UPPER_LOWER_INT_STATUS, TSENS_TM_WATCHDOG_LOG,
+        TSENS_TM_PERSIST_MAX, TSENS_TM_PERSIST_MIN, TSENS_TM_SN_CRITICAL_THRESHOLD,
+        TSENS_TM_SN_STATUS, TSENS_TM_SN_STATUS_CRITICAL_STATUS, TSENS_TM_SN_STATUS_LOWER_STATUS,
+        TSENS_TM_SN_STATUS_UPPER_STATUS, TSENS_TM_SN_STATUS_VALID_BIT,
+        TSENS_TM_SN_UPPER_LOWER_THRESHOLD, TSENS_TM_TRDY, TSENS_TM_TRDY_FIRST_ROUND_COMPLETE,
+        TSENS_TM_UPPER_LOWER_INT_CLEAR, TSENS_TM_UPPER_LOWER_INT_MASK,
+        TSENS_TM_UPPER_LOWER_INT_STATUS, TSENS_TM_WATCHDOG_LOG,
     },
     wire::{decode, encode},
 };
@@ -71,7 +72,7 @@ pub struct Model {
     presence: Presence,
     cfg: ModelConfig,
     ctrl: u32,
-    tm: [u32; 80],
+    tm: [u32; 88],
     ready: Option<Instant>,
     locked: bool,
     ignore: Option<(usize, usize)>,
@@ -79,6 +80,8 @@ pub struct Model {
     reads: [VecDeque<u32>; 16],
     /// Number of firmware reinitializations.
     pub resets: u32,
+    /// `TSENS_HW_VER`.
+    pub version: u32,
 }
 impl Default for Model {
     fn default() -> Self {
@@ -92,13 +95,14 @@ impl Model {
             cfg,
             presence: Presence::new(ROOT + 32),
             ctrl: 0,
-            tm: [0; 80],
+            tm: [0; 88],
             ready: cfg.ready,
             locked: false,
             ignore: None,
             stall: 0,
             reads: core::array::from_fn(|_| VecDeque::new()),
             resets: 0,
+            version: 0x2006_0000,
         };
         m.initialize();
         m
@@ -177,6 +181,15 @@ impl Model {
             self.tm[TSENS_TM_CRITICAL_INT_STATUS.offset / 4] |= 1 << i;
         }
         self.tm[TSENS_TM_UPPER_LOWER_INT_STATUS.offset / 4] |= trips;
+        let deci = (milli / 100) as i16;
+        let peak = 1 << 20 | u32::from(id) << 16 | u32::from(deci.cast_unsigned());
+        for (r, sign) in [(TSENS_TM_PERSIST_MIN, -1), (TSENS_TM_PERSIST_MAX, 1)] {
+            let old = self.get(r);
+            let value = i32::from((old as u16).cast_signed());
+            if old == 0 || (i32::from(deci) - value) * sign > 0 {
+                self.set(r, peak);
+            }
+        }
         self.set(TSENS_TM_SN_STATUS.at(i, 4), v);
     }
     /// Script raw status words for transient conversion errors.
@@ -215,6 +228,9 @@ impl DwordRegs for Model {
         if o == ROOT + TSENS_CTRL.offset {
             return self.ctrl;
         }
+        if o == ROOT + TSENS_HW_VER.offset {
+            return self.version;
+        }
         if o == ROOT + TSENS_TM_0C_THRESHOLDS.offset {
             return encode(2000).unwrap() | (encode(-1000).unwrap() << 12);
         }
@@ -249,7 +265,7 @@ impl DwordRegs for Model {
             x if x == TSENS_TM_CRITICAL_INT_CLEAR.offset => {
                 self.tm[TSENS_TM_CRITICAL_INT_STATUS.offset / 4] &= !v;
             }
-            x if x < 0x140 => self.tm[o / 4] = v,
+            x if x < 0x160 => self.tm[o / 4] = v,
             _ => (),
         }
     }

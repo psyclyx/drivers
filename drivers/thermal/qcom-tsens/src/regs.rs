@@ -1,9 +1,11 @@
-//! linux: drivers/thermal/tsens2xxx.c.
+//! linux: drivers/thermal/tsens2xxx.c, qcom/tsens-v2.c.
 use crate::{Error, Result};
 use hw::{Mmio, mmio::Reg};
 hw::regs! {
     /// Secure root controls, read-only from the host.
     pub map SROT {
+        /// Major, minor and step of the block.
+        TSENS_HW_VER: u32 = 0x00, unordered;
         /// Enable and sensor mask.
         TSENS_CTRL: u32 = 0x04, unordered;
         /// Zero crossing set and reset thresholds.
@@ -39,6 +41,10 @@ hw::regs! {
         TSENS_TM_TRDY: u32 = 0xe4, unordered;
         /// Watchdog trigger count.
         TSENS_TM_WATCHDOG_LOG: u32 = 0x13c, unordered;
+        /// Highest temperature so far, from version 3.1.
+        TSENS_TM_PERSIST_MAX: u32 = 0x14c, unordered;
+        /// Lowest temperature so far, from version 3.1.
+        TSENS_TM_PERSIST_MIN: u32 = 0x150, unordered;
     }
 }
 /// Root enabled.

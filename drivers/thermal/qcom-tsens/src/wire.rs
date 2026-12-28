@@ -68,7 +68,51 @@ impl Sample {
         }
     }
 }
+/// Version of the block. linux: `VER_MAJOR`, `VER_MINOR` in tsens-v2.c.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    /// Major version.
+    pub major: u8,
+    /// Minor version.
+    pub minor: u16,
+}
+impl Version {
+    /// From `TSENS_HW_VER`.
+    pub const fn from_bits(v: u32) -> Self {
+        Self {
+            major: (v >> 28) as u8,
+            minor: (v >> 16) as u16 & 0xfff,
+        }
+    }
+    /// If the block keeps the highest and the lowest temperature.
+    /// linux: vendor `tsens_check_persist_data_feature()`.
+    pub const fn has_peaks(self) -> bool {
+        self.major > 2 && self.minor > 0
+    }
+}
+/// A temperature that the block kept, and the sensor that measured it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peak {
+    /// Millidegrees Celsius.
+    pub milli: i32,
+    /// Hardware sensor.
+    pub sensor: u8,
+}
+impl Peak {
+    /// `None` before the first measurement.
+    /// linux: vendor `tsens_dump_persist_data()`.
+    pub const fn from_bits(v: u32) -> Option<Self> {
+        if v & 1 << 20 == 0 {
+            return None;
+        }
+        Some(Self {
+            milli: (v as u16).cast_signed() as i32 * 100,
+            sensor: (v >> 16) as u8 & 0xf,
+        })
+    }
+}
 /// Freezing comparator.
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Zero {
     /// Raw comparator status.

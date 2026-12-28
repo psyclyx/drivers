@@ -9,6 +9,16 @@ Includes sensor discovery, signed conversion, transient reads, trip
 arming, critical and watchdog latches, the freezing comparator and
 secure firmware recovery.
 
+Version 2 blocks of the OnePlus 15 (SM8850), `qcom,tsens-v2`, are a
+revision of the same block and a row of this crate, `Config::V2`. They
+follow the vendor `drivers/thermal/qcom/tsens.c` and `tsens-v2.c`. Seven
+controllers, `tsens0` to `tsens6`, use it. Linux does not wait for the
+first round there, so `start` does not either, and
+`Reader::sample_now` relies on the valid bit of a sample.
+From version 3.1 the block keeps the highest and lowest temperature of
+all sensors: see `Controller::peaks`. `resume` programs the trips again
+after a power loss.
+
 ## Integration
 
 Supply one controller per SROT/TM pair and pass every member of a
@@ -43,17 +53,17 @@ or stop. A failed handback retains the original settings for retry.
 | --- | --- | --- |
 | Signed samples and reserved bits | Threshold interrupts and stale samples | Trip masks and reading quality |
 
-21 tests cover all signed fields, one-shot masks, stale events, combined
+26 tests cover all signed fields, one-shot masks, stale events, combined
 watchdog and critical IRQs, removal at 88 access boundaries and group
 reset via the Qualcomm SCM and ARM SMCCC models. The group tests cover
 aborted, delayed and rejected resets. [IRQ tests](tests/control.rs)
 queue a delivery through a partner reset, service independent sensors
 out of order and inject ignored writes during programming, service
-and handback. Four Kani harnesses check signed conversion, redundant
+and handback. Five Kani harnesses check signed conversion, the peak words, redundant
 read selection and field isolation. An external comparison with
 `tsens2xxx.c` matched 1,048,576 status sequences and 819,002 single
 threshold updates across the signed range. On debug x86-64 the sample future is
-392 bytes. Group recovery over the service model is 632 bytes.
+456 bytes. Group recovery over the service model is 632 bytes.
 WASI raises a high trip. Criterion covers conversion and trip encoding.
 
 ## Known gaps
@@ -61,4 +71,6 @@ WASI raises a high trip. Criterion covers conversion and trip encoding.
 Sensor calibration and critical trip selection remain with firmware.
 Silicon-specific thermal policy and fuse-based policy offsets belong to
 the platform. Actual watchdog escalation timing, firmware reset and
-physical sensor accuracy need hardware validation.
+physical sensor accuracy need hardware validation. The cold interrupt of version 2 is not
+wired on the OnePlus 15 and is left out. Raising trips by a fuse value is
+policy of the platform.
