@@ -299,6 +299,8 @@ members = [
   "drivers/display/qcom-dsi/model",
   "drivers/sound/sia8109",
   "drivers/sound/sia8109/model",
+  "drivers/sound/tfa98xx",
+  "drivers/sound/tfa98xx/model",
   "drivers/usb/qusb2",
   "drivers/usb/qusb2/model",
   "drivers/display/mdss-panel",
@@ -1064,6 +1066,8 @@ qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 sia8109 = { package = "pure-sia8109", path = "drivers/sound/sia8109" }
 sia8109-model = { package = "pure-sia8109-model", path = "drivers/sound/sia8109/model" }
+tfa98xx = { package = "pure-tfa98xx", path = "drivers/sound/tfa98xx" }
+tfa98xx-model = { package = "pure-tfa98xx-model", path = "drivers/sound/tfa98xx/model" }
 qusb2 = { package = "pure-qusb2", path = "drivers/usb/qusb2" }
 qusb2-model = { package = "pure-qusb2-model", path = "drivers/usb/qusb2/model" }
 mdss-panel = { package = "pure-mdss-panel", path = "drivers/display/mdss-panel" }
