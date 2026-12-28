@@ -194,6 +194,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-csid`](drivers/media/qcom-csid/) | Qualcomm CSID 5.3.0 CSI-2 packet decoder and capture paths + [`pure-qcom-csid-model`](drivers/media/qcom-csid/model/) |
 | media | [`pure-qcom-csid1080`](drivers/media/qcom-csid1080/) | Qualcomm CSID 10.8.0 CSI-2 decoder of the full and lite image front ends + [`pure-qcom-csid1080-model`](drivers/media/qcom-csid1080/model/) |
 | media | [`pure-qcom-csiphy`](drivers/media/qcom-csiphy/) | Qualcomm CSI PHY 1.2.5 and 2.4.0 D-PHY and C-PHY camera receiver + [`pure-qcom-csiphy-model`](drivers/media/qcom-csiphy/model/) |
+| media | [`pure-qcom-icp`](drivers/media/qcom-icp/) | Qualcomm camera ICP v2.1 host interface with IPE and OFE sessions + [`pure-qcom-icp-model`](drivers/media/qcom-icp/model/) |
 | media | [`pure-qcom-jpeg`](drivers/media/qcom-jpeg/) | Qualcomm camera JPEG encoder and scaler DMA 780 + [`pure-qcom-jpeg-model`](drivers/media/qcom-jpeg/model/) |
 | media | [`pure-qcom-ope`](drivers/media/qcom-ope/) | Qualcomm OPE offline image processing engine + [`pure-qcom-ope-model`](drivers/media/qcom-ope/model/) |
 | media | [`pure-qcom-ppi`](drivers/media/qcom-ppi/) | Qualcomm PPI 1.0 bridge for CSI-2 camera decoders + [`pure-qcom-ppi-model`](drivers/media/qcom-ppi/model/) |

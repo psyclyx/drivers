@@ -383,6 +383,8 @@ members = [
   "drivers/i2c/i2c-acpm/model",
   "drivers/media/qcom-csiphy",
   "drivers/media/qcom-csiphy/model",
+  "drivers/media/qcom-icp",
+  "drivers/media/qcom-icp/model",
   "drivers/media/qcom-jpeg",
   "drivers/media/qcom-jpeg/model",
   "drivers/pci/exynos-pcie",
@@ -1150,6 +1152,8 @@ i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
 i2c-acpm-model = { package = "pure-i2c-acpm-model", path = "drivers/i2c/i2c-acpm/model" }
 qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy" }
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
+qcom-icp = { package = "pure-qcom-icp", path = "drivers/media/qcom-icp" }
+qcom-icp-model = { package = "pure-qcom-icp-model", path = "drivers/media/qcom-icp/model" }
 qcom-jpeg = { package = "pure-qcom-jpeg", path = "drivers/media/qcom-jpeg" }
 qcom-jpeg-model = { package = "pure-qcom-jpeg-model", path = "drivers/media/qcom-jpeg/model" }
 exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
