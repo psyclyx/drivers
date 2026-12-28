@@ -347,9 +347,10 @@ Each row links to a driver or family crate and its model where available.
 | security | [`pure-gs-secure-buffer`](drivers/security/gs-secure-buffer/) | Samsung protected DMA buffers, secure IOVA reservations and Trusty memory lending + [`pure-gs-secure-buffer-model`](drivers/security/gs-secure-buffer/model/) |
 | security | [`pure-qcom-ce-power`](drivers/security/qcom-ce-power/) | Qualcomm crypto engine resource votes, interconnect ordering and idle release + [`pure-qcom-ce-power-model`](drivers/security/qcom-ce-power/model/) |
 | security | [`pure-qcom-hwkm`](drivers/security/qcom-hwkm/) | Qualcomm HWKM transport and wrapped storage key provisioning for ICE + [`pure-qcom-hwkm-model`](drivers/security/qcom-hwkm/model/) |
-| security | [`pure-qcom-qce`](drivers/security/qcom-qce/) | Qualcomm Crypto Engine v5 with BAM command and data transport + [`pure-qcom-qce-model`](drivers/security/qcom-qce/model/) |
+| security | [`pure-qcom-qce`](drivers/security/qcom-qce/) | Qualcomm Crypto Engine v5 and v6 with BAM command and data transport + [`pure-qcom-qce-model`](drivers/security/qcom-qce/model/) |
 | security | [`pure-qcom-qseecom`](drivers/security/qcom-qseecom/) | Qualcomm QSEE kernel application manager, commands and listener continuations + [`pure-qcom-qseecom-model`](drivers/security/qcom-qseecom/model/) |
 | security | [`pure-qcom-rng`](drivers/security/qcom-rng/) | Qualcomm MSM hardware RNG with firmware-owned and programmable modes + [`pure-qcom-rng-model`](drivers/security/qcom-rng/model/) |
+| security | [`pure-qcom-tme`](drivers/security/qcom-tme/) | Qualcomm Trust Management Engine channel over a QMP mailbox + [`pure-qcom-tme-model`](drivers/security/qcom-tme/model/) |
 | security | [`pure-qcom-scm`](drivers/security/qcom-scm/) | Qualcomm secure firmware services over SMCCC, extended arguments and retry handling + [`pure-qcom-scm-model`](drivers/security/qcom-scm/model/) |
 | security | [`pure-qcom-secure-buffer`](drivers/security/qcom-secure-buffer/) | Qualcomm batched physical memory assignment and VM access tracking over SCM + [`pure-qcom-secure-buffer-model`](drivers/security/qcom-secure-buffer/model/) |
 | security | [`pure-qcom-smcinvoke`](drivers/security/qcom-smcinvoke/) | Qualcomm trusted object transport, kernel client environments and callbacks + [`pure-qcom-smcinvoke-model`](drivers/security/qcom-smcinvoke/model/) |

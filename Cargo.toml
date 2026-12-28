@@ -535,6 +535,8 @@ members = [
   "drivers/misc/qcom-qfprom/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
+  "drivers/security/qcom-tme",
+  "drivers/security/qcom-tme/model",
   "drivers/net/qcom-gsi",
   "drivers/net/qcom-gsi/model",
   "drivers/security/qcom-hwkm",
@@ -1294,6 +1296,8 @@ qcom-qfprom = { package = "pure-qcom-qfprom", path = "drivers/misc/qcom-qfprom" 
 qcom-qfprom-model = { package = "pure-qcom-qfprom-model", path = "drivers/misc/qcom-qfprom/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
+qcom-tme = { package = "pure-qcom-tme", path = "drivers/security/qcom-tme" }
+qcom-tme-model = { package = "pure-qcom-tme-model", path = "drivers/security/qcom-tme/model" }
 qcom-gsi = { package = "pure-qcom-gsi", path = "drivers/net/qcom-gsi" }
 qcom-gsi-model = { package = "pure-qcom-gsi-model", path = "drivers/net/qcom-gsi/model" }
 qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }
