@@ -33,6 +33,7 @@
 #![warn(missing_docs)]
 mod command;
 pub mod extra;
+pub mod gen2;
 mod ids;
 mod message;
 #[cfg(kani)]
