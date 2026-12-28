@@ -1,0 +1,26 @@
+[package]
+name = "pure-coresight-trace-noc-model"
+description = "Device model for pure-coresight-trace-noc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_trace_noc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight-trace-noc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+coresight-trace-noc.workspace = true
+
+[dev-dependencies]
+coresight.workspace = true
+
+[lints]
+workspace = true

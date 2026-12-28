@@ -268,6 +268,7 @@ Each row links to a driver or family crate and its model where available.
 | trace | [`pure-coresight-tmc`](drivers/trace/coresight-tmc/) | Arm CoreSight trace memory controller for ETB and ETF SRAM, FIFO links and ETR DMA rings + [`pure-coresight-tmc-model`](drivers/trace/coresight-tmc/model/) |
 | trace | [`pure-coresight-tpda`](drivers/trace/coresight-tpda/) | Trace, profiling and diagnostics aggregator with 32 independently configured inputs + [`pure-coresight-tpda-model`](drivers/trace/coresight-tpda/model/) |
 | trace | [`pure-coresight-tpdm`](drivers/trace/coresight-tpdm/) | CoreSight Trace Profiling and Diagnostics Monitor for counters, discrete and continuous signals + [`pure-coresight-tpdm-model`](drivers/trace/coresight-tpdm/model/) |
+| trace | [`pure-coresight-trace-noc`](drivers/trace/coresight-trace-noc/) | Qualcomm trace NoC links of the CoreSight fabric + [`pure-coresight-trace-noc-model`](drivers/trace/coresight-trace-noc/model/) |
 | trace | [`pure-coresight-trbe`](drivers/trace/coresight-trbe/) | Arm Trace Buffer Extension per-CPU trace sink + [`pure-coresight-trbe-model`](drivers/trace/coresight-trbe/model/) |
 | trace | [`pure-coresight-uetm`](drivers/trace/coresight-uetm/) | Qualcomm micro-architecture trace monitors of CPU cores and clusters + [`pure-coresight-uetm-model`](drivers/trace/coresight-uetm/model/) |
 | trace | [`pure-exynos-bdu`](drivers/trace/exynos-bdu/) | Exynos bus debug unit and TREX trace selection + [`pure-exynos-bdu-model`](drivers/trace/exynos-bdu/model/) |

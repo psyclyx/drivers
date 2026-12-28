@@ -790,6 +790,8 @@ members = [
   "drivers/trace/coresight-tpdm/model",
   "drivers/trace/coresight-uetm",
   "drivers/trace/coresight-uetm/model",
+  "drivers/trace/coresight-trace-noc",
+  "drivers/trace/coresight-trace-noc/model",
   "drivers/trace/qcom-qdss",
   "drivers/trace/qcom-qdss/model",
   "drivers/trace/coresight-tgu",
@@ -1652,6 +1654,8 @@ coresight-tpdm = { package = "pure-coresight-tpdm", path = "drivers/trace/coresi
 coresight-tpdm-model = { package = "pure-coresight-tpdm-model", path = "drivers/trace/coresight-tpdm/model" }
 coresight-uetm = { package = "pure-coresight-uetm", path = "drivers/trace/coresight-uetm" }
 coresight-uetm-model = { package = "pure-coresight-uetm-model", path = "drivers/trace/coresight-uetm/model" }
+coresight-trace-noc = { package = "pure-coresight-trace-noc", path = "drivers/trace/coresight-trace-noc" }
+coresight-trace-noc-model = { package = "pure-coresight-trace-noc-model", path = "drivers/trace/coresight-trace-noc/model" }
 qcom-qdss = { package = "pure-qcom-qdss", path = "drivers/trace/qcom-qdss" }
 qcom-qdss-model = { package = "pure-qcom-qdss-model", path = "drivers/trace/qcom-qdss/model" }
 coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresight-tgu" }
