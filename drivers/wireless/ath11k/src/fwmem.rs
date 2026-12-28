@@ -54,7 +54,9 @@ impl Rules {
             family: chip.family,
             align: match chip.family {
                 Family::Ath11k => ATH11K_ALIGN,
-                Family::Ath12k => ATH12K_ALIGN,
+                // cnss2 takes the allocator's page alignment; 64 KiB is
+                // stricter and serves the same firmware.
+                Family::Ath12k | Family::Cnss => ATH12K_ALIGN,
             },
             max_chunk: chip.boot.qmi_max_chunk_size,
         }
@@ -66,7 +68,8 @@ impl Rules {
     #[must_use]
     pub const fn provides(&self, ty: u32) -> bool {
         match self.family {
-            Family::Ath11k => true,
+            // cnss_pci_alloc_fw_mem() too allocates every segment.
+            Family::Ath11k | Family::Cnss => true,
             Family::Ath12k => matches!(
                 ty,
                 mem_type::HOST_DDR
@@ -151,6 +154,8 @@ pub fn place(
                 Family::Ath11k => segs.len() <= FW_MEM_REQ_SEGMENT_CNT,
                 // ath12k_qmi_alloc_chunk(): `chunk->size > qmi_max_chunk_size`.
                 Family::Ath12k => s.size > rules.max_chunk,
+                // cnss_pci_alloc_fw_mem(): -ENOMEM.
+                Family::Cnss => false,
             };
             if delayed {
                 return Ok(Placement::Delayed);
@@ -175,6 +180,7 @@ pub fn place(
 #[derive(Debug)]
 pub struct FwMem<D, const N: usize> {
     bufs: [D; N],
+    aux_uc: Option<(D, usize)>,
     grants: [MemGrant; MAX_NUM_MEM_SEG],
     n: usize,
 }
@@ -184,9 +190,25 @@ impl<D: DmaBuffer, const N: usize> FwMem<D, N> {
     pub fn new(bufs: [D; N]) -> Self {
         Self {
             bufs,
+            aux_uc: None,
             grants: [MemGrant::default(); MAX_NUM_MEM_SEG],
             n: 0,
         }
+    }
+
+    /// The auxiliary microcode image: `len` bytes the caller wrote at the
+    /// start of `buf` (`aux_ucode.bin` on QCC2072, the `AUX` file beside
+    /// Peach's firmware). The firmware reads it from there, so like the
+    /// pool it stays until power-down.
+    #[must_use]
+    pub fn with_aux_uc(mut self, buf: D, len: usize) -> Self {
+        self.aux_uc = Some((buf, len));
+        self
+    }
+
+    /// The auxiliary microcode image, if the caller gave one.
+    pub fn aux_uc(&self) -> Option<(&D, usize)> {
+        self.aux_uc.as_ref().map(|(d, n)| (d, *n))
     }
 
     /// What the last answer granted (empty when it was "delayed").

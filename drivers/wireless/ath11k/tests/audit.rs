@@ -172,6 +172,11 @@ fn wcn7850_bring_up_passes_the_fence_and_sync_audits() {
     audited(HwRev::Wcn7850Hw20);
 }
 
+#[test]
+fn peach_bring_up_passes_the_fence_and_sync_audits() {
+    audited(HwRev::PeachHw20);
+}
+
 /// Records the offset of every read made after the removal.
 struct LostReads<'a> {
     removal: &'a Removal,
@@ -190,8 +195,8 @@ impl Plan for LostReads<'_> {
 /// Far beyond every bound the scenario waits under.
 const HANG: Duration = Duration::from_secs(120);
 
-fn removed_after(k: u64) -> (Result<[u8; 6], Error>, u64, Vec<usize>) {
-    let (sim, config) = new_sim(HwRev::Qca6390Hw20);
+fn removed_after(rev: HwRev, k: u64) -> (Result<[u8; 6], Error>, u64, Vec<usize>) {
+    let (sim, config) = new_sim(rev);
     let removal = Removal::after(k);
     let lost = LostReads {
         removal: &removal,
@@ -209,13 +214,22 @@ fn removed_after(k: u64) -> (Result<[u8; 6], Error>, u64, Vec<usize>) {
 
 #[test]
 fn surprise_removal_at_every_access_is_gone() {
-    let (clean, n, lost) = removed_after(u64::MAX);
+    sweep(HwRev::Qca6390Hw20);
+}
+
+#[test]
+fn surprise_removal_of_peach_at_every_access_is_gone() {
+    sweep(HwRev::PeachHw20);
+}
+
+fn sweep(rev: HwRev) {
+    let (clean, n, lost) = removed_after(rev, u64::MAX);
     let clean = clean.expect("clean run");
     assert_eq!(lost, []);
     eprintln!("ath11k: the clean scenario makes {n} register accesses");
     let mut finished = 0;
     for k in 0..=n {
-        let (r, _, lost) = removed_after(k);
+        let (r, _, lost) = removed_after(rev, k);
         match r {
             Err(e) => assert_eq!(e.kind(), Kind::Gone, "gone after {k} of {n}: {e:?}"),
             Ok(v) => {

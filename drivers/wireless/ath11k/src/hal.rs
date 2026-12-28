@@ -20,7 +20,7 @@ pub const SHADOW_NUM_REGS_MAX: usize = 40;
 pub const fn shadow_num_regs(family: Family) -> usize {
     match family {
         Family::Ath11k => SHADOW_NUM_REGS,
-        Family::Ath12k => SHADOW_NUM_REGS_MAX,
+        Family::Ath12k | Family::Cnss => SHADOW_NUM_REGS_MAX,
     }
 }
 
@@ -80,7 +80,7 @@ pub const fn ring_id(kind: CeRing, ce: u8) -> u8 {
 pub const fn ring_id_for(family: Family, kind: CeRing, ce: u8) -> u8 {
     match family {
         Family::Ath11k => ring_id(kind, ce),
-        Family::Ath12k => {
+        Family::Ath12k | Family::Cnss => {
             (match kind {
                 CeRing::Src => 64,
                 CeRing::Dst => 81,
@@ -191,7 +191,7 @@ const WCN7850_NON_CE: [NonCe; 11] = {
 
 impl ShadowPlan {
     /// The plan for `chip`; `None` when the chip has no shadow registers,
-    /// or (an ath12k chip other than WCN7850) its non-CE layout is not
+    /// or (QCN9274) its non-CE layout is not
     /// tabled, or the rings outnumber the shadow registers.
     #[must_use]
     pub fn for_chip(chip: &Chip) -> Option<Self> {
@@ -200,8 +200,10 @@ impl ShadowPlan {
         }
         let non_ce = match (chip.family, chip.rev) {
             (Family::Ath11k, _) => non_ce(chip),
-            (Family::Ath12k, HwRev::Wcn7850Hw20) => WCN7850_NON_CE,
-            (Family::Ath12k, _) => return None,
+            // ath12k_hal_srng_create_config_qcc2072() changes entry sizes
+            // only; hal_peach.c's R2 pointers are at the same addresses.
+            (_, HwRev::Wcn7850Hw20 | HwRev::Qcc2072Hw10 | HwRev::PeachHw20) => WCN7850_NON_CE,
+            (Family::Ath12k | Family::Cnss, _) => return None,
         };
         let mut p = Self {
             addrs: [0; SHADOW_NUM_REGS_MAX],

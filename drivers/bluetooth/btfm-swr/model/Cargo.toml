@@ -1,0 +1,27 @@
+[package]
+name = "pure-btfm-swr-model"
+description = "Device model for pure-btfm-swr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "btfm_swr_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-btfm-swr"
+
+[dependencies]
+hw.workspace = true
+soundwire.workspace = true
+soundwire-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+btfm-swr.workspace = true
+
+[lints]
+workspace = true

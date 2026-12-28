@@ -36,8 +36,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use ath11k::quirks::Family;
-use ath11k::quirks::{Chip, HwRev, chip};
+use ath11k::quirks::{AuxUc, Chip, Family, HwRev, chip};
 use ath11k::regs::{self, WINDOW_RANGE_MASK, WINDOW_START, soc};
 use ath11k::wire::board::{self, BoardId, Ie, NameKind};
 use ath11k::wire::ce::{DstDesc, SrcDesc, StatusDesc};
@@ -102,6 +101,8 @@ impl ModelConfig {
             HwRev::Wcn7850Hw20 => (device::WCN7850, 0x200, 0, Ee::AMSS),
             HwRev::Qcn9274Hw10 => (device::QCN9274, 0x100, 0, Ee::AMSS),
             HwRev::Qcn9274Hw20 => (device::QCN9274, 0x200, 0, Ee::AMSS),
+            HwRev::Qcc2072Hw10 => (device::QCC2072, 0x100, 0, Ee::AMSS),
+            HwRev::PeachHw20 => (device::PEACH, 0x200, 0, Ee::AMSS),
             HwRev::Ipq8074 => (0, 0, 0, Ee::AMSS),
         };
         Self {
@@ -217,6 +218,10 @@ pub const WLFW_PORT: u32 = 0x10;
 /// granted (so a test can see the memory reached the device).
 pub const FW_MEM_STAMP: &[u8; 8] = b"WLFWMEM!";
 
+/// `QMI_WLFW_AFC_MEM_V01`: a memory type `cnss2` provides and ath12k does
+/// not.
+pub const MEM_AFC: u32 = 10;
+
 /// `QMI_ERR_*` codes the model answers refusals with.
 pub mod qmi_err {
     /// `QMI_ERR_MALFORMED_MSG_V01`.
@@ -258,6 +263,17 @@ pub struct Wlfw {
     pub instance: u8,
     /// The family (ath12k reads `shadow_reg_v3`, wants 64 KiB alignment).
     pub ath12k: bool,
+    /// A firmware whose host is `cnss2`: every memory segment provided, no
+    /// `PHY_CAP`, `FW_READY` only when asked for.
+    pub cnss: bool,
+    /// The `IND_REGISTER` asked for `FW_READY`.
+    pub fw_ready_enable: bool,
+    /// The `Platform` fields of `HOST_CAP`: wake MSI, name, build type.
+    pub platform: (Option<u32>, Option<String>, Option<u32>),
+    /// `AUX_UC_INFO` `(addr, size)`.
+    pub aux_uc: Option<(u64, u32)>,
+    /// The auxiliary microcode read back matched.
+    pub aux_uc_ok: Option<bool>,
     /// What the firmware expects and answers.
     pub expect: Expect,
     started: [bool; 2],
@@ -328,6 +344,9 @@ pub struct Expect {
     pub caldata: Option<Vec<u8>>,
     /// The M3 image it must find at the `M3_INFO` address.
     pub m3: Vec<u8>,
+    /// The auxiliary microcode it must find at the `AUX_UC_INFO` address
+    /// (`None`: neither supported in `fw_caps` nor required).
+    pub aux_uc: Option<Vec<u8>>,
     /// Ask for `RESUME_TX` on every `n`th data packet (0: never) and hold
     /// further packets until it comes.
     pub confirm_rx_every: u32,
@@ -344,6 +363,7 @@ impl Default for Expect {
             regdb: None,
             caldata: None,
             m3: Vec::new(),
+            aux_uc: None,
             confirm_rx_every: 0,
         }
     }
@@ -364,7 +384,7 @@ impl Expect {
     /// image, and `RESUME_TX` asked for on every fifth packet.
     #[must_use]
     pub fn for_chip(c: &Chip) -> Self {
-        let ath12k = c.family == Family::Ath12k;
+        let ath12k = c.family.is_be();
         let elf = matches!(
             c.rev,
             HwRev::Qca6390Hw20
@@ -373,6 +393,8 @@ impl Expect {
                 | HwRev::Qca2066Hw21
                 | HwRev::Qca6698aqHw21
                 | HwRev::Wcn7850Hw20
+                | HwRev::Qcc2072Hw10
+                | HwRev::PeachHw20
         );
         let mut board = pattern(13_000, 7);
         if elf {
@@ -389,6 +411,9 @@ impl Expect {
             ];
             let mut first = vec![s(kib(1024), mem_type::HOST_DDR)];
             first.extend(tail);
+            if c.family == Family::Cnss {
+                first.push(s(kib(64), MEM_AFC));
+            }
             let mut then = vec![s(kib(256), mem_type::HOST_DDR); 4];
             then.extend(tail);
             (first, then)
@@ -418,7 +443,7 @@ impl Expect {
                 eeprom_caldata: 0,
             },
             phy_cap: match c.rev {
-                HwRev::Wcn7850Hw20 => Some(PhyCap {
+                HwRev::Wcn7850Hw20 | HwRev::Qcc2072Hw10 => Some(PhyCap {
                     num_phy: Some(2),
                     board_id: Some(0x106),
                     single_chip_mlo_support: Some(1),
@@ -439,6 +464,10 @@ impl Expect {
             caldata: (!elf && !matches!(c.boot.caldata, ath11k::quirks::CalData::Never))
                 .then(|| pattern(7000, 11)),
             m3: pattern(5000, 5),
+            aux_uc: match c.boot.aux_uc {
+                AuxUc::Never => None,
+                AuxUc::Always | AuxUc::WhenCapable => Some(pattern(4500, 9)),
+            },
             confirm_rx_every: 5,
         }
     }
@@ -575,6 +604,7 @@ impl Wlfw {
                 }
             })
             && self.m3_ok == Some(true)
+            && (e.aux_uc.is_none() || self.aux_uc_ok == Some(true))
     }
 
     fn on_mem(&mut self, m: &Message<'_>) -> Option<u16> {
@@ -596,7 +626,7 @@ impl Wlfw {
             if (s.size, s.ty) != (a.size, a.ty) {
                 return self.refuse_because(format!("segment {i} is {s:?}, asked {a:?}"));
             }
-            let provided = !self.ath12k || matches!(a.ty, 1 | 3 | 4 | 8 | 9 | 0xb);
+            let provided = !self.ath12k || self.cnss || matches!(a.ty, 1 | 3 | 4 | 8 | 9 | 0xb);
             if provided && (s.addr == 0 || s.addr % align != 0) {
                 return self.refuse_because(format!("segment {i} at {:#x}", s.addr));
             }
@@ -666,6 +696,7 @@ impl Firmware for Wlfw {
             let keep = Self {
                 instance: self.instance,
                 ath12k: self.ath12k,
+                cnss: self.cnss,
                 expect: self.expect.clone(),
                 ready_after: self.ready_after,
                 refuse: self.refuse,
@@ -716,6 +747,7 @@ impl Firmware for Wlfw {
         }
         let err = match id {
             q::msg::IND_REGISTER => {
+                self.fw_ready_enable = m.u8(0x10).ok().flatten() == Some(1);
                 self.mem_indications =
                     m.u8(0x16).ok().flatten() == Some(1) && m.u8(0x17).ok().flatten() == Some(1);
                 None
@@ -732,6 +764,9 @@ impl Firmware for Wlfw {
             q::msg::HOST_CAP => match HostCap::decode(&m) {
                 Ok(c) if c.bdf_support == Some(1) && c.m3_support == Some(1) => {
                     self.host_cap = Some(c);
+                    if let Ok(p) = q::Platform::decode(&m) {
+                        self.platform = (p.wake_msi, p.name.map(Into::into), p.build_type);
+                    }
                     self.respond(dl, txn, id, None);
                     if self.mem_indications {
                         let segs = self.expect.mem_request.clone();
@@ -758,7 +793,15 @@ impl Firmware for Wlfw {
             }
             q::msg::CAP if self.mem_ready_sent => {
                 let mut b = vec![0u8; 512];
-                let n = self.expect.cap.encode(&mut b, txn).expect("room");
+                let mut n = self.expect.cap.encode(&mut b, txn).expect("room");
+                if self.expect.aux_uc.is_some() {
+                    // `fw_caps` after the TLVs `TargetCap` knows.
+                    b[n..n + 3].copy_from_slice(&[0x1a, 8, 0]);
+                    b[n + 3..n + 11].copy_from_slice(&q::FW_CAP_AUX_UC.to_le_bytes());
+                    n += 11;
+                    let len = (n - q::HDR_LEN) as u16;
+                    b[5..7].copy_from_slice(&len.to_le_bytes());
+                }
                 self.cap_sent = true;
                 self.send_data(dl, &b[..n]);
                 return;
@@ -768,6 +811,17 @@ impl Firmware for Wlfw {
                 Ok(v) => {
                     self.m3 = Some(v);
                     self.m3_ok = None;
+                    None
+                }
+                Err(_) => Some(qmi_err::MALFORMED),
+            },
+            q::msg::AUX_UC_INFO if self.m3.is_none() => {
+                self.refuse_because("AUX_UC_INFO before M3_INFO")
+            }
+            q::msg::AUX_UC_INFO => match q::decode_aux_uc_info(&m) {
+                Ok(v) => {
+                    self.aux_uc = Some(v);
+                    self.aux_uc_ok = None;
                     None
                 }
                 Err(_) => Some(qmi_err::MALFORMED),
@@ -818,7 +872,9 @@ impl Firmware for Wlfw {
             return Some(at);
         }
         self.ready = true;
-        self.indicate(dl, q::msg::FW_READY_IND);
+        if self.fw_ready_enable {
+            self.indicate(dl, q::msg::FW_READY_IND);
+        }
         self.indicate(dl, q::msg::FW_INIT_DONE_IND);
         None
     }
@@ -940,7 +996,8 @@ impl Ath11kModel {
         let chip = cfg.chip();
         let fw = Wlfw {
             instance: chip.qmi_service_ins_id,
-            ath12k: chip.family == Family::Ath12k,
+            ath12k: chip.family.is_be(),
+            cnss: chip.family == Family::Cnss,
             expect: cfg.expect.clone(),
             ready_after: cfg.fw_ready_latency,
             ..Wlfw::default()
@@ -1006,6 +1063,15 @@ impl Ath11kModel {
         }
     }
 
+    /// The board drops WLAN_EN and raises it again: a chip fresh in PBL.
+    /// Faults that describe the firmware stay.
+    pub fn power_cycle(&mut self) {
+        let (refuse, mute) = (self.target.refuse, self.target.mute);
+        *self = Self::new(self.cfg.clone());
+        self.target.refuse = refuse;
+        self.target.mute = mute;
+    }
+
     /// The device leaves the bus: every read is all ones.
     pub fn vanish(&mut self) {
         self.presence.vanish();
@@ -1036,6 +1102,19 @@ impl Ath11kModel {
                     .push(format!("M3 at {addr:#x} ({size} bytes) is not the image"));
             }
             fw.m3_ok = Some(ok);
+        }
+        if let (Some((addr, size)), None, Some(want)) =
+            (fw.aux_uc, fw.aux_uc_ok, &self.cfg.expect.aux_uc)
+        {
+            let mut got = vec![0u8; size as usize];
+            cx.read(BusAddr(addr), &mut got);
+            let ok = got == *want;
+            if !ok {
+                fw.refusals.push(format!(
+                    "auxiliary microcode at {addr:#x} ({size} bytes) is not the image"
+                ));
+            }
+            fw.aux_uc_ok = Some(ok);
         }
     }
 

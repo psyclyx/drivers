@@ -1055,6 +1055,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-btfm-swr"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-btfm-swr-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-swr",
+ "pure-qcom-swr-model",
+ "pure-sim",
+ "pure-soundwire",
+ "pure-soundwire-model",
+]
+
+[[package]]
+name = "pure-btfm-swr-model"
+version = "0.1.0"
+dependencies = [
+ "pure-btfm-swr",
+ "pure-hw",
+ "pure-sim",
+ "pure-soundwire",
+ "pure-soundwire-model",
+]
+
+[[package]]
 name = "pure-btusb"
 version = "0.1.0"
 dependencies = [
@@ -8263,6 +8290,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-wcn-power"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-qcom-wcn-power-model",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-wcn-power-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-wcn-power",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-wds"
 version = "0.1.0"
 dependencies = [
@@ -9348,6 +9401,36 @@ name = "pure-sms"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "pure-sn-nci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-nci",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-sn-nci-model",
+]
+
+[[package]]
+name = "pure-sn-nci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-nci",
+ "pure-sim",
+ "pure-sn-nci",
 ]
 
 [[package]]

@@ -3,8 +3,9 @@
 A pure, verified, `no_std` host transport for Qualcomm 802.11ax/be PCIe
 chips: the bus half of Linux `drivers/net/wireless/ath/ath11k` (QCA6390,
 WCN6855 hw2.0/2.1, QCA2066, QCA6698AQ, QCN9074) with `ath12k` (WCN7850,
-QCN9274 hw1.0/2.0) as rows of the same tables where the hardware shape
-matches. No allocation, no locks, no atomics, no `unsafe`.
+QCC2072, QCN9274 hw1.0/2.0) as rows of the same tables where the hardware
+shape matches, and Peach v2 (WCN786x, PCI `17cb:110e`, the OnePlus 15's
+chip) as a revision of WCN7850 booted the way Qualcomm's `cnss2` boots it. No allocation, no locks, no atomics, no `unsafe`.
 
 It takes a chip from PCIe attach to "WMI ready": SoC identification, the
 BAR register window, the PCIe software reset, the firmware download and
@@ -31,7 +32,7 @@ model-only (roadmap "M").
 |-------------|-------|-------|
 | BAR0 registers with Linux's names (`hw::regs!` map `ATH11K`: window register, global reset, wake, BHIe vector registers, `TCSR_SOC_HW_VERSION`, the 36 shadow registers, the three windows); SoC addresses (`WLAON_*`, `PCIE_*` PHY, `GCC_*`, CE/UMAC bases); the SRNG register blocks | `regs.rs` | `pci.h`, `pcic.h`, `mhi.h`, `hal.h` |
 | The register window: pure `Window::route` (dynamic window 1, static CE/UMAC windows 2/3, ath12k's MHI alias), `Bar` (select + read-back flush, restore after reset, static select) | `window.rs` | `ath11k_pci_window_{read,write}32`, `ath11k_pci_select_{,static_}window`, `ath11k_pci_get_window_start`, `ath12k_pci_read32` |
-| The per-chip table: 10 `Chip` rows (`ath11k_hw_params[]` + ath12k's), the columns the transport reads (CE host/target tables, service-to-pipe maps, `*_regs` CE/PCIe/REO columns, shadow, windowing, credit flow, `fix_l1ss`, MSI plan, MHI table, QMI instance, wake-for-access); the PCI id table and the SoC-version ladder (`TCSR_SOC_HW_SUB_VER` for QCA2066/QCA6698AQ) | `quirks.rs` | `core.c`, `hw.c`, `ce.c`, `pcic.c`, `pci.c`, `ath12k/wifi7/{hw,ce,pci,hal_*}.c` |
+| The per-chip table: 12 `Chip` rows (`ath11k_hw_params[]` + ath12k's + Peach from the vendor driver), the columns the transport reads (CE host/target tables, service-to-pipe maps, `*_regs` CE/PCIe/REO columns, shadow, windowing, credit flow, `fix_l1ss`, MSI plan, MHI table, QMI instance, wake-for-access); the PCI id table and the SoC-version ladder (`TCSR_SOC_HW_SUB_VER` for QCA2066/QCA6698AQ) | `quirks.rs` | `core.c`, `hw.c`, `ce.c`, `pcic.c`, `pci.c`, `ath12k/wifi7/{hw,ce,pci,hal_*}.c` |
 | The MHI controller tables (`ath11k_mhi_config_{qca6390,qcn9074}`, `ath12k_wifi7_mhi_config_{wcn7850,qcn9274}`) and `ath11k_mhi_register()`'s parameters (FBC, 512 KiB SBL/segments, RDDM, 36-bit window, `MHI_TIMEOUT_DEFAULT_MS`) | `mhi_cfg.rs` | `mhi.c`, `ath12k/wifi7/mhi.c` |
 | HAL SRNG pointer arithmetic: `SrcRing` (`hp`, `cached_tp`, `reap_hp`: `src_num_free`, `get_next_entry`, `reap_next`, `get_next_reaped`), `DstRing` (`tp`, `cached_hp`: `dst_get_next_entry`, `dst_num_free`), device pointers range-checked | `srng.rs` | `hal.c` |
 | CE ring layout: ring ids (ath12k's numbering programmed on ath12k), R0/R2 register addresses, the shadow-register plan (ath11k: 20 non-CE rings; WCN7850: its 29 UMAC non-CE rings; then the CE rings in pipe order: the `shadow_reg_v2`/`_v3` list `WLAN_CFG` sends), the setup program of `ath11k_hal_srng_{src,dst}_hw_init` + `ath11k_hal_ce_dst_setup` as data | `hal.rs` | `hal.c`, `ce.c` |
@@ -59,9 +60,30 @@ model-only (roadmap "M").
 * `ath11k/hw.c`, `core.c`: the hw-params and register tables (transport columns).
 * `ath11k/qmi.c`, `qmi.h`: the whole PCIe firmware boot: indication registration, host capabilities, memory request/response (allocation and the delayed fallback), target capabilities, regdb/BDF/caldata download, M3 info, FW_READY/FW_INIT_DONE, WLAN_INI, WLAN_CFG, WLAN_MODE. Not: `DEVICE_INFO` (hybrid bus only), the DT reserved-memory assignment (`ath11k_qmi_assign_target_mem_chunk()`), `fixed_bdf_addr` (AHB), cold-boot calibration (factory-test mode only on these chips).
 * `ath11k/core.c`: `ath11k_core_fetch_bdf()`, `_fetch_regdb()`, the board-2.bin parser, the board names.
-* `ath12k/qmi.c`, `core.c`: the same for WCN7850/QCN9274, plus `PHY_CAP`, the MLO advertisement for a single-device group, `feature_list`, `dynamic_mem_support`, `shadow_reg_v3`, 64 KiB chunk alignment. Not: AUX_UC (QCC2072), multi-device MLO groups.
+* `ath12k/qmi.c`, `core.c`: the same for WCN7850/QCN9274, plus `PHY_CAP`, the MLO advertisement for a single-device group, `feature_list`, `dynamic_mem_support`, `shadow_reg_v3`, 64 KiB chunk alignment. Not: multi-device MLO groups.
+* `ath12k/qmi.c` `ath12k_qmi_wlanfw_aux_uc_info_send()`, `wifi7/hal_qcc2072.c`: QCC2072's row and its auxiliary microcode.
 * `ath11k/coredump.h`: the dump file format.
 * `ath12k/pci.c`, `ath12k/wifi7/{pci,hw,ce,mhi,hal,hal_wcn7850,hal_qcn9274}.c`: the rows, the window with static-bit preservation and the MHI alias, WCN7850's SRNG template (`ath12k_hal_srng_create_config_wcn7850()`) for its shadow plan, `ath12k_wifi7_hal_srng_update_shadow_config()`.
+
+### Peach (vendor sources)
+
+Mainline has no row for this chip. Everything here is from the SM8850
+vendor modules, `qcom/opensource/wlan`:
+
+| Fact | From |
+|------|------|
+| device 0x110e, v2 only | `platform/cnss2/main.h`, `hif` (`hif_get_device_type()`: only `PEACH_V2` has a target table) |
+| window register 0x3278, SoC version at BAR 0x224 | `cnss2/reg.h`, `cnss2/pci.c` |
+| Copy Engine block, UMAC ring pointers and shadow block where WCN7850 has them | `fw-api/hw/peach/v2`, `hal/wifi3.0/peach/hal_peach.c` |
+| CE pipes: WCN7850's with 3520-byte WMI buffers | `hif/src/ce/ce_assignment.h` `*_ce_config_wlan_kiwi`, without `FEATURE_PKTLOG` and `WLAN_FEATURE_WMI_DIAG_OVER_CE7` |
+| MHI: 32 channels, 10 s, QRTR pair, unmoderated data ring | `cnss2/pci.c` `cnss_mhi_config_no_diag` without `CONFIG_MHI_SATELLITE` |
+| no software reset: WLAN_EN is dropped between boots (`Chip::power_cycled`) | `cnss_qca6290_powerup()`, `cnss_power_off_device_host()` |
+| `IND_REGISTER` without `FW_READY`; no `PHY_CAP`; `HOST_CAP` with one chip of two links in group 0, the wake MSI, platform name and build type (`Config::platform`) | `cnss2/qmi.c` |
+| every requested memory type provided, no "delayed" answer | `cnss_pci_alloc_fw_mem()` |
+| regulatory database failure ignored; `AUX_UC_INFO` when `CAP` says the firmware takes it (`FwMem::with_aux_uc`) | `cnss_fw_mem_ready_hdlr()`, `cnss_is_aux_support_enabled()` |
+
+`cnss2` picks one board file by board id (`bdwlan.e<id>`, `regdb.bin`): the
+caller passes them as `FwFiles::board` and `FwFiles::regdb`.
 
 Deviations from Linux, each deliberate:
 
@@ -140,15 +162,15 @@ and schedules a tasklet): their owner just polls the pipes
 | `fwmem` | T3 | Kani: for any ≤ 3-segment request over two buffers, every placed segment is inside a buffer, aligned for its family, disjoint from the others; unprovided ath12k types get address zero. Proptest of the same over 20 segments and 3 buffers; unit tests of the delayed rule per family |
 | `boot` (`host_cap`, `num_radios`, `mlo_capable`) | T1 | unit tests against Linux's `HOST_CAP` per chip (QCA6390 `nm_modem` 0x1e, QCN9074 mode 2 without `nm_modem`, WCN7850 feature list and MLO over two links, QCN9274 low-memory mode and firmware-feature MLO) |
 | `quirks`, `hal`, `mhi_cfg` | T1 | unit tests against Linux counts and addresses (shadow plan indices, ring programs, service pipes, identification ladder, MHI tables validate) |
-| `ce`, `htc`, `link`, `qmi`, `qmi_link`, `boot`, `ctrl` | T2 | scenarios against a model whose firmware refuses to come up without the boot exchange (host caps with memory indications registered, memory it can reach and stamps, the board data/regdb/caldata byte for byte, the M3 image it reads back, `RESUME_TX` for every `confirm_rx`; `WLAN_CFG`/`WLAN_MODE` refused before `FW_READY`; HTC silent before `WLAN_MODE`): QCA6390, QCN9074, WCN6855 hw2.1, WCN7850 (over its shadow registers), QCN9274 to WMI ready; the QMI sequence in Linux's order; the name ladder's fallback, `board.bin`/`regdb.bin`, a board-2.bin for another board, a missing regdb (ignored on ath11k, so the firmware stays down; fatal on ath12k), calibration data and the EEPROM form, a wrong or missing M3, the delayed-memory fallback on QCA6390 and WCN7850 (64 KiB), a pool too small, the same grants after a restart, removal mid board download; WMI echo, HTT echo; faults (crash → RDDM dump → restart, refused QMI, refused HTC connect, silent target, zero-length receive, bad device pointer, BHI image mismatch, removal mid-flight); fence and sync audits clean over the whole QCA6390, QCN9074 and WCN7850 bring-ups; surprise removal at each of the 909 register accesses of the QCA6390 bring-up ends `Gone` (or `Ok` only after the last read) |
+| `ce`, `htc`, `link`, `qmi`, `qmi_link`, `boot`, `ctrl` | T2 | scenarios against a model whose firmware refuses to come up without the boot exchange (host caps with memory indications registered, memory it can reach and stamps, the board data/regdb/caldata byte for byte, the M3 image it reads back, `RESUME_TX` for every `confirm_rx`; `WLAN_CFG`/`WLAN_MODE` refused before `FW_READY`; HTC silent before `WLAN_MODE`): QCA6390, QCN9074, WCN6855 hw2.1, WCN7850 (over its shadow registers), QCN9274 to WMI ready; the QMI sequence in Linux's order; the name ladder's fallback, `board.bin`/`regdb.bin`, a board-2.bin for another board, a missing regdb (ignored on ath11k, so the firmware stays down; fatal on ath12k), calibration data and the EEPROM form, a wrong or missing M3, the delayed-memory fallback on QCA6390 and WCN7850 (64 KiB), a pool too small, the same grants after a restart, removal mid board download; WMI echo, HTT echo; faults (crash → RDDM dump → restart, refused QMI, refused HTC connect, silent target, zero-length receive, bad device pointer, BHI image mismatch, removal mid-flight); fence and sync audits clean over the whole QCA6390, QCN9074, WCN7850 and Peach bring-ups; surprise removal at each of the 909 register accesses of the QCA6390 bring-up and the 715 of Peach's ends `Gone` (or `Ok` only after the last read) |
 
-Counts: 63 unit tests (Miri clean), 36 integration tests, 9 Kani harnesses
+Counts: 68 unit tests, 44 integration tests, 9 Kani harnesses
 (`scripts/kani.sh -p ath11k`), wasm demo under wasmtime.
 
 Control-future sizes (`tests/send.rs`, `NopHal`, `ZeroMmio`, `HostDma`):
-`power_up` 968 B, `power_down` 736 B, `qmi_bring_up` 2104 B (requests are
+`power_up` 968 B, `power_down` 736 B, `qmi_bring_up` 2160 B (requests are
 laid out in the caller's scratch), `htc_bring_up` 856 B, `wmi_init` 904 B,
-`collect_dump` 296 B; `Controller<_, _, 2>` 1880 B. All `Send`.
+`collect_dump` 296 B; `Controller<_, _, 2>` 1920 B. All `Send`.
 
 Benchmarks (`benches/datapath.rs`: SRNG send/reap, CE descriptor encode,
 window route, one CE send against `ArrayMmio`) compile in every gate; no
@@ -197,15 +219,21 @@ this crate is nothing yet. Candidates for other shared layers:
   WCN6750), firmware memory from DT reserved regions
   (`ath11k_qmi_assign_target_mem_chunk()`, `memory-region` on IPQ boards)
   and `fixed_bdf_addr`, cold-boot calibration (`coldboot_cal_mm` is off on
-  every PCIe row; QCN9074 calibrates only in factory-test mode), ath12k
-  `AUX_UC_INFO` (QCC2072, no row), multi-device MLO groups (one device is
+  every PCIe row; QCN9074 calibrates only in factory-test mode), multi-device MLO groups (one device is
   advertised as group `0xff`), the `firmware-N.bin` container (the caller
   passes the parsed M3 and sets `Config::fw_mlo`), and the SMBIOS/DT/ACPI
   variant lookup (the caller passes `bdf_ext`).
 * The model's firmware validates what the host sends but is not a real
   firmware: QMI layouts are checked against Linux's element tables by
   hand, not against a capture.
-* QCC2072, IPQ5332/IPQ5424 and the AHB chips (IPQ8074 row kept for the
+* Peach: cold-boot calibration (`WLAN_MODE` calibration, then a power
+  cycle), the calibration-database reuse from an RDDM dump (not claimed in
+  the feature list), the audio processor's direct link (MHI satellite
+  channels, the `kiwi_direct_link` CE tables), QDSS, WMI diagnostics on
+  CE7, `HOST_CAP`'s DDR ranges, the on/off times in `WLAN_MODE` and the
+  PCIe generation switch are not done. The bandwidth-scale event ring is
+  not set up.
+* IPQ5332/IPQ5424 and the AHB chips (IPQ8074 row kept for the
   tables) are not driven.
 * No CE interrupt-enable registers (`CE_HOST_IE_*`, AHB only), no
   `HAL_SRNG_FLAGS_CACHED` prefetch, no CE4 shadow-timer workaround
@@ -215,6 +243,6 @@ this crate is nothing yet. Candidates for other shared layers:
   file-format codec.
 * The WMI `INIT` body (resource configuration) and every WMI/HTT message
   body are the MAC layer's.
-* The surprise-removal sweep covers QCA6390 only (one removal per run;
-  909 runs); QCN9074 also loses the device in the middle of its board
+* The surprise-removal sweep covers QCA6390 and Peach (one removal per
+  run); QCN9074 also loses the device in the middle of its board
   download.

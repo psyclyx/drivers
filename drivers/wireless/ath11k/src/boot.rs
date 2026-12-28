@@ -15,9 +15,13 @@
 //! | regdb | `BDF_DOWNLOAD` type 4 (ath11k `supports_regdb`, failure ignored; ath12k always) | `ath11k_qmi_load_bdf_qmi(ab, true)` |
 //! | board data | [`board::select`] → `BDF_DOWNLOAD` in 6 KiB segments | `ath11k_core_fetch_bdf()`, `ath11k_qmi_load_file_target_mem()` |
 //! | calibration | EEPROM request or `caldata` (per [`CalData`]) | `ath11k_qmi_load_bdf_qmi()` |
-//! | M3 | `M3_INFO` with the caller's `m3.bin` buffer | `ath11k_qmi_wlanfw_m3_info_send()` |
+//! | M3, auxiliary microcode | `M3_INFO` with the caller's `m3.bin` buffer; `AUX_UC_INFO` with [`FwMem::aux_uc`] where the chip takes it | `ath11k_qmi_wlanfw_m3_info_send()`, `ath12k_qmi_wlanfw_aux_uc_info_send()` |
 //! | ready | `FW_READY` (or `FW_INIT_DONE`) | `ATH11K_QMI_EVENT_FW_READY` / `_FW_INIT_DONE` |
 //! | start | `WLAN_INI`, `WLAN_CFG` (CE pipes, services, shadow registers), `WLAN_MODE` | `ath11k_qmi_firmware_start()` |
+//!
+//! Peach follows `cnss2` where it differs ([`Family::Cnss`]): no `PHY_CAP`
+//! (one chip of two links is fixed), its own indications and platform
+//! fields, a regulatory database whose failure is ignored.
 //!
 //! Linux runs these from a workqueue fed by indication callbacks; here
 //! they are one sequence, with indications that arrive early held in the
@@ -31,7 +35,7 @@ use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::fwmem::{FwMem, Placement, Rules};
 use crate::hal::ShadowPlan;
 use crate::qmi_link::{QmiLink, SCRATCH};
-use crate::quirks::{CalData, Chip, Family};
+use crate::quirks::{AuxUc, CalData, Chip, Family};
 use crate::wire::board::{self, BoardId, Ie};
 use crate::wire::qmi::{
     self as q, BdfSegment, HostCap, Indication, MAX_NUM_MLO_CHIPS, MAX_NUM_MLO_LINKS_PER_CHIP,
@@ -72,8 +76,11 @@ pub fn num_radios(chip: &Chip, phy: Option<&PhyCap>) -> u8 {
 /// for a single device, then `ath12k_host_cap_parse_mlo()`'s radio check)?
 #[must_use]
 pub fn mlo_capable(chip: &Chip, cfg: &Config, phy: Option<&PhyCap>) -> bool {
-    if chip.family != Family::Ath12k {
-        return false;
+    match chip.family {
+        Family::Ath11k => return false,
+        // cnss_wlfw_host_cap_parse_mlo()
+        Family::Cnss => return true,
+        Family::Ath12k => {}
     }
     // QCN9274 learns it from firmware-N.bin, WCN7850 from PHY_CAP.
     let capable = if cfg.fw_mlo {
@@ -85,8 +92,27 @@ pub fn mlo_capable(chip: &Chip, cfg: &Config, phy: Option<&PhyCap>) -> bool {
     capable && radios != 0 && radios != u8::MAX
 }
 
+/// One device, chip 0 of `group_id`, its hardware links numbered from 0.
+fn single_chip_mlo(chip: &Chip, phy: Option<&PhyCap>, group_id: u8) -> Mlo {
+    let links = num_radios(chip, phy).min(MAX_NUM_MLO_LINKS_PER_CHIP as u8);
+    let mut chips = [MloChip::default(); MAX_NUM_MLO_CHIPS];
+    chips[0].num_local_links = links;
+    for j in 0..links as usize {
+        chips[0].hw_link_id[j] = j as u8;
+        chips[0].valid_mlo_link_id[j] = 1;
+    }
+    Mlo {
+        chip_id: 0,
+        group_id,
+        max_peer: chip.boot.max_mlo_peer,
+        num_chips: 1,
+        chips,
+    }
+}
+
 /// The `HOST_CAP` Linux sends for `chip` (`ath11k_qmi_host_cap_send()`,
-/// `ath12k_qmi_host_cap_send()`), pure.
+/// `ath12k_qmi_host_cap_send()`, `cnss_wlfw_host_cap_send_sync()` without
+/// its [`Platform`](q::Platform) fields), pure.
 #[must_use]
 pub fn host_cap(chip: &Chip, cfg: &Config, cal_done: bool, phy: Option<&PhyCap>) -> HostCap {
     let b = &chip.boot;
@@ -125,29 +151,37 @@ pub fn host_cap(chip: &Chip, cfg: &Config, cal_done: bool, phy: Option<&PhyCap>)
                 c.nm_modem = Some(sleep | q::PLATFORM_CAP_PCIE_GLOBAL_RESET);
             }
             if mlo_capable(chip, cfg, phy) {
-                // A single-device group: device 0 of group
-                // ATH12K_INVALID_GROUP_ID, hw links from 0.
-                let links = num_radios(chip, phy).min(MAX_NUM_MLO_LINKS_PER_CHIP as u8);
-                let mut chips = [MloChip::default(); MAX_NUM_MLO_CHIPS];
-                chips[0].num_local_links = links;
-                for j in 0..links as usize {
-                    chips[0].hw_link_id[j] = j as u8;
-                    chips[0].valid_mlo_link_id[j] = 1;
-                }
-                c.mlo = Some(Mlo {
-                    chip_id: 0,
-                    group_id: 0xff,
-                    max_peer: b.max_mlo_peer,
-                    num_chips: 1,
-                    chips,
-                });
+                // ATH12K_INVALID_GROUP_ID
+                c.mlo = Some(single_chip_mlo(chip, phy, 0xff));
             }
             if phy.and_then(|p| p.dynamic_ddr_support) == Some(1) {
                 c.dynamic_mem_support = Some(1);
             }
         }
+        Family::Cnss => {
+            c.feature_list = Some(b.feature_list);
+            if chip.internal_sleep_clock {
+                c.nm_modem = Some(q::SLEEP_CLOCK_SELECT_INTERNAL_BIT);
+            }
+            c.mlo = Some(single_chip_mlo(chip, phy, 0));
+        }
     }
     c
+}
+
+/// Hand a file in DMA memory to the device (synced, fenced): its address
+/// and size.
+fn image<H: Hal + ?Sized, D: DmaBuffer>(hal: &H, (buf, len): (&D, usize)) -> Result<(u64, u32)> {
+    if len == 0 || len > buf.len() || len > u32::MAX as usize {
+        return Err(Invalid::BufferTooSmall {
+            need: len,
+            have: buf.len(),
+        }
+        .into());
+    }
+    buf.sync_for_device(0, len);
+    hal.fence(hw::Fence::DmaWrite);
+    Ok((buf.bus_addr().0, len as u32))
 }
 
 /// An ignored result's error, unless the device is gone (which every
@@ -216,18 +250,25 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
             hal,
             &mut self.mhi,
             q::msg::IND_REGISTER,
-            |b, txn| q::ind_register(b, txn, true),
+            |b, txn| match chip.family {
+                Family::Cnss => q::ind_register_cnss(b, txn),
+                _ => q::ind_register(b, txn, true),
+            },
             t.qmi,
             scratch,
         )
         .await?;
         let hc = host_cap(chip, &self.cfg, self.detected.cal_done, phy.as_ref());
         self.detected.mlo = hc.mlo.is_some();
+        let platform = match chip.family {
+            Family::Cnss => self.cfg.platform,
+            _ => q::Platform::default(),
+        };
         link.request(
             hal,
             &mut self.mhi,
             q::msg::HOST_CAP,
-            |b, txn| hc.encode(b, txn),
+            |b, txn| hc.encode_with(b, txn, &platform),
             t.qmi,
             scratch,
         )
@@ -256,7 +297,9 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
                 scratch,
             )
             .await?;
-        let cap = TargetCap::decode(&Message::parse(&scratch[at.0..at.1])?)?;
+        let m = Message::parse(&scratch[at.0..at.1])?;
+        let cap = TargetCap::decode(&m)?;
+        self.detected.fw_caps = q::fw_caps(&m)?;
         self.detected.target = cap;
         log!(
             hal,
@@ -271,6 +314,23 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         );
         self.load_board(hal, link, files, t.qmi, scratch).await?;
         self.m3_info(hal, link, files.m3, t.qmi, scratch).await?;
+        let aux = match chip.boot.aux_uc {
+            AuxUc::Never => false,
+            AuxUc::Always => true,
+            AuxUc::WhenCapable => self.detected.fw_caps & q::FW_CAP_AUX_UC != 0,
+        };
+        if aux {
+            let (addr, size) = image(hal, files.mem.aux_uc().ok_or(Invalid::NoAuxUc)?)?;
+            link.request(
+                hal,
+                &mut self.mhi,
+                q::msg::AUX_UC_INFO,
+                |b, txn| q::aux_uc_info(b, txn, addr, size),
+                t.qmi,
+                scratch,
+            )
+            .await?;
+        }
 
         // ATH11K_QMI_EVENT_FW_READY (or _FW_INIT_DONE on chips that
         // restart after cold-boot calibration).
@@ -302,7 +362,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         }
 
         // ath11k_core_start_firmware() → ath11k_qmi_firmware_start().
-        if chip.family == Family::Ath12k || chip.boot.wlan_ini {
+        if chip.boot.wlan_ini {
             link.request(
                 hal,
                 &mut self.mhi,
@@ -320,7 +380,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let hv = self.cfg.host_version;
         let tlv = match chip.family {
             Family::Ath11k => ShadowTlv::V2,
-            Family::Ath12k => ShadowTlv::V3,
+            Family::Ath12k | Family::Cnss => ShadowTlv::V3,
         };
         link.request(
             hal,
@@ -479,8 +539,8 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let cut = |d: &'_ [u8]| -> usize { d.len().min(chip.boot.board_size as usize) };
 
         // The regulatory database: ath11k only where supported and never
-        // fatal; ath12k always and fatal.
-        if fam == Family::Ath12k || chip.boot.supports_regdb {
+        // fatal, cnss2 always and never; ath12k always and fatal.
+        if chip.boot.supports_regdb {
             let r = match board::select(fam, Ie::Regdb, &id, files.board2, files.regdb) {
                 Ok((d, _)) => {
                     let d = &d[..cut(d)];
@@ -490,7 +550,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
                 Err(e) => Err(Invalid::Board(e).into()),
             };
             match fam {
-                Family::Ath11k => ignore_unless_gone(hal, Wait::Regdb, r)?,
+                Family::Ath11k | Family::Cnss => ignore_unless_gone(hal, Wait::Regdb, r)?,
                 Family::Ath12k => r?,
             }
         }
@@ -543,18 +603,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let (addr, size) = match m3 {
             _ if !chip.m3_fw_support => (0, 0),
             None => return Err(Invalid::NoM3.into()),
-            Some((buf, len)) => {
-                if len == 0 || len > buf.len() || len > u32::MAX as usize {
-                    return Err(Invalid::BufferTooSmall {
-                        need: len,
-                        have: buf.len(),
-                    }
-                    .into());
-                }
-                buf.sync_for_device(0, len);
-                hal.fence(hw::Fence::DmaWrite);
-                (buf.bus_addr().0, len as u32)
-            }
+            Some(m3) => image(hal, m3)?,
         };
         link.request(
             hal,
@@ -584,6 +633,29 @@ mod tests {
             _ => crate::quirks::device::QCA6390,
         };
         Config::for_pci(PciKey::new(PciId::new(vendor::QCOM, dev))).unwrap()
+    }
+
+    #[test]
+    fn peach_host_cap_matches_cnss2() {
+        let c = chip(HwRev::PeachHw20);
+        let k = PciKey::new(PciId::new(vendor::QCOM, crate::quirks::device::PEACH));
+        let k = Config::for_pci(k).unwrap();
+        let h = host_cap(c, &k, false, None);
+        // cnss_wlfw_host_cap_send_sync(): no `mem_cfg_mode`, no `nm_modem`
+        // without the sleep clock; WLAN_EN and AUX_UC as features.
+        assert_eq!((h.mem_cfg_mode, h.nm_modem), (None, None));
+        assert_eq!(h.feature_list, Some(1 << 2 | 1 << 6));
+        let m = h.mlo.unwrap();
+        assert_eq!(
+            (m.chip_id, m.group_id, m.max_peer, m.num_chips),
+            (0, 0, 32, 1)
+        );
+        assert_eq!(m.chips[0].num_local_links, 2);
+        assert_eq!(m.chips[0].hw_link_id, [0, 1]);
+        assert_eq!(m.chips[0].valid_mlo_link_id, [1, 1]);
+        // QCC2072 is WCN7850 plus the auxiliary microcode.
+        let c = chip(HwRev::Qcc2072Hw10);
+        assert_eq!(host_cap(c, &k, false, None).feature_list, Some(0x58));
     }
 
     #[test]

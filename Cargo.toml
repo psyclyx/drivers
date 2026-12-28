@@ -448,6 +448,8 @@ members = [
   "drivers/media/exynos-csis/model",
   "drivers/wireless/qcom-icnss",
   "drivers/wireless/qcom-icnss/model",
+  "drivers/wireless/qcom-wcn-power",
+  "drivers/wireless/qcom-wcn-power/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
@@ -534,6 +536,8 @@ members = [
   "drivers/irq/qcom-mpm/model",
   "drivers/bluetooth/btfm-slim",
   "drivers/bluetooth/btfm-slim/model",
+  "drivers/bluetooth/btfm-swr",
+  "drivers/bluetooth/btfm-swr/model",
   "drivers/platform/qcom-rpm-stats",
   "drivers/platform/qcom-rpm-stats/model",
   "drivers/platform/qcom-sleep-stats",
@@ -552,6 +556,8 @@ members = [
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
+  "drivers/nfc/sn-nci",
+  "drivers/nfc/sn-nci/model",
   "drivers/nfc/st54spi",
   "drivers/nfc/st54spi/model",
   "drivers/platform/spmi-bitbang",
@@ -1215,6 +1221,8 @@ exynos-csis = { package = "pure-exynos-csis", path = "drivers/media/exynos-csis"
 exynos-csis-model = { package = "pure-exynos-csis-model", path = "drivers/media/exynos-csis/model" }
 qcom-icnss = { package = "pure-qcom-icnss", path = "drivers/wireless/qcom-icnss" }
 qcom-icnss-model = { package = "pure-qcom-icnss-model", path = "drivers/wireless/qcom-icnss/model" }
+qcom-wcn-power = { package = "pure-qcom-wcn-power", path = "drivers/wireless/qcom-wcn-power" }
+qcom-wcn-power-model = { package = "pure-qcom-wcn-power-model", path = "drivers/wireless/qcom-wcn-power/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }
@@ -1301,6 +1309,8 @@ qcom-mpm = { package = "pure-qcom-mpm", path = "drivers/irq/qcom-mpm" }
 qcom-mpm-model = { package = "pure-qcom-mpm-model", path = "drivers/irq/qcom-mpm/model" }
 btfm-slim = { package = "pure-btfm-slim", path = "drivers/bluetooth/btfm-slim" }
 btfm-slim-model = { package = "pure-btfm-slim-model", path = "drivers/bluetooth/btfm-slim/model" }
+btfm-swr = { package = "pure-btfm-swr", path = "drivers/bluetooth/btfm-swr" }
+btfm-swr-model = { package = "pure-btfm-swr-model", path = "drivers/bluetooth/btfm-swr/model" }
 qcom-rpm-stats = { package = "pure-qcom-rpm-stats", path = "drivers/platform/qcom-rpm-stats" }
 qcom-rpm-stats-model = { package = "pure-qcom-rpm-stats-model", path = "drivers/platform/qcom-rpm-stats/model" }
 qcom-sleep-stats = { package = "pure-qcom-sleep-stats", path = "drivers/platform/qcom-sleep-stats" }
@@ -1319,6 +1329,8 @@ qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
+sn-nci = { package = "pure-sn-nci", path = "drivers/nfc/sn-nci" }
+sn-nci-model = { package = "pure-sn-nci-model", path = "drivers/nfc/sn-nci/model" }
 st54spi = { package = "pure-st54spi", path = "drivers/nfc/st54spi" }
 st54spi-model = { package = "pure-st54spi-model", path = "drivers/nfc/st54spi/model" }
 spmi-bitbang = { package = "pure-spmi-bitbang", path = "drivers/platform/spmi-bitbang" }

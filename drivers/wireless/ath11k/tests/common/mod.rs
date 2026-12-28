@@ -115,12 +115,19 @@ impl Files {
         let mut m3 = sim.alloc(m3_bytes.len(), 4096);
         m3.write_bytes(0, m3_bytes);
         m3.sync_for_device(0, m3_bytes.len());
+        let mut mem = FwMem::new(pool);
+        if let Some(aux) = &mc.expect.aux_uc {
+            let mut b = sim.alloc(aux.len(), 4096);
+            b.write_bytes(0, aux);
+            b.sync_for_device(0, aux.len());
+            mem = mem.with_aux_uc(b, aux.len());
+        }
         Self {
             board2: mc.board2(""),
             caldata: mc.expect.caldata.clone(),
             m3_len: m3_bytes.len(),
             m3,
-            mem: FwMem::new(pool),
+            mem,
         }
     }
 
