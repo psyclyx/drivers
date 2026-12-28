@@ -3,6 +3,7 @@
 pub mod aperture;
 pub mod display;
 pub mod endpoint;
+pub mod gic;
 use hw::BusAddr;
 use scm::{Reply, Request, Scm, memory::Region};
 use sim::Bus;

@@ -88,3 +88,41 @@ fn refusals() {
     let r = w.dist.set_class(40, Class::One);
     assert_eq!(r, Err(Unsupported::Classes.into()));
 }
+/// The class of each CPU comes from the secure channel, and the classes of
+/// the SPIs from this driver. Neither works without the other.
+#[test]
+fn firmware_sorts_the_cpus() {
+    use probe::Removal;
+    use qcom_scm_model::{Model, fixture};
+    use scm_model::gic::Classes;
+    use std::sync::{Arc, Mutex};
+    let (w, _, _) = pair(0x0402_043b);
+    // The model numbers its CPUs by the lowest affinity level.
+    w.sim.with_device(|m, _| m.set_cpu_class(1, 0));
+    share(&w, 40);
+    w.dist.set_class(40, Class::One).unwrap();
+    w.sim.with_device(|m, _| m.set_line(0, 40, true));
+    assert!(w.sim.asserted_vectors().is_empty(), "nobody is in class 1");
+
+    let classes = Arc::new(Mutex::new(Classes::new([0, 1])));
+    let monitor = Arc::clone(&classes);
+    let s = sim::Sim::new(Model::default(), sim::DMA_BASE);
+    s.with_device(|m, _| m.respond_with(move |_, r| monitor.lock().unwrap().accept(r)));
+    let plan = Removal::after(u64::MAX);
+    let sort = fixture::exercise(&s, &plan, async |fw| {
+        for cpu in 0..2 {
+            let r = scm::service::gic_cpu_class(cpu, cpu);
+            fw.call(&s, &r).await.map_err(fixture::kind)?;
+        }
+        Ok(())
+    });
+    s.run_within(hw::time::ms(1000), sort).unwrap().unwrap();
+    w.sim.with_device(|m, _| {
+        for (cpu, class) in &classes.lock().unwrap().cpus {
+            m.set_cpu_class(*cpu as usize, (*class).into());
+        }
+    });
+    assert_eq!(w.sim.asserted_vectors(), [1]);
+    w.dist.set_class(40, Class::Zero).unwrap();
+    assert_eq!(w.sim.asserted_vectors(), [0]);
+}

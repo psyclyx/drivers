@@ -208,3 +208,22 @@ fn owner_mask_checks_order_and_duplicates() {
         .is_err()
     );
 }
+
+#[test]
+fn gic_classes() {
+    use scm::invoke;
+    use scm_model::{
+        endpoint::{Endpoint, Failure},
+        gic::Classes,
+    };
+    let s = sim::Sim::new(sim::FlatRegs::new(0), sim::DMA_BASE);
+    let firmware = Classes::new([0x100, 0x1_0100]);
+    let mut e = Endpoint::with_service(&s, firmware).with_mode(Mode::Fast);
+    s.run(invoke(&mut e, &s, &service::gic_cpu_class(0x1_0100, 1)))
+        .unwrap();
+    let classes: Vec<_> = e.firmware.cpus.clone().into_iter().collect();
+    assert_eq!(classes, [(0x100, 0), (0x1_0100, 1)]);
+    e.failures.push_back(Failure::Before(hw::Kind::Gone));
+    let r = s.run(invoke(&mut e, &s, &service::gic_cpu_class(0x100, 1)));
+    assert_eq!(r, Err(Error::Gone));
+}

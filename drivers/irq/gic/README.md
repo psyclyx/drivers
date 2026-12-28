@@ -159,7 +159,7 @@ the maps' `array(count, stride)` rows; its behaviour is written independently.
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `GICD`, `GICR` and `GICV2_DIST` over GICv3 bring-up and a GICv2 SGI sent after a DMA write (the `SOFTINT` fence); surprise removal (`probe::Faulty` + `GoneAfter`) at every access of GICv3 bring-up on PE 1 (the redistributor walk steps a frame) and of GICv2 bring-up, plus a proptest over a GIC with 1020 SPIs: always `Error::Gone` (never a timeout, "no redistributor", a refused trigger or an all-ones `GICD_TYPER` taken for 1020 SPIs), `Ok` only when nothing but trailing writes was lost |
 | Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 8 harnesses, 0 failures. 71 driver tests
+`scripts/kani.sh -p pure-gic`: 8 harnesses, 0 failures. 72 driver tests
 (unit, scenario/fault, audit, property and `Send`) plus 5 in the model. Miri runs the
 unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
@@ -217,8 +217,9 @@ lines without acknowledging them. The last word excludes reserved INTIDs.
 
 * The model decodes the per-interrupt bank ranges (`0x080..=0x3ff`, ...)
   with hex range patterns; its single registers come from the `regs` maps.
-* The class of a CPU is set by secure firmware (Qualcomm SCM service 0x1d,
-  command 2), which this crate does not call. Which affinity masks become
+* The class of a CPU is set by secure firmware. The caller asks for it with
+  `scm::service::gic_cpu_class` over [qcom-scm](../../security/qcom-scm/);
+  `tests/classes.rs` runs both together. Which affinity masks become
   shared is policy of the caller.
 * LPIs and the ITS are in `pure-gic-its`. No GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
   more); no pseudo-NMIs (`gic_irq_nmi_setup`, priority masking with
