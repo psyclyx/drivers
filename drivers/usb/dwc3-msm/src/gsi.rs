@@ -52,6 +52,15 @@ pub struct Layout {
     pub status: u16,
 }
 impl Layout {
+    /// `qcom,gsi-reg-offset` of the SM8850, for three event slots.
+    pub const SM8850: Self = Self {
+        control: 0xfc,
+        doorbell_lo: 0x110,
+        doorbell_hi: 0x120,
+        ring_lo: 0x130,
+        ring_hi: 0x144,
+        status: 0x1a4,
+    };
     /// Check that all registers are aligned, distinct and inside the
     /// GSI aperture. Exclude the optional second power status word.
     #[must_use]

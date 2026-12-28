@@ -242,6 +242,13 @@ pub fn configure_bridge(h: &(impl Barrier + ?Sized), m: &impl Mmio) -> Result<()
     Ok(())
 }
 
+/// Has firmware left the USB interface usable? The register is a TCSR
+/// word of its own. Ask before [`Controller::start`]: nothing in the core
+/// answers while this is false. linux: `dwc3_msm_power_collapse_por`.
+pub fn interface_enabled(tcsr: &impl Mmio) -> Result<bool> {
+    Ok(r::read(tcsr, r::USB_INT_DYN_EN_DIS)? == 0xf)
+}
+
 /// Single owner of one wrapper and its acquired resource set.
 pub struct Controller<M> {
     pub(crate) mmio: M,
@@ -418,6 +425,28 @@ impl<M: Mmio> Controller<M> {
         r::update(&self.mmio, r::GUCTL1, r::L1_SUSP_THRLD_EN_FOR_HOST, set)
     }
 
+    // linux: dwc3_otg_start_host. A core reset clears all of these.
+    fn host_setup(&self) -> Result<()> {
+        let m = &self.mmio;
+        let q = self.cfg.quirks;
+        if q.contains(Quirks::DIS_SENDING_CM_L1) {
+            r::update(m, r::GUSB2PHYCFG, r::USB2_SUSPHY, r::USB2_SUSPHY)?;
+        }
+        if self.cfg.revision.host_retry() {
+            r::update(m, r::GUCTL1, r::IP_GAP_ADD_ON_MASK, r::IP_GAP_ADD_ON)?;
+            let bit = r::USB20_RETRY_DISABLE;
+            r::update(m, r::GUCTL3, bit, bit)?;
+        }
+        if q.contains(Quirks::RESUME_OPMODE) {
+            let bit = r::RESUME_OPMODE_HS_HOST;
+            r::update(m, r::GUCTL1, bit, bit)?;
+        }
+        if q.contains(Quirks::EUSB2) {
+            r::update(m, r::GUSB2PHYCFG, r::EUSB2OPMODE, r::EUSB2OPMODE)?;
+        }
+        Ok(())
+    }
+
     fn override_vbus(&self, present: bool, super_speed: bool) -> Result<()> {
         let set = if present { u32::MAX } else { 0 };
         r::update(&self.mmio, r::HS_PHY_CTRL, r::UTMI_OTG_VBUS_VALID, set)?;
@@ -480,6 +509,9 @@ impl<M: Mmio> Controller<M> {
         }
         self.set(op, R::Port, true).await?;
         self.sleep_mode(host)?;
+        if host {
+            self.host_setup()?;
+        }
         if ss && self.cfg.revision == Revision::Usb31A170 {
             // linux: DWC3_USB31_REVISION_170A Gen2/Gen1 U3 exit response clocks.
             r::update(&self.mmio, r::LU3LFPSRXTIM, 0xff_00ff, 0x06_0005)?;

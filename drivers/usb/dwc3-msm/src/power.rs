@@ -1,8 +1,8 @@
 //! Retained low power. Linux `dwc3_msm_prepare_suspend`,
 //! `dwc3_msm_suspend` and `dwc3_msm_resume`.
 use crate::{
-    Controller, Invalid, Notice, Quirks, Request, Resource as R, Result, Role, State, Suspend,
-    Wait, Wake, regs as r,
+    Controller, Invalid, Notice, Quirks, Request, Resource as R, Result, Revision, Role, State,
+    Suspend, Wait, Wake, regs as r,
 };
 use hw::{Diag, Fence, Hal, Mmio, Sleep, lifecycle::enter, wait};
 
@@ -51,6 +51,12 @@ impl<M: Mmio> Controller<M> {
             }
         }
         let m = &self.mmio;
+        if self.cfg.quirks.contains(Quirks::DIS_SENDING_CM_L1)
+            && r::read(m, r::USB_STS)? & r::UTMI_SUSPEND_N == 0
+        {
+            // UTMI suspended by itself. No further L2 event will come.
+            return Ok(());
+        }
         let l2 = r::Power::IN_L2.mask();
         r::ack(m, l2 | r::Power::OUT_L2.mask())?;
         let bits = r::ENBLSLPM | r::USB2_SUSPHY;
@@ -84,6 +90,10 @@ impl<M: Mmio> Controller<M> {
         if sleep.suspend_ss(session) {
             if session.role == Role::Host {
                 r::update(&self.mmio, r::GUSB3PIPECTL, r::DISRXDETU3, r::DISRXDETU3)?;
+                if self.cfg.revision == Revision::Usb31A200 {
+                    let bit = r::ESSINACT_RXDET_TIMER;
+                    r::update(&self.mmio, r::GUCTL5, bit, bit)?;
+                }
             }
             self.set(op, R::SsSleep, true).await?;
         }
@@ -167,6 +177,9 @@ impl<M: Mmio> Controller<M> {
             let explicit = self.cfg.quirks.contains(Quirks::DIS_U3_SUSPHY);
             let mask = r::DISRXDETU3 | if explicit { r::USB3_SUSPHY } else { 0 };
             r::update(m, r::GUSB3PIPECTL, mask, 0)?;
+            if self.cfg.revision == Revision::Usb31A200 {
+                r::update(m, r::GUCTL5, r::ESSINACT_RXDET_TIMER, 0)?;
+            }
         }
         r::update(m, r::GUSB2PHYCFG, r::USB2_SUSPHY, 0)?;
         self.sleep_mode(s.role == Role::Host)?;
