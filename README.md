@@ -280,6 +280,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-fastrpc`](drivers/platform/qcom-fastrpc/) | Qualcomm FastRPC DSP sessions, calls and shared memory + [`pure-qcom-fastrpc-model`](drivers/platform/qcom-fastrpc/model/) |
 | platform | [`pure-qcom-geni`](drivers/platform/qcom-geni/) | Qualcomm QUPv3 GENI I²C, SPI and UART engines with GPI DMA + [`pure-qcom-geni-model`](drivers/platform/qcom-geni/model/) |
 | platform | [`pure-qcom-glink`](drivers/platform/qcom-glink/) | Qualcomm native GLINK over SMEM and RPM message RAM + [`pure-qcom-glink-model`](drivers/platform/qcom-glink/model/) |
+| platform | [`pure-qcom-pmic-glink`](drivers/platform/qcom-pmic-glink/) | Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client + [`pure-qcom-pmic-glink-model`](drivers/platform/qcom-pmic-glink/model/) |
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-memdump`](drivers/platform/qcom-memdump/) | Qualcomm V2 crash table and SMEM minidump registration + [`pure-qcom-memdump-model`](drivers/platform/qcom-memdump/model/) |
 | platform | [`pure-qcom-memshare`](drivers/platform/qcom-memshare/) | Qualcomm QMI remote heap sharing with SCM ownership transfers + [`pure-qcom-memshare-model`](drivers/platform/qcom-memshare/model/) |
@@ -311,8 +312,10 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-fixed-regulator`](drivers/power/fixed-regulator/) | Fixed-voltage supplies with GPIO enable timing and shared votes + [`pure-fixed-regulator-model`](drivers/power/fixed-regulator/model/) |
 | power | [`pure-google-bcl`](drivers/power/google-bcl/) | Google battery current limiter and divider mitigation + [`pure-google-bcl-model`](drivers/power/google-bcl/model/) |
 | power | [`pure-google-cpm`](drivers/power/google-cpm/) | Google charge manager for negotiated wired and wireless power paths + [`pure-google-cpm-model`](drivers/power/google-cpm/model/) |
+| power | [`pure-hl7603`](drivers/power/hl7603/) | HL7603 and HL7603A bypass boost converters + [`pure-hl7603-model`](drivers/power/hl7603/model/) |
 | power | [`pure-ln8411`](drivers/power/ln8411/) | Lion Semiconductor LN8411 direct charging and reverse charge pump + [`pure-ln8411-model`](drivers/power/ln8411/model/) |
 | power | [`pure-max77779`](drivers/power/max77779/) | Maxim MAX77779 interface PMIC, GPIO, fuel gauge and charger + [`pure-max77779-model`](drivers/power/max77779/model/) |
+| power | [`pure-nu1669`](drivers/power/nu1669/) | NuVolta NU1669 wireless power receiver with direct charging and reverse transmitter + [`pure-nu1669-model`](drivers/power/nu1669/model/) |
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
@@ -508,6 +511,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-touch`](subsys/touch/) | Type B touch contacts, gestures, settings replay and suspend coordination |
 | [`pure-trusty`](subsys/trusty/) | Trusty service requests and shared memory ownership |
 | [`pure-uart`](subsys/uart/) | 8N1 UART ports, line discipline and resumable byte transfers + [`pure-uart-model`](subsys/uart/model/) |
+| [`pure-ucsi`](subsys/ucsi/) | USB Type-C Connector System Software Interface policy manager + [`pure-ucsi-model`](subsys/ucsi/model/) |
 | [`pure-usb`](subsys/usb/) | USB core over a `HostController` trait: Linux's tolerant descriptor parser, hub driver and `PortMachine`, enumeration, quirks, LPM, streams and isochronous transfers, delegated audio rings with `IsochOffload`, lossless `Backpressure` polling; features `hid` (boot keyboard/mouse over [`pure-hid`](spec/hid/)) and `storage` (Bulk-Only over [`pure-scsi`](spec/scsi/)) (`drivers/usb/core/{hub,message,config,quirks,generic}.c`, `hid/usbhid/usb{kbd,mouse}.c`, `usb/storage/transport.c`) + [`pure-usb-model`](subsys/usb/model/) (HCD-level bus with hubs, keyboards, disks, UAS, NCM and audio devices) |
 | [`pure-video`](subsys/video/) | Shared video codec session types, DMA frame queues and reference retention |
 | [`pure-watchdog`](subsys/watchdog/) | Watchdog refresh and liveness checks |

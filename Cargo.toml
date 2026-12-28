@@ -136,6 +136,8 @@ members = [
   "subsys/interconnect/model",
   "subsys/charger",
   "subsys/charger/model",
+  "subsys/ucsi",
+  "subsys/ucsi/model",
   "subsys/arm-sysreg",
   "subsys/arm-sysreg/model",
   "subsys/adc",
@@ -407,6 +409,10 @@ members = [
   "drivers/media/qcom-cdm/model",
   "drivers/power/ln8411",
   "drivers/power/ln8411/model",
+  "drivers/power/hl7603",
+  "drivers/power/hl7603/model",
+  "drivers/power/nu1669",
+  "drivers/power/nu1669/model",
   "drivers/power/ra9530",
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
@@ -626,6 +632,8 @@ members = [
   "drivers/gpu/mali-csf/model",
   "drivers/platform/qcom-apr",
   "drivers/platform/qcom-apr/model",
+  "drivers/platform/qcom-pmic-glink",
+  "drivers/platform/qcom-pmic-glink/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
   "drivers/usb/qcom-eud",
@@ -897,6 +905,8 @@ interconnect = { package = "pure-interconnect", path = "subsys/interconnect" }
 interconnect-model = { package = "pure-interconnect-model", path = "subsys/interconnect/model" }
 charger = { package = "pure-charger", path = "subsys/charger" }
 charger-model = { package = "pure-charger-model", path = "subsys/charger/model" }
+ucsi = { package = "pure-ucsi", path = "subsys/ucsi" }
+ucsi-model = { package = "pure-ucsi-model", path = "subsys/ucsi/model" }
 arm-sysreg = { package = "pure-arm-sysreg", path = "subsys/arm-sysreg" }
 arm-sysreg-model = { package = "pure-arm-sysreg-model", path = "subsys/arm-sysreg/model" }
 adc = { package = "pure-adc", path = "subsys/adc" }
@@ -1167,6 +1177,10 @@ qcom-cdm = { package = "pure-qcom-cdm", path = "drivers/media/qcom-cdm" }
 qcom-cdm-model = { package = "pure-qcom-cdm-model", path = "drivers/media/qcom-cdm/model" }
 ln8411 = { package = "pure-ln8411", path = "drivers/power/ln8411" }
 ln8411-model = { package = "pure-ln8411-model", path = "drivers/power/ln8411/model" }
+hl7603 = { package = "pure-hl7603", path = "drivers/power/hl7603" }
+hl7603-model = { package = "pure-hl7603-model", path = "drivers/power/hl7603/model" }
+nu1669 = { package = "pure-nu1669", path = "drivers/power/nu1669" }
+nu1669-model = { package = "pure-nu1669-model", path = "drivers/power/nu1669/model" }
 ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
@@ -1385,6 +1399,8 @@ qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }
 qcom-lpm-model = { package = "pure-qcom-lpm-model", path = "drivers/power/qcom-lpm/model" }
 qcom-apr = { package = "pure-qcom-apr", path = "drivers/platform/qcom-apr" }
 qcom-apr-model = { package = "pure-qcom-apr-model", path = "drivers/platform/qcom-apr/model" }
+qcom-pmic-glink = { package = "pure-qcom-pmic-glink", path = "drivers/platform/qcom-pmic-glink" }
+qcom-pmic-glink-model = { package = "pure-qcom-pmic-glink-model", path = "drivers/platform/qcom-pmic-glink/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }

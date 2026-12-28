@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-pmic-glink"
+description = "Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pmic_glink"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+charger.workspace = true
+ucsi.workspace = true
+usb-pd.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+qcom-glink-model.workspace = true
+qcom-pmic-glink-model.workspace = true
+ucsi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
