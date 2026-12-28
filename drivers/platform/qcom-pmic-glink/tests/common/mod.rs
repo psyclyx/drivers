@@ -3,7 +3,7 @@
 use charger::Limits;
 use core::future::Future;
 use hw::time::ms;
-use qcom_pmic_glink::{ChargeLimits, FastLimits, Protection};
+use qcom_pmic_glink::{CellVoltage, ChargeLimits, FastLimits, Protection};
 use sim::{DMA_BASE, FlatRegs, Sim};
 pub(crate) type S = Sim<FlatRegs>;
 pub(crate) fn sim() -> S {
@@ -14,7 +14,10 @@ pub(crate) fn run<T>(s: &S, f: impl Future<Output = T>) -> T {
     s.run_within(ms(60_000), f).expect("future hung")
 }
 pub(crate) const BATTERY: Protection = Protection {
-    max_uv: 4_500_000,
+    max_cell: match CellVoltage::cell(4_500_000) {
+        Ok(v) => v,
+        Err(_) => panic!("cell voltage"),
+    },
     max_ua: 9_000_000,
     min_temperature: 0,
     max_temperature: 4500,

@@ -310,7 +310,6 @@ fn impossible_limits_are_rejected() {
         |l: &mut FastLimits| l.source.max_ua = 0,
         |l: &mut FastLimits| l.source.max_uw = 0,
         |l: &mut FastLimits| l.interval = ms(0),
-        |l: &mut FastLimits| l.battery.max_uv = 0,
         |l: &mut FastLimits| l.battery.max_ua = 0,
         |l: &mut FastLimits| l.battery.min_temperature = -4000,
         |l: &mut FastLimits| l.battery.max_temperature = 15_000,
@@ -378,7 +377,11 @@ const STOP: [(Property, u32); 3] = [
 fn buck_supervision_and_urgent_notices_stop_everything() {
     let g = Charger::new(charge()).unwrap();
     for (p, v, trip) in [
-        (Property::VOLTAGE, BATTERY.max_uv + 1, Trip::BatteryVoltage),
+        (
+            Property::VOLTAGE,
+            BATTERY.max_cell.uv() + 1,
+            Trip::BatteryVoltage,
+        ),
         (Property::CURRENT, BATTERY.max_ua + 1, Trip::BatteryCurrent),
         (Property::TEMPERATURE, 4501, Trip::Hot),
         (Property::TEMPERATURE, 0u32.wrapping_sub(500), Trip::Cold),

@@ -336,17 +336,21 @@ impl Session {
         self.phase = Phase::Unknown;
         self.setpoint = None;
         self.offers = [None; OFFERS];
-        let opened = c.put(h, Property::PATH, 0).await;
-        // The switch state decides, whatever the write returned.
-        let open = opened != Err(Error::Gone) && c.get(h, Property::PATH).await == Ok(0);
+        // An unanswered request to close the path could still take effect.
+        let unsettled = c.unsettled(Property::PATH);
+        let opened = c.put_off(h, Property::PATH, 0).await;
+        // Otherwise the switch state decides, whatever the write returned.
+        let open = opened != Err(Error::Gone)
+            && c.get(h, Property::PATH).await == Ok(0)
+            && (opened.is_ok() || !unsettled);
         hw::ignore(h, Wait::Shutdown, opened);
         let left = match self.protocol {
-            Protocol::Pps => c.put(h, Property::FIXED_PDO, 5000).await,
+            Protocol::Pps => c.put_off(h, Property::FIXED_PDO, 5000).await,
             Protocol::Ufcs => Self::leave_ufcs(c, h).await,
         };
         if !open || left.is_err() {
             // Remove the input as the last means this channel offers.
-            let cut = c.put(h, Property::USB_LIMIT, 0).await;
+            let cut = c.put_off(h, Property::USB_LIMIT, 0).await;
             if cut == Err(Error::Gone) {
                 return Err(Error::Gone);
             }
@@ -367,7 +371,7 @@ impl Session {
         c: &mut Client<'_, '_, P>,
         h: &H,
     ) -> Result<()> {
-        c.put(h, Property::UFCS_EXIT, 1).await?;
+        c.put_off(h, Property::UFCS_EXIT, 1).await?;
         let mut wait = Paced::start(h, Wait::Exit, c.timeouts().exit);
         while c.get(h, Property::UFCS_RUNNING).await? != 0 {
             wait.not_yet_unread().await?;
