@@ -13,6 +13,9 @@ name = "scmi"
 [package.metadata.drivers]
 role = "spec"
 
+[dependencies]
+hw.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 

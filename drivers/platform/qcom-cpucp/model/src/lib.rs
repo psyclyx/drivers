@@ -89,6 +89,9 @@ pub enum Injection {
     /// Change them once while a value is read.
     Tear,
 }
+/// An algorithm: message, algorithm, parameter and value to the bytes of
+/// the reply, or a status. `None` is for an algorithm that it is not.
+pub type Service = Box<dyn FnMut(u8, u64, u32, &[u8]) -> Option<Result<Vec<u8>, i32>>>;
 /// The processor.
 pub struct Model {
     cfg: ModelConfig,
@@ -120,6 +123,9 @@ pub struct Model {
     pub commands: Vec<(u8, u64, u32, Vec<u32>)>,
     /// Answers to vendor reads.
     pub answers: BTreeMap<(u64, u32), Vec<u32>>,
+    /// Firmware of the algorithms that `answers` does not have.
+    pub service: Option<Service>,
+    tail: usize,
     /// Values rung on each channel.
     pub rings: Vec<(u8, u32)>,
 }
@@ -161,6 +167,8 @@ impl Model {
             cache_state: 0,
             commands: Vec::new(),
             answers: BTreeMap::new(),
+            service: None,
+            tail: 0,
             rings: Vec::new(),
         }
     }
@@ -423,6 +431,17 @@ impl Model {
         if algorithm == 0x53_4c43_4d50_414d {
             return self.system_cache(message, *id, value);
         }
+        if let Some(service) = &mut self.service {
+            let bytes: Vec<_> = value.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if let Some(reply) = service(message, algorithm, *id, &bytes) {
+                let mut reply = reply?;
+                self.tail = reply.len().next_multiple_of(4) - reply.len();
+                // What follows the last byte is not zero.
+                reply.resize(reply.len() + self.tail, 0xa5);
+                let words = reply.as_chunks::<4>().0.iter();
+                return Ok(words.map(|b| u32::from_le_bytes(*b)).collect());
+            }
+        }
         match message {
             0x10 | 0x12 | 0x13 => Ok(vec![]),
             0x11 => self.answers.get(&(algorithm, *id)).cloned().ok_or(-4),
@@ -460,7 +479,7 @@ impl Model {
         self.words[from..from + words.len()].copy_from_slice(&words);
         self.words[at + shmem::LENGTH / 4] = match fault {
             Some(Injection::Length(v)) => v,
-            _ => shmem::length(words.len()),
+            _ => shmem::length(words.len()) - core::mem::take(&mut self.tail) as u32,
         };
         if fault == Some(Injection::WrongToken) {
             self.words[at + shmem::HEADER / 4] = word ^ 1 << 18;

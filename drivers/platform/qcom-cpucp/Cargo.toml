@@ -22,6 +22,9 @@ proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
 qcom-cpucp-model.workspace = true
+coresight.workspace = true
+coresight-uetm.workspace = true
+coresight-uetm-model.workspace = true
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]

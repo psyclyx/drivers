@@ -5,7 +5,8 @@ far as the OnePlus 15 needs them: the message header, the shared memory
 channel, the base protocol (0x10), the performance protocol (0x13) with
 its events, and fast channels with their doorbells. No I/O and no state.
 The transport and the vendor protocols belong to the driver, here
-`pure-qcom-cpucp`.
+`pure-qcom-cpucp`. `Firmware` is the port between that driver and one that
+needs an algorithm of the firmware, such as `pure-coresight-uetm`.
 
 A decoder takes the words of a reply and returns `None` when the reply is
 too short. A refused command decodes to a `Refusal` that names the status
@@ -21,6 +22,7 @@ convert to a frequency with `Domain::hz`, which saturates.
 | Base protocol | `drivers/firmware/arm_scmi/base.c` |
 | Performance protocol, events | `drivers/firmware/arm_scmi/perf.c` |
 | Fast channels | `drivers/firmware/arm_scmi/driver.c`, `scmi_common_fastchannel_init` |
+| Vendor port | OnePlus `include/linux/qcom_scmi_vendor.h` |
 
 Mainline 7.4-rc2 and the OnePlus kernel for the SM8850 (6.12).
 

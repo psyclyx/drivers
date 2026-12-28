@@ -7,6 +7,8 @@ use scmi::{Name, base};
 pub mod memlat;
 pub mod misc;
 pub mod mpam;
+mod port;
+pub use port::Port;
 
 /// Protocol number.
 pub const PROTOCOL: u8 = 0x80;
@@ -52,6 +54,15 @@ impl Param {
     pub fn words(&self) -> &[u32] {
         &self.words[..self.len]
     }
+    // The payload of a request.
+    fn message<'a>(&self, msg: &'a mut [u32; WORDS + 4]) -> &'a [u32] {
+        // Word 0 is the extended message id, always zero.
+        msg[1] = self.algorithm.0 as u32;
+        msg[2] = (self.algorithm.0 >> 32) as u32;
+        msg[3] = self.id;
+        msg[4..4 + self.len].copy_from_slice(self.words());
+        &msg[..4 + self.len]
+    }
 }
 
 /// The vendor protocol of one processor.
@@ -84,12 +95,7 @@ impl<M: Mmio, T: Mmio> Vendor<M, T> {
         reply: &mut [u32],
     ) -> Result<usize> {
         let mut msg = [0; WORDS + 4];
-        // Word 0 is the extended message id, always zero.
-        msg[1] = p.algorithm.0 as u32;
-        msg[2] = (p.algorithm.0 >> 32) as u32;
-        msg[3] = p.id;
-        msg[4..4 + p.len].copy_from_slice(p.words());
-        let msg = &msg[..4 + p.len];
+        let msg = p.message(&mut msg);
         self.agent.call(hal, (PROTOCOL, message), msg, reply).await
     }
     /// Set a parameter.

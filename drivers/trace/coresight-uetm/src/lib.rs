@@ -44,9 +44,12 @@ mod program;
 mod proofs;
 pub mod regs;
 pub mod wire;
-pub use ctrl::{Controller, Firmware, Place, State, find};
+pub use ctrl::{Controller, Place, State, find};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use program::{Program, State as Trigger};
+/// The vendor protocol of the CPU control processor, bound to
+/// [`wire::ALGORITHM`].
+pub use scmi::Firmware;
 pub use wire::{Kind, Unit};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-uetm";

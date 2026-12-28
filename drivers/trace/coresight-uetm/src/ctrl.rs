@@ -7,38 +7,7 @@ use crate::{
 };
 use coresight::TraceId;
 use hw::{Barrier, ByteSource, Diag, Fence, Mmio, lifecycle::enter};
-
-/// The vendor protocol of the power firmware, bound to
-/// [`wire::ALGORITHM`]. The provider bounds every wait. A failure other
-/// than [`hw::Kind::Unsupported`] may mean that the request still ran.
-/// linux: struct qcom_scmi_vendor_ops.
-pub trait Firmware {
-    /// Read a parameter. `request` goes out first.
-    fn get(
-        &mut self,
-        param: u32,
-        request: &[u8],
-        reply: &mut [u8],
-    ) -> impl Future<Output = core::result::Result<(), hw::Kind>> + Send;
-    /// Write a parameter.
-    fn set(
-        &mut self,
-        param: u32,
-        value: &[u8],
-    ) -> impl Future<Output = core::result::Result<(), hw::Kind>> + Send;
-    /// Start an activity.
-    fn start(
-        &mut self,
-        activity: u32,
-        value: &[u8],
-    ) -> impl Future<Output = core::result::Result<(), hw::Kind>> + Send;
-    /// Stop an activity.
-    fn stop(
-        &mut self,
-        activity: u32,
-        value: &[u8],
-    ) -> impl Future<Output = core::result::Result<(), hw::Kind>> + Send;
-}
+use scmi::Firmware;
 
 /// A device tree node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
