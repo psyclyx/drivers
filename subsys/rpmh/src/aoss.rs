@@ -2,8 +2,9 @@
 use core::future::Future;
 use hw::{Diag, Sleep, error::BusError};
 
-/// Longest message. linux: QMP_MSG_LEN.
-pub const LENGTH: usize = 64;
+/// Longest message. linux: QMP_MSG_LEN less the terminator. Mainline has
+/// room for 63 bytes only.
+pub const LENGTH: usize = 99;
 
 /// The text channel to the always-on processor. Messages are short
 /// attribute lists such as `{class: cx_mol, res: cx, val: 1}`.
