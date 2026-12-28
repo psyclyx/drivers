@@ -15,7 +15,7 @@ pub struct Voltage {
     pub divider: Divider,
 }
 impl Voltage {
-    fn check(self) -> Result<()> {
+    pub(crate) fn check(self) -> Result<()> {
         if self.channel.calibration != Calibration::Absolute {
             return Err(Invalid::Scale.into());
         }

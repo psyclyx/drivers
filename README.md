@@ -154,7 +154,7 @@ Each row links to a driver or family crate and its model where available.
 
 | Class | Crate | Role |
 |-------|-------|------|
-| iio | [`pure-qcom-vadc`](drivers/iio/qcom-vadc/) | Qualcomm SPMI ADC5 and ADC7 voltage, temperature and threshold monitoring + [`pure-qcom-vadc-model`](drivers/iio/qcom-vadc/model/) |
+| iio | [`pure-qcom-vadc`](drivers/iio/qcom-vadc/) | Qualcomm SPMI ADC5, ADC7 and ADC5 Gen3/Gen4 voltage, temperature and threshold monitoring + [`pure-qcom-vadc-model`](drivers/iio/qcom-vadc/model/) |
 | input | [`pure-cs40l26`](drivers/input/cs40l26/) | Cirrus Logic CS40L26 and CS40L27 haptics with HALO firmware and ASP + [`pure-cs40l26-model`](drivers/input/cs40l26/model/) |
 | input | [`pure-fp-tee`](drivers/input/fp-tee/) | FPC1020 and Goodix trusted fingerprint sideband control + [`pure-fp-tee-model`](drivers/input/fp-tee/model/) |
 | input | [`pure-google-tbn`](drivers/input/google-tbn/) | Touch bus ownership arbitration with Google AoC or GPIO + [`pure-google-tbn-model`](drivers/input/google-tbn/model/) |
@@ -291,7 +291,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
-| platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
+| platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5, v7 and v8 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
 | platform | [`pure-qcom-ssr`](drivers/platform/qcom-ssr/) | Qualcomm remote subsystem restart, SSCTL and GLINK cleanup + [`pure-qcom-ssr-model`](drivers/platform/qcom-ssr/model/) |
 | platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm Holi TLMM pin controller, GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
 | platform | [`pure-qcom-tzlog`](drivers/platform/qcom-tzlog/) | Qualcomm firmware diagnostic records, public rings and SCM log registration + [`pure-qcom-tzlog-model`](drivers/platform/qcom-tzlog/model/) |

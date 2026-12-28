@@ -6,6 +6,8 @@ hw::errors! {
         Conversion => "ADC end of conversion",
         /// ADC TM configuration acceptance.
         Handshake => "ADC TM configuration acceptance",
+        /// ADC mailbox taking the previous request.
+        Mailbox => "ADC mailbox taking the previous request",
     }
     /// Request errors.
     pub enum Invalid {
@@ -26,6 +28,8 @@ hw::errors! {
     pub enum Unsupported {
         /// Unsupported comparator count.
         Slots(u8) => "Comparator count {}",
+        /// The mailbox has no request for a fresh calibration.
+        Recalibration => "Fresh calibration through the mailbox",
     }
     /// Device faults.
     pub enum Fault {
