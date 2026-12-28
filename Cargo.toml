@@ -735,6 +735,8 @@ members = [
   "drivers/sound/q6voice/model",
   "drivers/perf/arm-memlat",
   "drivers/perf/arm-memlat/model",
+  "drivers/perf/arm-smmu-pmu",
+  "drivers/perf/arm-smmu-pmu/model",
   "drivers/interconnect/gs-ppc",
   "drivers/interconnect/gs-ppc/model",
   "drivers/media/pablo-cmdq",
@@ -1599,6 +1601,8 @@ q6voice = { package = "pure-q6voice", path = "drivers/sound/q6voice" }
 q6voice-model = { package = "pure-q6voice-model", path = "drivers/sound/q6voice/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
+arm-smmu-pmu = { package = "pure-arm-smmu-pmu", path = "drivers/perf/arm-smmu-pmu" }
+arm-smmu-pmu-model = { package = "pure-arm-smmu-pmu-model", path = "drivers/perf/arm-smmu-pmu/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 pablo-cmdq = { package = "pure-pablo-cmdq", path = "drivers/media/pablo-cmdq" }

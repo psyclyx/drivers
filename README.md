@@ -258,6 +258,7 @@ Each row links to a driver or family crate and its model where available.
 | perf | [`pure-arm-cmn`](drivers/perf/arm-cmn/) | Arm CI-700 coherent mesh performance counters + [`pure-arm-cmn-model`](drivers/perf/arm-cmn/model/) |
 | perf | [`pure-arm-memlat`](drivers/perf/arm-memlat/) | Arm memory latency monitor and devfreq clock and bandwidth governors + [`pure-arm-memlat-model`](drivers/perf/arm-memlat/model/) |
 | perf | [`pure-arm-pmu`](drivers/perf/arm-pmu/) | AArch64 PMUv3, DynamIQ DSU and activity monitor counters + [`pure-arm-pmu-model`](drivers/perf/arm-pmu/model/) |
+| perf | [`pure-arm-smmu-pmu`](drivers/perf/arm-smmu-pmu/) | Arm SMMUv2 performance counters and Qualcomm walk statistics + [`pure-arm-smmu-pmu-model`](drivers/perf/arm-smmu-pmu/model/) |
 | trace | [`pure-coresight`](drivers/trace/coresight/) | Family crate for Arm CoreSight component management and trace identifiers + [`pure-coresight-model`](drivers/trace/coresight/model/) |
 | trace | [`pure-coresight-cti`](drivers/trace/coresight-cti/) | Arm CoreSight cross trigger interface and trace fabric channel routing + [`pure-coresight-cti-model`](drivers/trace/coresight-cti/model/) |
 | trace | [`pure-coresight-etm`](drivers/trace/coresight-etm/) | Arm ETMv4 and Embedded Trace Extension CPU sources + [`pure-coresight-etm-model`](drivers/trace/coresight-etm/model/) |
