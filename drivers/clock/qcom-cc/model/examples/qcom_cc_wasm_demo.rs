@@ -6,7 +6,23 @@ use qcom_cc::{
 };
 use qcom_cc_model::{Model, Supplies};
 use sim::{DMA_BASE, Sim};
+/// The same storage clock on the second chip, whose PLLs answer to votes.
+fn canoe() {
+    use qcom_cc::canoe::gcc::{GCC_GPLL4, GCC_UFS_PHY_AXI_CLK as AXI};
+    let block = Block::CanoeGcc;
+    let s = Sim::new(Model::new(block), DMA_BASE);
+    let mut rails = Supplies::default();
+    let mut cc = Controller::new(s.mmio(), Config::new(block, Inputs::default()));
+    s.run(cc.start(&mut rails, &s)).unwrap();
+    s.run(cc.sync(&mut rails, &s)).unwrap();
+    s.run(cc.set(&mut rails, &s, AXI, clock::Demand::Rate(403_000_000)))
+        .unwrap();
+    assert_eq!(cc.enabled(GCC_GPLL4), Ok(true));
+    println!("canoe UFS AXI {} Hz", cc.rate(AXI).unwrap());
+    s.run(cc.stop(&mut rails, &s)).unwrap();
+}
 fn main() {
+    canoe();
     let s = Sim::new(Model::new(Block::Gcc), DMA_BASE);
     let mut rails = Supplies::default();
     let mut cc = Controller::new(s.mmio(), Config::new(Block::Gcc, Inputs::default()));

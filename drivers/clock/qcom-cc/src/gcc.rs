@@ -4,8 +4,8 @@
 // Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
 //! Holi GCC bindings, rate tables, voltage levels and register offsets.
 use crate::tree::{
-    Branch, Descriptor, Divider, Frequency, Halt, Init, Input, Kind, Limits, Mode, Mux, Pll, Post,
-    Rail, Root, Source,
+    Branch, Descriptor, Divider, Frequency, Halt, Init, Input, Kind, Layout, Limits, Mode, Mux,
+    Pll, Post, Rail, Root, Source,
 };
 /// gpll0.
 pub const GPLL0: u16 = 0;
@@ -938,7 +938,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x0,
             vote: Some(0),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 600_000_000,
             init: None
@@ -970,7 +970,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0xa000,
             vote: Some(10),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 1_152_000_000,
             init: Some(&GPLL10_INIT)
@@ -983,7 +983,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0xb000,
             vote: Some(11),
-            agera: false,
+            layout: Layout::Fabia,
             variable: true,
             nominal: 532_000_000,
             init: Some(&GPLL11_INIT)
@@ -997,7 +997,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x3000,
             vote: Some(3),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 1_066_000_000,
             init: None
@@ -1019,7 +1019,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x4000,
             vote: Some(4),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 806_400_000,
             init: None
@@ -1032,7 +1032,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x5000,
             vote: Some(5),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 933_000_000,
             init: None
@@ -1045,7 +1045,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x6000,
             vote: Some(6),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 768_000_000,
             init: None
@@ -1067,7 +1067,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x7000,
             vote: Some(7),
-            agera: false,
+            layout: Layout::Fabia,
             variable: false,
             nominal: 808_000_000,
             init: None
@@ -1080,7 +1080,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x8000,
             vote: Some(8),
-            agera: false,
+            layout: Layout::Fabia,
             variable: true,
             nominal: 420_000_000,
             init: Some(&GPLL8_INIT)
@@ -1102,7 +1102,7 @@ pub static CLOCKS: [Descriptor; 195] = [
         Kind::Pll(Pll {
             base: 0x9000,
             vote: Some(9),
-            agera: true,
+            layout: Layout::Agera,
             variable: true,
             nominal: 1_920_000_000,
             init: Some(&GPLL9_INIT)

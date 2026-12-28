@@ -50,3 +50,19 @@ fn graphics_core_open() {
         )
     );
 }
+/// Power-up waits touch their two fields and nothing else.
+#[kani::proof]
+fn ramp_waits() {
+    use crate::regs::{EN_FEW_WAIT, EN_REST_WAIT, ramp};
+    let raw: u32 = kani::any();
+    let [rest, few]: [u8; 2] = kani::any();
+    let value = ramp(raw, [rest, few]);
+    assert_eq!(value.is_some(), rest < 16 && few < 16);
+    if let Some(v) = value {
+        assert_eq!((v ^ raw) & !(EN_REST_WAIT | EN_FEW_WAIT), 0);
+        assert_eq!((v & EN_REST_WAIT) >> 20, u32::from(rest));
+        assert_eq!((v & EN_FEW_WAIT) >> 16, u32::from(few));
+        let (old, new) = (Status::decode(raw), Status::decode(v));
+        assert_eq!(old, new);
+    }
+}

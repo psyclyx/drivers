@@ -45,6 +45,7 @@
 //! performance levels actually guaranteed by the platform.
 #![no_std]
 #![forbid(unsafe_code)]
+pub mod canoe;
 pub mod ctrl;
 pub mod dispcc;
 pub mod error;
@@ -63,7 +64,7 @@ pub mod wire;
 pub use ctrl::{Config, Controller, Edit, Retention, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use hardware::Timeouts;
-pub use supply::{GpuRails, Power, Rails};
+pub use supply::{GpuRails, MediaRails, Power, Rails};
 pub use tree::{Block, Inputs, Rail};
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-cc";

@@ -81,3 +81,37 @@ fn graphics_rate() {
     assert!(core >= gpucc::VDD_PLL.select(doubled).unwrap());
     assert_eq!(gpucc::VDD_GFX3D_GX.select(hz), Some(core));
 }
+
+/// Fractions of a DisplayPort clock always program: the counters fit their
+/// width for every ratio up to one.
+#[kani::proof]
+fn stream_counters() {
+    use crate::tree::{Mode, Root};
+    let (m, n): (u16, u16) = kani::any();
+    kani::assume(0 < m && m < n);
+    let root = Root {
+        slot: 0,
+        cmd: 0,
+        mnd: 16,
+        safe: false,
+        dfs: false,
+        propagate: true,
+        mux: &[],
+        mode: Mode::Dp,
+        rates: &[],
+    };
+    let f = Frequency::new(1, 1, 1, m, n);
+    let c = root.counters(f, 1, 2).unwrap().unwrap();
+    assert!(c.m <= 0xffff && c.n <= 0xffff && c.d <= 0xffff);
+    assert_eq!((!c.n & 0xffff) + c.m, u32::from(n));
+}
+/// Every fraction found fits the counter.
+#[kani::proof]
+#[kani::unwind(8)]
+fn ratio_bounds() {
+    let (num, den, max): (u8, u8, u8) = kani::any();
+    kani::assume(0 < num && num < 8 && 0 < den && den < 8 && 0 < max && max < 8);
+    if let Some((n, d)) = crate::wire::ratio(num.into(), den.into(), max.into()) {
+        assert!(0 < n && n <= u16::from(max) && 0 < d && d <= u16::from(max));
+    }
+}

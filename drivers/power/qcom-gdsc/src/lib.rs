@@ -45,8 +45,12 @@
 //! writer of its GDSCR: the graphics driver asks it for retained
 //! flip-flops with [`Controller::retain`] and waits for the shared CX
 //! domain to go down with [`Controller::collapsed`].
+//!
+//! [`canoe`] lists the domains of the SM8850 clock controllers with their
+//! supplies and parents.
 #![no_std]
 #![forbid(unsafe_code)]
+pub mod canoe;
 pub mod ctrl;
 pub mod error;
 mod graphics;
@@ -55,9 +59,9 @@ mod layout;
 mod proofs;
 pub mod regs;
 mod vote;
-pub use ctrl::{Config, Controller, State, Status, Timeouts};
+pub use ctrl::{Config, Control, Controller, Handoff, State, Status, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Wait};
-pub use layout::{Graphics, Layout};
+pub use layout::{Ballot, Graphics, Layout};
 pub use vote::Vote;
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-gdsc";

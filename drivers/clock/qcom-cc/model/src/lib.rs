@@ -1,5 +1,7 @@
-//! Sparse Holi clock controller with shared votes, PLL latch and DFS state.
+//! Sparse clock controller with shared votes, PLL latch and DFS state, for
+//! the Holi and canoe register layouts.
 #![forbid(unsafe_code)]
+mod evo;
 pub mod gpu;
 pub mod meter;
 use hw::{Diag, Kind as Failure, Sleep};
@@ -11,7 +13,7 @@ use qcom_cc::{
         PLL_CAL_L_VAL, PLL_FRAC, PLL_L_VAL, PLL_OPMODE, PLL_UPDATE, PLL_USER_CTL, RESET_N, ROOT_EN,
         ROOT_OFF, SE_CMD_DFSR, SE_PERF_DFSR, SE_PERF_M_DFSR, SE_PERF_N_DFSR, UPDATE, UPDATE_BYPASS,
     },
-    tree::{Branch, Frequency, Halt, Kind, Pll},
+    tree::{Branch, Frequency, Halt, Kind, Layout, Pll},
     wire::Multiplier,
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
@@ -23,6 +25,8 @@ pub enum Stall {
     Measure,
     /// Block a gate status change.
     Branch,
+    /// A branch memory never answers a power request.
+    Memory,
     /// Root remains stopped.
     Root,
     /// Root update bit never clears.
@@ -41,6 +45,8 @@ enum Action {
     Mode(Pll),
     Vote(Pll),
     Run(Pll),
+    Evo(Pll),
+    Memory(qcom_cc::tree::Memory),
 }
 /// One independent clock controller aperture.
 pub struct Model {
@@ -56,6 +62,11 @@ pub struct Model {
     pub ignore: Option<usize>,
     /// Ordered raw writes.
     pub writes: Vec<(usize, u32)>,
+    /// Report a gate running through its NoC state, with CLK_OFF still set.
+    pub noc: bool,
+    /// Canoe gates that opened while the source their root selects stood
+    /// still, or before their memory was powered.
+    pub dead: Vec<usize>,
     gpu: Option<gpu::Gpu>,
 }
 impl Model {
@@ -68,9 +79,7 @@ impl Model {
         use qcom_cc::regs::debug::MCCC_PERIOD;
         let mut model = Self {
             presence: Presence::new(match cfg {
-                ModelConfig::Clock(Block::Gcc) => 0xc_7004,
-                ModelConfig::Clock(Block::Dispcc) => 0x1_0004,
-                ModelConfig::Clock(Block::Gpucc) => 0x9000,
+                ModelConfig::Clock(block) => block.window(),
                 ModelConfig::Cpu => 4,
                 ModelConfig::Memory { .. } => MCCC_PERIOD.offset + 4,
             }),
@@ -81,6 +90,8 @@ impl Model {
             stall: None,
             ignore: None,
             writes: Vec::new(),
+            noc: false,
+            dead: Vec::new(),
             gpu: None,
         };
         let ModelConfig::Clock(block) = cfg else {
@@ -95,6 +106,8 @@ impl Model {
         }
         for d in block.clocks() {
             match d.kind {
+                Kind::Pll(p) if p.layout.evo() => model.evo_reset(block, p),
+                Kind::Post(post) if model.evo_post(block, post) => (),
                 Kind::Pll(p) => {
                     let base = p.base;
                     model.act(base, Action::Mode(p));
@@ -102,7 +115,7 @@ impl Model {
                         model.poke(base, FSM_ENA);
                         model.act(APCS_PLL_ENA_VOTE.offset, Action::Vote(p));
                     }
-                    if !p.agera {
+                    if p.layout != Layout::Agera {
                         model.act(base + PLL_OPMODE.offset, Action::Run(p));
                     }
                     if p.init.is_none() {
@@ -129,6 +142,10 @@ impl Model {
                 }
                 Kind::Branch(g) => {
                     model.act(g.offset, Action::Gate(g));
+                    if let Some(mem) = block.memory(d.id) {
+                        model.poke(mem.offset, mem.mask);
+                        model.act(mem.offset, Action::Memory(mem));
+                    }
                     if matches!(g.check, Halt::Voted | Halt::Poll) {
                         model.poke(g.halt, CLK_OFF);
                     }
@@ -208,7 +225,13 @@ impl Model {
             Action::Gate(g) => {
                 if matches!(g.check, Halt::Poll | Halt::Voted) && self.stall != Some(Stall::Branch)
                 {
-                    self.flag(g.halt, CLK_OFF, value & (1 << g.bit) == 0);
+                    self.gated(g, value & (1 << g.bit) != 0);
+                }
+            }
+            Action::Evo(p) => self.evo_step(p),
+            Action::Memory(mem) => {
+                if self.stall != Some(Stall::Memory) {
+                    self.flag(mem.ack, mem.ack_mask, value & mem.mask == 0);
                 }
             }
             Action::Root => {
@@ -222,7 +245,7 @@ impl Model {
                 }
             }
             Action::Mode(p) => {
-                if p.agera && value & FSM_ENA == 0 {
+                if p.layout == Layout::Agera && value & FSM_ENA == 0 {
                     self.flag(
                         p.base,
                         LOCK,
@@ -310,6 +333,8 @@ pub struct Supplies {
     pub levels: [u16; 2],
     /// Graphics core level.
     pub gx: u16,
+    /// Multimedia core and memory levels.
+    pub media: [u16; 2],
     /// All voltage requests.
     pub attempts: Vec<(Rail, u16)>,
     /// Per-vote ramp delay.
@@ -333,11 +358,19 @@ impl Power for Supplies {
             return Err(k);
         }
         hw::wait::delay(h, self.delay).await;
-        match rail {
-            Rail::Gx => self.gx = level,
-            Rail::Cx | Rail::Mx => self.levels[rail as usize] = level,
-        }
+        *self.slot(rail) = level;
         Ok(())
+    }
+}
+impl Supplies {
+    /// One rail's vote.
+    pub fn slot(&mut self, rail: Rail) -> &mut u16 {
+        match rail {
+            Rail::Gx => &mut self.gx,
+            Rail::Cx | Rail::Mx => &mut self.levels[rail as usize],
+            Rail::Mmcx => &mut self.media[0],
+            Rail::Mxc => &mut self.media[1],
+        }
     }
 }
 /// [`Supplies`] whose levels also reach hardware. A drop lands as soon as
@@ -357,10 +390,7 @@ impl<F: FnMut(Rail, u16)> Power for Wired<F> {
         rail: Rail,
         level: u16,
     ) -> Result<(), Self::Error> {
-        let old = match rail {
-            Rail::Gx => self.votes.gx,
-            Rail::Cx | Rail::Mx => self.votes.levels[rail as usize],
-        };
+        let old = *self.votes.slot(rail);
         if level < old {
             (self.apply)(rail, level);
         }

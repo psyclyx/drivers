@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-cc"
-description = "Qualcomm Holi global, display and graphics clock and reset controllers"
+description = "Qualcomm Holi and canoe clock and reset controllers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

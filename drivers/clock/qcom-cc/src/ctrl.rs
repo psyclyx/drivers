@@ -6,7 +6,7 @@ use crate::{
     hardware::Hardware,
     plan::{Mask, Plan},
     transition::drive,
-    tree::{Branch, Frequency, Kind},
+    tree::{Branch, Frequency, Kind, Layout, Mode},
 };
 use clock::{Demand, Provider};
 use hw::{Diag, Mmio, Sleep, lifecycle::enter, wait::Delay};
@@ -24,13 +24,17 @@ pub struct Config {
 }
 
 impl Config {
-    /// Holi block using the standard timeouts and initial firmware handoff.
+    /// Standard timeouts of the block's kernel and firmware handoff.
     pub const fn new(block: Block, inputs: Inputs) -> Self {
         Self {
             block,
             inputs,
             adopt: true,
-            timeouts: Timeouts::LINUX,
+            timeouts: if block.profile().canoe {
+                Timeouts::CANOE
+            } else {
+                Timeouts::LINUX
+            },
         }
     }
 }
@@ -235,6 +239,9 @@ impl<M: Mmio> Controller<M> {
         self.firmware = Mask::default();
         if self.adopt {
             for d in self.hw.block.clocks() {
+                if self.hw.block.managed(d.id) {
+                    continue;
+                }
                 let enabled = match d.kind {
                     Kind::Branch(g) => self.hw.branch_enabled(g)?,
                     Kind::Pll(p) => self.hw.pll_enabled(p)?,
@@ -254,6 +261,9 @@ impl<M: Mmio> Controller<M> {
                 self.hw.init(p)?;
             }
         }
+        for &poke in self.hw.block.probe() {
+            self.hw.poke(poke)?;
+        }
         if self.hw.block == Block::Gpucc {
             self.hw.probe_word()?;
         }
@@ -271,7 +281,22 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(())
     }
+    /// The one part of initialization that waits.
+    async fn calibrate<H: Sleep + Diag + ?Sized>(&self, h: &H) -> Result<()> {
+        for d in self.hw.block.clocks() {
+            if let Kind::Pll(p) = d.kind
+                && let Layout::Pongo(trim) = p.layout
+            {
+                self.hw.calibrate(h, p, trim).await?;
+            }
+        }
+        Ok(())
+    }
     fn prepare(&mut self, edits: &[Edit], held: bool, clear: bool) -> Result<()> {
+        self.proposed.choices = self.active.choices;
+        self.arrange(edits, held, clear)
+    }
+    fn arrange(&mut self, edits: &[Edit], held: bool, clear: bool) -> Result<()> {
         if clear {
             self.proposed.clients.fill(0);
         } else {
@@ -334,10 +359,11 @@ impl<M: Mmio> Controller<M> {
         h: &H,
     ) -> Result<()> {
         enter(h, &mut self.state, State::Starting);
-        if let Err(e) = self
-            .init()
-            .and_then(|()| self.prepare(&[], self.held, false))
-        {
+        let mut ready = self.init();
+        if ready.is_ok() {
+            ready = self.calibrate(h).await;
+        }
+        if let Err(e) = ready.and_then(|()| self.prepare(&[], self.held, false)) {
             enter(h, &mut self.state, State::Failed);
             return Err(e);
         }
@@ -363,6 +389,30 @@ impl<M: Mmio> Controller<M> {
         demand: Demand,
     ) -> Result<()> {
         self.apply(power, h, &[Edit { id, demand }]).await
+    }
+    /// Choose the input of a plain mux or of a byte, pixel or DisplayPort
+    /// root by its mux value. A plain mux turns at once even while idle, a
+    /// root when it is next enabled. Without a choice both keep what the
+    /// hardware selects. The new source must be running if the clock is.
+    /// linux: clk_set_parent().
+    pub async fn select<P: Power + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        power: &mut P,
+        h: &H,
+        id: u16,
+        sel: u8,
+    ) -> Result<()> {
+        self.ready()?;
+        let (slot, known) = match self.hw.block.clock(id)?.kind {
+            Kind::Mux(s) => (s.slot, s.parent(sel)),
+            Kind::Root(r) if r.mode != Mode::Table => (r.slot, r.parent(sel)),
+            _ => return Err(Error::Invalid(Invalid::Clock(id))),
+        };
+        known.map_err(|_| Error::Invalid(Invalid::Config))?;
+        self.proposed.choices = self.active.choices;
+        self.proposed.choices[usize::from(slot)] = sel;
+        self.arrange(&[], self.held, false)?;
+        self.commit(power, h, State::Changing).await
     }
     /// Release unclaimed firmware enables, retaining independent requests.
     pub async fn sync<P: Power + ?Sized, H: Sleep + Diag + ?Sized>(
@@ -391,7 +441,7 @@ impl<M: Mmio> Controller<M> {
             return Err(Error::Unsupported(Unsupported::Duty));
         };
         let current = self.active.setting(r);
-        if current.dfs.is_some() || current.f.counters(r.mnd, high, total)?.is_none() {
+        if current.dfs.is_some() || r.counters(current.f, high, total)?.is_none() {
             return Err(Error::Unsupported(Unsupported::Duty));
         }
         self.prepare(&[], self.held, false)?;
@@ -422,10 +472,13 @@ impl<M: Mmio> Controller<M> {
         } else {
             &self.active
         };
-        let result = match self.init() {
-            Ok(()) => drive(&mut self.hw, power, h, prior, &self.active, true).await,
-            Err(e) => Err(e),
-        };
+        let mut result = self.init();
+        if result.is_ok() {
+            result = self.calibrate(h).await;
+        }
+        if result.is_ok() {
+            result = drive(&mut self.hw, power, h, prior, &self.active, true).await;
+        }
         if result.is_ok() {
             self.pending = false;
         }
@@ -495,9 +548,9 @@ impl<M: Mmio> Controller<M> {
             return self.release_reset(h, id).await;
         }
         self.ready()?;
-        let reg = self.hw.request_reset(id, true)?;
+        self.hw.request_reset(id, true)?;
         self.resetting = Some(id);
-        let result = self.hw.confirm_reset(reg, true);
+        let result = self.hw.confirm_reset(id, true);
         self.hw.settling.arm(h.now(), self.hw.t.reset);
         if let Err(error) = result {
             enter(h, &mut self.state, State::Failed);

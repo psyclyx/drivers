@@ -33,6 +33,7 @@ const INPUTS: Inputs = Inputs {
     byte: 0,
     gpu_gpll0: 600_000_000,
     gpu_gpll0_div: 300_000_000,
+    ..Inputs::NONE
 };
 const MHZ: [u64; 7] = [253, 355, 430, 565, 650, 800, 875];
 const CORNER: [u16; 7] = [64, 128, 192, 256, 320, 384, 416];

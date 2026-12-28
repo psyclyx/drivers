@@ -2,7 +2,8 @@
 use crate::{
     Error, Fault, Graphics, Invalid, Layout, Result, Wait,
     regs::{
-        CLK_DIS_WAIT, GDSCR, HW_CONTROL, PWR_ON, RETAIN_FF_ENABLE, SW_COLLAPSE, WORD, takeover,
+        CFG_GDSCR, CLK_DIS_WAIT, GDSCR, HW_CONTROL, POWER_DOWN_COMPLETE, POWER_UP_COMPLETE, PWR_ON,
+        RETAIN_FF_ENABLE, SW_COLLAPSE, WORD, ramp, takeover,
     },
 };
 use core::time::Duration;
@@ -44,6 +45,38 @@ impl Timeouts {
         memory_reset: us(1),
         collapse: Bound::new(ms(200), us(100)),
     };
+    /// The SM8850 kernel's gdsc.c, in both polling and settling.
+    pub const CANOE: Self = Self {
+        power: Bound::new(us(2000), us(1)),
+        settle: us(1),
+        vote_release: us(500),
+        ..Self::LINUX
+    };
+}
+/// What makes a domain count as handed over by firmware.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Handoff {
+    /// This controller's own vote holds it.
+    #[default]
+    Vote,
+    /// It is powered, whoever holds it. The controller then votes too.
+    /// linux: gdsc.c gdsc_init().
+    Power,
+}
+/// Who moves the switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Control {
+    /// This controller, both ways.
+    #[default]
+    Software,
+    /// This controller turns it on and never off. The last release leaves
+    /// the switch and its hardware trigger alone.
+    /// linux: gdsc.h SKIP_DIS.
+    Sticky,
+    /// The graphics management firmware turns it on, so acquiring only
+    /// counts. The last release turns off what a crash may have left on.
+    /// linux: gdsc_gx_do_nothing_enable().
+    Firmware,
 }
 /// Domain capabilities and timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +89,13 @@ pub struct Config {
     pub retain: bool,
     /// Optional clock disable cycles.
     pub clock_wait: Option<u8>,
+    /// Optional cycles to wait for the rest and for the few switches when
+    /// powering up, as powers of two.
+    pub ramp: Option<[u8; 2]>,
+    /// Firmware state taken over at start.
+    pub handoff: Handoff,
+    /// Who moves the switch.
+    pub control: Control,
     /// Transition limits.
     pub timeouts: Timeouts,
     /// Register offsets.
@@ -69,6 +109,9 @@ impl Config {
         voted: false,
         retain: false,
         clock_wait: None,
+        ramp: None,
+        handoff: Handoff::Vote,
+        control: Control::Software,
         timeouts: Timeouts::LINUX,
         layout: Layout::SINGLE,
     };
@@ -95,7 +138,7 @@ impl Config {
         layout: Layout {
             gdscr: 0x106c,
             status: Some(0x1540),
-            graphics: None,
+            ..Layout::SINGLE
         },
         ..Self::VOTED
     };
@@ -104,13 +147,13 @@ impl Config {
     pub const HOLI_GPU_GX: Self = Self {
         layout: Layout {
             gdscr: 0x100c,
-            status: None,
             graphics: Some(Graphics {
                 sw_reset: 0x1008,
                 acd_reset: 0x1160,
                 acd_misc_reset: 0x8004,
                 domain: 0x1508,
             }),
+            ..Layout::SINGLE
         },
         ..Self::DIRECT
     };
@@ -207,7 +250,8 @@ pub struct Controller<M> {
 impl<M: Mmio> Controller<M> {
     /// Construct without MMIO access.
     pub fn new(mmio: M, cfg: Config) -> Result<Self> {
-        if cfg.clock_wait.is_some_and(|x| x > 15) {
+        let ramp = cfg.ramp.unwrap_or_default();
+        if cfg.clock_wait.into_iter().chain(ramp).any(|x| x > 15) {
             return Err(Error::Invalid(Invalid::ClockWait));
         }
         Ok(Self {
@@ -238,25 +282,51 @@ impl<M: Mmio> Controller<M> {
     fn raw(&self) -> Result<u32> {
         self.word(self.gdscr())
     }
+    /// Does this controller vote for power?
+    fn wanted(&self, raw: u32) -> Result<bool> {
+        Ok(match self.cfg.layout.vote {
+            Some(v) => self.word(WORD.at(v.offset, 1))? & v.mask == 0,
+            None => raw & SW_COLLAPSE == 0,
+        })
+    }
     /// Sample the local request and physical state.
     pub fn status(&self) -> Result<Status> {
-        let mut status = Status::decode(self.raw()?);
-        if let Some(o) = self.cfg.layout.status {
-            status.powered = self.word(WORD.at(o, 1))? & PWR_ON != 0;
+        let raw = self.raw()?;
+        let mut status = Status::decode(raw);
+        status.requested = self.wanted(raw)?;
+        let (reg, bit, _) = self.indication(true);
+        if reg.offset != self.gdscr().offset {
+            status.powered = self.word(reg)? & (1 << bit) != 0;
         }
         Ok(status)
+    }
+    /// The register, bit and value that show a finished transition.
+    /// linux: gdsc_check_status().
+    fn indication(&self, on: bool) -> (Reg<u32>, u32, bool) {
+        let layout = self.cfg.layout;
+        if layout.complete {
+            let done = if on {
+                POWER_UP_COMPLETE
+            } else {
+                POWER_DOWN_COMPLETE
+            };
+            return (CFG_GDSCR.at(layout.gdscr, 1), done.trailing_zeros(), true);
+        }
+        let reg = layout.status.map_or(self.gdscr(), |o| WORD.at(o, 1));
+        (reg, PWR_ON.trailing_zeros(), on)
     }
     // Keep the absolute deadline on the controller. It survives a
     // cancelled future and a failed read following an accepted write.
     async fn flush(
         &mut self,
         h: &(impl Sleep + ?Sized),
+        reg: Reg<u32>,
         value: u32,
         mask: u32,
         hold: Duration,
     ) -> Result<()> {
-        self.mmio.write(self.gdscr(), value);
-        let seen = self.raw();
+        self.mmio.write(reg, value);
+        let seen = self.word(reg);
         self.settling.arm(h.now(), hold);
         let seen = seen?;
         if (seen ^ value) & mask != 0 {
@@ -268,22 +338,19 @@ impl<M: Mmio> Controller<M> {
     async fn power(&mut self, h: &(impl Sleep + Diag + ?Sized), on: bool) -> Result<()> {
         if !on && self.cfg.voted {
             let seen = self.raw()?;
-            if seen & SW_COLLAPSE == 0 {
+            if self.wanted(seen)? {
                 return Err(Error::Device(Fault::Readback(seen)));
             }
         } else {
             let label = if on { Wait::On } else { Wait::Off };
-            let status = match self.cfg.layout.status {
-                Some(o) => WORD.at(o, 1),
-                None => self.gdscr(),
-            };
+            let (reg, bit, level) = self.indication(on);
             wait::bit(
                 h,
                 label,
                 &self.mmio,
-                status,
-                Field::bit(31),
-                on,
+                reg,
+                Field::bit(bit),
+                level,
                 self.cfg.timeouts.power,
             )
             .await?;
@@ -296,7 +363,13 @@ impl<M: Mmio> Controller<M> {
                     // Not every domain implements it, and Linux does not
                     // look.
                     return self
-                        .flush(h, v | RETAIN_FF_ENABLE, 0, self.cfg.timeouts.settle)
+                        .flush(
+                            h,
+                            self.gdscr(),
+                            v | RETAIN_FF_ENABLE,
+                            0,
+                            self.cfg.timeouts.settle,
+                        )
                         .await;
                 }
             }
@@ -305,11 +378,19 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
     async fn program(&mut self, h: &(impl Sleep + Diag + ?Sized), votes: Votes) -> Result<()> {
+        let firmware = self.cfg.control == Control::Firmware;
+        if firmware && votes.enabled() {
+            return self.count(h).await;
+        }
+        if self.cfg.control == Control::Sticky && !votes.enabled() && self.adopted {
+            return Ok(());
+        }
         let mut raw = self.raw()?;
-        if raw & HW_CONTROL != 0 {
-            self.flush(h, raw & !HW_CONTROL, HW_CONTROL, self.cfg.timeouts.post)
-                .await?;
-            if raw & SW_COLLAPSE == 0 {
+        if raw & HW_CONTROL != 0 && !firmware {
+            let value = raw & !HW_CONTROL;
+            let post = self.cfg.timeouts.post;
+            self.flush(h, self.gdscr(), value, HW_CONTROL, post).await?;
+            if self.wanted(raw)? {
                 self.power(h, true).await?;
             }
             raw = self.raw()?;
@@ -332,6 +413,7 @@ impl<M: Mmio> Controller<M> {
         if votes.automatic {
             self.flush(
                 h,
+                self.gdscr(),
                 self.raw()? | HW_CONTROL,
                 HW_CONTROL,
                 self.cfg.timeouts.post,
@@ -339,6 +421,27 @@ impl<M: Mmio> Controller<M> {
             .await?;
         }
         Ok(())
+    }
+    /// Set up a switch that firmware turns on, without moving it.
+    async fn count(&mut self, h: &(impl Sleep + ?Sized)) -> Result<()> {
+        if self.adopted {
+            return Ok(());
+        }
+        let mut value = self.initial(self.raw()?)?;
+        if self.retain && self.status()?.powered {
+            value |= RETAIN_FF_ENABLE;
+        }
+        let post = self.cfg.timeouts.post;
+        self.flush(h, self.gdscr(), value, HW_CONTROL, post).await
+    }
+    /// The control word with software in control and its wait counts.
+    fn initial(&self, raw: u32) -> Result<u32> {
+        let value = takeover(raw, self.cfg.clock_wait);
+        let value = match self.cfg.ramp {
+            Some(cycles) => value.and_then(|v| ramp(v, cycles)),
+            None => value,
+        };
+        value.ok_or(Error::Invalid(Invalid::ClockWait))
     }
     /// Write the software vote with hardware control off. Only those two
     /// have to hold: the wait count and the override may not exist, and
@@ -350,14 +453,26 @@ impl<M: Mmio> Controller<M> {
         on: bool,
         hold: Duration,
     ) -> Result<()> {
-        let initial =
-            takeover(raw, self.cfg.clock_wait).ok_or(Error::Invalid(Invalid::ClockWait))?;
-        let value = if on {
-            initial & !SW_COLLAPSE
-        } else {
-            initial | SW_COLLAPSE
+        let initial = self.initial(raw)?;
+        let (reg, old, mask) = match self.cfg.layout.vote {
+            Some(v) => {
+                if initial != raw {
+                    let post = self.cfg.timeouts.post;
+                    self.flush(h, self.gdscr(), initial, HW_CONTROL, post)
+                        .await?;
+                }
+                let reg = WORD.at(v.offset, 1);
+                (reg, self.word(reg)?, v.mask)
+            }
+            None => (self.gdscr(), initial, SW_COLLAPSE),
         };
-        self.flush(h, value, SW_COLLAPSE | HW_CONTROL, hold).await
+        let value = if on { old & !mask } else { old | mask };
+        let mask = if self.cfg.layout.vote.is_some() {
+            mask
+        } else {
+            mask | HW_CONTROL
+        };
+        self.flush(h, reg, value, mask, hold).await
     }
     async fn collapse(&mut self, h: &(impl Sleep + Diag + ?Sized), raw: u32) -> Result<()> {
         let t = self.cfg.timeouts;
@@ -412,6 +527,13 @@ impl<M: Mmio> Controller<M> {
         self.adopted = true;
         Ok(())
     }
+    fn inherits(&self, seen: Status) -> bool {
+        match self.cfg.handoff {
+            Handoff::Vote => seen.requested,
+            // A trigger may have it off at this moment.
+            Handoff::Power => seen.powered || seen.requested && seen.hardware,
+        }
+    }
     /// Take software control and retain a firmware request until sync.
     pub async fn start(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
         if !matches!(self.state, State::Attached | State::Stopped) {
@@ -422,7 +544,7 @@ impl<M: Mmio> Controller<M> {
         self.change(
             h,
             Votes {
-                boot: initial.requested,
+                boot: self.inherits(initial),
                 ..Votes::default()
             },
             true,
@@ -534,13 +656,18 @@ impl<M: Mmio> Controller<M> {
                 Invalid::State
             }));
         }
+        let (reg, bit, level) = if self.cfg.layout.complete {
+            self.indication(false)
+        } else {
+            (self.gdscr(), PWR_ON.trailing_zeros(), false)
+        };
         wait::bit(
             h,
             Wait::Collapse,
             &self.mmio,
-            self.gdscr(),
-            Field::bit(31),
-            false,
+            reg,
+            Field::bit(bit),
+            level,
             self.cfg.timeouts.collapse,
         )
         .await?;
@@ -557,7 +684,7 @@ impl<M: Mmio> Controller<M> {
             self.votes
         } else {
             Votes {
-                boot: self.status()?.requested,
+                boot: self.inherits(self.status()?),
                 ..Votes::default()
             }
         };

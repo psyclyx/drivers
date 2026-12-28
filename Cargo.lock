@@ -6812,6 +6812,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-mmrm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-cc",
+]
+
+[[package]]
 name = "pure-qcom-modem"
 version = "0.1.0"
 dependencies = [
