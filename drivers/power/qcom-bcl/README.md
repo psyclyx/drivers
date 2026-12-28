@@ -8,6 +8,21 @@ voltage alarm readout over SPMI. The conversion modes follow
 The monitor returns milliamperes and millivolts. Callers can distinguish
 fresh conversions, retained samples and a missing first sample.
 
+`v5::Monitor` covers digital revision 5 in PMIH010x and PMH0101, after
+`drivers/thermal/qcom/qti_bcl_pmic5.c` of the SM8850 vendor kernel. It is a
+module of this crate: the levels, readings and enable are the same, while
+the trips, ADC widths and scales differ per chip.
+
+## Revision 5
+
+Pick the `v5::Chip` row of the compatible. `start` saves the firmware trips
+and enables the monitor and the peak capture. Build a `v5::Table` from
+`bcl,dynamic_vbat_data` and pass the row for the battery temperature to
+`set_voltages` whenever that changes. `set_current` sets a discharge trip.
+`sample` reads levels, voltage and current. `peaks` collects the extremes
+since the last call. `stop` returns the firmware trips. Repeat any of them
+after an error or a dropped call.
+
 ## Integration
 
 Pass the peripheral page and its calibration, optionally decoding
@@ -40,13 +55,13 @@ cached reading on battery removal.
 | --- | --- | --- |
 | Calibration and thresholds | Interrupt routing and limit changes | Signed samples and independent limits |
 
-17 tests exercise voltage and current modes, missing readings,
+25 tests exercise voltage and current modes, missing readings,
 two differently calibrated devices, rejected writes, recovery and
 removal across 54 MMIO operations through the PMIC arbiter.
 [Single-input tests](tests/inputs.rs) interrupt every one of 22 SPMI
 operations. [Dual-bank tests](tests/irq.rs) cover six simultaneous
-and short alarms and sweep removal at 398 MMIO operations. Five Kani
-proofs cover current, voltage, capacity, independent updates and line
+and short alarms and sweep removal at 398 MMIO operations. Six Kani
+proofs cover current, voltage, revision 5 trips, capacity, independent updates and line
 selection. An external comparison matched 440,832 outputs of the
 linked C routines across 24 calibration combinations. Gauge tests
 feed charge estimates into a configured depletion trip. WASI samples the
@@ -55,9 +70,20 @@ a zero MMIO window, Send futures occupy 760 bytes for start, 640 for
 sample, 704 for limits, 696 for one limit, 624 for one input, 672
 for events, 776 for restore and 800 for stop.
 
+The [revision 5 tests](tests/v5.rs) use the tables of the OnePlus 15, drop
+`peaks` and `stop` after each transfer and sweep removal through the v8
+arbiter. They are model-only: nothing ran on the phone.
+
 ## Known gaps
 
-Firmware controls voltage comparator programming. Trip policy, thermal
+Revision 5 currents are raw ADC words. The vendor kernel scales a reading
+by 156.255 µA, but its trips imply 610.37 µA per step, and no source
+settles which is right. Peaks are raw for the same reason. The cycle-count
+compensation, delayed table restore and suspend masking of the vendor
+driver are absent because the OnePlus 15 does not enable them.
+
+
+Before revision 5 firmware controls the voltage comparators. Trip policy, thermal
 zone registration and the mapping of level interrupts to platform
 actions belong to the caller. Analog calibration and comparator
 timing still need validation on silicon.

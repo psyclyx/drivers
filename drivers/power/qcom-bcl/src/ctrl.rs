@@ -77,7 +77,7 @@ impl<T: Copy> Reading<T> {
             Self::Unavailable => None,
         }
     }
-    fn select(fresh: Option<T>, old: Option<T>) -> Self {
+    pub(crate) fn select(fresh: Option<T>, old: Option<T>) -> Self {
         match fresh {
             Some(v) => Self::Fresh(v),
             None => old.map_or(Self::Unavailable, Self::Cached),
