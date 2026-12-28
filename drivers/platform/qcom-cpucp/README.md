@@ -12,6 +12,8 @@ memory, with doorbells in a mailbox.
   does the same with one register write, from the scheduler.
 - `Vendor` sets parameters of the algorithms in CPUCP.
 - `log` finds and copies the text logs.
+- `vendor::mpam` divides the CPU caches, the bus and the system cache between
+  partitions, and reads their monitors.
 - `telemetry` reads the counters of the subsystem, among them the sleep
   statistics of each CPU, cluster and the whole (`cpuss-sleep-stats-v6`).
 
@@ -29,6 +31,7 @@ The formats of the standard are in `pure-scmi`.
 | Memory latency governor | vendor `drivers/soc/qcom/dcvs/memlat.c`, `pmu_scmi.c` |
 | Cache heuristics | vendor `drivers/soc/qcom/llcc_heuristics.c` |
 | Hints, logs | vendor `drivers/soc/qcom/cpucp_fast.c`, `cpucp_log.c` |
+| Partitions | vendor `drivers/soc/qcom/mpam/`: `mpam.c`, `cpu_mpam.c`, `platform_mpam.c`, `mpam_msc_slc.c` |
 | Counters, sleep statistics | vendor `drivers/soc/qcom/cpuss_telemetry.c`, `qcom_cpuss_sleep_stats_v4.c` |
 
 Mainline 7.4-rc2 and the OnePlus kernel for the SM8850 (6.12).
@@ -57,6 +60,7 @@ limits statistics of the vendor (`lmh-stats`) only sum up
 | `src/vendor.rs` | protocol 0x80 |
 | `src/vendor/memlat.rs` | memory latency governor |
 | `src/vendor/misc.rs` | counters, cache slices, trip temperature, hints, log levels |
+| `src/vendor/mpam.rs` | memory partitions and monitors |
 | `src/log.rs` | text logs |
 | `src/telemetry.rs` | counters, sleep statistics |
 | `src/regs.rs` | registers |
@@ -67,7 +71,7 @@ Model-only. No SM8850 has run this driver.
 
 | T1 | T2 | T3 |
 | --- | --- | --- |
-| 1 property: events of any length | 21 [model tests](tests/) with removal at each of 272 accesses | 4 [Kani proofs](src/proofs.rs): log bounds, counter map, hints |
+| 1 property: events of any length | 25 [model tests](tests/) with removal at each of 272 accesses | 5 [Kani proofs](src/proofs.rs): log bounds, counter map, hints, monitor memory |
 
 Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
 `Vendor::stop` 712. A WASI demo is in `model/examples` and a benchmark in
@@ -89,5 +93,10 @@ Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
 - Left out, as the phone has no node for them or they are for debugging:
   C1 DCVS, dynamic prefetch, bandwidth profile,
   frequency statistics.
+- Partitions: the names of the system cache clients are not read, as the
+  device tree has them. The caller keeps to the number of monitors of each
+  kind. The bandwidth limit of the compute DSP goes over GLINK
+  (`mpam_rpmsg.c`) and is left out. Partition numbers of tasks and the
+  MPAM registers of the CPUs belong to the scheduler.
 - The unit of the sleep times is not in the sources.
 - The SCMI clock protocol has a node, but no user on the phone.

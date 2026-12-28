@@ -29,7 +29,15 @@ pub const NAMES: usize = TELEMETRY + 0x40;
 pub const VALUES: usize = NAMES + 16 * COUNTERS;
 /// Number of counters.
 pub const COUNTERS: usize = 64;
-const END: usize = VALUES + 8 * COUNTERS;
+/// Monitors of the CPU caches, the bus and the system cache.
+pub const MONITORS: usize = VALUES + 8 * COUNTERS;
+/// Bytes of each of the three.
+pub const MONITOR_BYTES: usize = 0x400;
+/// Monitors of the system cache.
+pub const SYSTEM_CACHE: usize = MONITORS + 2 * MONITOR_BYTES;
+const END: usize = MONITORS + 3 * MONITOR_BYTES;
+/// Partitions of the clients of the system cache.
+const PARTS: [u16; 3] = [3, 1, 1];
 
 /// The firmware.
 #[derive(Clone, Debug)]
@@ -99,6 +107,15 @@ pub struct Model {
     pub level: [u32; 2],
     /// Highest and lowest level of each domain.
     pub limits: [(u32, u32); 2],
+    /// Version of the system cache partitions. `None` is the first
+    /// firmware, which does not know the question.
+    pub cache_version: Option<u32>,
+    /// Kinds of monitors that all of its clients have.
+    pub cache_monitors: u32,
+    /// Gears by client and partition.
+    pub gears: BTreeMap<u32, u32>,
+    /// Last value of the start and stop switch.
+    pub cache_state: u32,
     /// Vendor commands: message, algorithm, parameter and value.
     pub commands: Vec<(u8, u64, u32, Vec<u32>)>,
     /// Answers to vendor reads.
@@ -122,7 +139,7 @@ impl Model {
         }
         words[TELEMETRY / 4 + 8] = 0x8800_0000 + NAMES as u32;
         words[TELEMETRY / 4 + 10] = 0x8800_0000 + VALUES as u32;
-        words[VALUES / 4..].fill(u32::MAX);
+        words[VALUES / 4..MONITORS / 4].fill(u32::MAX);
         Self {
             cfg,
             presence: Presence::new(END),
@@ -138,6 +155,10 @@ impl Model {
             enable: 0,
             level: [0; 2],
             limits: [(0, 0); 2],
+            cache_version: Some(0x1_0000),
+            cache_monitors: 0xf,
+            gears: BTreeMap::new(),
+            cache_state: 0,
             commands: Vec::new(),
             answers: BTreeMap::new(),
             rings: Vec::new(),
@@ -283,6 +304,115 @@ impl Model {
             _ => return Err(-1),
         })
     }
+    // First entry, bytes of an entry and number of entries.
+    fn cache_layout(&self) -> (usize, usize, usize) {
+        match self.cache_version {
+            None => (8, 32, 5),
+            Some(3) => (24, 88, 5),
+            _ => (24, 40, 6),
+        }
+    }
+    /// Set what an entry of the system cache counted: lines, misses, front
+    /// and back.
+    pub fn cache_count(&mut self, index: usize, v: [u64; 4]) {
+        let (first, size, _) = self.cache_layout();
+        let at = SYSTEM_CACHE + first + index * size;
+        let mut put = |o: usize, v: u64| {
+            self.words[(at + o) / 4] = v as u32;
+            self.words[(at + o) / 4 + 1] = (v >> 32) as u32;
+        };
+        put(16, v[1]);
+        match size {
+            // The number of the counter follows the misses.
+            32 => self.words[(at + 8) / 4] = v[0] as u32,
+            // Reads and writes have their own sums.
+            88 => {
+                for (o, v) in [(24, v[2] - 1), (32, 1), (40, v[3] - 2), (48, 2)] {
+                    put(o, v);
+                }
+                self.words[(at + 12) / 4] = v[0] as u32;
+            }
+            _ => {
+                put(24, v[2]);
+                put(32, v[3]);
+                self.words[(at + 12) / 4] = v[0] as u32;
+            }
+        }
+    }
+    fn cache_start(&mut self, v: u32) -> Result<Vec<u32>, i32> {
+        let old = self.cache_state;
+        self.cache_state = v;
+        let base = SYSTEM_CACHE / 4;
+        self.words[base..base + MONITOR_BYTES / 4].fill(0);
+        self.words[base + 1] = 2;
+        let new = self.cache_version.is_some();
+        match (v, new) {
+            (0, _) => {}
+            // Clients, then the monitors of each kind.
+            (2, true) => self.words[base + 6..base + 11].copy_from_slice(&[3, 5, 2, 4, 4]),
+            (1, false) | (3, true) if new == (old == 2) => {
+                let (first, size, _) = self.cache_layout();
+                let all = (0..3u32).flat_map(|c| (0..PARTS[c as usize]).map(move |p| (c, p)));
+                for (i, (client, part)) in all.enumerate() {
+                    let at = base + (first + i * size) / 4;
+                    self.words[at] = client;
+                    self.words[at + 1] = u32::from(part);
+                }
+            }
+            _ => return Err(-2),
+        }
+        Ok(vec![])
+    }
+    fn cache_watch(&mut self, who: u32, what: u32, on: u32) -> Result<Vec<u32>, i32> {
+        let (first, size, n) = self.cache_layout();
+        let base = SYSTEM_CACHE + first;
+        let index = if what > 3 {
+            n - 1
+        } else {
+            let same = |i: &usize| {
+                let at = (base + i * size) / 4;
+                self.words[at] == who >> 16 && self.words[at + 1] == who & 0xffff
+            };
+            (0..5).find(same).ok_or(-4)?
+        };
+        let at = base + index * size;
+        // The old layout has a word for each switch.
+        let (word, bit) = match (size, what) {
+            (32, 0) => (at + 12, 0),
+            (32, 1) => (at + 28, 0),
+            (32, _) => return Err(-1),
+            (_, 4 | 5) => (at + 8, 14 + what),
+            _ => (at + 8, 16 + what),
+        };
+        let word = &mut self.words[word / 4];
+        *word = *word & !(1 << bit) | on << bit;
+        Ok(vec![])
+    }
+    fn system_cache(&mut self, message: u8, id: u32, v: &[u32]) -> Result<Vec<u32>, i32> {
+        let [0x2_0000, who, rest @ ..] = v else {
+            return Err(-2);
+        };
+        let parts = PARTS.get((who >> 16) as usize).copied();
+        let known = parts.is_some_and(|n| who & 0xffff < u32::from(n));
+        match (message, id, rest) {
+            (0x11, 4, []) => self.cache_version.map(|v| vec![v]).ok_or(-1),
+            (0x10, 4, [v]) => self.cache_start(*v),
+            _ if !known => Err(-4),
+            (0x11, 1, []) => Ok(vec![who >> 16 | u32::from(parts.unwrap_or(0)) << 16]),
+            (0x11, 2, []) => Ok(vec![0, 0, 0, self.cache_monitors]),
+            (0x11, 3, []) => Ok(vec![self.gears.get(who).copied().unwrap_or(0)]),
+            (0x10, 1, [gear]) => {
+                self.gears.insert(*who, *gear);
+                Ok(vec![])
+            }
+            (0x10, 2, [_]) => {
+                self.gears.remove(who);
+                Ok(vec![])
+            }
+            (0x10, 3, [what, on]) => self.cache_watch(*who, *what, *on),
+            _ => Err(-2),
+        }
+    }
     fn vendor(&mut self, message: u8, ask: &[u32]) -> Result<Vec<u32>, i32> {
         let [0, low, high, id, value @ ..] = ask else {
             return Err(-2);
@@ -290,6 +420,9 @@ impl Model {
         let algorithm = u64::from(*low) | u64::from(*high) << 32;
         self.commands
             .push((message, algorithm, *id, value.to_vec()));
+        if algorithm == 0x53_4c43_4d50_414d {
+            return self.system_cache(message, *id, value);
+        }
         match message {
             0x10 | 0x12 | 0x13 => Ok(vec![]),
             0x11 => self.answers.get(&(algorithm, *id)).cloned().ok_or(-4),

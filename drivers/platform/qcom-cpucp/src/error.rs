@@ -26,6 +26,10 @@ hw::errors! {
         ReadOnly(u32) => "performance domain {} is read-only",
         /// No such telemetry counter.
         Counter(u32) => "no telemetry counter {}",
+        /// No such monitor, or none for this client.
+        Monitor(u32) => "no memory monitor {}",
+        /// A cache partition needs a portion.
+        Portions => "cache partition without a portion",
         /// Both limits zero, or the lowest above the highest.
         Limits => "performance limits",
         /// The frequency map is empty or has over 14 rows.
@@ -37,6 +41,8 @@ hw::errors! {
     pub enum Unsupported {
         /// Another protocol version.
         Version(u32) => "SCMI protocol version {:#x}",
+        /// The client of the system cache does not have this monitor.
+        Monitor(u16) => "no such monitor for cache client {}",
     }
     /// Failures of the processor.
     pub enum Fault {

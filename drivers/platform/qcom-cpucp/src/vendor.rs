@@ -6,6 +6,7 @@ use scmi::{Name, base};
 
 pub mod memlat;
 pub mod misc;
+pub mod mpam;
 
 /// Protocol number.
 pub const PROTOCOL: u8 = 0x80;

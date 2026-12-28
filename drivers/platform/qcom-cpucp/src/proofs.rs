@@ -39,3 +39,17 @@ fn hint_is_a_cpu() {
     let command: u64 = kani::any();
     assert_eq!(misc::hint(command).is_none(), command & 0xff == 0xff);
 }
+/// All entries of the system cache monitors are in memory that `fits`.
+#[kani::proof]
+fn system_cache_entries_fit() {
+    let (parts, bytes): (u16, u16) = (kani::any(), kani::any());
+    let version = kani::any();
+    let Ok(c) = crate::vendor::mpam::SystemCache::any(version, parts.into()) else {
+        return;
+    };
+    let i: u16 = kani::any();
+    kani::assume(i < parts || c.sums() == Some(i.into()));
+    if c.fits(bytes.into()) {
+        assert!(c.end(i.into()) <= usize::from(bytes));
+    }
+}
