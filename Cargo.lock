@@ -3178,6 +3178,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gic-its"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gic-its-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gic-its-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gic-its",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gic-model"
 version = "0.1.0"
 dependencies = [

@@ -220,6 +220,8 @@ members = [
   "drivers/irq/apic/model",
   "drivers/irq/gic",
   "drivers/irq/gic/model",
+  "drivers/irq/gic-its",
+  "drivers/irq/gic-its/model",
   "drivers/rtc/rtc-cmos",
   "drivers/rtc/rtc-cmos/model",
   "drivers/rtc/pl031",
@@ -991,6 +993,8 @@ apic = { package = "pure-apic", path = "drivers/irq/apic" }
 apic-model = { package = "pure-apic-model", path = "drivers/irq/apic/model" }
 gic = { package = "pure-gic", path = "drivers/irq/gic" }
 gic-model = { package = "pure-gic-model", path = "drivers/irq/gic/model" }
+gic-its = { package = "pure-gic-its", path = "drivers/irq/gic-its" }
+gic-its-model = { package = "pure-gic-its-model", path = "drivers/irq/gic-its/model" }
 rtc-cmos = { package = "pure-rtc-cmos", path = "drivers/rtc/rtc-cmos" }
 rtc-cmos-model = { package = "pure-rtc-cmos-model", path = "drivers/rtc/rtc-cmos/model" }
 pl031 = { package = "pure-pl031", path = "drivers/rtc/pl031" }

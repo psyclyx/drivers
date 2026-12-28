@@ -91,6 +91,7 @@ Each row links to a driver or family crate and its model where available.
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
 | irq | [`pure-apic`](drivers/irq/apic/) | x86 local APIC (xAPIC MMIO, x2APIC MSRs behind a caller trait), its timer and IPIs, and the I/O APIC (`arch/x86/kernel/apic/{apic,io_apic,ipi,x2apic_*}.c`) + [`pure-apic-model`](drivers/irq/apic/model/) |
 | irq | [`pure-gic`](drivers/irq/gic/) | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic{-v3,,-common}.c`) + [`pure-gic-model`](drivers/irq/gic/model/) |
+| irq | [`pure-gic-its`](drivers/irq/gic-its/) | Arm GICv3 interrupt translation service: PCIe messages to LPIs, with their tables + [`pure-gic-its-model`](drivers/irq/gic-its/model/) |
 | irq | [`pure-qcom-mpm`](drivers/irq/qcom-mpm/) | Qualcomm Holi 96-source MPM wake controller and RPM sleep handoff + [`pure-qcom-mpm-model`](drivers/irq/qcom-mpm/model/) |
 | rtc | [`pure-pl031`](drivers/rtc/pl031/) | Arm PrimeCell PL031 RTC with the ST variants, calendar from [`pure-rtc`](spec/rtc/) (`drivers/rtc/rtc-pl031.c`) + [`pure-pl031-model`](drivers/rtc/pl031/model/) |
 | rtc | [`pure-rtc-cmos`](drivers/rtc/rtc-cmos/) | MC146818 RTC + CMOS NVRAM: update-safe time read/set, alarms, interrupts, NVRAM, calendar from [`pure-rtc`](spec/rtc/) (`drivers/rtc/{rtc-cmos,rtc-mc146818-lib}.c`) + [`pure-rtc-cmos-model`](drivers/rtc/rtc-cmos/model/) |
