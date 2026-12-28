@@ -132,3 +132,25 @@ fn power_edge() {
     assert_eq!(reporter.publish(Key::Resin, now, keys), Report::Press);
     assert_eq!(reporter.pressed(), keys);
 }
+
+/// Every accepted trip lands on the highest hardware step at or below it,
+/// and the register value reads back as that step.
+#[kani::proof]
+#[kani::unwind(5)]
+fn stage_thresholds() {
+    use crate::stages::Kind;
+    let kind = if kani::any() { Kind::Dac } else { Kind::Lite };
+    let stage: usize = kani::any();
+    let t: i32 = kani::any();
+    kani::assume(stage < 4);
+    if let Some((code, exact)) = kind.code(stage, t) {
+        assert!(exact <= t);
+        assert_eq!(kind.decode(stage, code), exact);
+        let step = match kind {
+            Kind::Dac => 625,
+            Kind::Lite => 15_001,
+        };
+        assert!(t - exact < step);
+        assert!(stage < 3 && (kind == Kind::Dac || (stage != 1 && code & !0x0c == 0)));
+    }
+}

@@ -1,13 +1,16 @@
 //! # pure-qpnp
 //!
-//! Qualcomm SPMI PMIC peripherals for the PM6350, PM7250B, PM6150L and PMK8350.
+//! Qualcomm SPMI PMIC peripherals for the PM6350, PM7250B, PM6150L and PMK8350,
+//! and for the PMICs of SM8850 phones.
 //!
 //! ## Layers
 //!
 //! [`ctrl`] handles PON keys and [`input`] their edge reports, [`pins`] handles GPIOs and analog pin routing, [`clock`]
 //! the PMK8350 RTC and alarm, [`vibrator`] the PM7250B LDO, and
 //! [`monitor`] the temperature stages and SDAM windows. [`alarm`] tracks
-//! PMIC thermal thresholds, sampling and stage changes. [`wire`] packs
+//! PMIC thermal thresholds, sampling and stage changes, [`stages`] the
+//! alarms with a threshold per stage. [`ident`] reads the die identity.
+//! [`wire`] packs
 //! register fields. Each block owns a page address and borrows [`spmi::Spmi`].
 //!
 //! ## Who owns what
@@ -49,11 +52,13 @@ pub mod alarm;
 pub mod clock;
 pub mod ctrl;
 pub mod error;
+pub mod ident;
 pub mod input;
 pub mod monitor;
 pub mod pins;
 #[cfg(kani)]
 mod proofs;
+pub mod stages;
 pub mod vibrator;
 pub mod wire;
 pub use alarm::TempAlarm;
@@ -61,4 +66,5 @@ pub use clock::{Alarm, Clock};
 pub use ctrl::{Config, Controller, Keys, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use pins::Pin;
+pub use stages::StageAlarm;
 pub use vibrator::Vibrator;

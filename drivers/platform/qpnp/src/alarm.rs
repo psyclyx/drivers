@@ -105,10 +105,14 @@ impl Revision {
     ) -> Result<Self> {
         let mut id = [0; 6];
         page.read(b, h, 0, &mut id).await.map_err(bus)?;
-        if id[4] != 9 || !matches!(id[5], 8 | 9) {
-            return Err(Unsupported::Page(id[5]).into());
+        Self::from_id(id).ok_or(Unsupported::Page(id[5]).into())
+    }
+    /// Gen2 v2 has another threshold layout, see [`crate::stages`].
+    pub(crate) const fn from_id(id: [u8; 6]) -> Option<Self> {
+        if id[4] != 9 || !matches!(id[5], 8 | 9) || (id[5] == 9 && id[1] >= 2) {
+            return None;
         }
-        Ok(Self {
+        Some(Self {
             gen2: id[5] == 9,
             digital: u16::from_le_bytes([id[0], id[1]]),
         })
