@@ -49,6 +49,8 @@ with a payload offset relative to the slot. A show-existing request can renew a 
 to that payload and releases the ticket. Keep live mappings intact
 when moving queue state with `into_parts` and `from_parts`. Only use
 `withdraw` or `reset` after the backend has stopped device access.
+`resubmit` queues a released reference again, for firmware that itself
+delays the write until its last read.
 
 ## Verification
 
@@ -59,7 +61,7 @@ when moving queue state with `into_parts` and `from_parts`. Only use
 | DMA ordering | T3 | Simulated device copy and clean fence and sync audits across an intervening doorbell |
 | Invariants | T3 | Six Kani harnesses for ranges, cursor placement, crop bounds, reference lifetime and invalid completions |
 
-Twelve tests include four generated properties. The Criterion target
+Thirteen tests include four generated properties. The Criterion target
 compiles a reference-picture round trip. No benchmark numbers are
 available. Queue operations are synchronous.
 

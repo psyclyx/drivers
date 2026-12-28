@@ -404,6 +404,23 @@ impl<D: Memory, const N: usize> Queue<D, N> {
         Ok((frame.ticket, true))
     }
 
+    /// Queue a released reference as a new destination. The firmware must
+    /// itself delay the write until its last read. No CPU access happened
+    /// since the release, so the cache needs no maintenance. The old ticket
+    /// expires.
+    #[inline]
+    pub fn resubmit<B: Barrier + ?Sized>(&mut self, b: &B, t: Ticket) -> Result<Ticket> {
+        let mut frame = self.state.expect(t, Ownership::Reference)?;
+        let generation = self.state.next.checked_add(1).ok_or(Error::Exhausted)?;
+        self.state.next = generation;
+        frame.ticket.generation = generation;
+        frame.ownership = Ownership::Device;
+        frame.payload = Span::default();
+        self.state.slots[t.index()] = Some(frame);
+        b.fence(Fence::DmaWrite);
+        Ok(frame.ticket)
+    }
+
     /// Apply a codec release-reference notification for one ticket.
     #[inline]
     pub fn unpin(&mut self, t: Ticket) -> Result<()> {
