@@ -441,6 +441,8 @@ members = [
   "drivers/media/exynos-csis/model",
   "drivers/wireless/qcom-icnss",
   "drivers/wireless/qcom-icnss/model",
+  "drivers/wireless/qcom-wcn-power",
+  "drivers/wireless/qcom-wcn-power/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
@@ -1200,6 +1202,8 @@ exynos-csis = { package = "pure-exynos-csis", path = "drivers/media/exynos-csis"
 exynos-csis-model = { package = "pure-exynos-csis-model", path = "drivers/media/exynos-csis/model" }
 qcom-icnss = { package = "pure-qcom-icnss", path = "drivers/wireless/qcom-icnss" }
 qcom-icnss-model = { package = "pure-qcom-icnss-model", path = "drivers/wireless/qcom-icnss/model" }
+qcom-wcn-power = { package = "pure-qcom-wcn-power", path = "drivers/wireless/qcom-wcn-power" }
+qcom-wcn-power-model = { package = "pure-qcom-wcn-power-model", path = "drivers/wireless/qcom-wcn-power/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }

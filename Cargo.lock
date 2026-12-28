@@ -8168,6 +8168,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-wcn-power"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-qcom-wcn-power-model",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-wcn-power-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-wcn-power",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-wds"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-wcn-power"
+description = "WLAN and Bluetooth power sequencing of Qualcomm WCN786x combo chips"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_wcn_power"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+gpio.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+qcom-wcn-power-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "messages"
+harness = false
+
+[lints]
+workspace = true
