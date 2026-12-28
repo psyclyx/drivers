@@ -2,6 +2,7 @@
 //! lists in `adreno_gen8.c`).
 use crate::hfi::{ClxDomain, Mitigation};
 use crate::regs::{self, Protect, number};
+use crate::sqe::Record;
 use hw::Reg;
 
 /// The pipes that banked registers belong to (`enum adreno_pipe_type`).
@@ -146,6 +147,11 @@ pub struct Chip {
     pub highest_bank_bit: u8,
     /// Core cycles without movement before the hang interrupt.
     pub hang_cycles: u32,
+    /// What saving a context takes if the microcode does not say.
+    pub record: Record,
+    /// How long a compute stream may run whose context has asked for
+    /// patience, in milliseconds (`cl_no_ft_timeout_ms`).
+    pub long_compute_ms: u32,
     /// Hub clock while the GMU starts.
     pub hub_hz: u32,
     /// Time after which the interconnect gives up on a register access.
@@ -458,6 +464,12 @@ pub const CHIPS: &[Chip] = &[Chip {
     ddr_channels: 4,
     highest_bank_bit: 16,
     hang_cycles: 0xcf_ffff,
+    record: Record {
+        total: 19_708,
+        aqe: 16,
+        whole: true,
+    },
+    long_compute_ms: 6500,
     hub_hz: 150_000_000,
     noc_timeout_us: 3410,
     // MHZ_TO_KBPS(2736, 4)

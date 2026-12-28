@@ -35,13 +35,16 @@
 //! wrap; that a refused register write is dropped and the stream goes on.
 //! The firmware is an imitation that knows the messages the driver sends.
 //! There is no shader core: [`Stream`] has packets that stand for draws.
-//! Preemption, the hardware scheduler and secure contexts are missing.
+//! Its scheduler is one too: it runs one submission at a time and can put one
+//! aside for a more urgent one. Preemption by the host's own ring and secure
+//! contexts are missing.
 #![forbid(unsafe_code)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 mod cp;
 mod gmu;
 mod maps;
+mod sched;
 mod stream;
 mod violation;
 
@@ -58,6 +61,7 @@ use gmu::Firmware;
 use hw::time::{Instant, us};
 use hw::{BusAddr, Reg};
 use maps::Maps;
+use sched::Granted;
 use sim::{Ctx, Device, Presence, Sim, Width, catch_up};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -123,10 +127,31 @@ impl ModelConfig {
 /// The first word of the microcode proper.
 pub(crate) const MAGIC: u32 = 0x5351_4538;
 
+/// What that file says of a context record. The real one is much larger.
+const RECORD_KIB: u32 = 18 * 1024 + 4;
+
 /// A microcode file.
 #[must_use]
 pub fn microcode() -> Vec<u8> {
-    let words = [0xffff_ffff, 0x0840_01a3, MAGIC, 0, 0, 0];
+    // The last ones say how large a context record is, counted from the
+    // second.
+    let words = [
+        0xffff_ffff,
+        0x0840_01a3,
+        MAGIC,
+        0,
+        0,
+        0,
+        0xc00a_dded,
+        0xc000_0007,
+        0x1001,
+        1 << 16 | 3,
+        0,
+        0,
+        0x8002_0000,
+        RECORD_KIB,
+        16,
+    ];
     words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect()
 }
 
@@ -146,6 +171,10 @@ enum Event {
     Reinit,
     Gating,
     CountersClear,
+    /// The contexts of a level have work.
+    Work(u8),
+    /// The firmware looks how long something has run.
+    Patience,
 }
 
 /// The GPU.
@@ -160,6 +189,8 @@ pub struct Model {
     cx: bool,
     gx: bool,
     gmu: Firmware,
+    /// Memory the firmware has been given.
+    granted: Granted,
     cp: Cp,
     events: Vec<(Instant, Event)>,
     int_status: u32,
@@ -216,6 +247,7 @@ impl Model {
             cx: false,
             gx: false,
             gmu: Firmware::default(),
+            granted: Granted::new(),
             cp: Cp::default(),
             events: Vec::new(),
             int_status: 0,
@@ -316,6 +348,7 @@ impl Model {
             Injection::CpStuck => self.cp.engine = Engine::Dead,
             Injection::Assert => self.gmu_asserts(),
             Injection::Trace(word) => self.gmu_trace(cx, word),
+            Injection::Bad(error) => self.sched_fails(cx, error, &[(3, 1 << 12)]),
             other => self.injected.push(other),
         }
     }
@@ -370,7 +403,7 @@ impl Model {
             && !self.gmu.held
             && self.get(g(regs::GMUCX_PWR_COL_KEEPALIVE)) == 0
             && !self.cp.busy()
-            && self.cp.idle_marked
+            && (self.cp.idle_marked || self.gmu.sched.on)
             && self.cp.engine == Engine::Running
             && wanted == 0
             && !self.active(Injection::StaysOn)
@@ -392,11 +425,8 @@ impl Model {
     // ---- interrupts ---------------------------------------------------------
 
     fn raise(&mut self, bits: u32) {
-        for i in &mut self.injected {
-            if let Injection::DropInterrupts(left @ 1..) = i {
-                *left -= 1;
-                return;
-            }
+        if self.sched_cause(bits) || self.lost_interrupt() {
+            return;
         }
         self.int_status |= bits;
     }
@@ -689,6 +719,11 @@ impl Model {
             }
             Event::Reinit => self.reinit = true,
             Event::Gating => self.set(regs::RBBM_CGC_P2S_STATUS.offset, 1),
+            Event::Work(level) => {
+                self.sched_reads(cx, Some(usize::from(level)));
+            }
+            // `tick` looks.
+            Event::Patience => {}
             Event::CountersClear => {
                 self.set(regs::RBBM_PERFCTR_SRAM_INIT_STATUS.offset, 1);
             }
@@ -808,11 +843,12 @@ impl Device for Model {
             let (_, what) = self.events.swap_remove(i);
             self.fire(cx, what);
         }
-        self.run(cx);
+        self.sched_drive(cx);
         if self.hang_deadline().is_some_and(|t| t <= now) {
             self.cp.hang_seen = true;
             self.raise(RbbmInt0::HANG_DETECT.mask());
         }
+        self.sched_drive(cx);
         self.watch_idle(now);
         let event = self.events.iter().map(|(t, _)| *t).min();
         let next = [event, self.cp_next(), self.hang_deadline()];

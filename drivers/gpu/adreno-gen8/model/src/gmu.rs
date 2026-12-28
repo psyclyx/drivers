@@ -1,5 +1,6 @@
 //! The GMU: a processor whose firmware answers messages, turns the core on
 //! and off, and votes for power through the resource controller.
+use crate::sched::Scheduling;
 use crate::{Event, Injection, Model, Violation, g, r};
 use adreno_gen8::hfi::{self, id};
 use adreno_gen8::regs::{self, FwInitResult, HostIntr};
@@ -46,7 +47,7 @@ pub(crate) struct Firmware {
     queues: bool,
     /// Where it reads commands, and writes answers and the log.
     index: [u32; 3],
-    seq: u32,
+    pub(crate) seq: u32,
     /// Causes for the host.
     pub(crate) host_status: u32,
     pub(crate) ao_status: u32,
@@ -72,6 +73,7 @@ pub(crate) struct Firmware {
     pub(crate) level: (u32, u32, u32),
     /// Features the host has turned on, with their data.
     pub(crate) features: Vec<(u32, u32)>,
+    pub(crate) sched: Scheduling,
 }
 
 impl Firmware {
@@ -94,10 +96,10 @@ impl Model {
     pub fn features(&self) -> &[(u32, u32)] {
         &self.gmu.features
     }
-    fn gmu_word(&self, cx: &mut Ctx, va: u32) -> Option<u32> {
+    pub(crate) fn gmu_word(&self, cx: &mut Ctx, va: u32) -> Option<u32> {
         self.maps.gmu(va).map(|pa| cx.read_u32_le(pa))
     }
-    fn gmu_at(&self, va: u32) -> Option<BusAddr> {
+    pub(crate) fn gmu_at(&self, va: u32) -> Option<BusAddr> {
         self.maps.gmu(va)
     }
 
@@ -119,8 +121,10 @@ impl Model {
                 Event::Hold,
                 Event::Wake,
                 Event::Collapse,
+                Event::Patience,
             ];
-            self.events.retain(|(_, e)| !mine.contains(e));
+            let work = |e: &Event| matches!(e, Event::Work(_));
+            self.events.retain(|(_, e)| !mine.contains(e) && !work(e));
             return;
         }
         if self.gmu.up {
@@ -200,6 +204,7 @@ impl Model {
         if value & 1 != 0 {
             self.later(now, us(10), Event::Messages);
         }
+        self.sched_doorbell(now, value);
         if value & 1 << 30 != 0 {
             self.gmu.held = true;
             self.later(now, us(60), Event::Hold);
@@ -210,7 +215,7 @@ impl Model {
     }
 
     /// Put a message in one of its queues, unless the host is asleep.
-    fn gmu_sends(&mut self, cx: &mut Ctx, queue: usize, words: &[u32]) {
+    pub(crate) fn gmu_sends(&mut self, cx: &mut Ctx, queue: usize, words: &[u32]) {
         let table = self.get(g(regs::GMUCX_HFI_QTBL_ADDR));
         let header = table + TABLE + queue as u32 * HEADER;
         let read = self.gmu_word(cx, header + 40).unwrap_or(0) % 1024;
@@ -291,7 +296,30 @@ impl Model {
 
     fn gmu_message(&mut self, cx: &mut Ctx, head: u32, body: &[u32]) {
         let which = head as u8;
-        let mut answer = self.gmu_obeys(cx.now(), which, body);
+        if head >> 16 & 7 == 1 {
+            // The host answers.
+            if which == id::MEMORY {
+                self.sched_given(cx, body);
+            } else if which != id::COUNTER || body[3..] != [0, 0] {
+                self.complain(Violation::Early(which));
+            }
+            return;
+        }
+        let refused = [Injection::Refuse(which), Injection::Unknown(which)];
+        let refused = refused.into_iter().any(|i| self.active(i));
+        match which {
+            // Answered later.
+            id::START if self.gmu.sched.on && !refused => {
+                if !self.gmu.core_start || self.gx {
+                    self.complain(Violation::Early(which));
+                }
+                return self.sched_start(cx, head);
+            }
+            id::UNREGISTER if !refused => return self.sched_leaves(cx, head, body),
+            id::FEATURE => self.sched_feature(cx, body[0], body[2]),
+            _ => {}
+        }
+        let mut answer = self.gmu_obeys(cx, which, body);
         if self.active(Injection::Refuse(which)) {
             answer = (1, 1);
         }
@@ -304,26 +332,25 @@ impl Model {
         }) {
             self.gmu_sends(cx, 1, &[u32::from(id::ERROR) | 2 << 8, code]);
         }
-        let mut ack = |m: &mut Self, to: u32, (result, error)| {
-            m.gmu.seq += 1;
-            let seq = (m.gmu.seq & 0xfff) << 20;
-            // The record bit is the firmware's to set.
-            let to = to | 1 << 19;
-            let words = [seq | 1 << 16 | 4 << 8, to, result, error];
-            // Old protocols have no error code.
-            let n = if m.cfg.protocol > 4 { 4 } else { 3 };
-            let words = [words[0] & !0xff00 | n << 8, words[1], words[2], words[3]];
-            m.gmu_sends(cx, 1, &words[..n as usize]);
-        };
         let stale = self.once(|i| matches!(i, Injection::StaleAnswer).then_some(()));
         if stale.is_some() {
-            ack(self, head.wrapping_sub(1 << 20), (0x5a, 0x5a));
+            self.gmu_acks(cx, head.wrapping_sub(1 << 20), (0x5a, 0x5a));
         }
-        ack(self, head, answer);
+        self.gmu_acks(cx, head, answer);
+    }
+    pub(crate) fn gmu_acks(&mut self, cx: &mut Ctx, to: u32, (result, error): (u32, u32)) {
+        self.gmu.seq += 1;
+        // Old protocols have no error code.
+        let n = if self.cfg.protocol > 4 { 4 } else { 3 };
+        let head = (self.gmu.seq & 0xfff) << 20 | 1 << 16 | n << 8;
+        // The record bit is the firmware's to set.
+        let words = [head, to | 1 << 19, result, error];
+        self.gmu_sends(cx, 1, &words[..n as usize]);
     }
 
     /// Do what a message asks for: its result and error code.
-    fn gmu_obeys(&mut self, now: Instant, which: u8, body: &[u32]) -> (u32, u32) {
+    fn gmu_obeys(&mut self, cx: &mut Ctx, which: u8, body: &[u32]) -> (u32, u32) {
+        let now = cx.now();
         let at = |i: usize| body.get(i).copied().unwrap_or(0);
         let f = &mut self.gmu;
         let early = match which {
@@ -346,9 +373,17 @@ impl Model {
                     hfi::FEATURE_MINBW => f.min_bandwidth = true,
                     _ => {}
                 }
-                f.core_start
+                // Preemption comes behind it.
+                f.core_start != (at(0) == hfi::FEATURE_PREEMPTION)
             }
+            id::SET_VALUE if at(0) == hfi::VALUE_BIN_TIME => !f.core_start || at(2) & 0xf != 0xf,
             id::ACD_TABLE | id::CLX_TABLE | id::SET_VALUE => f.core_start,
+            id::REGISTER if f.sched.on => !self.sched_registers(body),
+            id::POINTERS if f.sched.on => !self.sched_points(cx, body),
+            id::PACKETS if f.sched.on => {
+                self.sched_packets(cx, body);
+                false
+            }
             id::CORE_START => {
                 f.core_start = true;
                 f.levels.is_none() || !f.bus
@@ -374,7 +409,7 @@ impl Model {
                     f.level.2 = at(2) >> 16;
                 }
                 f.votes = true;
-                !f.core_start
+                !f.core_start || f.sched.on && !f.started
             }
             id::START => {
                 f.started = true;

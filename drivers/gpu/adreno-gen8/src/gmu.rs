@@ -172,6 +172,15 @@ impl<'f, D: DmaBuffer, const R: usize> Gmu<'f, D, R> {
         self.log_va() + LOG_BYTES as u32
     }
 
+    /// The first address behind what this has for itself.
+    pub(crate) fn free_va(&self) -> u32 {
+        (self.queues_va() + hfi::BYTES as u32).next_multiple_of(PAGE as u32)
+    }
+    /// The same in the part that the GMU caches.
+    pub(crate) fn free_cached_va(&self) -> u32 {
+        self.image.free_cached_va()
+    }
+
     /// The versions the image carries.
     #[must_use]
     pub const fn versions(&self) -> &Versions {

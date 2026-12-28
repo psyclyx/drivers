@@ -13,6 +13,8 @@ hw::errors! {
         HfiInit => "the GMU to take the message queues",
         /// Any message: its acknowledgement.
         Ack => "the GMU to acknowledge a message",
+        /// `announce_scheduled`: the firmware to ask for something or be done.
+        Start => "the GMU to start scheduling",
         /// `wake` and `stop`: the core to have power.
         Oob => "the GMU to power the core",
         /// `boot`: `CP_ME_INIT` consumed and the core idle.
@@ -54,6 +56,14 @@ hw::errors! {
         Busy => "work is outstanding",
         /// Submissions wait to be replayed after a recovery.
         Replay => "submissions wait for replay",
+        /// Every place for a context is taken.
+        Contexts => "no place for another context",
+        /// A context that has been closed, or belongs elsewhere.
+        Context => "no such context",
+        /// The firmware does not know the context (yet), or is to forget it.
+        Unregistered => "the context is not registered",
+        /// More than 15.
+        Priority(u8) => "no priority {}",
         /// More streams than a submission may have.
         Streams { have: usize, max: usize } => "{have} streams, at most {max}",
         /// An empty, misaligned, oversized or unaddressable stream.
@@ -101,6 +111,12 @@ hw::errors! {
         GmuError { code: u32 } => "GMU firmware error {code:#x}",
         /// The GMU refused a message.
         Refused { id: u8, result: u32, error: u32 } => "GMU refused message {id}: result {result:#x}, error {error}",
+        /// The firmware wants memory that cannot be had, or makes no sense.
+        Memory { kind: u32 } => "no memory of kind {kind} for the GMU",
+        /// It does not stop asking for things.
+        Demands => "the GMU does not stop asking",
+        /// A context broke the GPU (`F2H_MSG_CONTEXT_BAD`).
+        Context { error: u32 } => "GMU reports error {error} of a context",
         /// A message queue holds something impossible, or is full.
         MessageQueue { index: u32 } => "GMU message queue is broken at {index:#x}",
         /// The core has no power where the ladder left it on.

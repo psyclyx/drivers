@@ -5,7 +5,9 @@ use crate::config::Config;
 use crate::fault::{Block, Capture, Position, Progress, SmmuFault};
 use crate::gmu::{Gmu, Tcm};
 use crate::hfi::{self, Ack, Incoming, Message, Queues, id};
-use crate::irq::{AO_TAKEN, Awake, GMU_TAKEN, IrqHandle, TAKEN, aperture};
+use crate::irq::{
+    AO_TAKEN, Awake, GMU_TAKEN, IrqHandle, SCHEDULED_GMU_TAKEN, SCHEDULED_TAKEN, TAKEN, aperture,
+};
 use crate::queue::{Doorbell, Queue, RB_CNTL, Table};
 use crate::regs::{
     self, AoIntr, CpGlobalInt, CpPipeInt, CxBusyStatus, FenceStatus, FwInitResult, GbifHalt,
@@ -13,8 +15,10 @@ use crate::regs::{
     SqeCntl, SwFuse, TcsStatus,
 };
 use crate::rpmh::Tables;
+use crate::sched::{Bell, Context, Provider, Scheduler};
 use crate::{Error, Fault, Invalid, Result, Wait, pm4};
 use core::future::Future;
+use gpu::Point;
 use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, Reg, Sleep, lifecycle, wait};
 
 /// Where the GPU is in its life. A step that fails or is cancelled leaves
@@ -78,6 +82,50 @@ hw::staged! {
 /// transaction would keep the bus from draining.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StallsTerminated;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// What the controller has to stop when it stops: a [`Queue`] or a
+/// [`Scheduler`].
+pub trait Work: sealed::Sealed {
+    /// Something has not ended, or a context is still closing.
+    #[doc(hidden)]
+    fn is_busy(&self) -> bool;
+    /// Take no more.
+    #[doc(hidden)]
+    fn quiesce(&mut self);
+    /// The power has gone.
+    #[doc(hidden)]
+    fn unplug(&mut self);
+}
+
+impl<D, const N: usize, const S: usize> sealed::Sealed for Queue<D, N, S> {}
+impl<D: DmaBuffer, const N: usize, const S: usize> Work for Queue<D, N, S> {
+    fn is_busy(&self) -> bool {
+        self.outstanding() > 0
+    }
+    fn quiesce(&mut self) {
+        self.live = false;
+    }
+    fn unplug(&mut self) {
+        Self::unplug(self);
+    }
+}
+
+impl<D, const C: usize, const N: usize, const S: usize> sealed::Sealed for Scheduler<D, C, N, S> {}
+impl<D: DmaBuffer, const C: usize, const N: usize, const S: usize> Work for Scheduler<D, C, N, S> {
+    fn is_busy(&self) -> bool {
+        self.outstanding() > 0 || self.is_closing()
+    }
+    fn quiesce(&mut self) {
+        self.live = false;
+    }
+    fn unplug(&mut self) {
+        self.power_lost();
+    }
+}
 
 /// What [`Controller::suspend`] found of the core's power.
 ///
@@ -199,6 +247,8 @@ pub struct Controller<M> {
     limits: bool,
     /// The GMU votes for average bandwidth. Asked once.
     averages: Option<bool>,
+    /// The firmware schedules the work.
+    scheduled: bool,
     /// Where the firmware's log goes on.
     log_index: u32,
     level: Level,
@@ -227,6 +277,7 @@ impl<M: Mmio> Controller<M> {
             ran: false,
             limits: false,
             averages: None,
+            scheduled: false,
             log_index: 0,
             level,
         }
@@ -266,6 +317,33 @@ impl<M: Mmio> Controller<M> {
             core: self.io.core.clone(),
             gmu: self.io.gmu.clone(),
             misc: self.io.misc.clone(),
+            causes: TAKEN,
+            host: GMU_TAKEN,
+        }
+    }
+
+    /// The same for a [`Scheduler`]. The firmware takes most causes of the
+    /// core for itself, and its own interrupt also says that work has ended.
+    #[must_use]
+    pub fn scheduler_irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            causes: SCHEDULED_TAKEN,
+            host: SCHEDULED_GMU_TAKEN,
+            ..self.irq_handle()
+        }
+    }
+
+    /// For the context that submits to a [`Scheduler`].
+    #[must_use]
+    pub fn bell(&self) -> Bell<M>
+    where
+        M: Clone,
+    {
+        Bell {
+            gmu: self.io.gmu.clone(),
         }
     }
 
@@ -429,6 +507,7 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
     {
         self.begin(hal, State::Prepared)?;
+        self.scheduled = false;
         self.limits = limits;
         let chip = self.cfg.chip;
         let io = &self.io.gmu;
@@ -585,6 +664,16 @@ impl<M: Mmio> Controller<M> {
                 match m {
                     Incoming::Ack(ack) if ack.answers(header) => return Ok(waiting.ready(ack)),
                     Incoming::Error { code } => return Err(Fault::GmuError { code }.into()),
+                    // For the scheduler, which looks later.
+                    Incoming::Ack(ack) if ack.request as u8 == id::UNREGISTER => queues.keep(m),
+                    Incoming::Bad(bad) => {
+                        queues.keep(m);
+                        // Then nothing is answered any more.
+                        if bad.is_fatal() {
+                            return Err(Fault::Context { error: bad.error }.into());
+                        }
+                    }
+                    Incoming::Platform { .. } => queues.keep(m),
                     _ => {}
                 }
             }
@@ -607,6 +696,24 @@ impl<M: Mmio> Controller<M> {
         let Level { core, memory } = self.level;
         self.vote(&gmu.tables, Some(core), Some(memory), None)?;
         self.begin(hal, State::Listening)?;
+        self.tell(hal, gmu, false).await?;
+        self.first_votes(hal, gmu).await?;
+        self.enter(hal, State::Managed);
+        Ok(())
+    }
+
+    /// The tables, and what the firmware may do. It takes no more of these
+    /// once it has the message that the core's firmware starts.
+    async fn tell<H, D, const R: usize>(
+        &self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        scheduled: bool,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
         let minor = gmu.versions().hfi_minor();
         let Gmu { queues, tables, .. } = gmu;
         let q = queues;
@@ -651,8 +758,45 @@ impl<M: Mmio> Controller<M> {
             let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_IFPC, after))?;
             self.answer(hal, q, sent).await?.value(minor)?;
         }
+        if scheduled {
+            // linux: gen8_hwsched_feature_ctrl()
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_SCHEDULER, 0))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
+            if self.cfg.scheduling.long_streams {
+                let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_LONG_STREAMS, 0))?;
+                self.answer(hal, q, sent).await?.value(minor)?;
+            }
+        }
         let sent = self.post(hal, q, &Message::new(id::CORE_START).with(&[0]))?;
         self.answer(hal, q, sent).await?.done()?;
+        if let (true, Some(p)) = (scheduled, self.cfg.scheduling.preemption) {
+            // linux: enable_preemption()
+            let how = Message::feature(hfi::FEATURE_PREEMPTION, p.data());
+            let sent = self.post(hal, q, &how)?;
+            self.answer(hal, q, sent).await?.value(minor)?;
+            // Bits 0 to 3 say for which rings, all four.
+            let limit = p.timeout_ms << 4 | 0xf;
+            let limit = Message::set_value(hfi::VALUE_BIN_TIME, 1, limit);
+            let sent = self.post(hal, q, &limit)?;
+            self.answer(hal, q, sent).await?.done()?;
+        }
+        Ok(())
+    }
+
+    /// The level to start with.
+    async fn first_votes<H, D, const R: usize>(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        let Level { core, memory } = self.level;
+        let minor = gmu.versions().hfi_minor();
+        let Gmu { queues, tables, .. } = gmu;
+        let q = queues;
         if self.averages.is_none() {
             // linux: gen8_gmu_first_boot(). A firmware that does not know
             // the question does not do it.
@@ -664,7 +808,6 @@ impl<M: Mmio> Controller<M> {
         let first = &self.vote(tables, Some(core), Some(memory), None)?;
         let sent = self.post(hal, q, first)?;
         self.answer(hal, q, sent).await?.done()?;
-        self.enter(hal, State::Managed);
         Ok(())
     }
 
@@ -745,17 +888,26 @@ impl<M: Mmio> Controller<M> {
         H: Hal + ?Sized,
         D: DmaBuffer,
     {
+        if self.scheduled {
+            return Err(Invalid::State.into());
+        }
         self.begin(hal, State::Managed)?;
+        self.power(hal).await?;
+        let q = &mut gmu.queues;
+        let sent = self.post(hal, q, &Message::new(id::START))?;
+        self.answer(hal, q, sent).await?.done()?;
+        self.enter(hal, State::Awake);
+        Ok(())
+    }
+
+    /// [`hold`](Self::hold), and see that it is so.
+    async fn power<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         self.hold(hal).await?;
         let power = self.io.gmu.read(regs::GMUCX_GFX_PWR_CLK_STATUS);
         let status = present(power.0)?;
         if !power.is_on() {
             return Err(Fault::CoreOff { status }.into());
         }
-        let q = &mut gmu.queues;
-        let sent = self.post(hal, q, &Message::new(id::START))?;
-        self.answer(hal, q, sent).await?.done()?;
-        self.enter(hal, State::Awake);
         Ok(())
     }
 
@@ -992,7 +1144,7 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
         M: Clone,
     {
-        if self.state != State::Configured {
+        if self.state != State::Configured || self.scheduled {
             return Err(Invalid::State.into());
         }
         queue.restart(kernel)?;
@@ -1075,6 +1227,9 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
         M: Clone,
     {
+        if self.scheduled {
+            return Err(Invalid::State.into());
+        }
         self.begin(hal, State::Booted)?;
         match exit {
             SecureExit::ZapLoaded => {
@@ -1085,24 +1240,34 @@ impl<M: Mmio> Controller<M> {
                 self.io.core.write(regs::RBBM_SECVID_TRUST_CNTL, 0);
             }
         }
-        // Lost while the GPU was secure.
+        self.guard_memory();
+        queue.remember(self.recorder());
+        self.point_at(Pipe::None);
+        self.gate_clocks(hal).await?;
+        self.enter(hal, State::Open);
+        Ok(())
+    }
+
+    /// Lost while the GPU was secure.
+    fn guard_memory(&self) {
         let whole = self.cfg.chip.statics.iter();
         let guard = regs::RB_GC_GMEM_PROTECT;
         if let Some(w) = whole.clone().find(|w| w.offset == guard.offset) {
             self.put_banked(guard, &[Pipe::Br], |_| w.value);
         }
+    }
+
+    /// Reads registers by pipe and number. Leaves the aperture where the last
+    /// one was.
+    fn recorder(&self) -> impl FnMut(Pipe, u32) -> u32 + '_ {
         let mut at = Pipe::None;
-        queue.remember(|pipe, reg| {
+        move |pipe, reg| {
             if pipe != at {
                 self.point_at(pipe);
                 at = pipe;
             }
             self.io.core.read(Reg::<u32>::new(reg as usize * 4))
-        });
-        self.point_at(Pipe::None);
-        self.gate_clocks(hal).await?;
-        self.enter(hal, State::Open);
-        Ok(())
+        }
     }
 
     /// `gen8_hwcg_set()`.
@@ -1153,6 +1318,391 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
 
+    // ---- the ladder with the firmware's scheduler ----------------------------
+
+    /// All rungs for a [`Scheduler`], as [`start`](Self::start) for a
+    /// [`Queue`]. The GMU's context bank has to map
+    /// [`Scheduler::mappings`] too, and `kernel` and every other space
+    /// [`Scheduler::globals`]. `memory` finds what the firmware asks for.
+    ///
+    /// Afterwards [`resume`](Self::resume) if there was work.
+    pub async fn start_scheduled<
+        H,
+        D,
+        E,
+        P,
+        F,
+        const R: usize,
+        const C: usize,
+        const N: usize,
+        const S: usize,
+    >(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        platform: &mut P,
+        memory: &mut F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+        P: Platform,
+        F: Provider<E>,
+        M: Clone,
+    {
+        if self.state != State::Asleep {
+            return Err(Invalid::State.into());
+        }
+        let limits = platform
+            .init_registers(self.limits_wanted())
+            .await
+            .map_err(|_| Fault::SecureRegisters)?;
+        self.prepare(hal, platform.ticks()).await?;
+        self.load_scheduled(hal, gmu, work, limits)?;
+        platform.vote_memory().await.map_err(|_| Fault::Bandwidth)?;
+        self.start_gmu(hal, gmu).await?;
+        self.announce_scheduled(hal, gmu, work, memory).await?;
+        platform
+            .open_aperture()
+            .await
+            .map_err(|_| Fault::Aperture)?;
+        self.wake_scheduled(hal).await?;
+        self.configure(hal)?;
+        self.boot_scheduled(hal, gmu, work).await?;
+        let exit = platform.load_zap().await.map_err(|_| Fault::Zap)?;
+        self.leave_secure_scheduled(hal, gmu, work, exit).await?;
+        self.accept(hal, work)
+    }
+
+    /// Rung 2: [`load`](Self::load), and where the firmware finds the
+    /// scheduler's parameters.
+    pub fn load_scheduled<H, D, E, const R: usize, const C: usize, const N: usize, const S: usize>(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        limits: bool,
+    ) -> Result<()>
+    where
+        H: Diag + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+    {
+        self.load(hal, gmu, limits)?;
+        self.scheduled = true;
+        let chip = self.cfg.chip;
+        // linux: gen8_get_gmem_size()
+        work.prepare(chip.gmem / u32::from(chip.slices) * self.slices.count_ones());
+        work.preempts = self.cfg.scheduling.preemption.is_some();
+        let va = work.parameters_va();
+        self.io.gmu.write(regs::GMUCX_GENERAL_11, va);
+        Ok(())
+    }
+
+    /// Rung 4: [`announce`](Self::announce), and the firmware has the memory
+    /// it wants (`gen8_hwsched_hfi_start()`). Proves that `memory` maps
+    /// things for the GMU.
+    pub async fn announce_scheduled<
+        H,
+        D,
+        E,
+        F,
+        const R: usize,
+        const C: usize,
+        const N: usize,
+        const S: usize,
+    >(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        memory: &mut F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+        F: Provider<E>,
+    {
+        if !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        let Level { core, memory: bus } = self.level;
+        self.vote(&gmu.tables, Some(core), Some(bus), None)?;
+        self.begin(hal, State::Listening)?;
+        self.tell(hal, gmu, true).await?;
+        self.settle_in(hal, gmu, work, memory).await?;
+        // linux: gen8_hwsched_enable_async_hfi()
+        let mask = HostIntr(!SCHEDULED_GMU_TAKEN.0);
+        self.io.gmu.write(regs::GMUCX_GMU2HOST_INTR_MASK, mask);
+        self.first_votes(hal, gmu).await?;
+        self.enter(hal, State::Managed);
+        Ok(())
+    }
+
+    /// Send the start message and serve the firmware until it answers
+    /// (`send_start_msg()`).
+    async fn settle_in<H, D, E, F, const R: usize, const C: usize, const N: usize, const S: usize>(
+        &self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        memory: &mut F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+        F: Provider<E>,
+    {
+        let io = &self.io.gmu;
+        let q = &mut gmu.queues;
+        let start = self.post(hal, q, &Message::new(id::START))?;
+        // As often as Linux has room for, and then some counters.
+        for _ in 0..crate::sched::REQUESTS * 8 {
+            let bound = self.cfg.timeouts.message;
+            let mut waiting = wait::Paced::start(hal, Wait::Start, bound);
+            let message = loop {
+                let info = io.read(regs::GMUCX_GMU2HOST_INTR_INFO);
+                present(info.0)?;
+                if info.is_set(HostIntr::MSGQ) {
+                    let answer = HostIntr(0).with(HostIntr::MSGQ, 1);
+                    io.write(regs::GMUCX_GMU2HOST_INTR_CLR, answer);
+                    hal.fence(Fence::Full);
+                }
+                if let Some(m) = q.receive(hal)? {
+                    break waiting.ready(m);
+                }
+                self.firmware()?;
+                waiting.not_yet(info.0).await?;
+            };
+            let reply = match message {
+                Incoming::Ack(ack) if ack.answers(start) => return ack.done().map(|_| ()),
+                Incoming::Memory(request) => work.grant(&request, memory).await?,
+                Incoming::Counter {
+                    header,
+                    group,
+                    countable,
+                } => Message::no_counter(header, group, countable),
+                Incoming::Error { code } => return Err(Fault::GmuError { code }.into()),
+                Incoming::Bad(bad) if bad.is_fatal() => {
+                    return Err(Fault::Context { error: bad.error }.into());
+                }
+                Incoming::Platform { .. } => {
+                    q.keep(message);
+                    continue;
+                }
+                // An answer to a message whose sender was cancelled, the
+                // trace buffer, and what is only worth a look later.
+                _ => continue,
+            };
+            // What the firmware will find there before the answer.
+            hal.fence(Fence::DmaWrite);
+            self.post(hal, q, &reply)?;
+        }
+        Err(Fault::Demands.into())
+    }
+
+    /// Rung 5: the core has power and stays on. The start message has gone
+    /// before.
+    pub async fn wake_scheduled<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        if !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        self.begin(hal, State::Managed)?;
+        self.power(hal).await?;
+        self.enter(hal, State::Awake);
+        Ok(())
+    }
+
+    /// Rung 7: the firmware starts the microcode, which runs `CP_ME_INIT`
+    /// (`gen8_hwsched_cp_init()`). Proves the SMMU, the globals and the
+    /// microcode.
+    pub async fn boot_scheduled<
+        H,
+        D,
+        E,
+        const R: usize,
+        const C: usize,
+        const N: usize,
+        const S: usize,
+    >(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &Scheduler<E, C, N, S>,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+    {
+        if !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        self.begin(hal, State::Configured)?;
+        let core = &self.io.core;
+        core.write(regs::RBBM_INT_CLEAR_CMD, RbbmInt0(u32::MAX));
+        core.write(regs::RBBM_INT_0_MASK, SCHEDULED_TAKEN);
+        let (lo, hi) = (regs::CP_SQE_INSTR_BASE_LO, regs::CP_SQE_INSTR_BASE_HI);
+        self.put_wide(lo, hi, work.microcode_va());
+        let init = pm4::me_init(work.restore_va());
+        self.packets(hal, gmu, Wait::Boot, &init).await?;
+        self.enter(hal, State::Booted);
+        Ok(())
+    }
+
+    /// Have the firmware run kernel packets, and wait until nothing is busy
+    /// (`submit_raw_cmds()`).
+    async fn packets<H, D, const R: usize>(
+        &self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        what: Wait,
+        packets: &[u32],
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        let q = &mut gmu.queues;
+        let sent = self.post(hal, q, &Message::new(id::PACKETS).with(packets))?;
+        self.answer(hal, q, sent).await?.done()?;
+        let look = || match self.quiet() {
+            Ok(quiet) => quiet.then_some(Ok(())),
+            Err(e) => Some(Err(e)),
+        };
+        wait::until(hal, what, self.cfg.timeouts.command, look).await?
+    }
+
+    /// Rung 8, as [`leave_secure`](Self::leave_secure).
+    pub async fn leave_secure_scheduled<
+        H,
+        D,
+        E,
+        const R: usize,
+        const C: usize,
+        const N: usize,
+        const S: usize,
+    >(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        exit: SecureExit,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+    {
+        if !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        self.begin(hal, State::Booted)?;
+        match exit {
+            SecureExit::ZapLoaded => {
+                let leave = pm4::leave_secure();
+                self.packets(hal, gmu, Wait::Secure, &leave).await?;
+            }
+            SecureExit::TrustRegister => {
+                self.io.core.write(regs::RBBM_SECVID_TRUST_CNTL, 0);
+            }
+        }
+        self.guard_memory();
+        work.remember(self.recorder());
+        self.point_at(Pipe::None);
+        // The list before the core may collapse and need it.
+        hal.fence(Fence::DmaWrite);
+        self.gate_clocks(hal).await?;
+        self.enter(hal, State::Open);
+        Ok(())
+    }
+
+    /// Rung 9: let the core go. From here on the firmware wakes it for work.
+    pub fn accept<H, E, const C: usize, const N: usize, const S: usize>(
+        &mut self,
+        hal: &H,
+        work: &mut Scheduler<E, C, N, S>,
+    ) -> Result<()>
+    where
+        H: Diag + ?Sized,
+        E: DmaBuffer,
+    {
+        if !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        self.begin(hal, State::Open)?;
+        self.release();
+        work.live = true;
+        self.enter(hal, State::Running);
+        Ok(())
+    }
+
+    /// Make a context known to the firmware, so that it takes work. Needed
+    /// after [`Scheduler::open`], and again after each power-up unless
+    /// [`resume`](Self::resume) has done it. Does nothing if it is known.
+    ///
+    /// If this fails or times out the GMU is stuck: recover.
+    pub async fn register<H, D, E, const R: usize, const C: usize, const N: usize, const S: usize>(
+        &self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        context: Context,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+    {
+        if self.state != State::Running || !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        let q = &mut gmu.queues;
+        for i in 0..2 {
+            let Some(messages) = work.introduce(context)? else {
+                return Ok(());
+            };
+            let sent = self.post(hal, q, &messages[i])?;
+            self.answer(hal, q, sent).await?.done()?;
+        }
+        work.introduced(context);
+        Ok(())
+    }
+
+    /// Hand over what [`Scheduler::settle`] left, in the old order and under
+    /// the old numbers. Work that `keep` refuses is dropped: refuse that of
+    /// contexts whose work must not run any more, and close them. Contexts
+    /// without work wait for [`register`](Self::register).
+    ///
+    /// If it fails or is cancelled, call it again or recover.
+    pub async fn resume<H, D, E, const R: usize, const C: usize, const N: usize, const S: usize>(
+        &self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        work: &mut Scheduler<E, C, N, S>,
+        keep: impl FnMut(Context, Point) -> bool,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+        M: Clone,
+    {
+        if self.state != State::Running || !self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        work.sort_out(keep);
+        while let Some(context) = work.unregistered() {
+            self.register(hal, gmu, work, context).await?;
+        }
+        work.hand_over(hal, &self.bell());
+        Ok(())
+    }
+
     // ---- down ------------------------------------------------------------
 
     /// The orderly way down, step 1: accept no more work and wait for the
@@ -1161,20 +1711,16 @@ impl<M: Mmio> Controller<M> {
     /// Then [`slumber`](Self::slumber), cut the power, and
     /// [`power_lost`](Self::power_lost). If either step fails, go on with
     /// [`abort`](Self::abort).
-    pub async fn stop<H, D, const N: usize, const S: usize>(
-        &mut self,
-        hal: &H,
-        queue: &mut Queue<D, N, S>,
-    ) -> Result<()>
+    pub async fn stop<H, W>(&mut self, hal: &H, work: &mut W) -> Result<()>
     where
         H: Sleep + Diag + ?Sized,
-        D: DmaBuffer,
+        W: Work,
     {
-        if self.state == State::Running && queue.outstanding() > 0 {
+        if self.state == State::Running && work.is_busy() {
             return Err(Invalid::Busy.into());
         }
         self.begin(hal, State::Running)?;
-        queue.live = false;
+        work.quiesce();
         // The last words of the ring come after its last fence.
         self.hold(hal).await?;
         let look = || match self.quiet() {
@@ -1312,17 +1858,13 @@ impl<M: Mmio> Controller<M> {
     /// [`sleep`](Self::sleep), cut CX, [`power_lost`](Self::power_lost),
     /// [`Queue::settle`], power up, [`start`](Self::start),
     /// [`Queue::replay`].
-    pub fn abort<H, D, const N: usize, const S: usize>(
-        &mut self,
-        hal: &H,
-        queue: &mut Queue<D, N, S>,
-    ) -> Result<Option<Capture>>
+    pub fn abort<H, W>(&mut self, hal: &H, work: &mut W) -> Result<Option<Capture>>
     where
         H: Diag + ?Sized,
-        D: DmaBuffer,
+        W: Work,
     {
         self.powered()?;
-        queue.live = false;
+        work.quiesce();
         self.enter(hal, State::Unsettled);
         let core = &self.io.core;
         let capture = match Awake::hold(&self.io.gmu)? {
@@ -1400,15 +1942,12 @@ impl<M: Mmio> Controller<M> {
     ///
     /// Address spaces that no outstanding submission needs may be retired
     /// from here on.
-    pub fn power_lost<H, D, const N: usize, const S: usize>(
-        &mut self,
-        hal: &H,
-        queue: &mut Queue<D, N, S>,
-    ) where
+    pub fn power_lost<H, W>(&mut self, hal: &H, work: &mut W)
+    where
         H: Diag + ?Sized,
-        D: DmaBuffer,
+        W: Work,
     {
-        queue.unplug();
+        work.unplug();
         self.enter(hal, State::Asleep);
     }
 

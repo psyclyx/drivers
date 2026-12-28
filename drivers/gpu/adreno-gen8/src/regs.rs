@@ -230,7 +230,7 @@ hw::bitfield! {
 hw::bitfield! {
     /// `GMUCX_GMU2HOST_INTR_*` (`HFI_IRQ_*`).
     pub struct HostIntr(u32) {
-        /// A message or an acknowledgement. Polled, so never unmasked.
+        /// A message or an acknowledgement. Unmasked only for a scheduler.
         MSGQ: [0],
         SIDEMSGQ: [1],
         /// Something for the log.
@@ -673,7 +673,8 @@ hw::regs! {
         GMUCX_GMU2HOST_INTR_INFO: HostIntr = gmu(0x1f992), unordered;
         /// Causes that do not reach the line.
         GMUCX_GMU2HOST_INTR_MASK: HostIntr = gmu(0x1f993), unordered;
-        /// Bit 0 announces a message. Bits 16 and up are requests.
+        /// Bit 0 announces a message, bits 2 to 5 work for a ring. Bits 16
+        /// and up are requests.
         GMUCX_HOST2GMU_INTR_SET: u32 = gmu(0x1f994);
         /// Address and size of the log.
         GMUCX_GENERAL_8: u32 = gmu(0x1f9c8), unordered;
@@ -681,7 +682,7 @@ hw::regs! {
         GMUCX_GENERAL_9: u32 = gmu(0x1f9c9), unordered;
         /// Chip revision.
         GMUCX_GENERAL_10: u32 = gmu(0x1f9ca), unordered;
-        /// Address of the table of resource sizes.
+        /// Address of the scheduler's parameters (`GMU_VRB`).
         GMUCX_GENERAL_11: u32 = gmu(0x1f9cb), unordered;
         /// Clears causes.
         GMUAO_AO_HOST_INTERRUPT_CLR: AoIntr = gmu(0x23b04), unordered;

@@ -36,6 +36,18 @@ pub(crate) const GMU_TAKEN: HostIntr = HostIntr(0)
     .with(HostIntr::DBGQ, 1)
     .with(HostIntr::CM3_FAULT, 1);
 
+/// `GEN8_HWSCHED_INT_MASK`.
+pub(crate) const SCHEDULED_TAKEN: RbbmInt0 = RbbmInt0(0)
+    .with(RbbmInt0::AHB_ERROR, 1)
+    .with(RbbmInt0::ATB_ASYNCFIFO_OVERFLOW, 1)
+    .with(RbbmInt0::ATB_BUS_OVERFLOW, 1)
+    .with(RbbmInt0::UCHE_OOB_ACCESS, 1)
+    .with(RbbmInt0::UCHE_TRAP, 1)
+    .with(RbbmInt0::TSB_WRITE_ERROR, 1);
+
+/// The same with a scheduler, which says that work has ended.
+pub(crate) const SCHEDULED_GMU_TAKEN: HostIntr = GMU_TAKEN.with(HostIntr::MSGQ, 1);
+
 /// `GMU_AO_INT_MASK`.
 pub(crate) const AO_TAKEN: AoIntr = AoIntr(0)
     .with(AoIntr::WDOG_BITE, 1)
@@ -49,6 +61,9 @@ pub struct IrqHandle<M> {
     pub(crate) core: M,
     pub(crate) gmu: M,
     pub(crate) misc: M,
+    /// The causes to take from the core, and from the firmware.
+    pub(crate) causes: RbbmInt0,
+    pub(crate) host: HostIntr,
 }
 
 /// One interrupt of the core, as data.
@@ -142,7 +157,7 @@ impl<M: Mmio> IrqHandle<M> {
         if latched.is_all_ones() {
             return Err(Error::Gone);
         }
-        let causes = RbbmInt0(latched.0 & TAKEN.0);
+        let causes = RbbmInt0(latched.0 & self.causes.0);
         if causes.0 == 0 {
             return Ok(Taken::Nothing);
         }
@@ -214,7 +229,7 @@ impl<M: Mmio> IrqHandle<M> {
             always_on: AoIntr(always_on.0 & AO_TAKEN.0),
             // The others are somebody's answer, and that somebody clears
             // them.
-            host: HostIntr(host.0 & GMU_TAKEN.0),
+            host: HostIntr(host.0 & self.host.0),
         };
         if irq.always_on.0 != 0 {
             self.gmu
@@ -259,6 +274,12 @@ impl<M: Mmio> Drop for Awake<'_, M> {
 }
 
 impl GmuIrq {
+    /// Look at [`Scheduler::service`](crate::Scheduler::service).
+    #[must_use]
+    pub const fn has_messages(&self) -> bool {
+        self.host.is_set(HostIntr::MSGQ)
+    }
+
     /// The GMU's watchdog bit or its processor crashed: recover, with this
     /// as the cause. The rest is for the log.
     #[must_use]

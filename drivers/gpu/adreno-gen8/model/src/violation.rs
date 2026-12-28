@@ -18,6 +18,14 @@ pub enum Violation {
     CommandQueue,
     /// A message at the wrong time, by number.
     Early(u8),
+    /// The scheduler's parameters or its trace buffer are not what the
+    /// firmware expects.
+    Parameters,
+    /// Memory of this kind that the firmware asked for is not there, not
+    /// clear, or not the same as last time.
+    Memory(u32),
+    /// A context's queue holds something else than work of that context.
+    ContextQueue,
     /// The ring was started with the bus halted.
     StartedWhileHalted,
     /// The GPU was started before this was set.
@@ -82,6 +90,8 @@ pub enum Injection {
     Refuse(u8),
     /// It answers this message as an unknown one.
     Unknown(u8),
+    /// It reports this error of what runs, now (`GMU_GPU_*`).
+    Bad(u32),
     /// It puts an answer to nobody in front of the next one, once.
     StaleAnswer,
     /// It writes something for the log, now.

@@ -114,6 +114,35 @@ pub struct Stream {
     pub dwords: u32,
 }
 
+impl Stream {
+    /// Can it be a stream at all?
+    #[inline]
+    pub(crate) fn check(&self, chip: &Chip) -> Result<()> {
+        let end = self.va.checked_add(u64::from(self.dwords) * 4);
+        let fits = self.va.is_multiple_of(4) && end.is_some_and(|e| e <= 1 << chip.va_bits);
+        if self.dwords == 0 || self.dwords > pm4::IB_SIZE_MASK || !fits {
+            return Err(Invalid::Stream { va: self.va }.into());
+        }
+        Ok(())
+    }
+}
+
+/// On-chip memory hides whatever is mapped there.
+pub(crate) fn check_globals(
+    chip: &Chip,
+    base: u64,
+    span: u64,
+) -> core::result::Result<(), Invalid> {
+    let end = base.checked_add(span);
+    let hidden = chip.gmem_base + u64::from(chip.gmem);
+    if !base.is_multiple_of(PAGE as u64)
+        || end.is_none_or(|end| base < hidden && end > chip.gmem_base)
+    {
+        return Err(Invalid::Globals { base });
+    }
+    Ok(())
+}
+
 /// A submission in the ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "if it was not delivered, flush has to repeat the write"]
@@ -257,15 +286,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             if code_len > UCODE_MAX {
                 return Err(Invalid::Image);
             }
-            // On-chip memory hides whatever is mapped there.
-            let end = base.checked_add(SPAN);
-            let hidden = chip.gmem_base + u64::from(chip.gmem);
-            if !base.is_multiple_of(PAGE as u64)
-                || end.is_none_or(|end| base < hidden && end > chip.gmem_base)
-            {
-                return Err(Invalid::Globals { base });
-            }
-            Ok(())
+            check_globals(chip, base, SPAN)
         };
         if let Err(e) = check() {
             return Err((e.into(), pages));
@@ -415,11 +436,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             return Err(Invalid::Streams { have, max: S }.into());
         }
         for s in streams {
-            let end = s.va.checked_add(u64::from(s.dwords) * 4);
-            let fits = s.va.is_multiple_of(4) && end.is_some_and(|e| e <= 1 << self.chip.va_bits);
-            if s.dwords == 0 || s.dwords > pm4::IB_SIZE_MASK || !fits {
-                return Err(Invalid::Stream { va: s.va }.into());
-            }
+            s.check(self.chip)?;
         }
         if (0..self.len).any(|i| self.record(i).stage == Stage::Queued) {
             return Err(Invalid::Replay.into());
@@ -782,36 +799,42 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         self.word(PROBE)
     }
 
-    /// Fill the list of registers to restore with what they hold now
-    /// (`gen8_patch_pwrup_reglist()`). `read` gets a pipe and a register's
-    /// number.
-    pub(crate) fn remember(&mut self, mut read: impl FnMut(Pipe, u32) -> u32) {
-        let chip = self.chip;
-        let mut at = 16;
-        let mut put = |mem: &mut D, words: &[u32]| {
-            for w in words {
-                mem.write_u32_le(at, *w);
-                at += 4;
-            }
-        };
-        let mem = &mut self.restore;
-        let (mut early, mut late, mut banked) = (0u32, 0u32, 0u32);
-        for reg in chip.ifpc_list() {
-            put(mem, &[reg, read(Pipe::None, reg)]);
-            early += 1;
-        }
-        for reg in chip.restore_list() {
-            put(mem, &[reg, read(Pipe::None, reg)]);
-            late += 1;
-        }
-        for (pipe, reg) in chip.banked_list() {
-            put(mem, &[(pipe as u32) << 12, reg, read(pipe, reg)]);
-            banked += 1;
-        }
-        // Behind a lock of three words that nobody holds.
-        mem.write_u32_le(12, early | late << 8 | banked << 16);
-        mem.sync_for_device(0, PAGE);
+    pub(crate) fn remember(&mut self, read: impl FnMut(Pipe, u32) -> u32) {
+        remember(self.chip, &mut self.restore, read);
     }
+}
+
+/// Fill the list of registers to restore with what they hold now
+/// (`gen8_patch_pwrup_reglist()`). `read` gets a pipe and a register's
+/// number.
+pub(crate) fn remember<D: DmaBuffer>(
+    chip: &Chip,
+    mem: &mut D,
+    mut read: impl FnMut(Pipe, u32) -> u32,
+) {
+    let mut at = 16;
+    let mut put = |mem: &mut D, words: &[u32]| {
+        for w in words {
+            mem.write_u32_le(at, *w);
+            at += 4;
+        }
+    };
+    let (mut early, mut late, mut banked) = (0u32, 0u32, 0u32);
+    for reg in chip.ifpc_list() {
+        put(mem, &[reg, read(Pipe::None, reg)]);
+        early += 1;
+    }
+    for reg in chip.restore_list() {
+        put(mem, &[reg, read(Pipe::None, reg)]);
+        late += 1;
+    }
+    for (pipe, reg) in chip.banked_list() {
+        put(mem, &[(pipe as u32) << 12, reg, read(pipe, reg)]);
+        banked += 1;
+    }
+    // Behind a lock of three words that nobody holds.
+    mem.write_u32_le(12, early | late << 8 | banked << 16);
+    mem.sync_for_device(0, PAGE);
 }
 
 /// The page holds the lists of every chip.

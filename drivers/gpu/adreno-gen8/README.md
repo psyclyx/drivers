@@ -4,8 +4,9 @@ The GPU of the SM8850 ("canoe"), chip id `0x44050a01`. Unlike the A619 it
 sits behind a GMU: a small processor whose firmware owns the core's power.
 The driver loads that firmware, tells it what rails and buses each level
 needs, sets the static registers, starts the command processor (CP), runs
-submissions in per-process address spaces and recovers from hangs. Model-only:
-it has never run on the phone.
+submissions in per-process address spaces and recovers from hangs. The
+firmware can schedule the work, as on the phone, or the host writes the ring
+itself. Model-only: it has never run on the phone.
 
 This is a crate of its own beside [`pure-adreno`](../adreno). Power, the ring's
 packets, protection, faults and completion all work differently, so the A619's
@@ -25,6 +26,7 @@ timelines) is in `subsys/gpu`.
 | Packets, submission, table switch | vendor `adreno_gen8_ringbuffer.c`, `adreno_iommu.c` |
 | Collapse between frames, dropped write pointers | vendor `gen8_fenced_write()` |
 | Way down, recovery order | vendor `gen8_gmu_power_off()`, `gen8_gmu_pwrctrl_suspend()`; upstream `a8xx_recover()` |
+| Scheduling by the firmware: contexts, dispatch, memory it asks for, preemption, reports of failures | vendor `adreno_gen8_hwsched.c`, `adreno_gen8_hwsched_hfi.c`, `adreno_hwsched.c`, `adreno_hfi.h` |
 | Interrupts, page-fault decode | vendor `gen8_irq_handler()`, `gen8_iommu_fault_block()` |
 | Hang policy | upstream `msm_gpu.c`, `a6xx_progress()` |
 
@@ -39,6 +41,8 @@ any other.
 | `Gmu<D, R>` | control | the firmware's memory, message queues, log, power tables |
 | `Queue<D, N, S>` | data | ring, shared page, microcode, up to `N` submissions of `S` streams |
 | `Doorbell<M>` | data | the write pointer register |
+| `Scheduler<D, C, N, S>` | data | in place of `Queue`: up to `C` contexts with a queue each, `N` submissions among them, and the memory the firmware asked for |
+| `Bell<M>` | data | the register that wakes the firmware |
 | `IrqHandle<M>` | interrupt | status and clear registers |
 | `Watchdog` | control | deadline of the submission at the head |
 
@@ -50,6 +54,39 @@ and each has caches of its own. At the end of a submission BV cleans and
 stores its fence, BR waits for that, cleans, stores the fence that counts and
 raises the interrupt. Ring packets write with privilege and stream packets
 without, so no stream can forge a fence.
+
+## Two ways to submit
+
+| | `Queue` | `Scheduler` |
+| --- | --- | --- |
+| Start | `Controller::start` | `Controller::start_scheduled` |
+| Who writes the ring and switches spaces | host | firmware |
+| Submission | `submit`, then `flush` if it was not delivered | `submit`: a message in the context's queue and a doorbell |
+| Order | one after the other | in order per context; by priority, then as the firmware likes |
+| Preemption | none | between four levels of priority (`Config::scheduling`) |
+| Core's interrupts | host | firmware, except bus and memory errors |
+| Hangs | `Watchdog` | the firmware reports them: `Event::Failed` |
+| Completion | fence in memory | number in memory, per context |
+| After recovery | `replay` | `resume` |
+
+Choose one per power-up: the steps of the two do not mix, and each refuses the
+other's (`Invalid::State`). In both, memory decides what is done. The
+firmware's `TS_RETIRE` message is only a reason to look.
+
+Setting up the scheduler:
+
+1. `Scheduler::new` with its pages and the room behind the globals for what
+   the firmware asks for. Map `Scheduler::mappings` for the GMU and
+   `Scheduler::globals` in every space.
+2. `start_scheduled` calls your `Provider` for each piece of memory the
+   firmware wants at its first start. Later starts reuse them.
+3. `open` a context in a space, then `register` it. The firmware forgets all
+   contexts when it loses power: register again, or let `resume` do it.
+4. On a GMU interrupt with `GmuIrq::has_messages`: `service` until `None`,
+   then `poll` until `None`. Do the same after every controller call that
+   waits for the firmware, which may have taken the interrupt's cause.
+5. `close` a context and wait for `Event::Closed` before its space goes. If
+   `is_overdue` says so, recover.
 
 ## What the embedder does
 
@@ -96,7 +133,13 @@ Recovery, also after a step that failed or was cancelled:
 | 8 | embedder | power up as above |
 | 9 | driver | `Queue::replay(keep)`: the rest, in order, under their old numbers |
 
-The caller keeps the buffers of `Queue` and `Gmu` until CX is off, and a space
+With the scheduler the table is the same, with `Scheduler::settle` and
+`Controller::resume`. `Settled::condemned` says that Linux would refuse the
+context's work from here on (it ran too long or used a fused-off unit): refuse
+it in `keep` and close the context. If nobody is named and nothing failed, all
+of it runs again. Bound how often you allow that.
+
+The caller keeps the buffers of `Queue`, `Scheduler` and `Gmu` until CX is off, and a space
 as long as `Queue::holds` names its table.
 
 ## What a hostile stream can still do
@@ -120,7 +163,12 @@ table in the SMMU's record is only a hint.
 
 | Difference | From | Why |
 | --- | --- | --- |
-| The host writes the ring, not the GMU | vendor | the phone's kernel uses the hardware scheduler; this is the path of its `adreno_gen8_ringbuffer.c`, and upstream's |
+| Two modes in one crate | vendor | the phone's kernel only uses the firmware's scheduler; the ring is the path of its `adreno_gen8_ringbuffer.c`, and upstream's |
+| The firmware's scheduler starts cold each time | vendor | Linux can record the start messages and replay them (warm boot), and ask for a soft reset. Both only save time |
+| All preemption records are allocated at the first start | vendor | Linux adds the part for on-chip memory when a second context appears |
+| `settle` believes the number in memory before the firmware's report | vendor | work that has ended is done, even if the firmware names it |
+| The firmware gets no performance counter | vendor | Linux reserves one of the ones user space shares; here there is no such pool |
+| `close` does not wait | vendor | `Event::Closed` and a deadline of the same 30 seconds |
 | Each thread stores the number of a submission when it starts | both | without BV's, a fault in BV before BR arrives had no culprit, and replay repeated it for ever |
 | Fences are the kernel's ring packets only, in one page | vendor | no per-context memstore for user space |
 | `wake` reads the core's power before it sends `START` | vendor | says why the core is off, not that a message timed out |
@@ -131,18 +179,21 @@ table in the SMMU's record is only a hint.
 
 | Check | Evidence |
 | --- | --- |
-| T1 | 26 unit and property tests in `src/` |
-| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `random` 1, `audit` 4 |
-| T3 Kani | 7 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap |
-| Linux tables | `oracle` 5, with `GPU_REF_DIR` set: static registers, protection, filter weights and bus, restore lists, and every register number against the vendor's sources. They skip, and say so, without it |
-| Surprise removal | each register access of a path with work, a hang and its recovery ends in `Gone` |
-| Cancellation | every await of the ladder, the way down and recovery |
+| T1 | 29 unit and property tests in `src/` |
+| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `scheduler` 21, `random` 2, `audit` 4 |
+| T3 Kani | 10 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap, memory for the firmware is never smaller than asked, a doorbell names the ring of the context's priority, submissions fit a context's queue |
+| Linux tables | `oracle` 7, with `GPU_REF_DIR` set: static registers, protection, filter weights and bus, restore lists, every register number, and the scheduler's message, feature, memory and error numbers and message lengths, against the vendor's sources. They skip, and say so, without it |
+| Surprise removal | in each mode, each register access of a path with work, a hang and its recovery ends in `Gone` |
+| Cancellation | every await of both ladders, of the way down and of recovery |
 | Control futures | `Send`, each under 2 KiB in a debug build |
 | Bench | `datapath` compiles; no timing is claimed |
 
 The model is written from the same sources as the driver. Its head lists where
 those are silent and it had to choose: timing, what survives a collapse, how
-`CP_WAIT_TIMESTAMP` compares. A test that passes says nothing about these.
+`CP_WAIT_TIMESTAMP` compares. The firmware's scheduler is the largest such
+choice: only its messages are known, so the model's order of dispatch, its
+moments of preemption, what it asks memory for and when it calls a stream too
+long are made up. A test that passes says nothing about these.
 
 Each of these was taken out of the driver once, and at least one test failed:
 
@@ -165,6 +216,16 @@ Each of these was taken out of the driver once, and at least one test failed:
 | Only the causes read are cleared | `an_interrupt_is_cleared_narrowly` |
 | Fence after the answer queue's read index | `clean_path` |
 | Privilege bit cut from a stream's length | `a_privileged_stream_cannot_be_encoded` |
+| Scheduler: message before its index, index before the doorbell; numbers read before what they vouch for | `the_order_in_memory`, `clean_path` |
+| The restore list is fenced before the core may collapse | `clean_path` |
+| Contexts unregistered, their queues emptied and cleared memory cleared again after a power loss | `random_contexts_match_the_oracle` and most of `scheduler` |
+| Reports and goodbyes that come while another answer is awaited are kept; the first fatal report counts | `a_goodbye_in_between`, `a_bad_context` |
+| Numbers never given out are not believed | `numbers_of_nonsense` |
+| An old handle does not name a slot's next context; a closing context takes no work | `a_context_leaves` |
+| Nothing is submitted before the rest is back, which keeps the old order; dropped numbers are stored | `the_firmware_names_the_culprit` |
+| The doorbell of the context's level | `preemption` and most others |
+| The fault goes to the most urgent one that had started in that space | `whose_fault_among_the_interrupted` |
+| The same memory at later starts | `memory_for_the_firmware` and all that recover |
 
 Clearing the message interrupt could be left out unnoticed: the driver polls
 the queue anyway. Linux clears it, and so does this.
@@ -189,11 +250,19 @@ with `Features::collapse` off, and stop at the first failure. After each one:
 
 ## Known gaps
 
-* **Hardware scheduling** (`adreno_gen8_hwsched*.c`), which is what the phone's
-  own kernel uses: contexts, commands and fences as GMU messages. Without it
-  the GMU cannot wait for or signal hardware fences.
-* Preemption: one ring, one priority. A long job delays everyone for up to a
-  second.
+* Hardware fences: the firmware can wait for and signal those of
+  `qcom,hw-fence`. Until that is written its feature stays off, and
+  dependencies are the caller's.
+* With the scheduler: warm boot, soft reset, clock scaling by the firmware
+  (`gmu_based_dcvs`; levels come from `set_level`), changing the priority of an
+  open context, a list of streams longer than a message (`big_ib`), profiling,
+  statistics and the thermal feature. The firmware's trace buffer is there but
+  nobody reads it.
+* With firmware core 5.1.6 and later the GMU also takes the core's bus
+  interrupts. The driver leaves them where older ones have them.
+* Preemption without the firmware's scheduler (`adreno_gen8_preempt.c`): with
+  `Queue` there is one ring and one priority, and a long job delays everyone
+  for up to a second.
 * Low-priority compute (LPAC) and ray tracing queues (AQE).
 * Secure contexts and protected content.
 * Counters for user space, crash dumps beyond `Capture`, coresight.

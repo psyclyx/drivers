@@ -4,26 +4,9 @@ mod common;
 use adreno_gen8::{Error, Invalid, Outcome, Table, Verdict, Wait};
 use adreno_gen8_model::{Injection, Model, Stream};
 use common::*;
-use core::future::{Future, poll_fn};
-use core::task::Poll;
 use core::time::Duration;
 use gpu::{Point, Scope};
 use hw::time::us;
-
-/// Poll `f` up to `n` times, then drop it.
-fn cut<T>(s: &World, f: impl Future<Output = T>, n: usize) -> Option<T> {
-    let mut left = n;
-    let mut f = Box::pin(f);
-    let f = poll_fn(move |cx| match f.as_mut().poll(cx) {
-        Poll::Ready(v) => Poll::Ready(Some(v)),
-        Poll::Pending if left <= 1 => Poll::Ready(None),
-        Poll::Pending => {
-            left -= 1;
-            Poll::Pending
-        }
-    });
-    s.run_within(PATIENCE, f).expect("it ends")
-}
 
 /// What an embedder does when it does not know what state things are in.
 fn rescue(r: &mut Rig<'_>) {

@@ -127,6 +127,16 @@ impl Cp {
         let behind = |t: &Thread| t.read != self.write;
         matches!(self.engine, Engine::Running | Engine::Dead) && self.threads.iter().any(behind)
     }
+    /// Both threads at this place of a ring, with nothing to do.
+    pub(crate) fn restart(&mut self, at: u32) {
+        for t in &mut self.threads {
+            let (takes, pipe, free) = (t.takes, t.pipe, t.free);
+            *t = Thread::new(u32::from(pipe));
+            (t.takes, t.free, t.read) = (takes, free, at);
+            t.frames[0].at = u64::from(at);
+        }
+        self.write = at;
+    }
     pub(crate) fn wake(&mut self, now: Instant) {
         self.moved = now;
         for t in &mut self.threads {
@@ -418,6 +428,10 @@ impl Model {
         self.set(regs::CP_INTERRUPT_STATUS_GLOBAL.offset, global);
         let wanted = status & self.of_pipe(pipe, regs::CP_INTERRUPT_STATUS_MASK_PIPE) != 0
             && global & self.get(regs::CP_INTERRUPT_STATUS_MASK_GLOBAL.offset) != 0;
+        if self.gmu.sched.on {
+            // The firmware halts it, a choice like the rest of its scheduler.
+            self.cp.engine = Engine::Dead;
+        }
         if wanted {
             self.raise(RbbmInt0::CP_HW_ERROR.mask());
         }
@@ -627,7 +641,7 @@ impl Model {
         }
     }
     /// Write a thread's cache back.
-    fn clean(&mut self, cx: &mut Ctx, i: usize) {
+    pub(crate) fn clean(&mut self, cx: &mut Ctx, i: usize) {
         for (pa, w) in std::mem::take(&mut self.cp.threads[i].cache) {
             cx.write_u32_le(BusAddr(pa), w);
         }

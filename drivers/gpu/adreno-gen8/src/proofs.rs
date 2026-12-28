@@ -93,3 +93,47 @@ fn ranges_do_not_wrap() {
         assert!(inner.va >= outer.va);
     }
 }
+
+/// What the firmware asks for is rounded up, never down, to pages.
+#[kani::proof]
+fn memory_is_never_smaller_than_asked() {
+    let (bytes, align): (u32, u32) = (kani::any(), kani::any());
+    // Powers of two make the division cheap to prove.
+    kani::assume(align & 0xff <= 31 && align >> 8 & 0xff <= 31);
+    if let Some((at, size)) = crate::sched::sized(bytes, align) {
+        assert!(size >= bytes && size % 4096 == 0 && size > 0);
+        assert!(at.is_power_of_two() && at >= 4096);
+        assert!(size % (1 << (align >> 8 & 0xff)) == 0);
+    }
+}
+
+/// The firmware takes the ring from the priority, and the doorbell names the
+/// same one. No other flag reaches those bits.
+#[kani::proof]
+fn a_doorbell_names_the_contexts_ring() {
+    use crate::sched::{Kind, Options};
+    let options = Options {
+        priority: kani::any(),
+        patient: kani::any(),
+        kind: if kani::any() { Kind::Vulkan } else { Kind::Any },
+    };
+    kani::assume(options.priority <= 15);
+    let flags = options.flags();
+    assert!(flags >> 12 & 0xf == u32::from(options.priority));
+    assert!(flags >> 14 & 3 == u32::from(options.level()));
+    assert!(options.level() < 4);
+}
+
+/// A submission takes whole blocks of four words and all it needs, so `N`
+/// of them that fit in a queue never meet its read index.
+#[kani::proof]
+fn submissions_fit_a_contexts_queue() {
+    let (n, s): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(n > 0 && n <= 128 && s < 82);
+    let one = crate::sched::message_words(s);
+    assert!(one >= 8 + 3 * s && one % 4 == 0);
+    // The scheduler's own condition.
+    kani::assume(one < 256 && n * one < crate::sched::DEPTH as usize);
+    // The header's length has eight bits, and a full queue is not an empty one.
+    assert!(8 + 3 * s <= 0xff && (n * one) % crate::sched::DEPTH as usize != 0);
+}

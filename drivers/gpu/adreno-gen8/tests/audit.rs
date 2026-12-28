@@ -2,9 +2,11 @@
 #![allow(clippy::many_single_char_names, reason = "a and b are address spaces")]
 mod common;
 use adreno_gen8::regs::{CORE, GMU, GMU_BASE, MISC, MISC_BASE, RSCC, RSCC_BASE};
+use adreno_gen8::sched::{Event, MEMSTORE_BYTES, Options, PARAMETER_BYTES, Provider, Want};
 use adreno_gen8::{
     Controller, CorePower, Error, GmuPages, LOG_BYTES, Microcode, Outcome, Pages, Platform, Queue,
-    Refused, Result, SecureExit, StallsTerminated, Taken, Verdict, Watchdog, fw, hfi,
+    Refused, Result, Scheduler, SchedulerPages, SecureExit, StallsTerminated, Taken, Verdict,
+    Watchdog, fw, hfi,
 };
 use adreno_gen8_model::{Model, Stream};
 use common::*;
@@ -117,13 +119,114 @@ async fn path(s: &World, m: impl Mmio + Clone) -> Result<()> {
     Ok(())
 }
 
-fn run(k: u64) -> u64 {
+/// The same with the firmware's scheduler: work in two contexts, one that
+/// leaves, a hang, recovery and down.
+async fn scheduled_path(s: &World, m: impl Mmio + Clone) -> Result<()> {
+    let mut firmware = gmu(s);
+    let mut w = work(s, &firmware);
+    let kernel = space(s, w.globals(), 1, 0);
+    let mut find = Finder {
+        s,
+        asked: Vec::new(),
+        refuse: None,
+    };
+    let mut rest = Rest { s, refuse: None };
+    let mut gpu = Controller::new(windows(&m), config(), LEVEL);
+    let (bell, irq) = (gpu.bell(), gpu.scheduler_irq_handle());
+    let power = |firmware: &Gmu, w: &Work| {
+        s.with_device(|m, _| {
+            for page in w.mappings() {
+                m.maps.map_gmu(page.va, page.pa, page.len);
+            }
+        });
+        power_up(s, firmware, kernel);
+    };
+    power(&firmware, &w);
+    gpu.start_scheduled(s, &mut firmware, &mut w, &mut rest, &mut find)
+        .await?;
+    let (a, b) = (
+        space(s, w.globals(), 0x10, 7),
+        space(s, w.globals(), 0x11, 8),
+    );
+    let out = map(s, a, DATA, &[]);
+    let good = code(s, a, CODE, &Stream::new().draw(DATA, 0x77));
+    let hang = code(s, a, CODE + 0x1000, &Stream::new().hang());
+    let ca = w.open(a, Options::default(), 1)?;
+    let cb = w.open(b, Options::default(), 2)?;
+    gpu.register(s, &mut firmware, &mut w, ca).await?;
+    gpu.register(s, &mut firmware, &mut w, cb).await?;
+    w.submit(s, &bell, ca, &[good, good], false)?;
+    w.submit(s, &bell, cb, &[], true)?;
+    w.close(s, &mut firmware, &bell, cb, s.now())?;
+    w.submit(s, &bell, ca, &[hang], false)?;
+    w.submit(s, &bell, ca, &[good], false)?;
+    gpu.set_level(s, &mut firmware, Some(0), None, Some(100))
+        .await?;
+    let (mut seen, mut closed) = (Vec::new(), 0);
+    for recovered in [false, true] {
+        'busy: loop {
+            irq.take_irq()?;
+            irq.take_gmu_irq()?;
+            while let Some(e) = w.service(s, &mut firmware)? {
+                match e {
+                    Event::Closed(_) => closed += 1,
+                    Event::Failed(bad) => {
+                        assert!(!recovered, "{bad:?}");
+                        break 'busy;
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(done) = w.poll(s) {
+                seen.push((done.point.timeline, done.outcome));
+            }
+            if w.outstanding() == 0 {
+                break;
+            }
+            s.sleep(us(50)).await;
+        }
+        if recovered {
+            gpu.stop(s, &mut w).await?;
+            gpu.slumber(s, &mut firmware).await?;
+        } else {
+            gpu.abort(s, &mut w)?;
+            s.with_device(|m, _| m.terminate());
+            let core = gpu.suspend(s, StallsTerminated).await?;
+            if core.is_on() {
+                s.with_device(Model::cut_core);
+            }
+            gpu.sleep(s, core).await?;
+        }
+        s.with_device(Model::power_down);
+        gpu.power_lost(s, &mut w);
+        if !recovered {
+            w.settle(s, &mut firmware, HANG, None)?;
+            power(&firmware, &w);
+            gpu.start_scheduled(s, &mut firmware, &mut w, &mut rest, &mut find)
+                .await?;
+            gpu.resume(s, &mut firmware, &mut w, |_, _| true).await?;
+        }
+    }
+    let ends = |t| -> Vec<_> { seen.iter().filter(|e| e.0 == t).map(|e| e.1).collect() };
+    assert_eq!(
+        ends(1),
+        [Outcome::Done, Outcome::Failed(HANG), Outcome::Done]
+    );
+    assert_eq!((ends(2), closed), (vec![Outcome::Done], 1));
+    assert_eq!(words(&out, 1), [0x77]);
+    Ok(())
+}
+
+fn run(k: u64, scheduled: bool) -> u64 {
     let s = if k == u64::MAX { world() } else { quick() };
     let plan = Removal::after(k);
     let regs = Faulty::new(s.mmio(), &plan);
-    let result = s
-        .run_within(ms(200), path(&s, &regs))
-        .unwrap_or_else(|| panic!("hung at {k}"));
+    let result = if scheduled {
+        s.run_within(ms(200), scheduled_path(&s, &regs))
+    } else {
+        s.run_within(ms(200), path(&s, &regs))
+    };
+    let result = result.unwrap_or_else(|| panic!("hung at {k}"));
     if k == u64::MAX {
         result.unwrap();
         clean(&s);
@@ -141,15 +244,24 @@ fn run(k: u64) -> u64 {
 
 #[test]
 fn clean_path() {
-    assert!(run(u64::MAX) > 1000);
+    assert!(run(u64::MAX, false) > 1000);
+    assert!(run(u64::MAX, true) > 1000);
 }
 
 #[test]
 fn surprise_removal() {
-    let count = run(u64::MAX);
-    eprintln!("over {count} register accesses");
-    for k in 0..=count {
-        run(k);
+    for scheduled in [false, true] {
+        let count = run(u64::MAX, scheduled);
+        eprintln!("over {count} register accesses");
+        std::thread::scope(|t| {
+            for part in 0..6 {
+                t.spawn(move || {
+                    for k in (part..=count).step_by(6) {
+                        run(k, scheduled);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -177,6 +289,11 @@ fn futures_are_send_and_small() {
         }
         fn load_zap(&mut self) -> impl Future<Output = Answer<SecureExit>> {
             ready(Ok(SecureExit::ZapLoaded))
+        }
+    }
+    impl<D> Provider<D> for Yes {
+        fn provide(&mut self, _: &Want) -> impl Future<Output = Answer<Option<D>>> {
+            ready(Ok(None))
         }
     }
     /// Only `suspend` makes a `CorePower`, and it needs a device.
@@ -211,12 +328,22 @@ fn futures_are_send_and_small() {
     let mut gmu = adreno_gen8::Gmu::new(image, tables(), pages)
         .map_err(|e| e.0)
         .unwrap();
-    let mut gpu = Controller::new(windows(&ZeroMmio), config(), LEVEL);
-    let bell = gpu.doorbell();
     let kernel = adreno_gen8::Table {
         ttbr0: 0x1000,
         tag: 0,
     };
+    let pages = SchedulerPages {
+        memstore: mem(MEMSTORE_BYTES),
+        restore: mem(PAGE),
+        microcode: mem(PAGE),
+        parameters: mem(PARAMETER_BYTES),
+        contexts: [mem(PAGE), mem(PAGE)],
+    };
+    let w = Scheduler::<_, 2, 8, 4>::new(config().chip, &gmu, pages, &code, BASE, ROOM);
+    let mut w = w.map_err(|e| e.0).unwrap();
+    let c = w.open(kernel, Options::default(), 1).unwrap();
+    let mut gpu = Controller::new(windows(&ZeroMmio), config(), LEVEL);
+    let bell = gpu.doorbell();
     let sizes = [
         (
             "start",
@@ -230,6 +357,16 @@ fn futures_are_send_and_small() {
             measured(gpu.set_level(&h, &mut gmu, None, None, None)),
         ),
         ("flush", measured(q.flush(&h, &bell))),
+        (
+            "start_scheduled",
+            measured(gpu.start_scheduled(&h, &mut gmu, &mut w, &mut Yes, &mut Yes)),
+        ),
+        ("register", measured(gpu.register(&h, &mut gmu, &mut w, c))),
+        (
+            "resume",
+            measured(gpu.resume(&h, &mut gmu, &mut w, |_, _| true)),
+        ),
+        ("stop scheduled", measured(gpu.stop(&h, &mut w))),
     ];
     eprintln!("control futures {sizes:?}");
     assert!(sizes.iter().all(|v| v.1 < 2048), "{sizes:?}");
