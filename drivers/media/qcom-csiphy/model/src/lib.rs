@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod secure;
+pub mod v24;
 use core::time::Duration;
 use csi2::{Link, Phy};
 use hw::{Instant, Reg, time::us};

@@ -192,7 +192,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-cdm`](drivers/media/qcom-cdm/) | Qualcomm camera command dispatcher v2.1 + [`pure-qcom-cdm-model`](drivers/media/qcom-cdm/model/) |
 | media | [`pure-qcom-cpas`](drivers/media/qcom-cpas/) | Qualcomm Titan CPAS and camera NoC interconnect + [`pure-qcom-cpas-model`](drivers/media/qcom-cpas/model/) |
 | media | [`pure-qcom-csid`](drivers/media/qcom-csid/) | Qualcomm CSID 5.3.0 CSI-2 packet decoder and capture paths + [`pure-qcom-csid-model`](drivers/media/qcom-csid/model/) |
-| media | [`pure-qcom-csiphy`](drivers/media/qcom-csiphy/) | Qualcomm CSI PHY 1.2.5 D-PHY and C-PHY camera receiver + [`pure-qcom-csiphy-model`](drivers/media/qcom-csiphy/model/) |
+| media | [`pure-qcom-csiphy`](drivers/media/qcom-csiphy/) | Qualcomm CSI PHY 1.2.5 and 2.4.0 D-PHY and C-PHY camera receiver + [`pure-qcom-csiphy-model`](drivers/media/qcom-csiphy/model/) |
 | media | [`pure-qcom-ope`](drivers/media/qcom-ope/) | Qualcomm OPE offline image processing engine + [`pure-qcom-ope-model`](drivers/media/qcom-ope/model/) |
 | media | [`pure-qcom-ppi`](drivers/media/qcom-ppi/) | Qualcomm PPI 1.0 bridge for CSI-2 camera decoders + [`pure-qcom-ppi-model`](drivers/media/qcom-ppi/model/) |
 | media | [`pure-qcom-tfe`](drivers/media/qcom-tfe/) | Qualcomm Titan Front End 530 camera input and DMA bus + [`pure-qcom-tfe-model`](drivers/media/qcom-tfe/model/) |
