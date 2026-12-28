@@ -50,6 +50,16 @@ a native 64-bit pointer access if another agent can sample either half.
    the bridge. Retry an interrupted withdrawal. Use `after_reset` only
    when external reset has retired every peer and its pointers.
 
+## SM8850
+
+The dump table, the IMEM pointer (`0x14680010` there) and the SMEM
+minidump did not change, so both controllers work as they are. The CPU
+register record 0xef is still format 2. New are eight records from ID
+0x1f0 with system registers per CPU, in format 1, which `cpu::special`
+fills. Linux can release the groups below `qcom,dynamic-mem-dump` at
+runtime. Here the host leaves the unwanted ones out of the list before
+`prepare`.
+
 ### Minidump geometry
 
 Linux uses a 12-byte client name field including the terminator. For
@@ -80,7 +90,7 @@ retain the mapping until the directory is withdrawn and readers stop.
 | Tier | Coverage |
 | --- | --- |
 | T1 | Reservation sizing, generated ELF layout bounds, CPU recipe encoding, name and range checks |
-| T2 | 22 tests including four provider interruption boundaries, failed writes, encryption policy, lease retention, replacement, and removal at 16 IMEM, 12 SCM and 10 SMEM accesses. Fence, sync and Miri checks passed |
+| T2 | 23 tests including four provider interruption boundaries, failed writes, encryption policy, lease retention, replacement, and removal at 16 IMEM, 12 SCM and 10 SMEM accesses. Fence, sync and Miri checks passed |
 | T3 | Eight Kani harnesses for payload bounds, reservation addresses, register bank ranges, recipe sizes, ELF offsets, fallback names, trace capacity and disjoint lanes |
 | Reference | The C layout matched 4,579,328 bytes for 57 V2 records and 262,144 register commands. The compiled minidump routines matched 198 firmware and ELF64 layouts covering 19,503 client sections |
 | Reference | Compiled C trace writers matched 128 MiB of snapshots across shared and eight-lane rings. Each processed 524,288 events and accepted 262,025 with changing filters. |
