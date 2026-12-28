@@ -12,6 +12,20 @@ pub struct Layout {
     pub status: Option<usize>,
     /// Resets and isolation around the graphics core.
     pub graphics: Option<Graphics>,
+    /// The word after the control word reports finished transitions.
+    /// linux: gdsc.h POLL_CFG_GDSCR.
+    pub complete: bool,
+    /// A collapse vote outside the control word.
+    /// linux: gdsc.h collapse_ctrl and collapse_mask.
+    pub vote: Option<Ballot>,
+}
+/// Where a shared domain takes this processor's collapse vote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ballot {
+    /// Vote word. Domains can share it, and then need one owner.
+    pub offset: usize,
+    /// Bits set to let the domain collapse.
+    pub mask: u32,
 }
 impl Layout {
     /// A window that holds just the control word.
@@ -19,6 +33,8 @@ impl Layout {
         gdscr: 0,
         status: None,
         graphics: None,
+        complete: false,
+        vote: None,
     };
 }
 /// Companion registers of the graphics core domain.
