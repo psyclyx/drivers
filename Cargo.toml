@@ -461,6 +461,8 @@ members = [
   "drivers/wireless/ath10k/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
+  "drivers/power/qcom-pmic-telemetry",
+  "drivers/power/qcom-pmic-telemetry/model",
   "drivers/iommu/smmu-v2",
   "drivers/iommu/smmu-v2/model",
   "drivers/gpu/adreno",
@@ -1224,6 +1226,8 @@ ath10k = { package = "pure-ath10k", path = "drivers/wireless/ath10k" }
 ath10k-model = { package = "pure-ath10k-model", path = "drivers/wireless/ath10k/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
+qcom-pmic-telemetry = { package = "pure-qcom-pmic-telemetry", path = "drivers/power/qcom-pmic-telemetry" }
+qcom-pmic-telemetry-model = { package = "pure-qcom-pmic-telemetry-model", path = "drivers/power/qcom-pmic-telemetry/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
 adreno = { package = "pure-adreno", path = "drivers/gpu/adreno" }
