@@ -810,6 +810,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-audioreach"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-binary32"
 version = "0.1.0"
 dependencies = [
@@ -3691,6 +3699,13 @@ dependencies = [
  "pure-gpio",
  "pure-hw",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-gpr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

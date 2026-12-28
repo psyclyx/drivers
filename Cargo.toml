@@ -27,6 +27,8 @@ members = [
   "spec/usb-pd",
   "spec/dsc",
   "spec/apr",
+  "spec/gpr",
+  "spec/audioreach",
   "spec/aoc-command",
   "spec/qrtr",
   "spec/qmi",
@@ -786,6 +788,8 @@ nci = { package = "pure-nci", path = "spec/nci" }
 usb-pd = { package = "pure-usb-pd", path = "spec/usb-pd" }
 dsc = { package = "pure-dsc", path = "spec/dsc" }
 apr = { package = "pure-apr", path = "spec/apr" }
+gpr = { package = "pure-gpr", path = "spec/gpr" }
+audioreach = { package = "pure-audioreach", path = "spec/audioreach" }
 aoc-command = { package = "pure-aoc-command", path = "spec/aoc-command" }
 qrtr = { package = "pure-qrtr", path = "spec/qrtr" }
 qmi = { package = "pure-qmi", path = "spec/qmi" }

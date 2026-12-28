@@ -412,6 +412,8 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-afbc`](spec/afbc/) | Packed AFBC superblock grids and header and payload extents |
 | [`pure-aoc-command`](spec/aoc-command/) | AoC command and container headers |
 | [`pure-apr`](spec/apr/) | Qualcomm Asynchronous Packet Router v2 headers, replies and routing |
+| [`pure-gpr`](spec/gpr/) | Qualcomm Generic Packet Router headers, replies and port addresses |
+| [`pure-audioreach`](spec/audioreach/) | Qualcomm AudioReach graph, media, shared memory and resource messages |
 | [`pure-arm-mpidr`](spec/arm-mpidr/) | Arm affinity fields shared by CPU and interrupt controllers |
 | [`pure-binary32`](spec/binary32/) | Integer conversion of IEEE 754 binary32 protocol fields |
 | [`pure-binary64`](spec/binary64/) | Integer conversion of IEEE 754 binary64 fields |
