@@ -12,7 +12,7 @@ use scm::{
 };
 use scm_model::Assignment;
 use sim::{Device, Sim, SimDma};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 /// Construct a complete remote request.
 #[must_use]
 pub fn packet(request: HeapRequest<'_>, transaction: u16) -> Vec<u8> {
@@ -78,6 +78,8 @@ pub struct Model<'a, D> {
     pub calls: Vec<Assignment>,
     /// Each active base maps to its owning VM ID and extent.
     pub active: BTreeMap<u64, (u8, Region)>,
+    /// Bases the host kept access to.
+    pub shared: BTreeSet<u64>,
     /// Failure for the next assignment.
     pub fault: Option<Fault>,
     /// Delay before command acceptance.
@@ -90,6 +92,7 @@ impl<'a, D: Device> Model<'a, D> {
             sim,
             calls: Vec::new(),
             active: BTreeMap::new(),
+            shared: BTreeSet::new(),
             fault: None,
             latency: Duration::ZERO,
         }
@@ -98,15 +101,17 @@ impl<'a, D: Device> Model<'a, D> {
         let region = assignment.region;
         assert_eq!(region.base % 4096, 0);
         assert_eq!(region.size % 4096, 0);
-        assert_eq!(assignment.grants.len(), 1);
-        let (owner, permissions) = assignment.grants[0];
+        let (&(owner, permissions), kept) = assignment.grants.split_last().unwrap();
+        // The host is the only VM that may share.
+        assert!(kept.is_empty() || kept == [(u32::from(HLOS), u32::from(RW))]);
         let owner = u8::try_from(owner).unwrap();
         assert!(owner < 64);
         if owner == HLOS {
             assert_eq!(permissions, u32::from(RWX));
             let (previous, old) = self.active.remove(&region.base).unwrap();
             assert_eq!(region, old);
-            assert_eq!(assignment.owners, 1 << previous);
+            let host = u64::from(self.shared.remove(&region.base)) << HLOS;
+            assert_eq!(assignment.owners, 1 << previous | host);
         } else {
             assert_eq!(permissions, u32::from(RW));
             assert_eq!(assignment.owners, 1 << HLOS);
@@ -120,6 +125,9 @@ impl<'a, D: Device> Model<'a, D> {
                 assert!(bytes[..region.size as usize].iter().all(|v| *v == 0));
             });
             self.active.insert(region.base, (owner, region));
+            if !kept.is_empty() {
+                self.shared.insert(region.base);
+            }
         }
     }
 }

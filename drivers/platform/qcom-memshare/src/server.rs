@@ -238,7 +238,10 @@ impl<A: Copy + Eq, D: DmaBuffer> Controller<'_, A, D> {
                     Ok(Outcome::Retained(i))
                 }
             }
-            Operation::Query(i) => Ok(Outcome::Capacity(i, self.clients[i].profile.maximum)),
+            Operation::Query(i) => {
+                let c = &self.clients[i];
+                Ok(Outcome::Capacity(i, c.offer.unwrap_or(c.profile.maximum)))
+            }
             Operation::Reject(code) => Ok(Outcome::Rejected(code)),
         }
     }
