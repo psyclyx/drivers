@@ -30,3 +30,33 @@ fn scale_never_increases_a_level() {
         assert_eq!(scale.apply(n), 0);
     }
 }
+
+/// The revisions disagree on batches but never accept unknown flags.
+#[kani::proof]
+fn batches() {
+    use crate::{Dialect, Set};
+    let [second, flags]: [u8; 2] = kani::any();
+    let bytes = [0x15, second, 0, flags, 0, 0, 1, 0x35];
+    for dialect in [Dialect::Last, Dialect::Batch] {
+        let set = Set {
+            bytes: &bytes,
+            lp: false,
+            dialect,
+        };
+        let Ok(Some((cmd, _))) = set.split() else {
+            continue;
+        };
+        assert_eq!(cmd.message.flags.lp, flags & 2 != 0);
+        assert_eq!(cmd.message.flags.ack, flags & 1 != 0);
+        match dialect {
+            Dialect::Last => {
+                assert!(second <= 1 && flags & 0xf4 == 0);
+                assert_eq!(cmd.message.flags.last, second == 1 || flags & 8 != 0);
+            }
+            Dialect::Batch => {
+                assert!(second == 0 && flags & 0x9c == 0);
+                assert_eq!(cmd.message.flags.last, flags & 0x40 == 0);
+            }
+        }
+    }
+}

@@ -1,9 +1,9 @@
-//! NT36672C and ILI7807S command pages behind a simulated DSI link.
+//! NT36672C, ILI7807S and OnePlus 15 command pages behind a simulated DSI link.
 #![forbid(unsafe_code)]
 use dsi::{Message, dcs, ty};
 use dsi_model::{CHANNEL, Panel, Target, TargetBus};
 use hw::error::Kind;
-use mdss_panel::{Check, Config, Set, Step};
+use mdss_panel::{Check, Config, Dialect, Set, Step};
 
 /// Page select protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,12 +12,14 @@ pub enum Chip {
     Nt36672c,
     /// FF, 78h, 07h, page. Standard commands live on page zero.
     Ili7807s,
+    /// FF, 5Ah, A5h, page. Standard commands live on page zero.
+    Paged5aa5,
 }
 impl Chip {
     const fn standard(self) -> u8 {
         match self {
             Self::Nt36672c => 0x10,
-            Self::Ili7807s => 0,
+            Self::Ili7807s | Self::Paged5aa5 => 0,
         }
     }
 }
@@ -55,7 +57,9 @@ impl Target for Glass {
             return self.panel.transfer(m, rx);
         }
         match (self.chip, m.bytes) {
-            (Chip::Nt36672c, [255, p]) | (Chip::Ili7807s, [255, 0x78, 7, p]) => self.page = *p,
+            (Chip::Nt36672c, [255, p])
+            | (Chip::Ili7807s, [255, 0x78, 7, p])
+            | (Chip::Paged5aa5, [255, 0x5a, 0xa5, p]) => self.page = *p,
             _ if self.page != self.chip.standard() => {
                 self.vendor.push((self.page, m.bytes.to_vec()));
             }
@@ -106,11 +110,27 @@ impl<B: ?Sized> gpio::Output<B> for Reset {
 }
 /// Low-power descriptor sequence.
 pub const fn lp(bytes: &[u8]) -> Set<'_> {
-    Set { lp: true, bytes }
+    Set {
+        lp: true,
+        bytes,
+        dialect: Dialect::Last,
+    }
 }
 /// High-speed descriptor sequence.
 pub const fn hs(bytes: &[u8]) -> Set<'_> {
-    Set { lp: false, bytes }
+    Set {
+        lp: false,
+        bytes,
+        dialect: Dialect::Last,
+    }
+}
+/// Low-power sequence with the batch flag of newer descriptions.
+pub const fn batch(bytes: &[u8]) -> Set<'_> {
+    Set {
+        lp: true,
+        bytes,
+        dialect: Dialect::Batch,
+    }
 }
 /// Synthetic status test.
 pub const POWER: Check<'static> = Check {

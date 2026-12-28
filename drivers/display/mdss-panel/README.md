@@ -56,6 +56,24 @@ and commands with a settling delay also close the current batch.
 Use `Set::send_with` or `Command::execute_with` with a persistent
 `dsi::Dwell` guard for standalone programs subject to cancellation.
 
+## OnePlus 15 panels
+
+The phone `infiniti` lists `AD296_P_3_A0020_dsc_cmd` and
+`AA601_P_7_A0020_dsc_cmd` as first and second source. The bootloader names
+the fitted one on the kernel command line. Both are command-mode panels
+and use the newer descriptors, `Dialect::Batch`: flag 6 keeps a batch open
+and flag 5 sends a packet between two frames. Pages open with
+`ff 5a a5 page`. Take the tables from the device tree at run time. Send
+refresh rate, high brightness and always-on programs with `apply`.
+`dcs_light` with a maximum of 0xffe sets the brightness, most significant
+byte first. The status read is register 0x0a with 0x9c as the answer.
+
+The initialization, sleep, refresh rate, high brightness and always-on
+programs of both panels at 60, 90, 120, 144 and 165 Hz pass the optional
+table test, 23 to 54 programs per panel and rate. They are not part of
+this repository. Programs that select a page for a status read leave it
+selected, so send the default page program afterwards.
+
 ## Backlight mapping
 
 `backlight::Curve` takes the normal and peak brightness/level pairs
@@ -90,13 +108,16 @@ test verifies that the host, PHY and SDE issue no register writes and
 the panel receives no commands during adoption. It checks visible
 pixels and backlight after a refresh change, then sleeps the panel.
 Removal and audit sweeps exercise 170 host and 258 PMIC accesses.
-T3 proofs cover length, masks and scaling. Twenty-six tests include
-the optional external-table regression. Three Kani harnesses. Debug x86-64
+T3 proofs cover length, masks and scaling. Twenty-seven tests include
+the optional external-table regression. Four Kani harnesses. Debug x86-64
 Send futures over the FIFO host measure 1072 bytes for enable, 1272 for
 enable_link, 1096 for disable, 1032 for CABC, 1160 for check and
 144 for prepare_level.
 Pre-prepare with a model supply measures 304. Criterion builds table
 validation and single descriptor decoding. The demo is `mdss_panel_wasm_demo`.
+
+A directory with a file `paged-5aa5` holds a OnePlus 15 panel. Its other
+`*-command` files are sent one after another while the panel runs.
 
 Set `MDSS_PANEL_TABLES` to a platform search path of directories with
 raw binary on, off and four CABC command properties, e.g. `on-command`

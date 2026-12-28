@@ -2,7 +2,7 @@
 //! the driver and no external files are needed by the default test suite.
 use dsi_model::{CHANNEL, LINK};
 use mdss_panel::{Cabc, Config, Controller};
-use mdss_panel_model::{Chip, Glass, POWER, bus, hs, lp};
+use mdss_panel_model::{Chip, Glass, POWER, batch, bus, hs, lp};
 use qcom_dsi_model::Host;
 use sim::{DMA_BASE, Sim};
 
@@ -15,6 +15,10 @@ fn external_tables() {
         let read = |key: &str| std::fs::read(path.join(key)).expect("missing MDSS command file");
         let on = read("on-command");
         let off = read("off-command");
+        if path.join("paged-5aa5").exists() {
+            paged(&path, &on, &off);
+            continue;
+        }
         let cabc = ["off", "ui", "still-image", "video"].map(|name| {
             let file = format!("cabc-{name}-command");
             (read(&file), path.join(file).with_extension("hs").exists())
@@ -69,4 +73,40 @@ fn external_tables() {
             );
         });
     }
+}
+
+/// A command-mode panel with batch flags. Every other `*-command` file of
+/// the directory is sent while the panel runs.
+fn paged(path: &std::path::Path, on: &[u8], off: &[u8]) {
+    let mut cfg = Config::new(batch(on), batch(off));
+    cfg.checks = &[POWER];
+    let mut c = Controller::new(&cfg).unwrap();
+    let s = Sim::new(sim::FlatRegs::new(0), DMA_BASE);
+    let mut b = bus(Chip::Paged5aa5);
+    c.prepared(&s);
+    s.run(c.enable(&mut b, &s)).unwrap();
+    s.run(c.post_enable(&mut b, &s)).unwrap();
+    let mut sent = 0;
+    for file in std::fs::read_dir(path).unwrap() {
+        let file = file.unwrap().path();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if !name.ends_with("-command") || matches!(name, "on-command" | "off-command") {
+            continue;
+        }
+        let data = std::fs::read(&file).unwrap();
+        s.run(c.apply(&mut b, &s, batch(&data)))
+            .unwrap_or_else(|e| panic!("{name} {e}"));
+        sent += 1;
+    }
+    // Page programs for status reads leave another page selected.
+    let page = std::fs::read(path.join("qcom_mdss-dsi-default-switch-page-command")).unwrap();
+    s.run(c.apply(&mut b, &s, batch(&page))).unwrap();
+    let g = b.target::<Glass>(CHANNEL).unwrap();
+    assert!(g.panel.display && !g.panel.sleeping);
+    println!(
+        "{} initialization packets, {sent} programs",
+        cfg.on.validate().unwrap()
+    );
+    s.run(c.disable(&mut b, &s)).unwrap();
+    assert!(b.target::<Glass>(CHANNEL).unwrap().panel.sleeping);
 }

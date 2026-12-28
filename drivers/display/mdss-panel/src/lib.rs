@@ -1,7 +1,7 @@
 //! # pure-mdss-panel
 //!
-//! DSI video panels with MDSS command sets, including NT36672C and
-//! ILI7807S. The caller supplies the command tables and electrical
+//! DSI panels with MDSS command sets, including NT36672C, ILI7807S and
+//! the command-mode panels of the OnePlus 15. The caller supplies the command tables and electrical
 //! settings of its particular glass and controller revision.
 //!
 //! ## Layers
@@ -23,7 +23,7 @@
 //! | attach | `new` | dsi_panel_parse_cmd_sets |
 //! | power | `Power::pre_prepare`, `Power::prepare` or `handoff` | dsi_panel_pre_prepare |
 //! | start | `enable_link`, `post_enable` | dsi_panel_enable |
-//! | service | `check`, `cabc` | dsi_panel_tx_cmd_set |
+//! | service | `check`, `cabc`, `apply` | dsi_panel_tx_cmd_set |
 //! | backlight | `prepare_level`, `brightness` | sde_backlight_device_update_status, dsi_display_set_backlight |
 //! | stop | `pre_disable`, `disable`, `Power::unprepare`, `Power::off` | dsi_panel_disable |
 //!
@@ -51,6 +51,6 @@ pub mod error;
 pub mod power;
 #[cfg(kani)]
 mod proofs;
-pub use command::{Command, Set};
+pub use command::{Command, Dialect, Set};
 pub use ctrl::{Cabc, Check, Config, Controller, State, Step};
 pub use error::{Error, Fault, Invalid, Result, Unsupported};

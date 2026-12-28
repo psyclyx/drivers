@@ -411,6 +411,24 @@ impl<'a> Controller<'a> {
         self.mode = Some(mode);
         Ok(())
     }
+    /// Send another program of the panel description while it runs, such as
+    /// a refresh rate change, high brightness or the always-on mode. Send a
+    /// refresh rate program and change the source timing in the same gap
+    /// between two frames. linux: dsi_panel_switch, dsi_panel_post_switch.
+    pub async fn apply<B: Dsi + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+        set: Set<'_>,
+    ) -> Result<()> {
+        self.running()?;
+        if set.validate()? == 0 {
+            return Err(Error::Invalid(Invalid::Empty));
+        }
+        enter(h, &mut self.state, State::Busy);
+        let r = set.send_with(b, h, &mut self.dwell).await;
+        self.finish(h, r, State::Running)
+    }
     async fn monitor<B: Dsi + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         b: &mut B,

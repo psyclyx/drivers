@@ -2,7 +2,7 @@
 use dsi_model::{CHANNEL, CLIENT};
 use hw::time::ms;
 use mdss_panel::{Cabc, Controller, Error, Fault, Invalid, Set, State, Unsupported};
-use mdss_panel_model::{Chip, Glass, Reset, bus, config, hs, lp};
+use mdss_panel_model::{Chip, Glass, Reset, batch, bus, config, hs, lp};
 use proptest::prelude::*;
 use sim::{DMA_BASE, FlatRegs, Sim};
 const LINE: gpio::Line<()> = gpio::Line {
@@ -108,6 +108,57 @@ fn bad_tail() {
     cfg.cabc[3] = set;
     assert!(Controller::new(&cfg).is_err());
     assert_eq!(Set::EMPTY.reader(), Err(Error::Invalid(Invalid::Check)));
+}
+/// Pages stay open across a batch and one program changes the refresh rate.
+#[test]
+fn batched_programs() {
+    let s = Sim::new(FlatRegs::new(0), DMA_BASE);
+    let mut b = bus(Chip::Paged5aa5);
+    let mut cfg = config();
+    let on = [
+        0x39, 0, 0, 0x40, 0, 0, 4, 255, 0x5a, 0xa5, 8, 0x15, 0, 0, 0x40, 0, 0, 2, 0xc8, 0x62, 0x39,
+        0, 0, 0, 0, 0, 4, 255, 0x5a, 0xa5, 0, 5, 0, 0, 0, 100, 0, 1, 17, 5, 0, 0, 0, 0, 0, 1, 41,
+    ];
+    cfg.on = batch(&on);
+    cfg.off = batch(&[5, 0, 0, 0, 20, 0, 1, 40, 5, 0, 0, 0, 120, 0, 1, 16]);
+    cfg.dcs_light = Some((CLIENT, 0xffe));
+    let mut c = Controller::new(&cfg).unwrap();
+    c.prepared(&s);
+    let program = batch(&[0x15, 0, 0, 0, 0, 0, 2, 0x60, 4]);
+    assert_eq!(
+        s.run(c.apply(&mut b, &s, program)),
+        Err(Error::Invalid(Invalid::State))
+    );
+    s.run(c.enable(&mut b, &s)).unwrap();
+    let last: Vec<_> = b.log.iter().map(|m| m.flags.last).collect();
+    assert_eq!(last, [false, false, true, true, true]);
+    s.run(c.post_enable(&mut b, &s)).unwrap();
+    assert_eq!(
+        s.run(c.apply(&mut b, &s, Set::EMPTY)),
+        Err(Error::Invalid(Invalid::Empty))
+    );
+    s.run(c.apply(&mut b, &s, program)).unwrap();
+    s.run(c.brightness(&mut b, &s, 0x666)).unwrap();
+    let g = b.target::<Glass>(CHANNEL).unwrap();
+    assert_eq!(g.vendor, [(8, vec![0xc8, 0x62])]);
+    assert_eq!(g.panel.brightness, 0x666);
+    // The older meaning rejects the batch flag. The newer one rejects a
+    // controller number and the flags for scheduling and unicast.
+    assert_eq!(
+        lp(&on).validate(),
+        Err(Error::Unsupported(Unsupported::Flags(0x40)))
+    );
+    assert_eq!(
+        batch(&[5, 0x40, 0, 0, 0, 0, 1, 17]).validate(),
+        Err(Error::Invalid(Invalid::Header))
+    );
+    for flags in [4, 8, 0x10, 0x80] {
+        assert_eq!(
+            batch(&[5, 0, 0, flags, 0, 0, 1, 17]).validate(),
+            Err(Error::Unsupported(Unsupported::Flags(flags)))
+        );
+    }
+    s.run(c.disable(&mut b, &s)).unwrap();
 }
 proptest! {
 #[test]
