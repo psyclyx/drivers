@@ -5,11 +5,8 @@ use crate::{
     Invalid, Result,
     endpoint::{Direction, Endpoint, Mode},
     memory::{Detected, Layout},
-    regs::{
-        COMP_CFG, DST_RSRC_GRP_01_RSRC_TYPE, IDLE_INDICATION_CFG, QSB_MAX_READS, QSB_MAX_WRITES,
-        QTIME_TIMESTAMP_CFG, SRC_RSRC_GRP_01_RSRC_TYPE, TIMERS_PULSE_GRAN_CFG,
-        TIMERS_XO_CLK_DIV_CFG,
-    },
+    regs::v5::{COAL_IGNORE_ID, COAL_MASTER_CFG},
+    row::{Row, Version},
 };
 use core::time::Duration;
 use hw::{
@@ -133,13 +130,13 @@ impl Resources {
         }
         Ok(())
     }
-    fn write(&self, m: &impl Mmio) {
+    fn write(&self, m: &impl Mmio, row: &Row) {
         for (sets, reg) in [
-            (&self.source[..], SRC_RSRC_GRP_01_RSRC_TYPE),
-            (&self.destination[..], DST_RSRC_GRP_01_RSRC_TYPE),
+            (&self.source[..], row.SRC_RSRC_GRP_01_RSRC_TYPE),
+            (&self.destination[..], row.DST_RSRC_GRP_01_RSRC_TYPE),
         ] {
-            for (i, row) in sets.iter().enumerate() {
-                let [x, y, z] = row.map(|v| v.word().unwrap_or_default());
+            for (i, set) in sets.iter().enumerate() {
+                let [x, y, z] = set.map(|v| v.word().unwrap_or_default());
                 m.write(reg.at(i, 32), x | (y << 16));
                 m.write(reg.at(i, 32).at(1, 4), z);
             }
@@ -155,7 +152,9 @@ pub struct Fabric {
     pub divider: u16,
     /// Idle debounce threshold in cycles.
     pub idle: u16,
-    /// Hardware group allocations.
+    /// Hardware group allocations. Leave at the default on IPA 5.5, whose
+    /// eight groups come from [`crate::v5::SOURCE`] and
+    /// [`crate::v5::DESTINATION`].
     pub resources: Resources,
 }
 
@@ -169,7 +168,10 @@ impl Fabric {
             resources,
         }
     }
-    fn validate(self) -> Result<()> {
+    fn validate(self, version: Version) -> Result<()> {
+        if version == Version::V5_5 && self.resources != Resources::default() {
+            return Err(Invalid::Resource.into());
+        }
         if !(1..=512).contains(&self.divider)
             || self.masters.iter().any(|b| b.reads > 15 || b.writes > 15)
         {
@@ -177,16 +179,17 @@ impl Fabric {
         }
         self.resources.validate()
     }
-    pub(crate) fn program(self, m: &impl Mmio) -> Result<()> {
-        let comp = crate::regs::read(m, COMP_CFG)?;
-        m.write(COMP_CFG, comp | (3 << 7));
+    pub(crate) fn program(self, m: &impl Mmio, version: Version) -> Result<()> {
+        let row = version.row();
+        let comp = crate::regs::read(m, row.COMP_CFG)?;
+        m.write(row.COMP_CFG, comp | (3 << 7));
         let [a, b] = self.masters;
         m.write(
-            QSB_MAX_WRITES,
+            row.QSB_MAX_WRITES,
             u32::from(a.writes) | (u32::from(b.writes) << 4),
         );
         m.write(
-            QSB_MAX_READS,
+            row.QSB_MAX_READS,
             u32::from(a.reads)
                 | (u32::from(b.reads) << 4)
                 | (u32::from(a.beats) << 16)
@@ -194,14 +197,27 @@ impl Fabric {
         );
         // linux: ipa_qtime_config. Pulse generators zero and one are fixed
         // to the units used by endpoint::timer.
-        m.write(TIMERS_XO_CLK_DIV_CFG, 0);
-        m.write(QTIME_TIMESTAMP_CFG, 0xe | (1 << 7) | (14 << 8) | (24 << 16));
-        m.write(TIMERS_PULSE_GRAN_CFG, 3 | (4 << 3) | (4 << 6));
+        let (stamp, pulse) = match version {
+            Version::V4_11 => (0xe | (1 << 7), 4 << 6),
+            // No DPL timestamp. Generators two and three count 10 ms.
+            Version::V5_5 => (0, (5 << 6) | (5 << 9)),
+        };
+        m.write(row.TIMERS_XO_CLK_DIV_CFG, 0);
+        m.write(row.QTIME_TIMESTAMP_CFG, stamp | (14 << 8) | (24 << 16));
+        m.write(row.TIMERS_PULSE_GRAN_CFG, 3 | (4 << 3) | pulse);
         let div = u32::from(self.divider) - 1;
-        m.write(TIMERS_XO_CLK_DIV_CFG, div);
-        m.write(TIMERS_XO_CLK_DIV_CFG, div | (1 << 31));
-        m.write(IDLE_INDICATION_CFG, u32::from(self.idle));
-        self.resources.write(m);
+        m.write(row.TIMERS_XO_CLK_DIV_CFG, div);
+        m.write(row.TIMERS_XO_CLK_DIV_CFG, div | (1 << 31));
+        m.write(row.IDLE_INDICATION_CFG, u32::from(self.idle));
+        match version {
+            Version::V4_11 => self.resources.write(m, row),
+            Version::V5_5 => {
+                // linux: ipa3_init_hw in the downstream driver.
+                let master = crate::regs::read(m, COAL_MASTER_CFG)?;
+                m.write(COAL_MASTER_CFG, master | COAL_IGNORE_ID);
+                crate::v5::resources(m);
+            }
+        }
         Ok(())
     }
 }
@@ -213,7 +229,7 @@ pub enum Owner {
     /// AP xDCI channel and data path with modem-owned tethering rules
     /// and packet processing. Only the USB bridge may attach this pipe.
     Bridge {
-        /// AP resource group, 0 through 2.
+        /// AP resource group, 0 through 2. IPA 5.5 has no bridge support yet.
         group: u8,
         /// Direction toward IPA.
         transmit: bool,
@@ -301,8 +317,13 @@ impl Pipe {
             Err(Invalid::Endpoint.into())
         }
     }
+    /// Bit in a 32-endpoint mask, or zero for a higher endpoint.
     pub(crate) const fn bit(self) -> u32 {
-        1 << self.id
+        if self.id < 32 { 1 << self.id } else { 0 }
+    }
+    /// Bit in a mask of every endpoint, for a validated number.
+    pub(crate) const fn wide(self) -> u64 {
+        1 << (self.id & 63)
     }
 }
 /// Producer stop policy.
@@ -379,15 +400,24 @@ impl<'a> Config<'a> {
             .filter(|p| p.filter && p.id < 32)
             .fold(0, |m, p| m | p.bit())
     }
-    /// All consumer endpoint bits, excluding remote consumers if requested.
+    /// Consumer endpoints 0 to 31, excluding remote consumers if requested.
     pub fn consumers(&self, ap: bool) -> u32 {
+        self.consumers_wide(ap) as u32
+    }
+    /// All consumer endpoint bits, excluding remote consumers if requested.
+    pub fn consumers_wide(&self, ap: bool) -> u64 {
         self.pipes
             .iter()
-            .filter(|p| p.id < 32 && !p.transmit() && (!ap || p.ee() == 0))
-            .fold(0, |m, p| m | p.bit())
+            .filter(|p| p.id < 64 && !p.transmit() && (!ap || p.ee() == 0))
+            .fold(0, |m, p| m | p.wide())
     }
-    fn validate_pipe(&self, i: usize, p: Pipe) -> Result<()> {
-        if p.id >= 32
+    fn validate_pipe(&self, i: usize, p: Pipe, version: Version) -> Result<()> {
+        if version == Version::V5_5 && p.bridged() {
+            return Err(crate::Unsupported::Version.into());
+        }
+        // The filter tables index producers, which all sit below 32.
+        if p.id >= version.endpoints()
+            || p.id >= 32 && p.transmit()
             || p.channel >= 32
             || p.ee() >= 16
             || matches!(p.owner, Owner::Remote { ee: 0, .. })
@@ -404,7 +434,7 @@ impl<'a> Config<'a> {
             return Err(Invalid::Resource.into());
         }
         if let Owner::Ap(e) = p.owner {
-            e.validate()?;
+            e.validate(version)?;
             if let Direction::Transmit(tx) = e.direction {
                 if let Mode::Dma(dest) = tx.mode
                     && self.pipe(dest)?.transmit()
@@ -422,12 +452,16 @@ impl<'a> Config<'a> {
     }
     /// Preflight the entire configuration without register access.
     pub fn validate(&self) -> Result<()> {
-        self.fabric.validate()?;
-        if self.pipes.len() > 32 {
+        self.validate_for(Version::V4_11)
+    }
+    /// [`Self::validate`] with the limits of another generation.
+    pub fn validate_for(&self, version: Version) -> Result<()> {
+        self.fabric.validate(version)?;
+        if self.pipes.len() > usize::from(version.endpoints()) {
             return Err(Invalid::Endpoint.into());
         }
         for (i, &p) in self.pipes.iter().enumerate() {
-            self.validate_pipe(i, p)?;
+            self.validate_pipe(i, p, version)?;
         }
         let cmd = self.pipe(self.command)?;
         let Direction::Transmit(tx) = cmd.local()?.direction else {

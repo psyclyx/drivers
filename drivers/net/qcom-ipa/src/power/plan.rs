@@ -9,8 +9,8 @@ use qcom_gsi::{ChannelKind, Group, QueueState};
 pub(super) struct Plan {
     pub channels: u32,
     pub events: u32,
-    pub consumers: u32,
-    pub coalescing: bool,
+    pub consumers: u64,
+    pub coalescing: u64,
     pub rx: u8,
     pub total: u8,
     order: [u8; 32],
@@ -26,12 +26,12 @@ impl Plan {
         self.binding[usize::from(channel)] = event;
         Ok(())
     }
-    fn push(&mut self, event: u8, producer: bool, coal: bool) -> Result<()> {
+    fn push(&mut self, event: u8, producer: bool, coal: u64) -> Result<()> {
         if event >= 32 || self.total >= 32 || self.events & (1 << event) != 0 {
             return Err(Invalid::Channel.into());
         }
         if !producer {
-            if self.rx != self.total || coal && self.total != 0 {
+            if self.rx != self.total || coal != 0 && self.total != 0 {
                 return Err(Invalid::Direction.into());
             }
             self.rx += 1;
@@ -56,7 +56,7 @@ impl Plan {
                 .ok_or(Invalid::Channel)?
                 .kind
                 .producer();
-            let mut coal = false;
+            let mut coal = 0;
             for channel in group.members() {
                 let pipe = config
                     .pipes
@@ -74,13 +74,15 @@ impl Plan {
                 plan.add(channel.id, event)?;
                 commands |= channel.kind == ChannelKind::Command;
                 if !producer {
-                    plan.consumers |= pipe.bit();
+                    plan.consumers |= pipe.wide();
                 }
-                coal |= channel.kind.coalesces();
+                if channel.kind.coalesces() {
+                    coal |= pipe.wide();
+                }
             }
             plan.push(event, producer, coal)?;
         }
-        if !commands || plan.consumers & (1 << config.lan) == 0 {
+        if !commands || plan.consumers & (1 << (config.lan & 63)) == 0 {
             return Err(Invalid::Channel.into());
         }
         Ok(plan)
@@ -134,9 +136,9 @@ fn retained_order() {
     let first = kani::any();
     let second = kani::any();
     let tx = kani::any();
-    if plan.push(first, tx, false).is_ok() {
-        assert!(plan.push(second, false, true).is_err());
-        if plan.push(second, false, false).is_ok() {
+    if plan.push(first, tx, 0).is_ok() {
+        assert!(plan.push(second, false, 2).is_err());
+        if plan.push(second, false, 0).is_ok() {
             assert!(!tx && first != second);
             assert_eq!(plan.rx, 2);
             assert_eq!(plan.order[1], second);

@@ -6,7 +6,7 @@ use qcom_ipa::modem::{self, Buffers, Link};
 use qmi::{
     Message, ServiceResult, Status, code,
     ipa::{
-        self as wire, Init, Ready, Registration,
+        self as wire, Extended, Init, Ready, Registration,
         control::{Clear, Config},
         filter, stats,
     },
@@ -89,6 +89,8 @@ pub struct Peer {
     pub ready: Option<Ready>,
     /// Most recently accepted memory description.
     pub memory: Option<Init>,
+    /// The same with the fields of IPA 5.5 firmware.
+    pub description: Option<Extended>,
     /// Last accepted peripheral configuration.
     pub config: Option<Config>,
     /// Outstanding forced clear.
@@ -138,10 +140,12 @@ impl Peer {
         let mut status = Status::OK;
         match h.id {
             wire::INIT => {
-                let m = Init::parse(msg)?;
+                let all = Extended::parse(msg)?;
+                let m = all.init;
                 let r = self.ready.take().unwrap_or(Ready::OK);
                 if r.status.is_ok() {
                     self.memory = Some(m);
+                    self.description = Some(all);
                 }
                 return r.write(dst, h);
             }

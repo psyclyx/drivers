@@ -8743,6 +8743,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-smem-mailbox"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-ipcc",
+ "pure-qcom-smem",
+ "pure-qcom-smem-mailbox-model",
+ "pure-qcom-smp2p",
+ "pure-qcom-smp2p-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-smem-mailbox-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-smem",
+ "pure-qcom-smem-mailbox",
+ "pure-qcom-smem-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-smem-model"
 version = "0.1.0"
 dependencies = [

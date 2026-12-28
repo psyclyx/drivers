@@ -5,13 +5,10 @@ use ipa::{
     Command, Ip, Table,
     command::{self, Bank, Location, Region, Update},
     rule::{self, Action, Attributes, Equation, Pointer, Target},
-    status::{Mask, Packet, Rules, Summary},
+    status::{self, Mask, Packet, Rules, Summary},
 };
 use qcom_gsi_model::Transmission;
-use qcom_ipa::regs::{
-    Causes, ENDP_INIT_HDR, ENDP_INIT_HDR_EXT, ENDP_INIT_HDR_METADATA, ENDP_INIT_MODE, ENDP_STATUS,
-    STRIDE,
-};
+use qcom_ipa::{Version, regs::Causes};
 use sim::Ctx;
 /// Outgoing data with no attached AP receiver.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,8 +120,12 @@ impl Model {
             self.violations.push("unbound channel");
             return;
         };
-        let mode = self.get(ENDP_INIT_MODE.at(id, STRIDE));
-        let mut dest = (mode & 7 == 3).then_some(((mode >> 4) & 31) as u8);
+        let mode = self.get(self.row.endpoint(self.row.mode, id));
+        let limit = match self.version {
+            Version::V4_11 => 31,
+            Version::V5_5 => 255,
+        };
+        let mut dest = (mode & 7 == 3).then_some(((mode >> 4) & limit) as u8);
         let mut tag = None;
         for desc in t.parts.iter().filter(|d| d.kind == 3) {
             let Some(n) = command::size(desc.parameter) else {
@@ -175,9 +176,10 @@ impl Model {
             .copied()
             .flatten()
             .is_some_and(|channel| {
+                // The DMA model stores both generations in the 2.11 layout.
                 let ch = qcom_gsi::regs::CH_C_CNTXT_0.at(usize::from(channel), 128);
                 if self.gsi.get(ch) >> 20 & 15 == 3 {
-                    self.activity(1 << destination, 0);
+                    self.activity_wide(1 << destination, 0);
                     return false;
                 }
                 self.gsi.deliver(cx, channel, 0, bytes, 0)
@@ -193,14 +195,17 @@ impl Model {
         tag: Option<u64>,
         hit: Option<Hit>,
     ) -> bool {
-        if dst >= 32 || src >= 32 || payload.len() > usize::from(u16::MAX) {
+        if usize::from(dst) >= self.mapping.len()
+            || src >= 32
+            || payload.len() > usize::from(u16::MAX)
+        {
             return false;
         }
         let id = usize::from(dst);
-        if self.get(ENDP_STATUS.at(id, STRIDE)) & 1 == 0 {
+        if self.get(self.row.endpoint(self.row.records, id)) & 1 == 0 {
             return self.raw(cx, dst, payload);
         }
-        let align = 1 << ((self.get(ENDP_INIT_HDR_EXT.at(id, STRIDE)) >> 10) & 15);
+        let align = 1 << ((self.get(self.row.endpoint(self.row.extension, id)) >> 10) & 15);
         let Ok(mut status) = Packet::new(src, dst, payload.len() as u16, tag) else {
             return false;
         };
@@ -213,7 +218,21 @@ impl Model {
                 .with(Rules::FILTER_ID, u64::from(h.filter.id))
                 .with(Rules::ROUTE_ID, u64::from(h.route.id));
         }
-        let mut bytes = status.bytes().to_vec();
+        let mut bytes = match self.version {
+            Version::V4_11 => status.bytes().to_vec(),
+            Version::V5_5 => {
+                use status::v5::{Head, Lookup};
+                let Ok(new) = status::v5::Packet::new(src, dst, payload.len() as u16, tag) else {
+                    return false;
+                };
+                let mut new = new;
+                let mask = status.summary.get(Summary::MASK);
+                new.head = new.head.with(Head::MASK, mask);
+                new.lookup = Lookup(status.rules.get(Rules::FILTER_ID) << 36)
+                    .with(Lookup::ROUTE_ID, status.rules.get(Rules::ROUTE_ID));
+                new.bytes().to_vec()
+            }
+        };
         bytes.extend_from_slice(payload);
         bytes.resize(32 + payload.len().next_multiple_of(align), 0);
         self.raw(cx, dst, &bytes)
@@ -233,7 +252,14 @@ impl Model {
         let at = usize::from(r.local);
         let bytes = self.sram.get(at..at + usize::from(r.size))?;
         let off = match table {
-            Table::Filter(_) => rule::filter_offset((bytes.u64_at(0) >> 1) as u32, index)?,
+            Table::Filter(_) => {
+                let word = bytes.u64_at(0);
+                let mask = match self.version {
+                    Version::V4_11 => word >> 1,
+                    Version::V5_5 => word,
+                };
+                rule::filter_offset(mask as u32, index)?
+            }
             Table::Route(_) => usize::from(index) * 8,
         };
         let word = bytes.get(off..off + 8)?.u64_at(0);
@@ -246,7 +272,13 @@ impl Model {
                 continue;
             };
             let mut list = cx.region(bus);
-            while let Ok((Some(v), rest)) = rule::split(table, list) {
+            let split = |list| match self.version {
+                Version::V4_11 => rule::split(table, list),
+                Version::V5_5 => {
+                    rule::v5::split(table, list).map(|(v, rest)| (v.map(|v| v.rule), rest))
+                }
+            };
+            while let Ok((Some(v), rest)) = split(list) {
                 if v.equations.clone().all(|eq| frame.test(eq))
                     && winner.is_none_or(|p: Attributes| v.attributes.priority < p.priority)
                 {
@@ -263,9 +295,9 @@ impl Model {
             return None;
         }
         let id = usize::from(source);
-        let h = self.get(ENDP_INIT_HDR.at(id, STRIDE));
+        let h = self.get(self.row.endpoint(self.row.header, id));
         let n = ((h & 63) | ((h >> 22) & 0xc0)) as usize;
-        let metadata = self.get(ENDP_INIT_HDR_METADATA.at(id, STRIDE));
+        let metadata = self.get(self.row.endpoint(self.row.metadata, id));
         let p = IpPacket::new(bytes, n, metadata)?;
         let filter = self.lookup(cx, Table::Filter(p.ip), source, p)?;
         let Target::Filter(f) = filter.target else {

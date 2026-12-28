@@ -2,6 +2,7 @@
 //! reg/gsi_reg-v4.11.c and gsi_reg_v2.h. A single AP execution environment.
 use crate::{Error, Result};
 use hw::{Mmio, Reg};
+pub mod v5;
 hw::regs! {
     /// Firmware interface, AP context and GPI/GCI ring windows.
     pub map GSI {

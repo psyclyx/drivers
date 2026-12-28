@@ -352,6 +352,8 @@ members = [
   "drivers/platform/arm-sdei/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
+  "drivers/platform/qcom-smem-mailbox",
+  "drivers/platform/qcom-smem-mailbox/model",
   "drivers/platform/qcom-smp2p",
   "drivers/platform/qcom-smp2p/model",
   "drivers/platform/qcom-spcom",
@@ -1215,6 +1217,8 @@ arm-sdei = { package = "pure-arm-sdei", path = "drivers/platform/arm-sdei" }
 arm-sdei-model = { package = "pure-arm-sdei-model", path = "drivers/platform/arm-sdei/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
+qcom-smem-mailbox = { package = "pure-qcom-smem-mailbox", path = "drivers/platform/qcom-smem-mailbox" }
+qcom-smem-mailbox-model = { package = "pure-qcom-smem-mailbox-model", path = "drivers/platform/qcom-smem-mailbox/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
 qcom-smp2p-model = { package = "pure-qcom-smp2p-model", path = "drivers/platform/qcom-smp2p/model" }
 qcom-spcom = { package = "pure-qcom-spcom", path = "drivers/platform/qcom-spcom" }

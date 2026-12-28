@@ -1,6 +1,6 @@
 //! # pure-qcom-ipa
 //!
-//! Application processor driver for Qualcomm IPA 4.11. Supports caller-assigned IPA endpoints and GSI 2.11 queues.
+//! Application processor driver for Qualcomm IPA 4.11 and 5.5. Supports caller-assigned IPA endpoints and GSI 2.11 or 5.x queues. [`Controller::versioned`] selects the 5.5 registers, and [`v5`] and [`sm8850`] hold its hardware tables and the assignments of the SM8850.
 //!
 //! ## Layers
 //!
@@ -60,13 +60,17 @@ pub mod power;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
+mod row;
+pub mod sm8850;
 pub mod smmu;
 pub mod statistics;
 pub mod tables;
 pub mod uc;
+pub mod v5;
 pub use config::{Bus, Config, Delay, Fabric, Limit, Owner, Pipe, Resources, Retries, Timeouts};
 pub use ctrl::{Controller, State, Tuple};
 pub use endpoint::{Direction, Endpoint, Rx, Tx};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use irq::{Irq, IrqHandle, Notifications};
 pub use memory::{Area, Detected, Layout, Partition};
+pub use row::Version;

@@ -1,6 +1,6 @@
 //! Register fields, local address bounds and command argument proofs.
 use crate::{
-    Area, Detected, Limit, Partition, Pipe,
+    Area, Detected, Limit, Partition, Pipe, Version,
     endpoint::{self, Aggregation, Header, Length},
     monitor::{Report, Value},
     regs,
@@ -43,6 +43,53 @@ fn disjoint_endpoints() {
         let id: u8 = kani::any();
         assert!(!caps.supports(id, true) || !caps.supports(id, false));
     }
+}
+#[kani::proof]
+fn disjoint_endpoints_v5() {
+    let flavor: u32 = kani::any();
+    let shared: u32 = kani::any();
+    let mapped: u32 = kani::any();
+    if let Some(caps) = Detected::decode_v5(kani::any(), flavor, shared, mapped) {
+        let receive = u64::from(caps.rx) | u64::from(caps.rx_high) << 32;
+        assert!(caps.tx != 0 && receive != 0);
+        assert_eq!(u64::from(caps.tx) & receive, 0);
+        assert_eq!(caps.tx.count_ones(), (flavor >> 8) & 255);
+        assert_eq!(receive.count_ones(), (flavor >> 16) & 255);
+        assert_eq!(receive.trailing_zeros(), flavor >> 24);
+        assert!(receive >> regs::v5::PIPES == 0);
+        assert!(caps.bytes != 0 && caps.bytes + u32::from(caps.base) <= mapped.min(65536));
+        let id: u8 = kani::any();
+        assert!(!caps.supports(id, true) || !caps.supports(id, false));
+        assert!(!caps.supports(id, true) && !caps.supports(id, false) || id < regs::v5::PIPES);
+    }
+}
+/// Every endpoint register of either generation is inside the aperture and
+/// belongs to one endpoint.
+#[kani::proof]
+fn endpoint_registers() {
+    let version = if kani::any() {
+        Version::V5_5
+    } else {
+        Version::V4_11
+    };
+    let row = version.row();
+    let id: u8 = kani::any();
+    let other: u8 = kani::any();
+    kani::assume(id < version.endpoints() && other < version.endpoints());
+    let first = row.endpoint(row.ENDP_INIT_CTRL, id).offset;
+    let last = row.endpoint(row.ENDP_STATUS, id).offset;
+    assert!(first < last && last + 4 <= version.aperture());
+    if other > id {
+        assert!(last < row.endpoint(row.ENDP_INIT_CTRL, other).offset);
+    }
+}
+#[kani::proof]
+fn endpoint_bits() {
+    let id: u8 = kani::any();
+    kani::assume(id < regs::v5::PIPES);
+    let pipe = Pipe::remote(id, 0, 1, false);
+    assert_eq!(pipe.wide(), 1 << id);
+    assert_eq!(pipe.bit(), pipe.wide() as u32);
 }
 #[kani::proof]
 fn filter_offsets() {

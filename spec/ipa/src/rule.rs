@@ -7,6 +7,7 @@ use hw::{BusAddr, ByteSource};
 mod equations;
 use equations::Plan;
 pub use equations::{Equation, Equations, Masked, Range, Wide};
+pub mod v5;
 /// Required system table alignment and size granularity.
 pub const BLOCK: usize = 128;
 /// Prefetch slack recommended for a local rule region.

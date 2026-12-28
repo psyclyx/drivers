@@ -5,14 +5,10 @@
 //! The peer owns the actual rings, mappings and descriptor publications.
 //! Pin them before setup. Stop peer publication before reset or release.
 use crate::{
-    Controller, EventRing, Invalid, Prefetch, QueueState, Result,
+    Controller, EventRing, Invalid, Prefetch, QueueState, Result, Version,
     program::{ChannelImage, EventImage, Resource},
-    regs::{
-        BYTES, CH_C_CNTXT_4, CH_C_CNTXT_6, CH_C_SCRATCH_0, CH_C_SCRATCH_2, CH_DOORBELL_0,
-        EV_CH_DOORBELL_0, EV_CH_E_CNTXT_4, EV_CH_E_CNTXT_6, EV_CH_E_SCRATCH_0, EV_CH_E_SCRATCH_1,
-        GSI_STATUS,
-    },
     regs::{ChannelContext as C, EventContext as E, Qos, read},
+    row::Row,
     wire::overlap,
 };
 use hw::{Barrier, BusAddr, Diag, Hal, Mmio, Reg, Segment, lifecycle::enter};
@@ -258,14 +254,19 @@ impl Offload {
     pub const fn peer(&self) -> Peer {
         self.peer
     }
-    /// Compute peer-visible doorbell addresses from its GSI aperture base.
+    /// Compute peer-visible doorbell addresses from its GSI 2.11 aperture base.
     pub fn doorbells(&self, base: BusAddr) -> Result<Doorbells> {
-        if !base.is_aligned(4) || base.0.checked_add(BYTES as u64).is_none() {
+        self.doorbells_for(Version::V2_11, base)
+    }
+    /// Compute peer-visible doorbell addresses for one register generation.
+    pub fn doorbells_for(&self, version: Version, base: BusAddr) -> Result<Doorbells> {
+        let row = version.row();
+        if !base.is_aligned(4) || base.0.checked_add(version.aperture() as u64).is_none() {
             return Err(Invalid::Address.into());
         }
         Ok(Doorbells {
-            transfer: base.offset(CH_DOORBELL_0.at(self.link.channel as usize, 8).offset as u64),
-            event: base.offset(EV_CH_DOORBELL_0.at(self.link.event as usize, 8).offset as u64),
+            transfer: base.offset(row.ch_db.at(self.link.channel as usize, 8).offset as u64),
+            event: base.offset(row.ev_db.at(self.link.event as usize, 8).offset as u64),
         })
     }
     /// Program the peer's event and transfer contexts.
@@ -323,10 +324,13 @@ impl Offload {
         rx.metadata = metadata;
         rx.mux = mux;
         c.m.write(
-            CH_C_SCRATCH_2.at(self.link.channel as usize, 128),
+            c.row
+                .ch_scratch
+                .at(2, 4)
+                .at(self.link.channel as usize, 128),
             w.scratch().ok_or(Invalid::Ring)?[2],
         );
-        read(&c.m, GSI_STATUS)?;
+        read(&c.m, c.row.status)?;
         Ok(())
     }
     /// Record the DWC3 transfer resource before a channel start.
@@ -340,10 +344,10 @@ impl Offload {
         };
         usb.resource = resource;
         c.m.write(
-            CH_C_SCRATCH_0.at(self.link.channel as usize, 128),
+            c.row.ch_scratch.at(self.link.channel as usize, 128),
             usb.scratch().ok_or(Invalid::Ring)?[0],
         );
-        read(&c.m, GSI_STATUS)?;
+        read(&c.m, c.row.status)?;
         Ok(())
     }
     /// Capture both cursor pairs. Validated rings have a constant address high word.
@@ -355,12 +359,12 @@ impl Offload {
             Ok(BusAddr((u64::from(high) << 32) | u64::from(low)))
         };
         let p = Pointers {
-            read: addr(CH_C_CNTXT_4, self.link.channel)?,
-            write: addr(CH_C_CNTXT_6, self.link.channel)?,
-            event_read: addr(EV_CH_E_CNTXT_4, self.link.event)?,
-            event_write: addr(EV_CH_E_CNTXT_6, self.link.event)?,
+            read: addr(c.row.ch.at(4, 4), self.link.channel)?,
+            write: addr(c.row.ch.at(6, 4), self.link.channel)?,
+            event_read: addr(c.row.ev.at(4, 4), self.link.event)?,
+            event_write: addr(c.row.ev.at(6, 4), self.link.event)?,
         };
-        read(&c.m, GSI_STATUS)?;
+        read(&c.m, c.row.status)?;
         Ok(p)
     }
 }
@@ -389,7 +393,12 @@ impl Resource for Offload {
     fn needs_reap(&self) -> bool {
         false
     }
-    fn initialize(&mut self, m: &impl Mmio, b: &impl Barrier) {
+    // The phone with GSI 5.5 attaches Wi-Fi through WDI3, so the WDI2
+    // scratch layout has no confirmed form there.
+    fn supports(&self, version: Version) -> bool {
+        version == Version::V2_11 || matches!(self.peer, Peer::Usb(_))
+    }
+    fn initialize(&mut self, m: &impl Mmio, row: &Row, b: &impl Barrier) {
         let id = self.link.event as usize;
         let size = self.peer.sizes().1;
         let (region, update, scratch) = match self.peer {
@@ -405,29 +414,27 @@ impl Resource for Offload {
             context: E(0)
                 .with(E::PROTOCOL, self.peer.protocol())
                 .with(E::INTERRUPT, 1)
-                .with(E::SIZE, size)
-                .0,
+                .with(E::SIZE, size),
             region,
             update,
             msi: 0,
             vector: 0,
         };
-        image.write(m);
-        m.write(EV_CH_E_SCRATCH_0.at(id, 128), scratch[0]);
-        m.write(EV_CH_E_SCRATCH_1.at(id, 128), scratch[1]);
+        image.write(m, row);
+        m.write(row.ev_scratch.at(id, 128), scratch[0]);
+        m.write(row.ev_scratch.at(1, 4).at(id, 128), scratch[1]);
         if matches!(self.peer, Peer::Wifi(_)) {
             // linux: gsi_prime_evt_ring_wdi uses max_num_elem + 2.
-            image.prime(m, b, region.end() + u64::from(size));
+            image.prime(m, row, b, region.end() + u64::from(size));
         }
     }
-    fn program(&mut self, m: &impl Mmio, id: u8) -> Result<()> {
+    fn program(&mut self, m: &impl Mmio, row: &Row, id: u8) -> Result<()> {
         let producer = self.peer.producer();
         let context = C(0)
             .with(C::PROTOCOL, self.peer.protocol())
             .with(C::DIRECTION, u32::from(producer))
             .with(C::EVENT, u32::from(self.link.event))
-            .with(C::SIZE, self.peer.sizes().0)
-            .0;
+            .with(C::SIZE, self.peer.sizes().0);
         let qos = Qos(0)
             .with(Qos::PREFETCH, self.link.prefetch as u32)
             .with(Qos::THRESHOLD, u32::from(self.link.threshold));
@@ -444,7 +451,7 @@ impl Resource for Offload {
             qos: qos.0,
             scratch: self.peer.scratch().ok_or(Invalid::Ring)?,
         }
-        .write(m);
+        .write(m, row);
         Ok(())
     }
     fn high(&self, _: u8) -> u32 {

@@ -85,6 +85,11 @@ impl External {
         link: Link,
         mut peer: Peer,
     ) -> Result<Self> {
+        // The modem's forced clear names pipes differently from IPA 5.0 on,
+        // and no 5.x peer scratch layout is implemented.
+        if c.version != crate::Version::V4_11 {
+            return Err(crate::Unsupported::Version.into());
+        }
         let pipe = c.config.pipe(id)?;
         if pipe.ee() != 0 || pipe.bridged() && !matches!(peer, Peer::Usb(_)) {
             return Err(Invalid::Endpoint.into());

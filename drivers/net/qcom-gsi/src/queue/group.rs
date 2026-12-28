@@ -1,6 +1,6 @@
 //! Borrow rings with different channel counts for ordered suspend and resume.
 use super::{QueueState, Queues, Transfer, available};
-use crate::{Channel, Controller, EventRing, Result};
+use crate::{Channel, Controller, EventRing, Result, row::Row};
 use hw::{DmaBuffer, Hal, Mmio};
 
 /// Exclusive borrow of an event ring and all its local GPI/GCI channels.
@@ -9,6 +9,7 @@ use hw::{DmaBuffer, Hal, Mmio};
 #[must_use]
 pub struct Group<'a, 'q, M, D> {
     m: &'a mut M,
+    pub(crate) row: &'static Row,
     pub(crate) event: EventRing,
     pub(crate) events: &'a mut D,
     pub(crate) update: Option<&'a mut D>,
@@ -23,6 +24,7 @@ impl<'q, M: Mmio, D: DmaBuffer, const N: usize> Queues<'q, M, D, N> {
     pub fn group(&mut self) -> Group<'_, 'q, M, D> {
         Group {
             m: &mut self.m,
+            row: self.row,
             event: self.event,
             events: &mut self.events,
             update: self.update.as_mut(),
@@ -53,7 +55,7 @@ impl<M: Mmio, D: DmaBuffer> Group<'_, '_, M, D> {
     pub fn quiet(&self) -> Result<bool> {
         let n = available(
             self.m,
-            self.event.id,
+            self.row.ev.at(4, 4).at(self.event.id as usize, 128),
             self.events,
             self.update.as_deref(),
             *self.cursor,

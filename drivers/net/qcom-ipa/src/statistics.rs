@@ -1,15 +1,6 @@
 //! IPA hardware counters, configured atomically with immediate commands.
 //! linux: ipa_hw_stats.c and ipahal_get_offset_tethering.
-use crate::{
-    Area, Commands, Controller, Invalid, Result,
-    command::memory,
-    error::wire,
-    regs::{
-        STAT_DROP_CNT_BASE, STAT_DROP_CNT_MASK, STAT_FILTER_IPV4_BASE, STAT_FILTER_IPV6_BASE,
-        STAT_QUOTA_BASE, STAT_QUOTA_MASK, STAT_ROUTER_IPV4_BASE, STAT_ROUTER_IPV6_BASE,
-        STAT_TETHERING_BASE, STAT_TETHERING_MASK,
-    },
-};
+use crate::{Area, Commands, Controller, Invalid, Result, command::memory, error::wire, row::Row};
 use hw::{DmaBuffer, Hal, Mmio, Reg};
 use ipa::{
     Command,
@@ -65,7 +56,7 @@ impl Plan<'_> {
         }
         Ok((at as u16, n as u16))
     }
-    fn program(self, local: u16, cmds: &mut [Command; 5]) -> usize {
+    fn program(self, row: &Row, local: u16, cmds: &mut [Command; 5]) -> usize {
         let base = u32::from(local);
         let write = |r: Reg<u32>, value| {
             Command::Register(Write {
@@ -76,19 +67,19 @@ impl Plan<'_> {
             })
         };
         let (m, b, mask) = match self {
-            Self::Quota(m) => (STAT_QUOTA_MASK, STAT_QUOTA_BASE, m),
-            Self::Drops(m) => (STAT_DROP_CNT_MASK, STAT_DROP_CNT_BASE, m),
+            Self::Quota(m) => (row.STAT_QUOTA_MASK, row.STAT_QUOTA_BASE, m),
+            Self::Drops(m) => (row.STAT_DROP_CNT_MASK, row.STAT_DROP_CNT_BASE, m),
             Self::Tethering(rows) => (
-                STAT_TETHERING_MASK,
-                STAT_TETHERING_BASE,
+                row.STAT_TETHERING_MASK,
+                row.STAT_TETHERING_BASE,
                 Tethering::new(rows).sources(),
             ),
             Self::Rules(_) => {
                 for (cmd, r) in cmds.iter_mut().zip([
-                    STAT_FILTER_IPV4_BASE,
-                    STAT_FILTER_IPV6_BASE,
-                    STAT_ROUTER_IPV4_BASE,
-                    STAT_ROUTER_IPV6_BASE,
+                    row.STAT_FILTER_IPV4_BASE,
+                    row.STAT_FILTER_IPV6_BASE,
+                    row.STAT_ROUTER_IPV4_BASE,
+                    row.STAT_ROUTER_IPV6_BASE,
                 ]) {
                     *cmd = write(r, base);
                 }
@@ -97,7 +88,12 @@ impl Plan<'_> {
         };
         cmds[0] = write(m, mask);
         cmds[1] = write(b, base);
-        2
+        if row.banks == 1 {
+            return 2;
+        }
+        // Plans name endpoints 0 to 31, so the upper bank stays disabled.
+        cmds[2] = write(m.at(1, 8), 0);
+        3
     }
 }
 /// A single sampled result. Counter IDs start at one and traffic
@@ -154,7 +150,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         let n = plan.bytes();
         let local = self.local(plan.area(), 0, n as u16)?;
         let mut cmds = [Command::barrier(Pipeline::HPS); 5];
-        let count = plan.program(local, &mut cmds);
+        let count = plan.program(self.row(), local, &mut cmds);
         if count >= c.limit() {
             return Err(Invalid::Capacity.into());
         }

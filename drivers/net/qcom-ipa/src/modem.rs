@@ -9,7 +9,7 @@ use ipa::{Ip, Table};
 use ipc::{BusError, qmi::Channel};
 use qmi::{
     HEADER, Transactions,
-    ipa::{self as wire, Bounds, Init, Ready, Registration, Span},
+    ipa::{self as wire, Bounds, Counters, Extended, Init, Ready, Registration, Span},
 };
 use qrtr::{Address, Service};
 mod client;
@@ -20,12 +20,21 @@ pub mod signals;
 pub use client::{Event, Reply, Request};
 pub use server::{Interruption, Order, ServerLoss, ServerStep};
 
+// Rule counters the modem owns, 16 bytes each. The numbers before belong to
+// the AP. linux: IPA_Q6_FNR_START_IDX and IPA_Q6_FNR_IDX_CNT in the
+// downstream ipa_i.h.
+const COUNTER: u32 = 16;
+const FIRST: u8 = 64;
+const LAST: u8 = 254;
+
 /// QRTR service advertised by the AP.
 pub const HOST: Service = Service::qmi(wire::SERVICE, wire::VERSION, wire::HOST).unwrap();
 /// QRTR service discovered on the modem.
 pub const MODEM: Service = Service::qmi(wire::SERVICE, wire::VERSION, wire::MODEM).unwrap();
 /// Maximum packed initialization command size for the supported fields.
 pub const INIT_BYTES: usize = HEADER + 162;
+/// Maximum packed size of [`Request::Describe`].
+pub const DESCRIBE_BYTES: usize = INIT_BYTES + 35;
 /// Maximum client response including a full per-client statistics set.
 pub const REPLY_BYTES: usize = HEADER + 3595;
 /// Downstream receive limit for extended filter provisioning.
@@ -346,6 +355,43 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
             quota_size: quota.map(|p| p.size),
             drops: drops.map(|p| p.start),
             drops_size: drops.map(|p| p.size),
+        })
+    }
+    /// [`Self::modem`] with the fields IPA 5.5 firmware reads. `shared` is the
+    /// modem driver's part of its reserved memory and `periodic` a bus
+    /// address for traffic samples, which the platform allocates.
+    /// linux: ipa3_qmi_init_modem_send_sync_msg in the downstream driver.
+    pub fn describe(
+        &self,
+        platform: u32,
+        control: Option<u8>,
+        shared: Option<Span>,
+        periodic: Option<Span>,
+    ) -> Result<Extended> {
+        // The offset leaves out the reserved start of SRAM, unlike every
+        // other one here, because the downstream driver does.
+        let counters = self
+            .config
+            .layout
+            .find(Area::Counters)
+            .map(|p| {
+                let size = COUNTER * (u32::from(LAST - FIRST) + 1);
+                if u32::from(p.size) < COUNTER * u32::from(LAST) {
+                    return Err(Invalid::Geometry);
+                }
+                Ok(Counters {
+                    start: u32::from(p.offset),
+                    size,
+                    first: FIRST,
+                    last: LAST,
+                })
+            })
+            .transpose()?;
+        Ok(Extended {
+            init: self.modem(platform, control)?,
+            counters,
+            shared,
+            periodic,
         })
     }
 }
