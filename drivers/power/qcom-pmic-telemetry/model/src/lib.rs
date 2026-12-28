@@ -61,7 +61,15 @@ pub fn sdam(b: &mut TargetBus, page: Peripheral) -> &mut Sdam {
 /// 1 ms periods with 400 uW per code.
 pub fn bus() -> TargetBus {
     let mut b = TargetBus::default();
-    for page in [POWER.config, POWER.fraction, POWER.data, BATTERY] {
+    for page in [
+        POWER.config,
+        POWER.fraction,
+        POWER.data,
+        BATTERY,
+        OVERCURRENT,
+        ALARM,
+        CLEAR,
+    ] {
         b.attach(page, Sdam::default());
     }
     for page in PANEL {
@@ -157,5 +165,30 @@ pub fn log(b: &mut TargetBus, code: u16) {
     if code < word(page, 0x5e) {
         page[0x5e] = low;
         page[0x5f] = high;
+    }
+}
+/// Page with the overcurrent events.
+pub const OVERCURRENT: Peripheral = Peripheral::new(0, 0x70).unwrap();
+/// Page with the alarm events.
+pub const ALARM: Peripheral = Peripheral::new(0, 0x71).unwrap();
+/// Page whose trigger clears the overcurrent events.
+pub const CLEAR: Peripheral = Peripheral::new(0, 0x82).unwrap();
+/// Let the firmware record an event of a rail, as the latest of three.
+pub fn trip(b: &mut TargetBus, log: Peripheral, rail: Peripheral, mode: u8) {
+    let page = &mut sdam(b, log).page;
+    for offset in (0x78..0x7c).rev() {
+        page[offset] = page[offset - 2];
+    }
+    page[0x76] = rail.sid() << 4 | mode;
+    page[0x77] = rail.page();
+}
+/// Let the firmware act on the trigger. The sources only say that it clears
+/// the overcurrent events.
+pub fn forget(b: &mut TargetBus) {
+    if core::mem::take(&mut sdam(b, CLEAR).triggers) != 0 {
+        let page = &mut sdam(b, OVERCURRENT).page;
+        for offset in 0x76..0x7c {
+            page[offset] = 0;
+        }
     }
 }

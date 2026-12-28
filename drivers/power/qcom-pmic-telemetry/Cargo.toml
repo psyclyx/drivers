@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-pmic-telemetry"
-description = "Qualcomm PMIC rail power, panel current and battery temperature records"
+description = "Qualcomm PMIC rail power, panel current, battery temperature and overcurrent records"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

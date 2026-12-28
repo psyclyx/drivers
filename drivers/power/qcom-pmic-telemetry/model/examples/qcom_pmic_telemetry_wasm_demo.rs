@@ -2,8 +2,10 @@
 use qcom_pmic_telemetry::{
     panel::{Mode, Panel},
     power::Power,
+    rails::Rails,
 };
-use qcom_pmic_telemetry_model::{PANEL, POWER, SUPPLY, bus, measure, sample};
+use qcom_pmic_telemetry_model::{OVERCURRENT, PANEL, POWER, SUPPLY, bus, measure, sample, trip};
+use spmi::Peripheral;
 fn main() {
     let s = sim::Sim::new(sim::FlatRegs::new(0), sim::DMA_BASE);
     let mut b = bus();
@@ -23,4 +25,7 @@ fn main() {
     sample(&mut b, 1, &[4, 5, 6]);
     let event = s.run(panel.collect(&mut b, &s, 1)).unwrap();
     println!("panel {:?}", event.batch.mean());
+    trip(&mut b, OVERCURRENT, Peripheral::new(1, 0xc1).unwrap(), 7);
+    let events = s.run(Rails::new(OVERCURRENT).read(&mut b, &s)).unwrap();
+    println!("overcurrent {:?}", events[0]);
 }

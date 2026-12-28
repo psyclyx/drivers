@@ -28,3 +28,13 @@ fn samples() {
         assert!(page > 2 || position < FIRST[page] || position > LAST);
     }
 }
+/// Every entry keeps its address and mode, and only address zero is empty.
+#[kani::proof]
+fn rail_event() {
+    let raw: [u8; 2] = kani::any();
+    let id = u16::from(raw[0] & 0xf0) << 4 | u16::from(raw[1]);
+    match crate::rails::Event::decode(raw) {
+        Some(e) => assert!(e.rail.id() == id && e.mode == raw[0] & 7),
+        None => assert!(id == 0),
+    }
+}
