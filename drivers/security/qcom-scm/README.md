@@ -30,7 +30,7 @@ equal to zero denotes success.
 | --- | --- | --- |
 | Calling conventions | Secure monitor retry and completion | Indirect argument addressing |
 
-Fourteen native tests cover discovery and fixed-width register frames,
+Fifteen native tests cover discovery and fixed-width register frames,
 all argument counts, shared storage assignment, continuation and
 cancellation, firmware errors and transport loss. Three Kani harnesses
 cover continuation registers, indirect bounds and return status.
@@ -40,7 +40,8 @@ real firmware argument publication. `qcom_scm_model::fixture` lets a
 service client run the same audits with an independent firmware
 responder. An eight-access sweep checks that interrupt continuations
 and busy retries dispatch one completed request with all ten arguments.
-QTEE clients distinguish explicit EBUSY rejection from uncertain
+Eight GIC class calls, one for each CPU of the SM8850, pass a removal
+sweep of 18 accesses. QTEE clients distinguish explicit EBUSY rejection from uncertain
 transport completion, with a separate retry interval and deadline. The debug x86-64 call future
 is 416 bytes. WASI exercises interrupted and busy calls. Criterion
 covers register packing and resumption.

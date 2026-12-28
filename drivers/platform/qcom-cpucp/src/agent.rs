@@ -82,10 +82,39 @@ impl<M: Mmio, T: Mmio> Agent<M, T> {
     pub async fn call<H: Sleep + Diag>(
         &mut self,
         hal: &H,
-        (protocol, message): (u8, u8),
+        to: (u8, u8),
         request: &[u32],
         reply: &mut [u32],
     ) -> Result<usize> {
+        let header = self.transfer(hal, to, request).await?;
+        let room = 4 * reply.len();
+        let put = |i: usize, word| reply[i] = word;
+        Ok(self.fetch(header, room, put)? / 4)
+    }
+    /// [`Agent::call`] for a reply that need not end with a whole word.
+    /// Returns the bytes written to `reply`.
+    pub async fn call_bytes<H: Sleep + Diag>(
+        &mut self,
+        hal: &H,
+        to: (u8, u8),
+        request: &[u32],
+        reply: &mut [u8],
+    ) -> Result<usize> {
+        let header = self.transfer(hal, to, request).await?;
+        let room = reply.len();
+        let put = |i: usize, word: u32| {
+            let four = reply[4 * i..].iter_mut().zip(word.to_le_bytes());
+            four.for_each(|(to, b)| *to = b);
+        };
+        self.fetch(header, room, put)
+    }
+    // Send a command and wait until the channel comes back.
+    async fn transfer<H: Sleep + Diag>(
+        &mut self,
+        hal: &H,
+        (protocol, message): (u8, u8),
+        request: &[u32],
+    ) -> Result<Header> {
         let Timeouts { free, reply: done } = self.cfg.timeouts;
         if !free.is_paced() || !done.is_paced() {
             return Err(Invalid::Timing.into());
@@ -116,7 +145,7 @@ impl<M: Mmio, T: Mmio> Agent<M, T> {
         if status & shmem::STATUS_ERROR != 0 {
             return Err(Fault::Channel.into());
         }
-        self.fetch(header, reply)
+        Ok(header)
     }
     async fn owned<H: Sleep + Diag>(
         &self,
@@ -134,15 +163,17 @@ impl<M: Mmio, T: Mmio> Agent<M, T> {
             v => Ok(v),
         }
     }
-    fn fetch(&self, sent: Header, reply: &mut [u32]) -> Result<usize> {
+    // Hand the words that cover at most `room` bytes to `put`, and return
+    // how many bytes of them count.
+    fn fetch(&self, sent: Header, room: usize, mut put: impl FnMut(usize, u32)) -> Result<usize> {
         let header = self.m.read(regs::HEADER);
-        let words = shmem::words(self.m.read(regs::LENGTH));
+        let bytes = self.m.read(regs::LENGTH).saturating_sub(4) as usize;
         let status = self.m.read(regs::PAYLOAD);
-        let n = reply.len().min(words.saturating_sub(1));
-        let fits = words >= 1 && words <= self.capacity();
+        let fits = bytes >= 4 && bytes / 4 <= self.capacity();
+        let n = bytes.min(4 * self.capacity()).saturating_sub(4).min(room);
         if fits {
-            for (i, word) in reply[..n].iter_mut().enumerate() {
-                *word = self.m.read(regs::PAYLOAD.at(i + 1, 4));
+            for i in 0..n.div_ceil(4) {
+                put(i, self.m.read(regs::PAYLOAD.at(i + 1, 4)));
             }
         }
         // Any payload word can be all ones, also a refusal. The channel

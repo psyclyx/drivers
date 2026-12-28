@@ -5,7 +5,9 @@ use qcom_scm_model::{
     fixture::{exercise, kind, sweep},
 };
 use scm::{Arg, Mode, Reply, Request, service};
+use scm_model::gic::Classes;
 use smccc::{Function, Kind, Width};
+use std::sync::{Arc, Mutex};
 #[test]
 fn reject_noncanonical_descriptors() {
     let mut call = Invocation {
@@ -114,4 +116,25 @@ fn qtee_explicit_busy_rejections_use_the_client_budget() {
     assert_eq!(s.now().since(hw::Instant::ZERO), ms(45));
     // Three further rejected attempts at 20, 30, and 40 ms.
     s.with_device(|m, _| assert_eq!(m.requests.len(), 7));
+}
+#[test]
+fn gic_classes_of_the_sm8850() {
+    // Low word of each `reg`: two CPUs of the first cluster are class 0.
+    const CPUS: [u32; 8] = [0, 0x100, 0x200, 0x300, 0x400, 0x500, 0x1_0000, 0x1_0100];
+    let total = sweep(&async |s, plan| {
+        exercise(s, plan, async |fw| {
+            let classes = Arc::new(Mutex::new(Classes::new(CPUS)));
+            let monitor = Arc::clone(&classes);
+            s.with_device(|m, _| m.respond_with(move |_, r| monitor.lock().unwrap().accept(r)));
+            for (i, cpu) in CPUS.into_iter().enumerate() {
+                let r = service::gic_cpu_class(cpu, u32::from(i >= 2));
+                fw.call(s, &r).await.map_err(kind)?;
+            }
+            let seen: Vec<_> = classes.lock().unwrap().cpus.values().copied().collect();
+            assert_eq!(seen, [0, 0, 1, 1, 1, 1, 1, 1]);
+            Ok(())
+        })
+        .await
+    });
+    println!("{total} accesses");
 }

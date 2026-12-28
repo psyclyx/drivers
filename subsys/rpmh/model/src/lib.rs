@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use core::future::{Future, ready};
 use hw::{Diag, Kind, Sleep};
-use rpmh::{Command, PAYLOAD, Rpmh, Set, aoss::Aoss, crm};
+use rpmh::{Command, FastPath, PAYLOAD, Rpmh, Set, aoss::Aoss, crm};
 use std::collections::BTreeMap;
 
 /// One accepted request.
@@ -25,6 +25,12 @@ pub struct Model {
     pub fail: Option<(usize, Kind)>,
     /// Refuse active requests.
     pub autonomous: bool,
+    /// Commands of the fast path, with their last values.
+    pub armed: Vec<Command>,
+    /// Values that each fast request had, all of them.
+    pub fired: Vec<Vec<u32>>,
+    /// Fail the next fast request, which is then not sent.
+    pub stuck: Option<Kind>,
     active: BTreeMap<u32, u32>,
     kept: [BTreeMap<u32, u32>; 2],
     batch: [Vec<Command>; 2],
@@ -137,6 +143,34 @@ impl Rpmh for Model {
         addr: u32,
     ) -> impl Future<Output = Result<u32, Kind>> {
         ready(Ok(self.active(addr).unwrap_or(0)))
+    }
+}
+impl FastPath for Model {
+    type Error = Kind;
+    fn arm(&mut self, commands: &[Command]) -> Result<(), Kind> {
+        if commands.is_empty() || commands.len() > PAYLOAD {
+            return Err(Kind::Invalid);
+        }
+        self.armed = commands.to_vec();
+        Ok(())
+    }
+    fn fire<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        _: &H,
+        values: &[u32],
+        mask: u16,
+    ) -> impl Future<Output = Result<(), Kind>> {
+        if let Some(k) = self.stuck.take() {
+            return ready(Err(k));
+        }
+        for (i, c) in self.armed.iter_mut().enumerate() {
+            if mask & 1 << i != 0 {
+                c.data = values[i];
+            }
+            self.active.insert(c.addr, c.data);
+        }
+        self.fired.push(self.armed.iter().map(|c| c.data).collect());
+        ready(Ok(()))
     }
 }
 

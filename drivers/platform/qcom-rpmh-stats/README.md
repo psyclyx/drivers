@@ -3,12 +3,15 @@
 ## Scope
 
 `ram@c3f0000` (`qcom,rpmh-stats-v4`) and `sys-pm-vx@c320000`
-(`qcom,sys-pm-canoe`) of SM8850, after `drivers/soc/qcom/qcom_stats.c` and
+(`qcom,sys-pm-violators`, `qcom,sys-pm-canoe`) of SM8850, after `drivers/soc/qcom/qcom_stats.c` and
 `sys_pm_vx.c` of `android_kernel_oneplus_sm8850` (b41ca28f). A crate of its
 own: `qcom-sleep-stats` reads the records of single processors in shared
 memory, this one the message RAM of the always-on processor, which answers
 to messages. The records of the processors of SM8850 have the format that
 `qcom-sleep-stats` knows.
+
+`sys_pm_vx_v2.c` of the same kernel matches `qcom,sys-pm-violators-v2` only,
+which the phone does not have, so its log format is left out.
 
 ## Layout
 

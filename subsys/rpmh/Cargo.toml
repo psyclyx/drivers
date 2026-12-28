@@ -15,6 +15,7 @@ role = "subsys"
 
 [dependencies]
 hw.workspace = true
+cmd-db.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

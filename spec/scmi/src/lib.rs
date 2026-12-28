@@ -7,7 +7,8 @@
 //! A message is a [`Header`] and a payload of little-endian words. This
 //! crate packs headers, names the words of the shared memory
 //! ([`shmem`]) and decodes the replies of the [`base`] and [`perf`]
-//! protocols. It has no I/O. Payloads are `&[u32]` in CPU order.
+//! protocols. It has no I/O: [`Firmware`] is the port of a vendor protocol,
+//! which the driver of the channel implements. Payloads are `&[u32]` in CPU order.
 //!
 //! linux: drivers/firmware/arm_scmi/{common.h, driver.c, shmem.c, base.c,
 //! perf.c}.
@@ -17,10 +18,12 @@
 pub mod base;
 mod fast;
 pub mod perf;
+mod port;
 #[cfg(kani)]
 mod proofs;
 pub mod shmem;
 pub use fast::{Doorbell, FastChannel};
+pub use port::Firmware;
 
 /// Commands that every protocol has. linux: enum `scmi_common_cmd`.
 pub mod common {

@@ -11,6 +11,8 @@ memory, with doorbells in a mailbox.
 - `Perf` sets, reads and limits the clock of a CPU cluster. `FastLevel`
   does the same with one register write, from the scheduler.
 - `Vendor` sets parameters of the algorithms in CPUCP.
+- `Vendor::port` is the `scmi::Firmware` port of one algorithm, for a driver
+  whose device the firmware runs, such as `pure-coresight-uetm`.
 - `log` finds and copies the text logs.
 - `vendor::mpam` divides the CPU caches, the bus and the system cache between
   partitions, and reads their monitors.
@@ -61,6 +63,7 @@ limits statistics of the vendor (`lmh-stats`) only sum up
 | `src/vendor/memlat.rs` | memory latency governor |
 | `src/vendor/misc.rs` | counters, cache slices, trip temperature, hints, log levels |
 | `src/vendor/mpam.rs` | memory partitions and monitors |
+| `src/vendor/port.rs` | port of one algorithm for other drivers |
 | `src/log.rs` | text logs |
 | `src/telemetry.rs` | counters, sleep statistics |
 | `src/regs.rs` | registers |
@@ -71,10 +74,10 @@ Model-only. No SM8850 has run this driver.
 
 | T1 | T2 | T3 |
 | --- | --- | --- |
-| 1 property: events of any length | 25 [model tests](tests/) with removal at each of 272 accesses | 5 [Kani proofs](src/proofs.rs): log bounds, counter map, hints, monitor memory |
+| 1 property: events of any length | 29 [model tests](tests/) with removal at each of 272 accesses, and at each of 432 for a trace monitor behind the port | 5 [Kani proofs](src/proofs.rs): log bounds, counter map, hints, monitor memory |
 
-Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
-`Vendor::stop` 712. A WASI demo is in `model/examples` and a benchmark in
+Futures: `Perf::start` 576 bytes, `Perf::set` 560, `Perf::levels` 1064,
+`Vendor::stop` 760, finding a trace monitor 832. A WASI demo is in `model/examples` and a benchmark in
 `benches`.
 
 ## Differences from Linux

@@ -14,6 +14,8 @@ hw::errors! {
     pub enum Invalid {
         /// The request does not fit the shared memory.
         Request(usize) => "SCMI request of {} words",
+        /// A value of the vendor protocol is too long or no whole words.
+        Value(usize) => "SCMI value of {} bytes",
         /// The pause between two looks is zero.
         Timing => "SCMI wait without a pause",
         /// Call `start` first.

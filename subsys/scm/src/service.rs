@@ -79,6 +79,8 @@ pub const SMMU_LUT: Command = Command(0x0200_1503);
 pub const CAMERA_PROTECT: Command = Command(0x0200_1806);
 /// Protect camera PHY lanes.
 pub const CAMERA_PHY: Command = Command(0x0200_1807);
+/// Put a CPU into a class of the interrupt controller.
+pub const GIC_CPU_CLASS: Command = Command(0x0200_1d02);
 /// Reinitialize temperature controllers.
 pub const TSENS_REINIT: Command = Command(0x0000_1e05);
 /// OEM reboot.
@@ -102,6 +104,14 @@ pub const fn feature(id: u64) -> Request {
 /// Protect or release a CSI PHY lane mask.
 pub const fn camera_phy(protect: bool, mask: u64) -> Request {
     Request::new(CAMERA_PHY, [Value(protect as u64), Value(mask)])
+}
+/// Put the CPU with this MPIDR into class 0 or 1 of the GIC, which decides
+/// the shared interrupts it may take. `mpidr` is the low word, as in the
+/// device tree. A fast call without a result.
+/// linux: vendor qcom_scm_set_gic_cpuclass, gic_intr_routing.c.
+pub const fn gic_cpu_class(mpidr: u32, class: u32) -> Request {
+    Request::new(GIC_CPU_CLASS, [Value(mpidr as u64), Value(class as u64)])
+        .with_mode(crate::Mode::Fast)
 }
 /// linux: vendor __qcom_scm_config_set_ice_key uses
 /// qcom_scm_call_noretry. Keep the secure mapping live across any
