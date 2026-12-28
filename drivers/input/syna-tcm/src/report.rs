@@ -1,6 +1,6 @@
 //! Touch report programs and Google-specific entities. One non-nested
 //! object loop with a header and trailer, as in syna_tcm_parse_touch_report.
-use crate::{Error, Fault, Result, Unsupported, heatmap::Heatmap, wire};
+use crate::{Error, Fault, Result, Unsupported, gesture::Custom, heatmap::Heatmap, wire};
 use touch::{Contact, Frame, Tool};
 
 const BAD: Error = Error::Device(Fault::Report);
@@ -19,6 +19,8 @@ pub struct Touch {
     pub gesture: u8,
     /// Optional location, ellipse and angle of a wake gesture.
     pub location: Option<Contact>,
+    /// Gesture entities of the S3910. Decode them with [`Custom::gesture`].
+    pub custom: Option<Custom>,
 }
 
 /// Complete result of reading attention.
@@ -176,6 +178,12 @@ impl Input<'_> {
         self.skip(usize::from(width))?;
         Ok(value)
     }
+    fn bytes(&mut self, out: &mut [u8]) -> Result<()> {
+        for b in out {
+            *b = self.take(8)? as u8;
+        }
+        Ok(())
+    }
     fn ignore(&mut self, tag: u8, width: u8) -> Result<()> {
         if tag == 4 {
             self.skip(self.pos.wrapping_neg() % 8)
@@ -199,6 +207,14 @@ impl Input<'_> {
                 0x10 => touch.gesture = self.take(w)? as u8,
                 0x11 => touch.rate = self.take(w)? as u16,
                 0x18 => count = Some(u8::try_from(self.take(w)?).map_err(|_| BAD)?),
+                0xc6 if w == 48 => {
+                    let custom = touch.custom.get_or_insert_default();
+                    self.bytes(&mut custom.info)?;
+                }
+                0xc7 if w == 192 => {
+                    let custom = touch.custom.get_or_insert_default();
+                    self.bytes(&mut custom.points)?;
+                }
                 0x1b if w == 56 => {
                     let x = self.take(16)? as u16;
                     let y = self.take(16)? as u16;
