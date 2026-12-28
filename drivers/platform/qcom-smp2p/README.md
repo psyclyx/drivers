@@ -1,6 +1,6 @@
 # pure-qcom-smp2p
 
-SMP2P v1 interprocessor state signaling over Qualcomm SMEM and IPCC.
+SMP2P v1 and v2 interprocessor state signaling over Qualcomm SMEM and IPCC.
 Supplies named 32-bit output registers, dynamic subscriptions, per-bit
 rising and falling masks, retrigger, feature negotiation and two-phase
 restart acknowledgments. Reference code is
@@ -26,6 +26,18 @@ through the SMEM, TCSR and IPCC models for client integration tests.
 Output updates preserve unrelated bits and only signal a change.
 Stop all clients before a shared-memory reset.
 
+## Version 2 and early peers
+
+The SoCCP and the DCP of the SM8850 run before the application processor.
+`Config::v2` reads what such a peer has published and answers in its version.
+Signals that are up by then are levels: `value` has them, and `retrigger`
+turns them into edges for a client that waits for one. After a restart of
+a version 2 peer its standing signals count as edges again. A peer with a
+newer version than the published table is ignored until it comes down to it.
+References are `qcom_smp2p_alloc_outbound_item`, `qcom_smp2p_negotiate`,
+`qcom_smp2p_check_ssr` and `qcom_smp2p_start_in` in the OnePlus SM8850
+kernel. This is model-only.
+
 ## System sleep
 
 [`smp2p_sleepstate.c`](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/smp2p_sleepstate.c)
@@ -43,6 +55,10 @@ wake in the committing CPU's interrupt mask. Call `resume` after
 wake or abort. A wake during preparation remains latched through the
 final check even when its timed hold has expired. Ordinary scheduler
 idle does not change the processor-awake bit.
+
+`sleep::Config::canoe` holds the processor awake on both edges.
+`PowerState` keeps the record of the last suspend and resume in global SMEM
+item 512, where the other processors of the SM8850 read it.
 
 ## Block message queues
 
@@ -79,6 +95,7 @@ policy and exclusive ownership across restarts.
 | --- | --- |
 | Peer publication | Modeled processor, version checks, additions after negotiation, malformed tables |
 | IRQ and restart | Independent IPCC, SMEM and TCSR models, concurrent lock contention and malformed IPCC signals, both directions of restart, masks, read-only ports without outbound entries and retriggering |
+| [Version 2](tests/canoe.rs) | Peers up first, a restart, a version that has to come down and the power state record |
 | System sleep | Shared masks, held and repeated requests, late suspend abort and wake replay with LPM and MPM |
 | Bit arithmetic | Pin-by-pin property model and Kani proofs for masks, edges and entry offsets plus wake edges and hold expiration |
 | [Message queue](tests/smq.rs) | Duplex transfers, wrap, reset, stale handles, bad releases and malformed descriptors. Kani checks layout, span bounds and ownership in a four-block pool. |

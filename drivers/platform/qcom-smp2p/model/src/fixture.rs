@@ -32,7 +32,7 @@ impl World {
     pub fn new(cfg: crate::ModelConfig, name: Name, edges: Edges, entries: &[Entry]) -> Self {
         let s = Sim::new(Model::new(cfg), DMA_BASE);
         let mut mem = Smem::new(s.mmio(), s.alloc(LEN, 4096), MemoryConfig::APPS).unwrap();
-        s.with_bus(|b| firmware::partitioned(b.region_mut(DMA_BASE), &[2], 512));
+        s.with_bus(|b| firmware::partitioned(b.region_mut(DMA_BASE), &[2], 1024));
         s.run(mem.start(&s)).unwrap();
         let mut ipc = Ipcc::new(s.mmio(), Protocol::MPROC).unwrap();
         ipc.start(&s).unwrap();

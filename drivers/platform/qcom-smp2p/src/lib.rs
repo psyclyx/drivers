@@ -43,6 +43,7 @@
 pub mod ctrl;
 pub mod edges;
 pub mod error;
+pub mod power;
 #[cfg(kani)]
 mod proofs;
 pub mod sleep;
@@ -51,6 +52,7 @@ pub mod wire;
 pub use ctrl::{Config, Controller, Port, State, Timeouts, Update};
 pub use edges::{Edges, Event};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
+pub use power::{Power, PowerState};
 pub use wire::{Entry, Name, Snapshot};
 /// Diagnostic source.
 pub const DEVICE: &str = "qcom-smp2p";
