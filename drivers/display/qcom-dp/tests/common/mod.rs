@@ -61,3 +61,8 @@ impl<D: sim::Device> Bounded for Sim<D> {
             .expect("bounded")
     }
 }
+/// Everything was returned and no rule broken.
+pub fn clean_board(b: &Board) {
+    assert_eq!(b.held, Held::NONE);
+    assert!(b.errors.is_empty(), "{:?}", b.errors);
+}

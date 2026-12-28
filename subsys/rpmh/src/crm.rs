@@ -51,6 +51,19 @@ pub struct Vote {
     pub data: u32,
 }
 
+/// Word by which a display path hands a frame to its hardware client. The
+/// owner of the client makes it, the display driver writes it.
+/// linux: struct sde_ctl_cesta_cfg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flush {
+    /// Hardware client.
+    pub client: u8,
+    /// Register value.
+    pub word: u32,
+    /// Wait until the client took it.
+    pub wait: bool,
+}
+
 /// One resource manager.
 pub trait Crm {
     /// Controller error.

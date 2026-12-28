@@ -6,6 +6,8 @@ hw::errors! {
         Reset => "CTL software reset",
         /// Frame completion.
         Frame => "Frame completion",
+        /// A vote client to take its word.
+        Votes => "vote client",
         /// VBIF client halt.
         Halt => "VBIF client halt",
     }

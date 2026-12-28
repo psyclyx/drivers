@@ -410,6 +410,8 @@ members = [
   "drivers/display/qcom-dp/model",
   "drivers/display/qcom-hdcp",
   "drivers/display/qcom-hdcp/model",
+  "drivers/display/qcom-cesta",
+  "drivers/display/qcom-cesta/model",
   "drivers/platform/lpass-lpi",
   "drivers/platform/lpass-lpi/model",
   "drivers/media/ir-spi",
@@ -1277,6 +1279,8 @@ qcom-dp = { package = "pure-qcom-dp", path = "drivers/display/qcom-dp" }
 qcom-dp-model = { package = "pure-qcom-dp-model", path = "drivers/display/qcom-dp/model" }
 qcom-hdcp = { package = "pure-qcom-hdcp", path = "drivers/display/qcom-hdcp" }
 qcom-hdcp-model = { package = "pure-qcom-hdcp-model", path = "drivers/display/qcom-hdcp/model" }
+qcom-cesta = { package = "pure-qcom-cesta", path = "drivers/display/qcom-cesta" }
+qcom-cesta-model = { package = "pure-qcom-cesta-model", path = "drivers/display/qcom-cesta/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 ir-spi = { package = "pure-ir-spi", path = "drivers/media/ir-spi" }

@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-cesta"
+description = "Qualcomm display side of the CESTA hardware voter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_cesta"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+interconnect.workspace = true
+rpmh.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+probe.workspace = true
+sim.workspace = true
+qcom-cesta-model.workspace = true
+qcom-crm.workspace = true
+qcom-crm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

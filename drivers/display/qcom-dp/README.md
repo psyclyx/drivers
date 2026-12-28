@@ -36,8 +36,10 @@ USB Power Delivery. The callback fulfills each `Request` before it returns:
 the controller interrupt masked in the MDSS interrupt controller.
 
 Then `start`, `probe`, `read_edid`, `train`, `start_video` and start
-`Monitor` of `pure-qcom-sde13` with the same mode and clock factor. Call `maintain` on an attention message. After an
-unplug call `release_removed` or `stop`. A dropped future leaves a state
+`Monitor` of `pure-qcom-sde13` with the same mode and clock factor. Call
+`maintain` on an attention message. To end the picture call `idle_video`,
+stop `Monitor`, which needs the pixel clock, then call `stop_video`. After an
+unplug stop `Monitor` first, then call `release_removed` or `stop`. A dropped future leaves a state
 from which only `stop` continues.
 
 ## Differences from Linux
@@ -57,7 +59,7 @@ Model-only. No hardware has run this code.
 | Tier | Coverage |
 | --- | --- |
 | [T1](tests/unit.rs) | 1 property and 2 comparisons: 827 transfer unit results equal those of the compiled Linux function |
-| [T2](tests/) | 17 tests: every rate and lane count, fallback, AUX faults, EDID, picture, attention, refused requests, stuck hardware, cancellation, removal at each of 1251 accesses |
+| [T2](tests/) | 20 tests: a scaled film from `pure-qcom-sde13` on the monitor in one simulated system, every rate and lane count, fallback, AUX faults, EDID, picture, attention, refused requests, stuck hardware, cancellation, removal at each of 1251 accesses |
 | [T3](src/proofs.rs) | 5 Kani harnesses: AUX header and outcome, drive codes, working lanes, rounding |
 
 The model checks the PLL divider, lane order, drive codes and pattern on the
@@ -69,7 +71,6 @@ does not simulate symbols. The futures of `start`, `probe`, `read_edid`,
 
 ## Known gaps
 
-* No test runs this crate and `pure-qcom-sde13` in one simulated system.
 * Multi-stream, the second stream, DSC, audio and secondary data
   packets (HDR metadata, VSC colorimetry).
 * YCbCr formats, spread spectrum, DP 2.x rates, repeater capabilities,

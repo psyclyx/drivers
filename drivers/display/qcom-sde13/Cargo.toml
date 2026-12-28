@@ -18,6 +18,7 @@ dsc.workspace = true
 dsi.workspace = true
 fb.workspace = true
 hw.workspace = true
+rpmh.workspace = true
 scanout.workspace = true
 venus.workspace = true
 

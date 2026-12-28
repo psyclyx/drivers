@@ -5,7 +5,7 @@ use crate::{
     pipe::{Pipes, Usage},
     read,
     regs::{
-        PIPE, SSPP_CLK_CTRL, UBWC_CTRL_2, UBWC_DEC_HW_VERSION, UBWC_PREDICTION_MODE, UBWC_STATIC,
+        SSPP_CLK_CTRL, UBWC_CTRL_2, UBWC_DEC_HW_VERSION, UBWC_PREDICTION_MODE, UBWC_STATIC,
         VBIF_IN_RD_LIM_CONF0, VBIF_IN_WR_LIM_CONF0, VBIF_OUT_AXI_AINNERSHARED,
         VBIF_OUT_AXI_AMEMTYPE_CONF0, VBIF_OUT_AXI_ASHARED, VBIF_XIN_CLR_ERR, VBIF_XIN_HALT_CTRL0,
         VBIF_XIN_HALT_CTRL1, VBIF_XIN_PND_ERR, VBIF_XIN_SRC_ERR, VBIF_XINL_QOS_LVL_REMAP,
@@ -39,7 +39,7 @@ pub(crate) async fn halt(
 /// Force the clocks of pipes on or off.
 pub(crate) fn clocks(m: &impl Mmio, pipes: Pipes, on: bool) -> Result<()> {
     for p in pipes.iter() {
-        update(m, SSPP_CLK_CTRL.at(p as usize, PIPE), 1, u32::from(on))?;
+        update(m, p.register(SSPP_CLK_CTRL), 1, u32::from(on))?;
     }
     Ok(())
 }

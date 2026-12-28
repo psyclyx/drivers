@@ -10,7 +10,7 @@ use crate::{
         CTL_INTF_ACTIVE, CTL_INTF_MASTER, CTL_LAYER_ACTIVE, CTL_MERGE_3D_ACTIVE,
         CTL_MERGE_3D_FLUSH, CTL_PIPE_ACTIVE, CTL_START, CTL_SW_RESET, CTL_TOP, CTL_WB_ACTIVE,
         LM_BLEND0_FG_SRC_SEL, LM_BLEND0_OP, LM1_BLEND0_FG_SRC_SEL, LM1_BLEND0_OP, MDSS_HW_VERSION,
-        MERGE, MERGE_3D_MODE, MERGE_3D_MUX, PAIR, PIPE, SSPP_UBWC_ERROR_STATUS, STAGE,
+        MERGE, MERGE_3D_MODE, MERGE_3D_MUX, PAIR, SSPP_UBWC_ERROR_STATUS, STAGE,
     },
 };
 use hw::{Diag, Field, Mmio, Sleep, Window, wait};
@@ -135,7 +135,7 @@ impl Path {
     pub(crate) fn check(&self, m: &impl Mmio, v: &impl Mmio, more: u32) -> Result<()> {
         bus::errors(v, self.pipes.clients() | more)?;
         for p in self.pipes.iter() {
-            let r = SSPP_UBWC_ERROR_STATUS.at(p as usize, PIPE);
+            let r = p.register(SSPP_UBWC_ERROR_STATUS);
             let status = read(m, r)? & 0x7fff_ffff;
             if status != 0 {
                 m.write(r, 1 << 31);

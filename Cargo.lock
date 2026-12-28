@@ -3800,6 +3800,8 @@ dependencies = [
  "pure-hw",
  "pure-i2c-model",
  "pure-probe",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
  "pure-qpnp",
  "pure-qpnp-model",
  "pure-s2mpg14",
@@ -6245,6 +6247,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-cesta"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-probe",
+ "pure-qcom-cesta-model",
+ "pure-qcom-crm",
+ "pure-qcom-crm-model",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-cesta-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-interconnect",
+ "pure-qcom-cesta",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-cooling"
 version = "0.1.0"
 dependencies = [
@@ -6486,6 +6515,9 @@ dependencies = [
  "pure-hw",
  "pure-probe",
  "pure-qcom-dp-model",
+ "pure-qcom-sde13",
+ "pure-qcom-sde13-model",
+ "pure-scanout",
  "pure-sim",
 ]
 
@@ -8560,6 +8592,7 @@ dependencies = [
  "pure-hw",
  "pure-probe",
  "pure-qcom-sde13-model",
+ "pure-rpmh",
  "pure-scanout",
  "pure-sim",
  "pure-venus",

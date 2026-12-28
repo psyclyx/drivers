@@ -1,4 +1,5 @@
 | media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
+| display | [`pure-qcom-cesta`](drivers/display/qcom-cesta/) | Qualcomm display side of the CESTA hardware voter (SM8850) + [`pure-qcom-cesta-model`](drivers/display/qcom-cesta/model/) |
 # drivers
 
 Pure, verified, high-performance Rust reimplementations of Linux device

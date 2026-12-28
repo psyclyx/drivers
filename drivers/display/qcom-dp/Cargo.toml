@@ -23,6 +23,9 @@ hw.workspace = true
 probe.workspace = true
 proptest.workspace = true
 qcom-dp-model.workspace = true
+qcom-sde13.workspace = true
+qcom-sde13-model.workspace = true
+scanout.workspace = true
 sim.workspace = true
 criterion = { version = "0.5", default-features = false }
 
