@@ -1,12 +1,14 @@
 //! # pure-qcom-lpg
 //!
-//! Qualcomm PMIC light pulse generator with a shared 47-entry hardware LUT.
+//! Qualcomm PMIC light pulse generator with a shared pattern table, either
+//! 47 entries of hardware or 122 bytes run by the PMIC firmware.
 //!
 //! ## Layers
 //!
 //! [`wire`] selects the reference clock, divisors and PWM precision.
 //! [`Controller`] owns the shared pattern memory and serializes the
 //! channel pages. It implements [`pwm::Pwm`] on any SPMI transport.
+//! [`Memory`] tells where the patterns are.
 //!
 //! ## Who owns what
 //!
@@ -47,7 +49,7 @@ pub mod error;
 mod proofs;
 pub mod regs;
 pub mod wire;
-pub use ctrl::{Config, Controller, Detected, Output, State};
+pub use ctrl::{Config, Controller, Detected, Memory, Output, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported};
 pub use wire::{Clock, Ramp};
 /// Diagnostic name.

@@ -332,7 +332,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-s51xx-power`](drivers/power/s51xx-power/) | Samsung external CP GPIO power, reset, PCIe wake and shared-region ownership + [`pure-s51xx-power-model`](drivers/power/s51xx-power/model/) |
 | power | [`pure-slg51002`](drivers/power/slg51002/) | SLG51002 camera PMIC, LDO, GPIO and sequencer driver + [`pure-slg51002-model`](drivers/power/slg51002/model/) |
 | power | [`pure-smb1396`](drivers/power/smb1396/) | Qualcomm SMB1396 paired charge pumps + [`pure-smb1396-model`](drivers/power/smb1396/model/) |
-| pwm | [`pure-qcom-lpg`](drivers/pwm/qcom-lpg/) | Qualcomm light pulse generator PWM and shared pattern RAM + [`pure-qcom-lpg-model`](drivers/pwm/qcom-lpg/model/) |
+| pwm | [`pure-qcom-lpg`](drivers/pwm/qcom-lpg/) | Qualcomm light pulse generator PWM up to 15 bits, shared pattern RAM and SDAM patterns + [`pure-qcom-lpg-model`](drivers/pwm/qcom-lpg/model/) |
 | thermal | [`pure-cp-thermal`](drivers/thermal/cp-thermal/) | Modem-reported thermal zones and update notifications + [`pure-cp-thermal-model`](drivers/thermal/cp-thermal/model/) |
 | thermal | [`pure-gs-cooling`](drivers/thermal/gs-cooling/) | Exynos CPU power, cluster and ISP cooling devices + [`pure-gs-cooling-model`](drivers/thermal/gs-cooling/model/) |
 | thermal | [`pure-gs-tmu`](drivers/thermal/gs-tmu/) | Google Tensor thermal management unit v3 and ACPM thermal plugin + [`pure-gs-tmu-model`](drivers/thermal/gs-tmu/model/) |

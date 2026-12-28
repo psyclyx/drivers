@@ -14,11 +14,15 @@ hw::errors! {
         Space => "Pattern exceeds the LUT",
         /// Incompatible live table entry.
         Conflict(u8) => "Live LUT entry {} differs",
+        /// Live patterns share one step duration.
+        Pace => "Live patterns share one step duration",
     }
     /// Unsupported hardware.
     pub enum Unsupported {
         /// No hardware LUT for this channel.
         Pattern => "No hardware LUT for this channel",
+        /// The pattern firmware has no reverse, alternate or other carrier.
+        Firmware => "Pattern firmware has no reverse, alternate or other carrier",
     }
     /// Device faults.
     pub enum Fault {

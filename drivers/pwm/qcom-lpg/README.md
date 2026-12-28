@@ -8,6 +8,16 @@ synchronization mask. The bank gates inherited enables at startup.
 The driver selects the closest period across 192 tuples using whole-cycle
 arithmetic. It favors nine-bit resolution on ties.
 
+The high-resolution channels of PMK8850 and the SDAM patterns of PMH0101
+follow `drivers/leds/rgb/leds-qcom-lpg.c` of the SM8850 vendor kernel.
+They are part of this crate because the channel page is the same. `start`
+reads the subtype and picks the clock layout: 8 to 15 bits and a fourth
+source for high resolution. With `Memory::Sdam` the PMIC firmware plays up
+to 122 entries of eight bits on the first three channels. It only runs
+forward, on a 1 ms carrier, in steps of 7.8 ms that all live patterns
+share. Channels start one after the other, so an RGB pattern can be some
+register writes out of phase.
+
 Set fixed duty cycles or pass a borrowed pattern using `pwm::Pwm`.
 Keeping the clock unchanged lets the PWM shadow latch update a fixed
 duty without disconnecting the output. Live patterns can share slots
@@ -21,6 +31,6 @@ memory, simulated fades, interrupted writes and removal through the
 SPMI arbiter. T3 checks register fields and LUT duty limits. There is
 a WASI waveform example. x86-64 debug futures over the arbiter measure
 848 bytes for start, 1024 for apply and 816 for stop. The clock search
-bench is compile-only. The scope is six- and nine-bit PWM and PM6150L
-hardware pattern RAM. SDAM pattern firmware, high-resolution PWM,
-pin muxing and physical waveform measurements are outside this driver.
+bench is compile-only. The OnePlus 15 banks are model-only: nothing ran
+on the phone. Pin muxing, the DTEST lines, single-SDAM patterns through a
+PBS client and physical waveform measurements are outside this driver.
