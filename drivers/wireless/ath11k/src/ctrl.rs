@@ -41,7 +41,7 @@ use crate::regs::{
 };
 use crate::window::Bar;
 use crate::wire::board::Source;
-use crate::wire::qmi::{PhyCap, TargetCap};
+use crate::wire::qmi::{HOST_BUILD_TYPE_SECONDARY, PhyCap, Platform, TargetCap};
 use crate::wire::wmi::{self, ReadyEvent};
 
 /// `MHISTATUS` (BAR offset; `ath11k/mhi.h`).
@@ -147,6 +147,9 @@ pub struct Config {
     /// (the caller parses the container); `HOST_CAP` then carries the MLO
     /// fields. WCN7850 learns it from `PHY_CAP` instead.
     pub fw_mlo: bool,
+    /// Peach: what `cnss2` tells the firmware about the platform in
+    /// `HOST_CAP`. The other chips are sent none of it.
+    pub platform: Platform<'static>,
     /// The wait bounds.
     pub timeouts: Timeouts,
     /// The retry counts.
@@ -163,8 +166,9 @@ impl Config {
         let (table, timeout) = match board {
             Board::Qca6390 | Board::Wcn6855 => (quirks::MhiTable::Qca6390, 20_000),
             Board::Qcn9074 => (quirks::MhiTable::Qcn9074, 20_000),
-            Board::Wcn7850 => (quirks::MhiTable::Wcn7850, 90_000),
+            Board::Wcn7850 | Board::Qcc2072 => (quirks::MhiTable::Wcn7850, 90_000),
             Board::Qcn9274 => (quirks::MhiTable::Qcn9274, 90_000),
+            Board::Peach => (quirks::MhiTable::Peach, 10_000),
         };
         Some(Self {
             key,
@@ -175,6 +179,11 @@ impl Config {
             host_version: "WIN",
             low_mem: false,
             fw_mlo: false,
+            platform: Platform {
+                wake_msi: None,
+                name: None,
+                build_type: Some(HOST_BUILD_TYPE_SECONDARY),
+            },
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
         })
@@ -236,6 +245,8 @@ pub struct Detected {
     pub ready: Option<ReadyEvent>,
     /// `CAP`: chip and board ids, firmware version (`struct target_info`).
     pub target: TargetCap,
+    /// `CAP`'s `fw_caps`.
+    pub fw_caps: u64,
     /// ath12k `PHY_CAP`, when the firmware answered it.
     pub phy: Option<PhyCap>,
     /// `ab->qmi.num_radios` (ath12k: `PHY_CAP` or `def_num_link`).
@@ -341,6 +352,8 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
             Board::Qcn9074 => HwRev::Qcn9074Hw10,
             Board::Wcn7850 => HwRev::Wcn7850Hw20,
             Board::Qcn9274 => HwRev::Qcn9274Hw20,
+            Board::Qcc2072 => HwRev::Qcc2072Hw10,
+            Board::Peach => HwRev::PeachHw20,
         })
         .window_map();
         let host = Host::new(mmio.clone(), ctx, cmd, event_rings, cfg.mhi)
@@ -568,13 +581,10 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         if v == u32::MAX {
             return Err(Error::Gone);
         }
-        let v = self.read_checked(hal, soc::GCC_GCC_PCIE_HOT_RST)?;
-        self.write32(
-            hal,
-            soc::GCC_GCC_PCIE_HOT_RST,
-            v | soc::GCC_GCC_PCIE_HOT_RST_VAL,
-        );
-        let _ = self.read32(hal, soc::GCC_GCC_PCIE_HOT_RST);
+        let hot_rst = self.chip_or()?.gcc_gcc_pcie_hot_rst;
+        let v = self.read_checked(hal, hot_rst)?;
+        self.write32(hal, hot_rst, v | soc::GCC_GCC_PCIE_HOT_RST_VAL);
+        let _ = self.read32(hal, hot_rst);
         hal.sleep(t.ltssm).await;
         Ok(())
     }
@@ -672,6 +682,10 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
     /// [`init_pci`](Self::init_pci) first (ASPM off, MSI on). `image` is
     /// the firmware the caller placed in DMA memory: the SBL segment for
     /// BHI and the BHIe segments with their vector table.
+    ///
+    /// A chip whose row says [`power_cycled`](Chip::power_cycled) (Peach)
+    /// gets no software reset: the caller has just powered it up, and it
+    /// is in PBL.
     pub async fn power_up<H: Hal + ?Sized, D2: DmaBuffer>(
         &mut self,
         hal: &H,
@@ -697,7 +711,9 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let chip = self.chip_or()?;
         self.bar.forget();
         self.init_done = false;
-        self.sw_reset(hal, true).await?;
+        if !chip.power_cycled {
+            self.sw_reset(hal, true).await?;
+        }
         if let Err(e) = self.mhi.prepare(hal) {
             return Err(self.mhi_err(e));
         }
@@ -713,7 +729,9 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
     }
 
     /// `ath11k_pci_power_down()`: force wake, MHI power down, the software
-    /// reset without the link fix-ups. Every pipe and QMI link becomes
+    /// reset without the link fix-ups (none on a
+    /// [`power_cycled`](Chip::power_cycled) chip: cut its power next).
+    /// Every pipe and QMI link becomes
     /// stale; the caller re-creates them after the next power-up.
     pub async fn power_down<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let t = self.cfg.timeouts;
@@ -726,7 +744,11 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
             hw::ignore(hal, Wait::MissionMode, Err::<(), _>(self.mhi_err(e)));
         }
         self.init_done = false;
-        let r = self.sw_reset(hal, false).await;
+        let r = if self.chip_or()?.power_cycled {
+            Ok(())
+        } else {
+            self.sw_reset(hal, false).await
+        };
         let to = if r.is_ok() { State::Off } else { State::Failed };
         lifecycle::enter(hal, &mut self.state, to);
         r

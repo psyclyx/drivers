@@ -130,6 +130,8 @@ pub mod soc {
     pub const PARM_LTSSM_VALUE: u32 = 0x111;
     /// `GCC_GCC_PCIE_HOT_RST`.
     pub const GCC_GCC_PCIE_HOT_RST: u32 = 0x01e4_02bc;
+    /// `gcc_gcc_pcie_hot_rst` of `qcc2072_regs`.
+    pub const GCC_GCC_PCIE_HOT_RST_QCC2072: u32 = 0x01e6_5304;
     /// `GCC_GCC_PCIE_HOT_RST_VAL`.
     pub const GCC_GCC_PCIE_HOT_RST_VAL: u32 = 0x10;
     /// `PCIE_PCIE_INT_ALL_CLEAR`.

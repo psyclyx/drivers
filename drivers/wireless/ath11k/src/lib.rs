@@ -2,8 +2,9 @@
 //!
 //! A pure, verified, `no_std` host transport for Qualcomm 802.11ax/be PCIe
 //! chips: Linux `drivers/net/wireless/ath/ath11k` (QCA6390, WCN6855,
-//! QCA2066, QCA6698AQ, QCN9074) with `ath12k` (WCN7850, QCN9274) as rows
-//! of the same tables where the hardware shape matches. It is the bus
+//! QCA2066, QCA6698AQ, QCN9074) with `ath12k` (WCN7850, QCC2072, QCN9274)
+//! as rows of the same tables where the hardware shape matches, and Peach
+//! (WCN786x) from Qualcomm's vendor driver. It is the bus
 //! half of those drivers: per-chip parameters, the BAR register window,
 //! the PCIe power-up and reset sequence, the firmware boot over MHI
 //! (`pure-mhi`), the Copy Engine rings over HAL SRNGs, the HTC endpoint

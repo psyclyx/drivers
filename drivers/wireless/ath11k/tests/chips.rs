@@ -9,7 +9,8 @@ mod common;
 use ath11k::ctrl::State;
 use ath11k::hal::CeRing;
 use ath11k::quirks::HwRev;
-use ath11k_model::pci_config;
+use ath11k::wire::qmi::msg;
+use ath11k_model::{MEM_AFC, pci_config};
 use common::*;
 
 #[test]
@@ -75,4 +76,118 @@ fn init_pci_disables_aspm_and_enables_msi() {
     assert_eq!(exp.lnkctl(&pci).get(hw::pci::pcie::Lnkctl::ASPMC), 0);
     ctrl.restore_aspm(&pci);
     assert_eq!(exp.lnkctl(&pci).get(hw::pci::pcie::Lnkctl::ASPMC), 3);
+}
+
+#[test]
+fn qcc2072_comes_up_with_its_auxiliary_microcode() {
+    let (sim, mut ctrl) = world(model(HwRev::Qcc2072Hw10));
+    let mut fw = Fw::load(&sim);
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    assert_eq!(ctrl.state(), State::Running);
+    assert_eq!(ctrl.chip().unwrap().name, "qcc2072 hw1.0");
+    let (w, resets, hot) = sim.with_device(|d, _| {
+        (
+            d.wlfw().clone(),
+            d.global_resets,
+            [d.soc(0x01e6_5304), d.soc(0x01e4_02bc)],
+        )
+    });
+    assert_eq!(w.aux_uc_ok, Some(true));
+    assert_eq!(w.host_cap.unwrap().feature_list, Some(0x58));
+    // The software reset ran, over this chip's hot-reset register only.
+    assert_eq!((resets, hot), (1, [0x10, 0]));
+}
+
+#[test]
+fn peach_boots_as_cnss2_does_it() {
+    let mc = model(HwRev::PeachHw20);
+    let mut config = config_for(&mc);
+    config.platform.wake_msi = Some(13);
+    config.platform.name = Some("qcom,canoe");
+    let (sim, mut ctrl) = world_with(mc, config);
+    let mut fw = Fw::load(&sim);
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    assert_eq!(ctrl.state(), State::Running);
+    let (w, resets, warm) = sim.with_device(|d, _| {
+        (
+            d.wlfw().clone(),
+            d.global_resets,
+            d.soc(ath11k::regs::soc::GCC_GCC_PCIE_HOT_RST),
+        )
+    });
+    // WLAN_EN reset the chip: no software reset touched it.
+    assert_eq!((resets, warm), (0, 0));
+    // cnss_wlfw_server_arrive() .. cnss_fw_mem_ready_hdlr(), then the WLAN
+    // driver's enable; no PHY_CAP.
+    let want = [
+        vec![msg::IND_REGISTER, msg::HOST_CAP, msg::RESPOND_MEM, msg::CAP],
+        vec![msg::BDF_DOWNLOAD; 4], // regdb, then 13000 bytes of board data
+        vec![msg::M3_INFO, msg::AUX_UC_INFO],
+        vec![msg::WLAN_INI, msg::WLAN_CFG, msg::WLAN_MODE],
+    ]
+    .concat();
+    assert_eq!(w.requests, want);
+    assert_eq!(w.refusals, Vec::<String>::new());
+    assert!(!w.fw_ready_enable);
+    assert_eq!(
+        w.platform,
+        (Some(13), Some("qcom,canoe".into()), Some(2)),
+        "wake MSI, platform, release build"
+    );
+    assert_eq!(w.aux_uc_ok, Some(true));
+    // The AFC segment, which ath12k would answer with address zero.
+    assert!(w.mem.iter().any(|g| g.ty == MEM_AFC && g.addr != 0));
+    // WCN7850's shadow layout over CE2 and CE3 of 3520 bytes.
+    assert_eq!(w.shadow.len(), 36);
+    assert_eq!(ctrl.ce_doorbell(CeRing::Src, 0), Ok(0x8fc + 4 * 29));
+    assert_eq!(ctrl.chip().unwrap().host_ce[3].src_sz_max, 3520);
+}
+
+#[test]
+fn peach_restarts_after_a_power_cycle() {
+    let (sim, mut ctrl) = world(model(HwRev::PeachHw20));
+    let mut fw = Fw::load(&sim);
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    sim.run(ctrl.power_down(&sim)).unwrap();
+    assert_eq!(ctrl.state(), State::Off);
+    sim.with_device(|d, _| d.power_cycle());
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    assert_eq!(ctrl.state(), State::Running);
+}
+
+#[test]
+fn peach_v1_is_refused() {
+    let mut mc = model(HwRev::PeachHw20);
+    mc.soc_version = 0x100;
+    let (sim, mut ctrl) = world(mc);
+    assert!(matches!(
+        ctrl.identify(&sim),
+        Err(ath11k::Error::Unsupported(ath11k::Unsupported::Soc(_)))
+    ));
+}
+
+#[test]
+fn peach_without_the_microcode_it_asks_for_is_refused() {
+    let mc = model(HwRev::PeachHw20);
+    let (sim, mut ctrl) = world(mc);
+    let mut fw = Fw::load(&sim);
+    fw.files.mem = ath11k::FwMem::new([sim.alloc(2 << 20, 1 << 16), sim.alloc(1 << 20, 1 << 16)]);
+    ctrl.identify(&sim).unwrap();
+    sim.run(ctrl.power_up(&sim, &mut fw.image())).unwrap();
+    let mut q = qmi_link(&sim, &ctrl);
+    let mut scratch = vec![0u8; ath11k::qmi_link::SCRATCH];
+    assert_eq!(
+        sim.run(ctrl.qmi_bring_up(&sim, &mut q, &mut fw.files.fw(), &mut scratch)),
+        Err(ath11k::Error::from(ath11k::Invalid::NoAuxUc))
+    );
+}
+
+#[test]
+fn peach_without_a_regulatory_database_ignores_it() {
+    let mut mc = model(HwRev::PeachHw20);
+    mc.expect.regdb = None;
+    let (sim, mut ctrl) = world(mc);
+    let mut fw = Fw::load(&sim);
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    assert_eq!(ctrl.state(), State::Running);
 }

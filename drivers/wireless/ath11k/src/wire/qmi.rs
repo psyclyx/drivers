@@ -325,6 +325,20 @@ pub fn ind_register(out: &mut [u8], txn: u16, mem_indications: bool) -> Result<u
     w.finish()
 }
 
+/// `wlfw_ind_register_req_msg_v01` as `cnss_wlfw_ind_register_send_sync()`
+/// fills it, for the indications this driver handles: `FW_READY` is not
+/// asked for ("fw_ready indication is replaced by fw_init_done"). The
+/// QDSS, get-info, TWT and async-data indications are left unasked.
+pub fn ind_register_cnss(out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
+    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::IND_REGISTER);
+    w.u32(0x15, QMI_WLANFW_CLIENT_ID); // client_id
+    w.u8(0x16, 1); // request_mem_enable
+    w.u8(0x17, 1); // fw_mem_ready_enable
+    w.u8(0x18, 1); // fw_init_done_enable
+    w.u8(0x1b, 1); // cal_done_enable
+    w.finish()
+}
+
 /// `qmi_wlanfw_wlan_mode_req_msg_v01` (`ath11k_qmi_wlanfw_mode_send()`):
 /// mode TLV 0x01, `hw_debug` TLV 0x10 (zero).
 pub fn wlan_mode(out: &mut [u8], txn: u16, mode: u32) -> Result<usize, QmiError> {
@@ -610,9 +624,67 @@ pub struct HostCap {
     pub dynamic_mem_support: Option<u8>,
 }
 
+/// `QMI_WLFW_MAX_PLATFORM_NAME_LEN_V01`.
+pub const MAX_PLATFORM_NAME_LEN: usize = 64;
+
+/// `QMI_HOST_BUILD_TYPE_PRIMARY_V01`: a debug build of the host.
+pub const HOST_BUILD_TYPE_PRIMARY: u32 = 1;
+/// `QMI_HOST_BUILD_TYPE_SECONDARY_V01`: a release build.
+pub const HOST_BUILD_TYPE_SECONDARY: u32 = 2;
+
+/// What `cnss2` adds to `HOST_CAP` about the platform
+/// (`cnss_wlfw_host_cap_send_sync()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Platform<'a> {
+    /// `wake_msi` (0x11): the WAKE vector's message data.
+    pub wake_msi: Option<u32>,
+    /// `platform_name` (0x1E): the device tree's root `compatible`.
+    pub name: Option<&'a str>,
+    /// `host_build_type` (0x20).
+    pub build_type: Option<u32>,
+}
+
+impl<'a> Platform<'a> {
+    fn put(&self, w: &mut Writer<'_>) {
+        if let Some(v) = self.wake_msi {
+            w.u32(0x11, v);
+        }
+        if let Some(s) = self.name {
+            let s = s.as_bytes();
+            w.tlv(0x1e, &[&s[..s.len().min(MAX_PLATFORM_NAME_LEN)]]);
+        }
+        if let Some(v) = self.build_type {
+            w.u32(0x20, v);
+        }
+    }
+
+    /// Decode from a `HOST_CAP` request (the firmware's side).
+    pub fn decode(m: &Message<'a>) -> Result<Self, QmiError> {
+        let name = match m.tlv(0x1e)? {
+            None => None,
+            Some(b) => Some(core::str::from_utf8(b).map_err(|_| QmiError::Missing(0x1e))?),
+        };
+        Ok(Self {
+            wake_msi: m.u32(0x11)?,
+            name,
+            build_type: m.u32(0x20)?,
+        })
+    }
+}
+
 impl HostCap {
     /// Encode as `QMI_WLANFW_HOST_CAP_REQ_V01`.
     pub fn encode(&self, out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
+        self.encode_with(out, txn, &Platform::default())
+    }
+
+    /// The same with `cnss2`'s platform fields.
+    pub fn encode_with(
+        &self,
+        out: &mut [u8],
+        txn: u16,
+        platform: &Platform<'_>,
+    ) -> Result<usize, QmiError> {
         let mut w = Writer::new(out, QMI_REQUEST, txn, msg::HOST_CAP);
         if let Some(v) = self.num_clients {
             w.u32(0x10, v);
@@ -650,6 +722,7 @@ impl HostCap {
         if let Some(v) = self.dynamic_mem_support {
             w.u8(0x33, v);
         }
+        platform.put(&mut w);
         w.finish()
     }
 
@@ -1168,6 +1241,27 @@ pub fn decode_m3_info(m: &Message<'_>) -> Result<(u64, u32), QmiError> {
     ))
 }
 
+/// `qmi_wlanfw_aux_uc_info_req_msg_v01`: where the auxiliary microcode is.
+pub fn aux_uc_info(out: &mut [u8], txn: u16, addr: u64, size: u32) -> Result<usize, QmiError> {
+    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::AUX_UC_INFO);
+    w.tlv(0x01, &[&addr.to_le_bytes()]);
+    w.u32(0x02, size);
+    w.finish()
+}
+
+/// Decode an `AUX_UC_INFO` request: `(addr, size)`.
+pub fn decode_aux_uc_info(m: &Message<'_>) -> Result<(u64, u32), QmiError> {
+    decode_m3_info(m)
+}
+
+/// `QMI_WLFW_AUX_UC_SUPPORT_V01` in `CAP`'s `fw_caps`.
+pub const FW_CAP_AUX_UC: u64 = 1 << 2;
+
+/// `fw_caps` (0x1A) of a `CAP` response, zero when absent.
+pub fn fw_caps(m: &Message<'_>) -> Result<u64, QmiError> {
+    Ok(m.u64(0x1a)?.unwrap_or(0))
+}
+
 /// `qmi_wlanfw_wlan_ini_req_msg_v01` (`enablefwlog`, 0x10).
 pub fn wlan_ini(out: &mut [u8], txn: u16, enable_fwlog: bool) -> Result<usize, QmiError> {
     let mut w = Writer::new(out, QMI_REQUEST, txn, msg::WLAN_INI);
@@ -1262,6 +1356,44 @@ mod tests {
         assert_eq!(t[0], 1);
         assert_eq!(m.tlv(0x12).unwrap().unwrap()[0], 1);
         assert_eq!(m.tlv(0x14).unwrap().unwrap(), &[1, 0x00, 0x04, 0xa0, 0x00]);
+    }
+
+    #[test]
+    fn cnss_host_cap_carries_the_platform() {
+        let platform = Platform {
+            wake_msi: Some(0x23),
+            name: Some("qcom,canoe"),
+            build_type: Some(HOST_BUILD_TYPE_SECONDARY),
+        };
+        let c = HostCap {
+            num_clients: Some(1),
+            ..HostCap::default()
+        };
+        let mut b = [0u8; 128];
+        let n = c.encode_with(&mut b, 9, &platform).unwrap();
+        assert_eq!(
+            &b[HDR_LEN..n],
+            b"\x10\x04\0\x01\0\0\0\x11\x04\0\x23\0\0\0\x1e\x0a\0qcom,canoe\x20\x04\0\x02\0\0\0"
+        );
+        let m = Message::parse(&b[..n]).unwrap();
+        assert_eq!(Platform::decode(&m), Ok(platform));
+        assert_eq!(HostCap::decode(&m), Ok(c));
+    }
+
+    #[test]
+    fn aux_uc_info_bytes() {
+        let mut b = [0u8; 64];
+        let n = aux_uc_info(&mut b, 3, 0x1_2345_6000, 0x8000).unwrap();
+        assert_eq!(
+            &b[..n],
+            &[
+                0, 3, 0, 0x5a, 0, 18, 0, // header; the request's 18-byte maximum
+                0x01, 8, 0, 0x00, 0x60, 0x45, 0x23, 1, 0, 0, 0, // addr
+                0x02, 4, 0, 0x00, 0x80, 0, 0, // size
+            ]
+        );
+        let m = Message::parse(&b[..n]).unwrap();
+        assert_eq!(decode_aux_uc_info(&m), Ok((0x1_2345_6000, 0x8000)));
     }
 
     #[test]

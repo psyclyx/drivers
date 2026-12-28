@@ -74,6 +74,9 @@ hw::errors! {
         Board(BoardError) => "{}",
         /// The chip loads `m3.bin` from the host and none was given.
         NoM3 => "the chip needs m3.bin and none was given",
+        /// The chip loads the auxiliary microcode and none was given
+        /// ([`FwMem::with_aux_uc`](crate::FwMem::with_aux_uc)).
+        NoAuxUc => "the chip needs its auxiliary microcode and none was given",
         /// The chip needs calibration data (`caldata.bin`) and none was given.
         NoCaldata => "the chip needs calibration data and none was given",
     }
@@ -85,7 +88,7 @@ hw::errors! {
         Soc(UnknownSoc) => "unsupported SoC {:?}",
         /// The row's bus is not PCIe.
         Bus => "not a PCIe chip",
-        /// No shadow plan for the chip (an ath12k row other than WCN7850,
+        /// No shadow plan for the chip (QCN9274,
         /// or more rings than shadow registers), or a ring register only a
         /// dynamic window reaches.
         ShadowLayout => "shadow register layout not tabled for this chip",

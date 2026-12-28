@@ -1,4 +1,4 @@
-//! The MHI controller tables (`ath11k/mhi.c`, `ath12k/wifi7/mhi.c`) as
+//! The MHI controller tables (`ath11k/mhi.c`, `ath12k/wifi7/mhi.c`, `cnss2/pci.c`) as
 //! `mhi::ControllerConfig` consts, and the controller parameters
 //! `ath11k_mhi_register()` sets (`fbc_download`, `sbl_size`, `seg_len`,
 //! `rddm_size`, the DMA window, `MHI_TIMEOUT_DEFAULT_MS`).
@@ -13,7 +13,7 @@ pub const IPCR_UL: u32 = 20;
 pub const IPCR_DL: u32 = 21;
 /// `SZ_512K`: `sbl_size` and `seg_len`.
 pub const SZ_512K: u32 = 512 * 1024;
-/// `RDDM_DUMP_SIZE`.
+/// `RDDM_DUMP_SIZE` (ath11k; per chip in [`Chip::rddm_size`]).
 pub const RDDM_DUMP_SIZE: usize = 0x42_0000;
 /// `ATH11K_PCI_DMA_MASK` (36 bits): the device's DMA window.
 pub const DMA_MASK: u64 = (1 << 36) - 1;
@@ -105,6 +105,30 @@ pub static QCN9274: ControllerConfig = ControllerConfig {
     events: &EVENTS,
 };
 
+/// The two event rings of `cnss_mhi_events`: the data ring unmoderated.
+const EVENTS_PEACH: [EventConfig; 2] = [
+    EVENTS[0],
+    EventConfig {
+        irq_moderation_ms: 0,
+        ..EVENTS[1]
+    },
+];
+
+/// `cnss_mhi_config_no_diag` (`cnss2/pci.c`) without
+/// `CONFIG_MHI_SATELLITE`: 32 channels, the QRTR pair and the control and
+/// data event rings. The `LOOPBACK` test channels, the bandwidth-scale
+/// event ring and the audio processor's satellite channels (50, 51, 70,
+/// 71) and event ring are left out. `CONFIG_MHI_BUF_LEN` is the bounce
+/// buffer of a client this driver does not have.
+pub static PEACH: ControllerConfig = ControllerConfig {
+    max_channels: 32,
+    timeout_ms: 10000,
+    ready_timeout_ms: None,
+    buf_len: 0,
+    channels: &CH_QCA6390,
+    events: &EVENTS_PEACH,
+};
+
 /// The table for a chip.
 #[must_use]
 pub const fn table(t: MhiTable) -> &'static ControllerConfig {
@@ -113,6 +137,7 @@ pub const fn table(t: MhiTable) -> &'static ControllerConfig {
         MhiTable::Qcn9074 => &QCN9074,
         MhiTable::Wcn7850 => &WCN7850,
         MhiTable::Qcn9274 => &QCN9274,
+        MhiTable::Peach => &PEACH,
     }
 }
 
@@ -143,6 +168,13 @@ pub const fn for_chip(chip: &Chip, reg_len: usize) -> mhi::Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peach_table_validates() {
+        table(MhiTable::Peach).validate().unwrap();
+        let c = PEACH.channel(IPCR_UL).unwrap();
+        assert_eq!((c.num_elements, c.event_ring, c.ee_mask), (64, 1, 0x4));
+    }
 
     #[test]
     fn tables_validate() {

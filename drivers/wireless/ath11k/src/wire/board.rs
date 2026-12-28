@@ -67,7 +67,9 @@ impl core::fmt::Display for BoardError {
 fn magic(family: Family) -> &'static [u8] {
     match family {
         Family::Ath11k => ATH11K_MAGIC,
-        Family::Ath12k => ATH12K_MAGIC,
+        // cnss2 reads one file per board; a container, if the caller
+        // builds one, is ath12k's.
+        Family::Ath12k | Family::Cnss => ATH12K_MAGIC,
     }
 }
 
@@ -216,7 +218,11 @@ pub fn board_name(family: Family, id: &BoardId<'_>, kind: NameKind) -> BoardName
         (_, Search::BusAndBoard, _) => full(&mut n),
         // ath12k's default search: the fallback and bus-type names use the
         // default board id (`with_default`).
-        (Family::Ath12k, Search::Default, NameKind::Fallback | NameKind::BusType) => {
+        (
+            Family::Ath12k | Family::Cnss,
+            Search::Default,
+            NameKind::Fallback | NameKind::BusType,
+        ) => {
             short(&mut n, default_board);
         }
         (_, Search::Default, _) => short(&mut n, board),
@@ -232,7 +238,7 @@ pub fn board_name(family: Family, id: &BoardId<'_>, kind: NameKind) -> BoardName
 pub fn ladder(family: Family, ie: Ie) -> &'static [NameKind] {
     match (family, ie) {
         (Family::Ath11k, Ie::Board) => &[NameKind::Full, NameKind::Fallback, NameKind::ChipId],
-        (Family::Ath12k, Ie::Board) => &[NameKind::Full, NameKind::Fallback],
+        (Family::Ath12k | Family::Cnss, Ie::Board) => &[NameKind::Full, NameKind::Fallback],
         (_, Ie::Regdb) => &[NameKind::Full, NameKind::BusType],
     }
 }
