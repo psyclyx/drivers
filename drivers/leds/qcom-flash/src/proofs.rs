@@ -29,3 +29,18 @@ fn thermal() {
     let bit: u8 = kani::any();
     assert!(Thermal::LINUX.limit(mask | bit) <= Thermal::LINUX.limit(mask));
 }
+
+/// The channels of a four-channel LED together stay within any request of
+/// at least one step each. linux: set_flash_current.
+#[kani::proof]
+fn quad_split() {
+    let ma: u16 = kani::any();
+    let count: u16 = kani::any();
+    kani::assume(ma <= 2000 && count >= 1 && count <= 4);
+    let torch: bool = kani::any();
+    let step = if torch { 5000 } else { 12_500 };
+    let each = step * (u32::from(crate::quad::target(ma, count, torch)) + 1);
+    let request = u32::from(ma) * 1000;
+    // Linux adds 1 uA per channel to make up for the division.
+    assert!(each * u32::from(count) <= request + 4 || each == step);
+}

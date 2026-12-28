@@ -66,10 +66,14 @@ impl Power {
             None
         }
     }
+    /// Limit for a plan of the three-channel block.
+    pub fn budget(self, input: Input, plan: Plan) -> Result<Budget> {
+        self.budget_at(input, plan.headroom())
+    }
     /// Limit by battery voltage sag, protection threshold and 90% efficiency.
     /// Widen intermediate products so malformed samples cannot wrap into
     /// a higher current. Absent impedance must use an explicit input limit.
-    pub fn budget(self, input: Input, plan: Plan) -> Result<Budget> {
+    pub fn budget_at(self, input: Input, headroom_uv: u32) -> Result<Budget> {
         let (ua, mitigate) = match input {
             Input::Limit(ua) => (ua, false),
             Input::Gauge(b) => {
@@ -96,7 +100,7 @@ impl Power {
                     (ocp, ocv - resistance * ocp / 1_000_000)
                 };
                 let current = safe.saturating_add_signed(-i128::from(b.load_ua));
-                let vin = (u128::from(self.led_uv) + u128::from(plan.headroom())).max(3_300_000);
+                let vin = (u128::from(self.led_uv) + u128::from(headroom_uv)).max(3_300_000);
                 let converted = 900 * vph * current / (1000 * vin);
                 (converted.min(u128::from(MAX_TOTAL_UA)) as u32, mitigate)
             }
