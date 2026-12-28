@@ -31,7 +31,7 @@ use crate::{
     SignalVoltage, Timing, Unsupported,
 };
 
-pub use dll::{DllConfig, choose_phase, feedback_count};
+pub use dll::{DllConfig, band, choose_phase, feedback_count};
 pub use power::{PowerIrq, PowerIrqHandle};
 
 /// Signalling rails. The card supply is selected independently through OCR.
@@ -178,6 +178,9 @@ pub struct Config {
     pub dma32: bool,
     /// DLL process trim. Defaults to the Linux POR programming.
     pub dll: DllConfig,
+    /// Sample with a feedback clock routed through the board's level
+    /// shifter. linux: `qcom,external-fb-clk`.
+    pub external_feedback: bool,
     /// Power and DLL timing.
     pub timeouts: Timeouts,
     /// Standard host and card timing.
@@ -202,10 +205,24 @@ impl Config {
             sd_driver: crate::DriverType::B,
             dma32: false,
             dll: DllConfig::POR,
+            external_feedback: false,
             timeouts: Timeouts::LINUX,
             host_timeouts: crate::Timeouts::LINUX,
             retries: crate::Retries::LINUX,
             sweeps: 10,
+        }
+    }
+
+    /// SD slot of the OnePlus 15, `sdhci@8804000`: four data lines, a
+    /// switchable I/O rail behind a level shifter with an external
+    /// feedback clock, and 202 MHz as the highest operating point.
+    #[must_use]
+    pub const fn sm8850_sd() -> Self {
+        let caps = HostCaps::BIT_DATA_4.with(HostCaps::UHS);
+        Self {
+            dll: DllConfig::SM8850_SD,
+            external_feedback: true,
+            ..Self::v5(202_000_000, Pads::Switchable, caps)
         }
     }
 
@@ -262,6 +279,7 @@ pub struct Msm<R> {
     pads: Pads,
     timeouts: Timeouts,
     dll: DllConfig,
+    external_feedback: bool,
     sweeps: u8,
     sd_current_ma: Option<u16>,
     sd_driver: crate::DriverType,
@@ -370,6 +388,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             pads: cfg.pads,
             timeouts: cfg.timeouts,
             dll: cfg.dll,
+            external_feedback: cfg.external_feedback,
             sweeps: cfg.sweeps.max(1),
             sd_current_ma: cfg.sd_current_ma,
             sd_driver: cfg.sd_driver,

@@ -23,6 +23,10 @@ pub struct DllConfig {
     pub user: u32,
     /// DDR_CONFIG.
     pub ddr: u32,
+    /// Only the low half of `config` is a setting. It is ORed into the
+    /// register and the rest of DLL_CONFIG keeps its hardware value.
+    /// linux: `msm_init_cm_dll` with a `qcom,dll-hsr-list`.
+    pub merge: bool,
 }
 impl DllConfig {
     /// Linux POR values including bias and fine tuning for 7 nm.
@@ -32,7 +36,26 @@ impl DllConfig {
         config3: 0x10,
         user: 0x10800 | 1 << 26 | 1 << 27 | 1 << 29,
         ddr: 0x8004_0873,
+        merge: false,
     };
+    /// SD slot of the OnePlus 15, `qcom,dll-hsr-list` of
+    /// `sdhci@8804000`. The vendor driver never applies the list's
+    /// DLL_CONFIG_2 word, which is zero.
+    pub const SM8850_SD: Self = Self {
+        config: 0x0007_442c,
+        config2: None,
+        config3: 0x10,
+        user: 0x2941_06c0,
+        ddr: 0x8004_0868,
+        merge: true,
+    };
+}
+
+/// DLL_CONFIG_3 for revision 0x71 and later. The low byte follows the
+/// source clock. linux: `msm_init_cm_dll`, `uses_tassadar_dll`.
+#[must_use]
+pub const fn band(config3: u32, core_hz: u32) -> u32 {
+    config3 & !0xff | if core_hz < 150_000_000 { 0x08 } else { 0x10 }
 }
 
 /// Rounded number of MCLK cycles per four or eight cycles of the 19.2 MHz
@@ -114,14 +137,29 @@ async fn init<M: Mmio, D: DmaBuffer, R: Resources, H: Hal>(
     m.write(r::DLL_CONFIG_2, cfg2);
     h.fence(Fence::Full);
     wait::delay(h, t.feedback).await;
-    let base = trim.config & !(r::DLL_RST | r::DLL_PDN);
+    let base = if trim.merge {
+        read(m, r::DLL_CONFIG)? | trim.config & 0xffff
+    } else {
+        trim.config
+    } & !(r::DLL_RST | r::DLL_PDN);
     m.write(r::DLL_CONFIG, base | r::DLL_RST | r::DLL_PDN);
+    if c.platform.revision & 0xff >= 0x71 {
+        m.write(r::DLL_USR_CTL, DllConfig::POR.user);
+        let config3 = read(m, r::DLL_CONFIG_3)?;
+        m.write(r::DLL_CONFIG_3, band(config3, c.platform.core_hz));
+    }
     h.fence(Fence::Full);
     wait::delay(h, t.asserted).await;
     for state in [r::DLL_PDN, 0, r::DLL_RST, 0] {
         m.write(r::DLL_CONFIG, base | state);
     }
     m.write(r::DLL_CONFIG_2, cfg2 & !r::DLL_CLOCK_DISABLE);
+    let base = if trim.merge {
+        m.write(r::DLL_CONFIG, base | r::DLL_EN);
+        base | r::DLL_EN
+    } else {
+        base
+    };
     h.fence(Fence::Full);
     wait::delay(h, t.release).await;
     m.write(r::DLL_CONFIG, base | r::CK_OUT_EN);
