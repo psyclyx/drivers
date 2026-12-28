@@ -731,6 +731,8 @@ members = [
   "drivers/platform/qcom-gpr/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
+  "drivers/perf/qcom-gclk",
+  "drivers/perf/qcom-gclk/model",
   "drivers/usb/qcom-eud",
   "drivers/usb/qcom-eud/model",
   "drivers/sound/q6voice",
@@ -1595,6 +1597,8 @@ qcom-gpr = { package = "pure-qcom-gpr", path = "drivers/platform/qcom-gpr" }
 qcom-gpr-model = { package = "pure-qcom-gpr-model", path = "drivers/platform/qcom-gpr/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
+qcom-gclk = { package = "pure-qcom-gclk", path = "drivers/perf/qcom-gclk" }
+qcom-gclk-model = { package = "pure-qcom-gclk-model", path = "drivers/perf/qcom-gclk/model" }
 qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }
 qcom-eud-model = { package = "pure-qcom-eud-model", path = "drivers/usb/qcom-eud/model" }
 q6voice = { package = "pure-q6voice", path = "drivers/sound/q6voice" }

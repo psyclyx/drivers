@@ -1,15 +1,16 @@
 //! # pure-qcom-pmic-telemetry
 //!
 //! Records that Qualcomm PMIC firmware keeps in shared memory pages (SDAM):
-//! the power of each rail, the current of the AMOLED panel and a histogram
-//! of the battery temperature.
+//! the power of each rail, the current of the AMOLED panel, a histogram
+//! of the battery temperature and the rails that ran into a limit.
 //! linux: drivers/powercap/qcom/qti_power_telemetry.c,
-//! drivers/hwmon/qti_amoled_ecm.c, drivers/hwmon/qti_btl.c.
+//! drivers/hwmon/qti_amoled_ecm.c, drivers/hwmon/qti_btl.c,
+//! drivers/regulator/qti-ocp-notifier.c.
 //!
 //! ## Layers
 //!
-//! [`power`], [`panel`] and [`battery`] are independent. Each decodes one
-//! record and has one controller.
+//! [`power`], [`panel`], [`battery`] and [`rails`] are independent. Each
+//! decodes one record. All but the last have a controller with a state.
 //!
 //! ## Who owns what
 //!
@@ -35,7 +36,8 @@
 //!
 //! Route the data interrupt to `update`, the overflow interrupt to
 //! `overflow` and each panel page interrupt to `collect` with its index.
-//! Read the battery record whenever it is wanted.
+//! Read the battery record whenever it is wanted. Read the rail events at
+//! the start and after each of their two interrupts.
 #![no_std]
 #![forbid(unsafe_code)]
 pub mod battery;
@@ -44,6 +46,7 @@ pub mod panel;
 pub mod power;
 #[cfg(kani)]
 mod proofs;
+pub mod rails;
 use error::bus;
 pub use error::{Error, Fault, Invalid, Result, Unsupported};
 use hw::{Diag, Sleep};

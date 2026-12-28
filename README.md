@@ -258,6 +258,7 @@ Each row links to a driver or family crate and its model where available.
 | perf | [`pure-arm-cmn`](drivers/perf/arm-cmn/) | Arm CI-700 coherent mesh performance counters + [`pure-arm-cmn-model`](drivers/perf/arm-cmn/model/) |
 | perf | [`pure-arm-memlat`](drivers/perf/arm-memlat/) | Arm memory latency monitor and devfreq clock and bandwidth governors + [`pure-arm-memlat-model`](drivers/perf/arm-memlat/model/) |
 | perf | [`pure-arm-pmu`](drivers/perf/arm-pmu/) | AArch64 PMUv3, DynamIQ DSU and activity monitor counters + [`pure-arm-pmu-model`](drivers/perf/arm-pmu/model/) |
+| perf | [`pure-qcom-gclk`](drivers/perf/qcom-gclk/) | Cycle counter of each Qualcomm CPU cluster + [`pure-qcom-gclk-model`](drivers/perf/qcom-gclk/model/) |
 | trace | [`pure-coresight`](drivers/trace/coresight/) | Family crate for Arm CoreSight component management and trace identifiers + [`pure-coresight-model`](drivers/trace/coresight/model/) |
 | trace | [`pure-coresight-cti`](drivers/trace/coresight-cti/) | Arm CoreSight cross trigger interface and trace fabric channel routing + [`pure-coresight-cti-model`](drivers/trace/coresight-cti/model/) |
 | trace | [`pure-coresight-etm`](drivers/trace/coresight-etm/) | Arm ETMv4 and Embedded Trace Extension CPU sources + [`pure-coresight-etm-model`](drivers/trace/coresight-etm/model/) |
@@ -358,7 +359,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
 | power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, with the Holi graphics and the canoe (SM8850) domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 and revision 5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
-| power | [`pure-qcom-pmic-telemetry`](drivers/power/qcom-pmic-telemetry/) | Qualcomm PMIC rail power, AMOLED panel current and battery temperature records + [`pure-qcom-pmic-telemetry-model`](drivers/power/qcom-pmic-telemetry/model/) |
+| power | [`pure-qcom-pmic-telemetry`](drivers/power/qcom-pmic-telemetry/) | Qualcomm PMIC rail power, AMOLED panel current, battery temperature and overcurrent records + [`pure-qcom-pmic-telemetry-model`](drivers/power/qcom-pmic-telemetry/model/) |
 | power | [`pure-psci-domain`](drivers/power/psci-domain/) | PSCI idle states of CPUs, clusters and the system + [`pure-psci-domain-model`](drivers/power/psci-domain/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |
 | power | [`pure-qcom-lpm`](drivers/power/qcom-lpm/) | Qualcomm low-power modes, RIMPS timers and RPM system sleep + [`pure-qcom-lpm-model`](drivers/power/qcom-lpm/model/) |
