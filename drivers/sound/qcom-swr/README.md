@@ -1,4 +1,4 @@
-| Seven revisions, three command layouts, the two-pass start, unanswered broadcasts,# pure-qcom-swr
+# pure-qcom-swr
 
 ## Scope and Linux sources
 
@@ -25,6 +25,24 @@ things changed, so a second crate would have repeated the rest.
 On the OnePlus 15 the four links (`rx`, `wsa2`, `va` with the transmit
 path, and `bt`) all report 2.0. `Config::self_sync` is for the Bluetooth
 link, which has 64 rows and no external frame synchronization.
+
+### Bluetooth link
+
+`lpass_bt_swr@6CA0000` (`qcom,lpass-bt-swr`) has no registers. The vendor
+driver only orders two hardware votes, two pads and two clocks around this
+manager, so there is no crate for it. The parts are the `BT_SWR` and
+`BT_SWR_2X` clocks of [lpass-clock](../../../subsys/lpass-clock), a pad
+group of [lpass-lpi](../../platform/lpass-lpi) on pads 19 and 20, and this
+crate with `Config::self_sync`, one device and seven ports.
+`tests/bluetooth.rs` runs the sequence of `lpass_bt_swrm_clock`:
+
+1. Vote for the LPASS macro and digital codec hardware.
+2. Select the active pads, then enable the clock and its double.
+3. `start` or `resume` the link.
+4. For the last user `suspend` or `stop` the link, disable the clocks,
+   select the sleep pads and release the votes.
+5. After an LPASS restart mark all parts `offline`, vote again, restore the
+   pads and clocks and `start`. The peripheral then enumerates again.
 
 ## Layout and integration
 
@@ -108,11 +126,12 @@ link, which has 64 rows and no external frame synchronization.
 | Component | Tier | Evidence |
 | --- | --- | --- |
 | Command tags, port words, frame clocks and capabilities | T1/T3 | Register vectors, four proptests and eight Kani harnesses |
-| LPASS and peripheral links | T2 | Four revisions, both command layouts, multiple devices, page access, hotplug, cascaded IRQ, stale tags, FIFO and link faults |
+| LPASS and peripheral links | T2 | Seven revisions, three command layouts, the two-pass start, unanswered broadcasts, multiple devices, page access, hotplug, cascaded IRQ, stale tags, FIFO and link faults |
 | Data ports and power | T2 | Clock requests, manager and device tables, bank mirrors, shared ports, preparation, cancellation, native clock switch, retention, wake masks, identity changes and reset |
+| Bluetooth link | T2 | Votes, pads, clocks and link in order, idle cycle, LPASS restart |
 | Audit | T2 | Fence and sync checks, surprise removal at all 226 access boundaries in SWRM and HCTL, including restart with a queued IRQ |
 
-43 tests. The WASI demo discovers a synthetic peripheral, enables
+45 tests. The WASI demo discovers a synthetic peripheral, enables
 one path and stops the manager. Debug x86-64 futures over `ZeroMmio`
 and `NopHal` use 472 bytes for start, 720 for read, 712 for write,
 1144 for configure, 744 for suspend, 440 for resume, 896 for wake

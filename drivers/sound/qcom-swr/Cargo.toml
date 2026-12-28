@@ -22,6 +22,10 @@ proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
 qcom-swr-model.workspace = true
+lpass-clock.workspace = true
+lpass-clock-model.workspace = true
+lpass-lpi.workspace = true
+lpass-lpi-model.workspace = true
 soundwire-model.workspace = true
 criterion = { version = "0.5", default-features = false }
 
