@@ -10,7 +10,8 @@
 //! The host owns the engine. Program the host's general enable only
 //! after [`Engine::start`] and restore each slot through the caller's
 //! secure service before submitting its first request. Firmware or HWKM
-//! owns the opaque wrapped inputs.
+//! owns the opaque wrapped inputs. [hwkm::Slots] programs them through
+//! the caller's secure monitor on engines with a key manager slave.
 //!
 //! ## Concurrency contract
 //!
@@ -43,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 mod ctrl;
+pub mod hwkm;
 pub mod keys;
 mod profile;
 #[cfg(kani)]
@@ -63,6 +65,8 @@ hw::errors! {
     }
     /// Caller input rejected by the engine.
     pub enum Invalid {
+        /// Wrapped keys were not configured, or the engine is not ready.
+        KeyManager => "ICE key manager is not started",
         /// The provider does not serve this slot or is unavailable.
         Manager(u8) => "no ready key provider for ICE slot {}",
         /// A previously started change must be reconciled.
@@ -82,6 +86,8 @@ hw::errors! {
     pub enum Unsupported {
         /// Pre-v3 ICE.
         Version(u32) => "unsupported ICE version {:#x}",
+        /// Wrapped keys need ICE 3.2 or later.
+        KeyManager { major: u8, minor: u8 } => "ICE {major}.{minor} has no key manager",
         /// Secure policy forbids software-selected slots.
         Fuses(u32) => "restricted ICE fuse setting {:#x}",
         /// No host AES-XTS-256 support.
@@ -93,6 +99,8 @@ hw::errors! {
         Manager(hw::Kind) => "ICE manager {:?}",
         /// The test completed with an error.
         SelfTest(u32) => "ICE self-test error {:#x}",
+        /// The key manager slave failed its own self-test.
+        KeyManager(u32) => "ICE key manager status {:#x}",
         /// A posted write did not reach the engine.
         Write(usize) => "ICE register {:#x} did not latch",
     }
