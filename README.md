@@ -279,6 +279,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-fastrpc`](drivers/platform/qcom-fastrpc/) | Qualcomm FastRPC DSP sessions, calls and shared memory + [`pure-qcom-fastrpc-model`](drivers/platform/qcom-fastrpc/model/) |
 | platform | [`pure-qcom-geni`](drivers/platform/qcom-geni/) | Qualcomm QUPv3 GENI I²C, SPI and UART engines with GPI DMA + [`pure-qcom-geni-model`](drivers/platform/qcom-geni/model/) |
 | platform | [`pure-qcom-glink`](drivers/platform/qcom-glink/) | Qualcomm native GLINK over SMEM and RPM message RAM + [`pure-qcom-glink-model`](drivers/platform/qcom-glink/model/) |
+| platform | [`pure-qcom-pmic-glink`](drivers/platform/qcom-pmic-glink/) | Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client + [`pure-qcom-pmic-glink-model`](drivers/platform/qcom-pmic-glink/model/) |
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-memdump`](drivers/platform/qcom-memdump/) | Qualcomm V2 crash table and SMEM minidump registration + [`pure-qcom-memdump-model`](drivers/platform/qcom-memdump/model/) |
 | platform | [`pure-qcom-memshare`](drivers/platform/qcom-memshare/) | Qualcomm QMI remote heap sharing with SCM ownership transfers + [`pure-qcom-memshare-model`](drivers/platform/qcom-memshare/model/) |

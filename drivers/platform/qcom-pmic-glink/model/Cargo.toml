@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-pmic-glink-model"
+description = "Device model for pure-qcom-pmic-glink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pmic_glink_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-pmic-glink"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ipc.workspace = true
+qcom-pmic-glink.workspace = true
+ucsi-model.workspace = true
+
+[dev-dependencies]
+charger.workspace = true
+
+[lints]
+workspace = true

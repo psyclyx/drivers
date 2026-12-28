@@ -7004,6 +7004,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pmic-glink"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-glink-model",
+ "pure-qcom-pmic-glink-model",
+ "pure-sim",
+ "pure-ucsi",
+ "pure-ucsi-model",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-qcom-pmic-glink-model"
+version = "0.1.0"
+dependencies = [
+ "pure-charger",
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-pmic-glink",
+ "pure-sim",
+ "pure-ucsi-model",
+]
+
+[[package]]
 name = "pure-qcom-ppi"
 version = "0.1.0"
 dependencies = [
