@@ -9,7 +9,7 @@
 //! # Use
 //!
 //! [`world`] builds a simulation. The test plays the embedder: it maps
-//! memory ([`Model::map`], [`Model::map_gmu`]), switches CX
+//! memory (`maps.map` and `maps.map_gmu` of the [`Model`]), switches CX
 //! ([`Model::power_up`]), opens the aperture ([`Model::set_aperture`]) and
 //! loads the zap image ([`Model::load_zap`]). User commands come from
 //! [`Stream`]. At the end [`Model::take_violations`] must be empty.
