@@ -87,26 +87,6 @@ fn hevc_encoder_sizes() {
     encode(Codec::Hevc);
 }
 
-/// The consumer index of the firmware never passes what was committed.
-#[kani::proof]
-#[kani::unwind(2)]
-fn consumer_index_stays_behind_the_commit() {
-    use crate::transport::{WORDS, advanced};
-    let [previous, current, committed]: [u32; 3] = kani::any();
-    kani::assume(previous < WORDS && current < WORDS && committed < WORDS);
-    let ahead = |to: u32| {
-        if to >= previous {
-            to - previous
-        } else {
-            to + WORDS - previous
-        }
-    };
-    let result = advanced(previous, current, committed);
-    assert_eq!(result.is_ok(), ahead(current) <= ahead(committed));
-    if let Ok(index) = result {
-        assert_eq!(index, current);
-    }
-}
 /// The parts of the work memory are aligned, disjoint and inside it.
 #[kani::proof]
 #[kani::unwind(10)]

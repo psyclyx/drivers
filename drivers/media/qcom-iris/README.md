@@ -56,7 +56,7 @@ succeeds.
 | Part | Tier | Evidence |
 | --- | --- | --- |
 | Work memory sizes | T3 | Six Kani harnesses: no overflow within the vendor limits, alignment. 157 rows computed by the compiled vendor macros, one growth property |
-| Queue index, memory plan, packed fields, reply matching | T3 | Five Kani harnesses |
+| Memory plan, packed fields, reply matching | T3 | Four Kani harnesses. The queues are proved in `vidc-hfi` |
 | Core | T2 | 11 scenarios: vendor order, failure and cancellation at every step, boot faults, power collapse, votes, refusals |
 | Decode | T2 | Nine scenarios over all codecs, settings changes, drain, seek, references, linear output |
 | Encode | T2 | Four scenarios: both codecs, settings, damage, contradictions |
@@ -64,7 +64,7 @@ succeeds.
 | Client behaviour | T2 | One property: random actions against an independent ledger of buffer ownership and picture order |
 | Audit | T2 | Three tests: fences and cache maintenance, removal at each of 277 register accesses, `Send` futures |
 
-In total 42 tests and 11 Kani harnesses. On x86-64 in debug builds the futures
+In total 42 tests and 10 Kani harnesses. On x86-64 in debug builds the futures
 of `start`, `scale`, `execute`, `wait_next`, `suspend`, `resume` and `stop` take
 784, 288, 312, 240, 744, 400 and 736 bytes. Three benchmarks compile. The WASI
 demo is `qcom_iris_wasm_demo` in the model.

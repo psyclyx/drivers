@@ -202,3 +202,24 @@ fn gen2_writer() {
     assert_eq!(w.push(request), Err(Error::Space));
     assert!(w.words()[0] == 104 && w.words()[7] == 2 && w.words().len() == 26);
 }
+
+/// The consumer index of the firmware never passes what was committed.
+#[kani::proof]
+#[kani::unwind(2)]
+fn consumer_index_stays_behind_the_commit() {
+    use crate::queue::{WORDS, advanced};
+    let [previous, current, committed]: [u32; 3] = kani::any();
+    kani::assume(previous < WORDS && current < WORDS && committed < WORDS);
+    let ahead = |to: u32| {
+        if to >= previous {
+            to - previous
+        } else {
+            to + WORDS - previous
+        }
+    };
+    let result = advanced(previous, current, committed);
+    assert_eq!(result.is_ok(), ahead(current) <= ahead(committed));
+    if let Ok(index) = result {
+        assert_eq!(index, current);
+    }
+}

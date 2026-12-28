@@ -33,6 +33,10 @@ The second generation follows `hfi_command.h`, `hfi_property.h` and
   HDR, both ROI layouts, CVP and VPx information.
 - `ring` checks producer and consumer offsets, capacity and published
   lengths, then returns up to two copies and the next dword position.
+- `queue` keeps the shared table of three queues and moves whole entries
+  in and out of them, with the syncs, fences and index order. The codec
+  and the computer vision engine use the same table. It touches no
+  register and tells the driver when a doorbell is due.
 - `gen2` holds the second generation, a separate packet form for the
   Iris cores. `Writer` builds a message of several packets, `Message`
   checks every packet size before it yields one, and `Sequence` collects
@@ -62,10 +66,11 @@ a final `Content::End` when requested.
 | Commands | T3 | Literal OX packets for lifecycle, properties, resources, registrations, compressed and uncompressed inputs and destinations |
 | Replies | T3 | Status, diagnostics, image version, notifications, UBWC statistics, reference return and malformed packets |
 | Ring and metadata | T3 | Split copies, empty-slot rule, short records, padding and generated round trips |
+| Queues | T3 | Literal table, damaged headers, batches, oversized entries and generated traffic over the wrap against a separate firmware side |
 | Second generation | T3 | Literal messages, every payload form, malformed sizes and counts, generated sequences and arbitrary words |
-| Invariants | T3 | Eleven Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions and second-generation messages |
+| Invariants | T3 | Twelve Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions, the firmware's consumer index and second-generation messages |
 
-Thirty-two tests include eight generated properties. The Criterion target
+Thirty-nine tests include nine generated properties. The Criterion target
 covers frame commands, completions and ring wrap. No measurements were run.
 
 ## Known gaps

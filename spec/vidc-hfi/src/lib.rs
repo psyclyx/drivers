@@ -7,8 +7,9 @@
 //! ## Layers
 //!
 //! [`Command`] writes host requests, [`Message`] decodes replies and
-//! events, [`ring`] checks queue arithmetic and [`extra`] handles
-//! the optional per-frame metadata stream.
+//! events, [`ring`] checks queue arithmetic, [`queue`] moves entries
+//! through the shared queues and [`extra`] handles the optional per-frame
+//! metadata stream.
 //!
 //! ## Who owns what
 //!
@@ -39,6 +40,7 @@ mod message;
 #[cfg(kani)]
 mod proofs;
 pub mod property;
+pub mod queue;
 pub mod ring;
 mod sequence;
 mod status;

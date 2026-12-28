@@ -280,7 +280,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const S: usize, const N: usize> Controller<'a, M
     /// ends DMA.
     pub fn into_buffers(self) -> Released<'a, D, S, N> {
         Released {
-            buffers: self.transport.buffers,
+            buffers: self.transport.into_buffers(),
             instances: self.instances,
         }
     }
