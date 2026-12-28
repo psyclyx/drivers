@@ -316,6 +316,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-max77779`](drivers/power/max77779/) | Maxim MAX77779 interface PMIC, GPIO, fuel gauge and charger + [`pure-max77779-model`](drivers/power/max77779/model/) |
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
+| power | [`pure-psci-domain`](drivers/power/psci-domain/) | PSCI idle states of CPUs, clusters and the system + [`pure-psci-domain-model`](drivers/power/psci-domain/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
 | power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, including the graphics domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |

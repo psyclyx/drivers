@@ -620,6 +620,8 @@ members = [
   "drivers/wireless/qcom-modem/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
+  "drivers/power/psci-domain",
+  "drivers/power/psci-domain/model",
   "drivers/accel/google-edgetpu",
   "drivers/accel/google-edgetpu/model",
   "drivers/power/qcom-pshold",
@@ -1384,6 +1386,8 @@ qcom-modem = { package = "pure-qcom-modem", path = "drivers/wireless/qcom-modem"
 qcom-modem-model = { package = "pure-qcom-modem-model", path = "drivers/wireless/qcom-modem/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
+psci-domain = { package = "pure-psci-domain", path = "drivers/power/psci-domain" }
+psci-domain-model = { package = "pure-psci-domain-model", path = "drivers/power/psci-domain/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
 google-edgetpu-model = { package = "pure-google-edgetpu-model", path = "drivers/accel/google-edgetpu/model" }
 mali-csf = { package = "pure-mali-csf", path = "drivers/gpu/mali-csf" }
