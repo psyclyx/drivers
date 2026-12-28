@@ -5978,6 +5978,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-crm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-crm-model",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-crm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-crm",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-csid"
 version = "0.1.0"
 dependencies = [
