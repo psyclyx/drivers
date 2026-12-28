@@ -1612,6 +1612,7 @@ dependencies = [
  "pure-coresight-uetm-model",
  "pure-hw",
  "pure-probe",
+ "pure-scmi",
  "pure-sim",
 ]
 
@@ -3256,6 +3257,9 @@ dependencies = [
  "pure-gic-model",
  "pure-hw",
  "pure-probe",
+ "pure-qcom-scm-model",
+ "pure-scm",
+ "pure-scm-model",
  "pure-sim",
 ]
 
@@ -6260,6 +6264,9 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-coresight",
+ "pure-coresight-uetm",
+ "pure-coresight-uetm-model",
  "pure-hw",
  "pure-probe",
  "pure-qcom-cpucp-model",
@@ -8338,6 +8345,7 @@ dependencies = [
  "pure-probe",
  "pure-qcom-scm-model",
  "pure-scm",
+ "pure-scm-model",
  "pure-sim",
  "pure-smccc",
  "pure-smccc-model",
@@ -9574,6 +9582,7 @@ name = "pure-rpmh"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pure-cmd-db",
  "pure-hw",
  "pure-rpmh-model",
  "pure-sim",
@@ -9892,6 +9901,7 @@ name = "pure-scmi"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pure-hw",
 ]
 
 [[package]]

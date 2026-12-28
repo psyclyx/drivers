@@ -347,6 +347,51 @@ fn fast_path() {
 }
 
 #[test]
+fn memory_votes_on_the_fast_path() {
+    use rpmh::dcvs::{Memory, Node};
+    let (h, mut c) = world();
+    let node = |addr, unit, width| {
+        let f = cmd_db::aux::Bcm {
+            unit,
+            width,
+            vcd: 0,
+        };
+        Node::new(addr, &f).unwrap()
+    };
+    let nodes = [node(0x5_0100, 300_000, 4), node(0x5_0104, 1_600_000, 32)];
+    let mut m = run(&h, Memory::start(&h, &mut c, nodes[0], nodes[1])).unwrap();
+    // The kept votes only count when the system sleeps.
+    h.with_device(|d, _| assert_eq!(d.seen, [] as [qcom_rpmh_rsc_model::Seen; 0]));
+    run(&h, m.set(&h, &mut c, Some(547_200), Some(300_000))).unwrap();
+    let late = run(&h, m.set(&h, &mut c, None, Some(100_000)));
+    assert!(matches!(
+        late,
+        Err(Error::Timeout {
+            waiting_for: Wait::FastPath,
+            ..
+        })
+    ));
+    assert_eq!(m.khz(), [547_200, 300_000]);
+    h.advance(us(200));
+    run(&h, m.set(&h, &mut c, None, Some(100_000))).unwrap();
+    h.advance(us(200));
+    h.with_device(|d, _| {
+        let v: Vec<_> = d.seen.iter().map(|s| (s.addr, s.data)).collect();
+        let on = 0x6000_0000;
+        assert_eq!(
+            v,
+            [
+                (0x5_0100, on + 7296),
+                (0x5_0104, on + 6000),
+                (0x5_0100, on + 7296),
+                (0x5_0104, on + 2000),
+            ]
+        );
+        assert_eq!(d.violations, [""; 0]);
+    });
+}
+
+#[test]
 fn faults() {
     let (h, mut c) = world();
     h.with_device(|d, _| d.inject(Some(Injection::Mute)));

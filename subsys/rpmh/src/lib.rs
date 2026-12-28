@@ -8,7 +8,8 @@
 //! ## Layers
 //!
 //! [`Rpmh`] accepts votes for the three power sets. [`FastPath`] updates
-//! one prepared request without waiting. [`bcm`] packs bandwidth votes.
+//! one prepared request without waiting. [`dcvs`] uses that for the
+//! memory governor. [`bcm`] packs bandwidth votes.
 //! [`crm`] is the hardware arbiter that votes for a subsystem on its own,
 //! and [`aoss`] the message channel to the always-on processor.
 //!
@@ -34,6 +35,7 @@
 pub mod aoss;
 pub mod bcm;
 pub mod crm;
+pub mod dcvs;
 #[cfg(kani)]
 mod proofs;
 use core::future::Future;
