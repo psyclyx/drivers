@@ -7,6 +7,8 @@ hw::errors! {
         Free => "the SCMI channel to become free",
         /// The reply.
         Reply => "the SCMI reply",
+        /// The firmware is done changing the counters.
+        Counters => "steady telemetry counters",
     }
     /// Request errors.
     pub enum Invalid {
@@ -22,6 +24,8 @@ hw::errors! {
         Domain(u32) => "no performance domain {}",
         /// The domain does not take this request.
         ReadOnly(u32) => "performance domain {} is read-only",
+        /// No such telemetry counter.
+        Counter(u32) => "no telemetry counter {}",
         /// Both limits zero, or the lowest above the highest.
         Limits => "performance limits",
         /// The frequency map is empty or has over 14 rows.

@@ -9,8 +9,9 @@
 //! [`mbox`] has the doorbells of both directions. [`agent`] sends one SCMI
 //! command and polls for its reply. [`perf`] is the standard performance
 //! protocol, [`vendor`] protocol 0x80 of Qualcomm with its parameters.
-//! [`log`] finds and copies the text logs. Message formats of the standard
-//! are in `pure-scmi`.
+//! [`log`] finds and copies the text logs. [`telemetry`] reads the counters
+//! of the subsystem, with its sleep statistics. Message formats of the
+//! standard are in `pure-scmi`.
 //!
 //! ## Who owns what
 //!
@@ -22,6 +23,7 @@
 //! | [`Perf`], [`Vendor`] | request memory, `tx` | control |
 //! | [`Inbox`] | event memory | after its channel rang |
 //! | [`FastLevel`] | a word at the address from the firmware | scheduler |
+//! | [`telemetry::Counters`] | counters in shared memory | any |
 //!
 //! ## Concurrency contract
 //!
@@ -57,6 +59,7 @@ pub mod perf;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
+pub mod telemetry;
 pub mod vendor;
 pub use agent::{Agent, Config, Inbox, Notice, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};

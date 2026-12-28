@@ -21,7 +21,15 @@ pub const FAST: usize = 0x6400;
 pub const LOG: usize = 0x7000;
 /// Bytes of a log buffer.
 pub const LOG_BYTES: usize = 0x400;
-const END: usize = LOG + 2 * LOG_BYTES;
+/// Counters: header, then [`NAMES`] and [`VALUES`].
+pub const TELEMETRY: usize = LOG + 2 * LOG_BYTES;
+/// Names of the counters.
+pub const NAMES: usize = TELEMETRY + 0x40;
+/// Values of the counters.
+pub const VALUES: usize = NAMES + 16 * COUNTERS;
+/// Number of counters.
+pub const COUNTERS: usize = 64;
+const END: usize = VALUES + 8 * COUNTERS;
 
 /// The firmware.
 #[derive(Clone, Debug)]
@@ -68,6 +76,10 @@ pub enum Injection {
     WrongToken,
     /// Report this length.
     Length(u32),
+    /// Change the counters for this many microseconds.
+    Busy(u64),
+    /// Change them once while a value is read.
+    Tear,
 }
 /// The processor.
 pub struct Model {
@@ -77,6 +89,9 @@ pub struct Model {
     pending: Option<Instant>,
     hung: bool,
     fault: Option<Injection>,
+    busy: Option<u64>,
+    busy_until: Option<Instant>,
+    tear: bool,
     status: u64,
     map: u64,
     enable: u64,
@@ -102,6 +117,12 @@ impl Model {
         let mut words = vec![0; END / 4];
         words[(REQUESTS + shmem::STATUS) / 4] = shmem::STATUS_FREE;
         words[(EVENTS + shmem::STATUS) / 4] = shmem::STATUS_FREE;
+        for (at, v) in [(0, 0x5445_4c45), (1, 1), (6, 8 | 2 << 16), (7, COUNTERS)] {
+            words[TELEMETRY / 4 + at] = v as u32;
+        }
+        words[TELEMETRY / 4 + 8] = 0x8800_0000 + NAMES as u32;
+        words[TELEMETRY / 4 + 10] = 0x8800_0000 + VALUES as u32;
+        words[VALUES / 4..].fill(u32::MAX);
         Self {
             cfg,
             presence: Presence::new(END),
@@ -109,6 +130,9 @@ impl Model {
             pending: None,
             hung: false,
             fault: None,
+            busy: None,
+            busy_until: None,
+            tear: false,
             status: 0,
             map: 0,
             enable: 0,
@@ -132,6 +156,8 @@ impl Model {
         match event {
             Injection::Hang => self.hung = true,
             Injection::Wake => self.hung = false,
+            Injection::Busy(us) => self.busy = Some(us),
+            Injection::Tear => self.tear = true,
             other => self.fault = Some(other),
         }
     }
@@ -161,6 +187,14 @@ impl Model {
     /// A word of the model, by its offset.
     pub fn word(&self, offset: usize) -> u32 {
         self.words[offset / 4]
+    }
+    /// Set a counter.
+    pub fn count(&mut self, id: usize, name: [u8; 16], value: u64) {
+        for (i, b) in name.as_chunks::<4>().0.iter().enumerate() {
+            self.words[NAMES / 4 + 4 * id + i] = u32::from_le_bytes(*b);
+        }
+        self.words[VALUES / 4 + 2 * id] = value as u32;
+        self.words[VALUES / 4 + 2 * id + 1] = (value >> 32) as u32;
     }
     /// Write text to a log buffer and set the marker of CPUCP.
     pub fn log(&mut self, buffer: usize, text: &[u8]) {
@@ -304,6 +338,18 @@ impl Model {
             self.ring(0, 0);
         }
     }
+    // The firmware makes the number odd, changes values, makes it even.
+    fn sequence(&mut self, now: Instant) {
+        let at = (TELEMETRY + regs::SEQUENCE.offset) / 4;
+        if let Some(t) = self.busy.take() {
+            self.words[at] |= 1;
+            self.busy_until = Some(now + us(t));
+        }
+        if self.busy_until.is_some_and(|t| t <= now) {
+            self.busy_until = None;
+            self.words[at] += 1;
+        }
+    }
     fn settle(&mut self, now: Instant) {
         if !self.hung && self.pending.is_some_and(|t| t <= now) {
             self.pending = None;
@@ -322,6 +368,12 @@ impl DwordRegs for Model {
     fn read_dword(&mut self, cx: &mut Ctx, o: usize) -> u32 {
         self.settle(cx.now());
         let upper = o % 8 == 4;
+        if o == TELEMETRY + regs::SEQUENCE.offset {
+            self.sequence(cx.now());
+        }
+        if o >= VALUES && core::mem::take(&mut self.tear) {
+            self.words[(TELEMETRY + regs::SEQUENCE.offset) / 4] += 2;
+        }
         if (RX..REQUESTS).contains(&o) {
             let r = (o - RX) & !7;
             if r == regs::STATUS.offset {

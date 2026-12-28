@@ -37,3 +37,27 @@ hw::regs! {
         PAYLOAD: u32 = 0x1c, array(121, 4), unordered;
     }
 }
+hw::regs! {
+    /// Start of the telemetry memory. linux: struct
+    /// `telemetry_global_param_t`.
+    pub map TELEMETRY {
+        /// Not zero.
+        SIGNATURE: u32 = 0x0, unordered;
+        /// Revision, then attributes in the upper half.
+        REVISION: u32 = 0x4, unordered;
+        /// Odd while the firmware changes the values.
+        SEQUENCE: u64 = 0x8, unordered;
+        /// Most CPUs, then most clusters in the upper half.
+        UNITS: u32 = 0x18, unordered;
+        /// Number of counters.
+        COUNTERS: u32 = 0x1c, unordered;
+        /// Physical address of the names.
+        NAMES: u64 = 0x20, unordered;
+        /// Physical address of the values.
+        VALUES: u64 = 0x28, unordered;
+    }
+}
+/// A counter in the window of the values.
+pub const VALUE: hw::Reg<u64> = hw::Reg::new(0);
+/// A word of a name in the window of the names.
+pub const NAME: hw::Reg<u32> = hw::Reg::new(0);

@@ -12,6 +12,8 @@ memory, with doorbells in a mailbox.
   does the same with one register write, from the scheduler.
 - `Vendor` sets parameters of the algorithms in CPUCP.
 - `log` finds and copies the text logs.
+- `telemetry` reads the counters of the subsystem, among them the sleep
+  statistics of each CPU, cluster and the whole (`cpuss-sleep-stats-v6`).
 
 This is a new crate, as no existing driver has this mailbox or speaks SCMI.
 The formats of the standard are in `pure-scmi`.
@@ -27,6 +29,7 @@ The formats of the standard are in `pure-scmi`.
 | Memory latency governor | vendor `drivers/soc/qcom/dcvs/memlat.c`, `pmu_scmi.c` |
 | Cache heuristics | vendor `drivers/soc/qcom/llcc_heuristics.c` |
 | Hints, logs | vendor `drivers/soc/qcom/cpucp_fast.c`, `cpucp_log.c` |
+| Counters, sleep statistics | vendor `drivers/soc/qcom/cpuss_telemetry.c`, `qcom_cpuss_sleep_stats_v4.c` |
 
 Mainline 7.4-rc2 and the OnePlus kernel for the SM8850 (6.12).
 
@@ -55,6 +58,7 @@ limits statistics of the vendor (`lmh-stats`) only sum up
 | `src/vendor/memlat.rs` | memory latency governor |
 | `src/vendor/misc.rs` | counters, cache slices, trip temperature, hints, log levels |
 | `src/log.rs` | text logs |
+| `src/telemetry.rs` | counters, sleep statistics |
 | `src/regs.rs` | registers |
 
 ## Verification
@@ -63,7 +67,7 @@ Model-only. No SM8850 has run this driver.
 
 | T1 | T2 | T3 |
 | --- | --- | --- |
-| 1 property: events of any length | 17 [model tests](tests/) with removal at each of 272 accesses | 4 [Kani proofs](src/proofs.rs): log bounds, counter map, hints |
+| 1 property: events of any length | 21 [model tests](tests/) with removal at each of 272 accesses | 4 [Kani proofs](src/proofs.rs): log bounds, counter map, hints |
 
 Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
 `Vendor::stop` 712. A WASI demo is in `model/examples` and a benchmark in
@@ -74,6 +78,8 @@ Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
 - A command is polled each 5 us in place of the reply interrupt.
 - `Irq::take` clears only the channels it was asked for, because PDP0 and
   PDP1 share the receive registers.
+- Linux waits for steady counters without a limit. The driver gives up
+  after 10 ms.
 - `Receiver::start` drops rings from before the driver.
 
 ## Known gaps
@@ -81,6 +87,7 @@ Futures: `Perf::start` 528 bytes, `Perf::set` 512, `Perf::levels` 1016,
 - The units and ranges of most parameters are known only to the firmware.
   The driver sends what the caller gives.
 - Left out, as the phone has no node for them or they are for debugging:
-  CPU subsystem telemetry, C1 DCVS, dynamic prefetch, bandwidth profile,
+  C1 DCVS, dynamic prefetch, bandwidth profile,
   frequency statistics.
+- The unit of the sleep times is not in the sources.
 - The SCMI clock protocol has a node, but no user on the phone.
