@@ -101,6 +101,9 @@ pub struct Profile<'a> {
     pub camera: bool,
     /// Current cooling levels.
     pub thermal: Thermal,
+    /// Whether the DSP may end processes. Left alone if unset, and with
+    /// firmware that does not know it.
+    pub kill: Option<bool>,
 }
 
 impl Profile<'_> {
@@ -112,6 +115,7 @@ impl Profile<'_> {
         priority: None,
         camera: false,
         thermal: Thermal { hvx: 0, cdsp: 0 },
+        kill: None,
     };
     fn validate(self, config: Config) -> Result<()> {
         if let Some(table) = self.table {
@@ -135,6 +139,7 @@ impl<'a> Profile<'a> {
             3 => self.priority.map(Command::Priority),
             4 => self.camera.then_some(Command::Camera(true)),
             5 => (self.thermal != Thermal::default()).then_some(Command::Thermal(self.thermal)),
+            6 => self.kill.map(Command::Kill),
             _ => None,
         }
     }
@@ -150,6 +155,7 @@ impl<'a> Profile<'a> {
             Command::Activity(on) => self.active = on,
             Command::Camera(on) => self.camera = on,
             Command::Thermal(t) => self.thermal = t,
+            Command::Kill(on) => self.kill = Some(on),
         }
     }
 }
@@ -230,6 +236,7 @@ pub(crate) enum Ack {
     Activity,
     Partition,
     Test,
+    Kill,
 }
 impl Ack {
     pub(crate) const fn expected(cmd: Command<'_>, prior: Corner) -> Self {
@@ -240,6 +247,7 @@ impl Ack {
             Command::Activity(true) => Self::Activity,
             Command::Partition(Vtcm::Test, _) => Self::Test,
             Command::Partition(..) => Self::Partition,
+            Command::Kill(_) => Self::Kill,
             _ => Self::None,
         }
     }
@@ -317,6 +325,9 @@ impl<'a> Controller<'a> {
             Command::Partition(..) if self.version < 2 => {
                 return Err(Error::Unsupported(Unsupported::Vtcm));
             }
+            Command::Kill(_) if self.version < 3 => {
+                return Err(Error::Unsupported(Unsupported::Kill));
+            }
             Command::Activity(_) | Command::Corner(_) | Command::Camera(_)
                 if !self.config.cx_limit =>
             {
@@ -347,10 +358,12 @@ impl<'a> Controller<'a> {
         Ok(())
     }
     fn restore(&mut self, h: &(impl Diag + ?Sized)) -> Result<bool> {
-        while self.replay < 6 {
+        while self.replay < 7 {
             let step = self.replay;
             self.replay += 1;
-            if let Some(cmd) = self.profile.replay(step) {
+            if let Some(cmd) = self.profile.replay(step)
+                && !(matches!(cmd, Command::Kill(_)) && self.version < 3)
+            {
                 self.queue(cmd, Corner::Off)?;
                 return Ok(false);
             }
@@ -411,6 +424,12 @@ impl<'a> Controller<'a> {
                 if status != 0 {
                     self.pending = None;
                     return Err(Error::Device(Fault::Vtcm(status)));
+                }
+            }
+            (Message::Kill(status), Ack::Kill) => {
+                if status != 0 {
+                    self.pending = None;
+                    return Err(Error::Device(Fault::Kill(status)));
                 }
             }
             _ => return Ok(Event::Ignored(msg)),
@@ -520,7 +539,8 @@ impl<'a> Controller<'a> {
         self.verify(h, p.generation())?;
         let result = self.dispatch(p, h, host);
         if let Err(e) = result
-            && !(self.state == State::Running && matches!(e, Error::Device(Fault::Vtcm(_))))
+            && !(self.state == State::Running
+                && matches!(e, Error::Device(Fault::Vtcm(_) | Fault::Kill(_))))
         {
             enter(h, &mut self.state, State::Failed);
         }

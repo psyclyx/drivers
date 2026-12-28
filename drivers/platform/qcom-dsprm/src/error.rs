@@ -30,6 +30,8 @@ hw::errors! {
     pub enum Unsupported {
         /// VTCM requires version two.
         Vtcm => "VTCM requires version two",
+        /// Ending processes requires version three.
+        Kill => "Ending processes requires version three",
         /// Power corner controls unavailable.
         Limit => "Power corner controls unavailable",
         /// Power statistics unavailable.
@@ -47,6 +49,8 @@ hw::errors! {
         Restart => "DSP restarted with a pending command",
         /// VTCM configuration rejected.
         Vtcm(u32) => "VTCM result {:#x}",
+        /// Permission to end processes rejected.
+        Kill(u32) => "PD kill result {:#x}",
         /// Malformed system monitor feature.
         Stats => "Malformed system monitor feature",
         /// Malformed QMI response.
