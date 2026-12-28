@@ -1,15 +1,10 @@
 //! AP execution environment ownership. linux: gsi_configure_regs,
 //! gsi_enable_fw, gsi_setup, gsi_irq_setup and gsi_teardown.
 use crate::{
-    Fault, Invalid, Irq, IrqHandle, Result, Unsupported, Wait,
+    Fault, Invalid, Irq, IrqHandle, Result, Unsupported, Version, Wait,
     command::{Active, Target},
-    regs::{
-        CNTXT_GLOB_IRQ_EN, CNTXT_GSI_IRQ_EN, CNTXT_INTSET, CNTXT_SCRATCH_0, CNTXT_SRC_CH_IRQ_MSK,
-        CNTXT_SRC_EV_CH_IRQ_MSK, CNTXT_SRC_IEOB_IRQ_CLR, CNTXT_SRC_IEOB_IRQ_MSK, CNTXT_TYPE_IRQ,
-        CNTXT_TYPE_IRQ_MSK, GSI_CFG, GSI_MCS_CFG, GSI_STATUS, GSI_SW_VERSION, HW_PARAM_2,
-        INTER_EE_SRC_CH_IRQ_MSK, INTER_EE_SRC_EV_CH_IRQ_MSK,
-    },
-    regs::{Classes, Scratch, read},
+    regs::{Classes, GSI_CFG, GSI_MCS_CFG, Scratch, read},
+    row::Row,
 };
 use core::time::Duration;
 use hw::{
@@ -62,7 +57,7 @@ impl Retries {
         disable: 5,
     };
 }
-/// GSI 2.11 AP policy.
+/// AP policy, common to every generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Hardware timing.
@@ -107,6 +102,22 @@ impl Detected {
             })
         }
     }
+    /// Extract the limits of GSI 5.x, which reports events in their own
+    /// register. The host drives at most the first 32 of either kind.
+    pub const fn decode_v5(channels: u32, events: u32, firmware: u32) -> Option<Self> {
+        let parameters = channels;
+        let (channels, events) = (channels as u8, events as u8);
+        if channels == 0 || events == 0 {
+            None
+        } else {
+            Some(Self {
+                channels,
+                events,
+                parameters,
+                firmware,
+            })
+        }
+    }
 }
 /// Controller lifecycle.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -136,6 +147,7 @@ hw::staged! {
 #[derive(Debug)]
 pub struct Controller<M> {
     pub(crate) m: M,
+    pub(crate) row: &'static Row,
     pub(crate) config: Config,
     state: State,
     detected: Option<Detected>,
@@ -146,10 +158,16 @@ pub struct Controller<M> {
     ready: u32,
 }
 impl<M: Mmio> Controller<M> {
-    /// Take a register mapping without touching the device.
+    /// Take a GSI 2.11 register mapping without touching the device.
     pub const fn new(m: M, config: Config) -> Self {
+        Self::versioned(m, config, Version::V2_11)
+    }
+    /// Take a register mapping of the given generation without touching the
+    /// device. Create its queue groups with [`crate::Queues::versioned`].
+    pub const fn versioned(m: M, config: Config, version: Version) -> Self {
         Self {
             m,
+            row: version.row(),
             config,
             state: State::New,
             detected: None,
@@ -163,6 +181,10 @@ impl<M: Mmio> Controller<M> {
     /// Current global lifecycle.
     pub const fn state(&self) -> State {
         self.state
+    }
+    /// Register generation chosen at creation.
+    pub const fn version(&self) -> Version {
+        self.row.version
     }
     /// Supplied timing policy.
     pub const fn config(&self) -> Config {
@@ -186,7 +208,7 @@ impl<M: Mmio> Controller<M> {
         if self.active.is_some() {
             return Err(Invalid::Busy.into());
         }
-        let status = read(&self.m, GSI_STATUS)?;
+        let status = read(&self.m, self.row.status)?;
         if status & 1 == 0 {
             return Err(Fault::General(status).into());
         }
@@ -195,7 +217,8 @@ impl<M: Mmio> Controller<M> {
     /// Program the IPA peripheral base and firmware entry points before
     /// loading a new image. Skip for an existing firmware handoff.
     pub fn prepare(&mut self, h: &impl Diag, peripheral: u32) -> Result<()> {
-        if !matches!(self.state, State::New | State::Stopped) || read(&self.m, GSI_STATUS)? & 1 != 0
+        if !matches!(self.state, State::New | State::Stopped)
+            || read(&self.m, self.row.status)? & 1 != 0
         {
             return Err(Invalid::State.into());
         }
@@ -203,7 +226,8 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::Address.into());
         }
         crate::program::prepare(&self.m, peripheral);
-        read(&self.m, GSI_STATUS)?;
+        self.row.version.prepare(&self.m);
+        read(&self.m, self.row.status)?;
         enter(h, &mut self.state, State::Prepared);
         Ok(())
     }
@@ -217,7 +241,7 @@ impl<M: Mmio> Controller<M> {
         self.m.write(GSI_MCS_CFG, 1);
         h.fence(Fence::DmaWrite);
         self.m.write(GSI_CFG, 0x205);
-        read(&self.m, GSI_STATUS)?;
+        read(&self.m, self.row.status)?;
         Ok(())
     }
     /// Wait for firmware, read limits, and select AP wired interrupts.
@@ -227,7 +251,7 @@ impl<M: Mmio> Controller<M> {
         }
         let mut wait = Paced::start(h, Wait::Firmware, self.config.timeouts.firmware);
         loop {
-            let status = read(&self.m, GSI_STATUS)?;
+            let status = read(&self.m, self.row.status)?;
             if status & 1 != 0 {
                 wait.ready(());
                 break;
@@ -235,28 +259,34 @@ impl<M: Mmio> Controller<M> {
             wait.not_yet(status).await?;
         }
         let m = &self.m;
-        let caps = Detected::decode(read(m, HW_PARAM_2)?, read(m, GSI_SW_VERSION)?)
-            .ok_or(Unsupported::Limits)?;
-        m.write(CNTXT_INTSET, 1);
+        let limits = read(m, self.row.limits)?;
+        let firmware = read(m, self.row.firmware)?;
+        let caps = match self.row.version {
+            Version::V2_11 => Detected::decode(limits, firmware),
+            Version::V5 => Detected::decode_v5(limits, read(m, self.row.event_limit)?, firmware),
+        }
+        .ok_or(Unsupported::Limits)?;
+        self.row.version.wired(m);
+        m.write(self.row.intset, 1);
         self.mask_all();
-        m.write(CNTXT_GLOB_IRQ_EN, 1);
-        m.write(CNTXT_GSI_IRQ_EN, 14);
-        m.write(CNTXT_TYPE_IRQ_MSK, (Classes::GLOBAL | Classes::GENERAL).0);
-        read(m, CNTXT_TYPE_IRQ)?;
+        m.write(self.row.glob_en, 1);
+        m.write(self.row.engine_en, 14);
+        m.write(self.row.classes_msk, (Classes::GLOBAL | Classes::GENERAL).0);
+        read(m, self.row.classes)?;
         self.detected = Some(caps);
         enter(h, &mut self.state, State::Running);
         Ok(caps)
     }
     fn mask_all(&self) {
         let m = &self.m;
-        m.write(CNTXT_TYPE_IRQ_MSK, 0);
-        m.write(CNTXT_SRC_CH_IRQ_MSK, 0);
-        m.write(CNTXT_SRC_EV_CH_IRQ_MSK, 0);
-        m.write(CNTXT_SRC_IEOB_IRQ_MSK, 0);
-        m.write(INTER_EE_SRC_CH_IRQ_MSK, 0);
-        m.write(INTER_EE_SRC_EV_CH_IRQ_MSK, 0);
-        m.write(CNTXT_GLOB_IRQ_EN, 0);
-        m.write(CNTXT_GSI_IRQ_EN, 0);
+        m.write(self.row.classes_msk, 0);
+        m.write(self.row.ch_msk, 0);
+        m.write(self.row.ev_msk, 0);
+        m.write(self.row.ieob_msk, 0);
+        m.write(self.row.inter_ch_msk, 0);
+        m.write(self.row.inter_ev_msk, 0);
+        m.write(self.row.glob_en, 0);
+        m.write(self.row.engine_en, 0);
     }
     pub(crate) fn update_mask(&self) {
         let mut classes = Classes::GLOBAL | Classes::GENERAL;
@@ -270,7 +300,7 @@ impl<M: Mmio> Controller<M> {
                 Target::Remote(_) => Classes::GLOBAL,
             };
         }
-        self.m.write(CNTXT_TYPE_IRQ_MSK, classes.0);
+        self.m.write(self.row.classes_msk, classes.0);
     }
     /// Change a reserved event ring between interrupt-driven and polling mode.
     /// Recheck the producer after enabling to cover work arriving while masked.
@@ -283,9 +313,9 @@ impl<M: Mmio> Controller<M> {
         } else {
             self.enabled &= !(1 << id);
         }
-        self.m.write(CNTXT_SRC_IEOB_IRQ_MSK, self.enabled);
+        self.m.write(self.row.ieob_msk, self.enabled);
         self.update_mask();
-        read(&self.m, CNTXT_TYPE_IRQ)?;
+        read(&self.m, self.row.classes)?;
         Ok(())
     }
     /// Wired AP interrupt handler. A handler in another context owns a clone.
@@ -293,7 +323,10 @@ impl<M: Mmio> Controller<M> {
     where
         M: Clone,
     {
-        IrqHandle(self.m.clone())
+        IrqHandle {
+            m: self.m.clone(),
+            row: self.row,
+        }
     }
     /// Apply the command acknowledgement and latch event work before
     /// reporting any firmware error.
@@ -312,12 +345,16 @@ impl<M: Mmio> Controller<M> {
     }
     pub(crate) fn clear_ready(&mut self, id: u8) {
         self.ready &= !(1 << id);
-        self.m.write(CNTXT_SRC_IEOB_IRQ_CLR, 1 << id);
+        self.m.write(self.row.ieob_clr, 1 << id);
     }
     /// Fetch and apply one snapshot synchronously.
     #[inline]
     pub fn service(&mut self) -> Result<Irq> {
-        let irq = IrqHandle(&self.m).take_irq()?;
+        let irq = IrqHandle {
+            m: &self.m,
+            row: self.row,
+        }
+        .take_irq()?;
         self.on_irq(irq)?;
         Ok(irq)
     }
@@ -327,15 +364,15 @@ impl<M: Mmio> Controller<M> {
         if self.state != State::Running || self.active.is_some() {
             return Err(Invalid::State.into());
         }
-        let mut word = Scratch(read(&self.m, CNTXT_SCRATCH_0)?);
+        let mut word = Scratch(read(&self.m, self.row.scratch)?);
         if let Some(large) = large_usb {
             word = word.with(Scratch::LARGE_USB, u32::from(large));
         }
         if let Some(base) = mhi_base {
             word = word.with(Scratch::MHI, u32::from(base));
         }
-        self.m.write(CNTXT_SCRATCH_0, word.0);
-        read(&self.m, GSI_STATUS)?;
+        self.m.write(self.row.scratch, word.0);
+        read(&self.m, self.row.status)?;
         Ok(())
     }
     /// Mask AP interrupts after releasing all local groups.
@@ -347,7 +384,7 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::Busy.into());
         }
         self.mask_all();
-        read(&self.m, GSI_STATUS)?;
+        read(&self.m, self.row.status)?;
         self.detected = None;
         enter(h, &mut self.state, State::Stopped);
         Ok(())

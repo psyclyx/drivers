@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-gsi"
-description = "Qualcomm GSI 2.11 DMA channels and event rings"
+description = "Qualcomm GSI 2.11 and 5.x DMA channels and event rings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

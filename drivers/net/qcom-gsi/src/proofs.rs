@@ -151,3 +151,52 @@ fn wifi_update() {
         assert!((words[2] & 31) <= 16);
     }
 }
+/// Every 2.11 context field reaches its 5.x position and no other bit is set.
+#[kani::proof]
+fn wide_contexts() {
+    use crate::{
+        Version,
+        regs::{ChannelContext, EventContext},
+    };
+    let kind: u32 = kani::any();
+    let event: u32 = kani::any();
+    let size: u32 = kani::any();
+    let len: u32 = kani::any();
+    let out: bool = kani::any();
+    kani::assume(kind < 16 && event < 32 && size < 256 && len < 1 << 20);
+    let c = ChannelContext(0)
+        .with(ChannelContext::PROTOCOL, kind & 7)
+        .with(ChannelContext::MSB, kind >> 3)
+        .with(ChannelContext::DIRECTION, u32::from(out))
+        .with(ChannelContext::EVENT, event)
+        .with(ChannelContext::SIZE, size);
+    assert_eq!(Version::V2_11.channel(c, len), [c.0, len]);
+    let [a, b] = Version::V5.channel(c, len);
+    assert_eq!(a, kind | u32::from(out) << 7 | size << 24);
+    assert_eq!(b, len | event << 24);
+    let e = EventContext(0)
+        .with(EventContext::PROTOCOL, kind)
+        .with(EventContext::INTERRUPT, u32::from(out))
+        .with(EventContext::SIZE, size);
+    assert_eq!(Version::V2_11.event(e), e.0);
+    assert_eq!(Version::V5.event(e), a);
+}
+#[kani::proof]
+fn wide_remote_selectors() {
+    let r = Remote {
+        ee: kani::any(),
+        channel: kani::any(),
+        op: RemoteOp::EnableFlow,
+        secondary: kani::any(),
+    };
+    if let Some(raw) = crate::Version::V5.generic(r) {
+        assert_eq!((raw >> 13) & 15, u32::from(r.ee));
+        assert_eq!((raw >> 5) & 255, u32::from(r.channel));
+        assert_eq!(raw >> 24, u32::from(r.secondary));
+        assert_eq!(raw & 31, 3);
+        assert_eq!(raw >> 17 & 127, 0);
+    }
+    if let Some(cap) = Detected::decode_v5(kani::any(), kani::any(), 0) {
+        assert!(cap.channels != 0 && cap.events != 0);
+    }
+}

@@ -1,13 +1,14 @@
 //! Producer/consumer ownership for one event ring. linux: gsi_queue_xfer,
 //! gsi_start_xfer, gsi_channel_update and gsi_evt_ring_doorbell.
 use crate::{
-    Channel, Code, EventRing, Fault, Invalid, Part, Result, Wait,
-    regs::{CH_DOORBELL_0, EV_CH_DOORBELL_0, EV_CH_E_CNTXT_4, read},
+    Channel, Code, EventRing, Fault, Invalid, Part, Result, Version, Wait,
+    regs::read,
+    row::Row,
     wire::{self, Event},
 };
 use hw::{
-    Barrier, Bound, ConstShift, DescRing, Diag, DmaBuffer, DmaBytes, Fence, Hal, Mmio, Segment,
-    lifecycle::enter, wait::Paced,
+    Barrier, Bound, ConstShift, DescRing, Diag, DmaBuffer, DmaBytes, Fence, Hal, Mmio, Reg,
+    Segment, lifecycle::enter, wait::Paced,
 };
 mod group;
 pub use group::Group;
@@ -167,6 +168,8 @@ impl<D: DmaBuffer, const N: usize> Buffers<'_, D, N> {
 #[derive(Debug)]
 pub(crate) struct Transfer<'a, D> {
     pub(crate) channel: Channel,
+    // Scheduled ahead of bulk traffic, GSI 5.x.
+    pub(crate) urgent: bool,
     pub(crate) ring: DescRing<D, ConstShift<4>>,
     slots: &'a mut [Slot],
     sequence: u32,
@@ -231,6 +234,7 @@ impl<D: DmaBuffer> Transfer<'_, D> {
 #[derive(Debug)]
 pub struct Queues<'a, M, D, const N: usize = 1> {
     pub(crate) m: M,
+    row: &'static Row,
     pub(crate) event: EventRing,
     pub(crate) events: D,
     pub(crate) update: Option<D>,
@@ -241,8 +245,18 @@ pub struct Queues<'a, M, D, const N: usize = 1> {
     reclaim: (usize, usize),
 }
 impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
-    /// Supply the same AP aperture as the controller. This writes no MMIO.
+    /// Supply the same GSI 2.11 aperture as the controller. This writes no MMIO.
     pub fn new(m: M, event: EventRing, buffers: Buffers<'a, D, N>) -> Result<Self> {
+        Self::versioned(m, event, buffers, Version::V2_11)
+    }
+    /// Supply the same aperture and generation as the controller, which
+    /// refuses a group made for another one. This writes no MMIO.
+    pub fn versioned(
+        m: M,
+        event: EventRing,
+        buffers: Buffers<'a, D, N>,
+        version: Version,
+    ) -> Result<Self> {
         buffers.validate(event)?;
         let channels = buffers.channels.map(|b| {
             let n = b.ring.len() as u32;
@@ -251,6 +265,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
             b.slots.fill(Slot::new());
             Transfer {
                 channel: b.channel,
+                urgent: false,
                 ring,
                 slots: b.slots,
                 sequence: 0,
@@ -258,6 +273,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
         });
         Ok(Self {
             m,
+            row: version.row(),
             event,
             events: buffers.events,
             update: buffers.update,
@@ -267,6 +283,16 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
             outstanding: 0,
             reclaim: (0, 0),
         })
+    }
+    /// Schedule one transfer queue ahead of the bulk channels, for the
+    /// low-latency data pipes. Applies from the next setup or reset. Only
+    /// GSI 5.x has the control. linux: gsi_program_chan_ctx_qos.
+    pub fn low_latency(&mut self, index: usize) -> Result<()> {
+        if self.row.version == Version::V2_11 {
+            return Err(Invalid::Protocol.into());
+        }
+        self.channels.get_mut(index).ok_or(Invalid::Index)?.urgent = true;
+        Ok(())
     }
     /// Lifecycle of this group.
     pub const fn state(&self) -> QueueState {
@@ -416,7 +442,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
             return Ok(false);
         }
         let wp = c.ring.addr_of(c.ring.tail()).0 as u32;
-        let db = CH_DOORBELL_0.at(c.channel.id as usize, 8);
+        let db = self.row.ch_db.at(c.channel.id as usize, 8);
         c.ring.ring_doorbell_with(b, || self.m.write(db, wp));
         Ok(true)
     }
@@ -447,7 +473,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
     pub fn available(&self) -> Result<u32> {
         available(
             &self.m,
-            self.event.id,
+            self.row.ev.at(4, 4).at(self.event.id as usize, 128),
             &self.events,
             self.update.as_ref(),
             self.cursor,
@@ -494,7 +520,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
         if self.cursor != start {
             b.fence(Fence::DmaWrite);
             self.m.write(
-                EV_CH_DOORBELL_0.at(self.event.id as usize, 8),
+                self.row.ev_db.at(self.event.id as usize, 8),
                 self.recycled(),
             );
         }
@@ -516,7 +542,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
                 return wait.ready(Ok(c));
             }
             if self.update.is_some() {
-                read(&self.m, crate::regs::GSI_STATUS)?;
+                read(&self.m, self.row.status)?;
             }
             wait.not_yet(self.outstanding).await?;
         }
@@ -552,7 +578,7 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
 
 fn available<M: Mmio, D: DmaBuffer>(
     m: &M,
-    event: u8,
+    producer: Reg<u32>,
     events: &D,
     update: Option<&D>,
     cursor: u32,
@@ -571,7 +597,7 @@ fn available<M: Mmio, D: DmaBuffer>(
         d.sync_for_device(0, 8);
         low
     } else {
-        read(m, EV_CH_E_CNTXT_4.at(event as usize, 128))?
+        read(m, producer)?
     };
     let count = events.len() as u32 >> 4;
     let next = wire::index(low, events.bus_addr().0 as u32, count).ok_or(Fault::Cursor(low))?;

@@ -9,7 +9,7 @@ use hw::{
     time::{Instant, us},
 };
 use qcom_gsi::regs::{
-    BYTES, CH_C_CNTXT_0, CH_C_CNTXT_6, CH_CMD, CH_DOORBELL_0, CNTXT_GLOB_IRQ_CLR,
+    self, BYTES, CH_C_CNTXT_0, CH_C_CNTXT_6, CH_CMD, CH_DOORBELL_0, CNTXT_GLOB_IRQ_CLR,
     CNTXT_GLOB_IRQ_EN, CNTXT_GLOB_IRQ_STTS, CNTXT_GSI_IRQ_CLR, CNTXT_GSI_IRQ_EN,
     CNTXT_GSI_IRQ_STTS, CNTXT_SCRATCH_0, CNTXT_SRC_CH_IRQ, CNTXT_SRC_CH_IRQ_CLR,
     CNTXT_SRC_CH_IRQ_MSK, CNTXT_SRC_EV_CH_IRQ, CNTXT_SRC_EV_CH_IRQ_CLR, CNTXT_SRC_EV_CH_IRQ_MSK,
@@ -18,8 +18,9 @@ use qcom_gsi::regs::{
     EV_CH_E_CNTXT_6, GENERIC_CMD, GSI_CFG, GSI_MCS_CFG, GSI_STATUS, GSI_SW_VERSION, HW_PARAM_2,
 };
 use sim::{Ctx, Device, Presence, Width, catch_up, regfile::DwordRegs};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 mod dma;
+mod v5;
 pub use dma::{Descriptor, Event, Receive, Transmission};
 /// Execution environment capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +79,8 @@ pub enum Fault {
 pub struct Model {
     cfg: ModelConfig,
     presence: Presence,
+    /// Raw stores by address in the 5.x layout, None for 2.11.
+    wide: Option<HashMap<usize, u32>>,
     words: Vec<u32>,
     timer: [Timer; 32],
     flow: [u8; 32],
@@ -118,6 +121,7 @@ impl Model {
         let mut m = Self {
             cfg,
             presence: Presence::new(BYTES),
+            wide: None,
             words: vec![0; BYTES / 4],
             timer: [Timer::default(); 32],
             flow: [0; 32],
@@ -140,6 +144,15 @@ impl Model {
         );
         m.set(GSI_STATUS, u32::from(cfg.enabled));
         m.set(GSI_SW_VERSION, 0x200b_0001);
+        m
+    }
+    /// The same engine behind the GSI 5.x register layout. [`Self::get`],
+    /// [`Self::set`] and `commands` keep using 2.11 names and fields.
+    #[must_use]
+    pub fn v5(cfg: ModelConfig) -> Self {
+        let mut m = Self::new(cfg);
+        m.presence = Presence::new(regs::v5::BYTES);
+        m.wide = Some(HashMap::new());
         m
     }
     /// Initial firmware state, limits and command latency.
@@ -368,6 +381,16 @@ impl Model {
 }
 impl DwordRegs for Model {
     fn read_dword(&mut self, _: &mut Ctx, offset: usize) -> u32 {
+        let mut offset = offset;
+        if self.wide.is_some() {
+            if let Some(n) = self.limit(offset) {
+                return n;
+            }
+            let Some(at) = v5::locate(offset) else {
+                return self.wide(Reg::new(offset)).unwrap_or_default();
+            };
+            offset = at;
+        }
         let reg = Reg::new(offset);
         if reg == CNTXT_TYPE_IRQ {
             self.classes()
@@ -376,7 +399,11 @@ impl DwordRegs for Model {
         }
     }
     fn write_dword(&mut self, cx: &mut Ctx, offset: usize, value: u32) {
-        self.write(cx, Reg::new(offset), value);
+        if self.wide.is_none() {
+            self.write(cx, Reg::new(offset), value);
+        } else if let Some((offset, value)) = self.store(offset, value) {
+            self.write(cx, Reg::new(offset), value);
+        }
     }
 }
 impl Device for Model {

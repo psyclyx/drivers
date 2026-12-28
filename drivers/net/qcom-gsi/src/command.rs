@@ -2,12 +2,8 @@
 //! gsi_evt_ring_command, gsi_generic_command and gsi_flow_control_ee.
 use crate::{
     Controller, Error, Fault, Invalid, Irq, Result, State, Wait,
-    regs::{
-        CH_C_CNTXT_0, CH_CMD, CNTXT_GLOB_IRQ_CLR, CNTXT_GLOB_IRQ_EN, CNTXT_SCRATCH_0,
-        CNTXT_SRC_CH_IRQ_CLR, CNTXT_SRC_CH_IRQ_MSK, CNTXT_SRC_EV_CH_IRQ_CLR,
-        CNTXT_SRC_EV_CH_IRQ_MSK, CNTXT_TYPE_IRQ, EV_CH_CMD, EV_CH_E_CNTXT_0, GENERIC_CMD,
-    },
     regs::{Generic as G, Scratch, read},
+    row::Row,
 };
 use hw::{
     Barrier, Fence, Hal, Mmio,
@@ -52,7 +48,7 @@ impl Remote {
             secondary: false,
         }
     }
-    /// Validated GENERIC_CMD word.
+    /// Validated GSI 2.11 GENERIC_CMD word.
     pub const fn encode(self) -> Option<u32> {
         if self.ee >= 16
             || self.channel >= 32
@@ -120,10 +116,10 @@ pub(crate) enum Target {
     Remote(Remote),
 }
 impl Target {
-    pub(crate) fn state(self, m: &impl Mmio) -> Result<u8> {
+    pub(crate) fn state(self, m: &impl Mmio, row: &Row) -> Result<u8> {
         let reg = match self {
-            Self::Channel(id) => CH_C_CNTXT_0.at(id as usize, 128),
-            Self::Event(id) => EV_CH_E_CNTXT_0.at(id as usize, 128),
+            Self::Channel(id) => row.ch.at(id as usize, 128),
+            Self::Event(id) => row.ev.at(id as usize, 128),
             Self::Remote(_) => return Err(Invalid::Command.into()),
         };
         Ok(((read(m, reg)? >> 20) & 15) as u8)
@@ -202,27 +198,27 @@ impl<M: Mmio> Controller<M> {
         if self.active.is_some() {
             return Err(Invalid::Busy.into());
         }
-        let m = &self.m;
+        let (m, row) = (&self.m, self.row);
         let (reg, value) = match target {
             Target::Channel(id) | Target::Event(id) => {
                 let opcode = op.ok_or(Invalid::Command)? as u32;
                 let mask = 1 << id;
                 let (cmd, clear, enable) = if matches!(target, Target::Event(_)) {
-                    (EV_CH_CMD, CNTXT_SRC_EV_CH_IRQ_CLR, CNTXT_SRC_EV_CH_IRQ_MSK)
+                    (row.ev_cmd, row.ev_clr, row.ev_msk)
                 } else {
-                    (CH_CMD, CNTXT_SRC_CH_IRQ_CLR, CNTXT_SRC_CH_IRQ_MSK)
+                    (row.ch_cmd, row.ch_clr, row.ch_msk)
                 };
                 m.write(clear, mask);
                 m.write(enable, mask);
                 (cmd, opcode << 24 | u32::from(id))
             }
             Target::Remote(req) => {
-                let value = req.encode().ok_or(Invalid::Command)?;
-                let scratch = Scratch(read(m, CNTXT_SCRATCH_0)?).without(Scratch::RESULT);
-                m.write(CNTXT_GLOB_IRQ_CLR, 2);
-                m.write(CNTXT_SCRATCH_0, scratch.0);
-                m.write(CNTXT_GLOB_IRQ_EN, 3);
-                (GENERIC_CMD, value)
+                let value = row.version.generic(req).ok_or(Invalid::Command)?;
+                let scratch = Scratch(read(m, row.scratch)?).without(Scratch::RESULT);
+                m.write(row.glob_clr, 2);
+                m.write(row.scratch, scratch.0);
+                m.write(row.glob_en, 3);
+                (row.generic, value)
             }
         };
         self.active = Some(Active {
@@ -249,19 +245,19 @@ impl<M: Mmio> Controller<M> {
         }
         let active = self.active.take().ok_or(Invalid::Command)?;
         match active.target {
-            Target::Event(_) => self.m.write(CNTXT_SRC_EV_CH_IRQ_MSK, 0),
-            Target::Channel(_) => self.m.write(CNTXT_SRC_CH_IRQ_MSK, 0),
-            Target::Remote(_) => self.m.write(CNTXT_GLOB_IRQ_EN, 1),
+            Target::Event(_) => self.m.write(self.row.ev_msk, 0),
+            Target::Channel(_) => self.m.write(self.row.ch_msk, 0),
+            Target::Remote(_) => self.m.write(self.row.glob_en, 1),
         }
         self.update_mask();
-        read(&self.m, CNTXT_TYPE_IRQ)?;
+        read(&self.m, self.row.classes)?;
         if let Some(f) = active.fault {
             return Err(f.into());
         }
         Ok(Some(active))
     }
     pub(crate) async fn local(&mut self, h: &impl Hal, target: Target, op: Op) -> Result<()> {
-        if target.state(&self.m)? == 4 && matches!(op, Op::Reset | Op::Free) {
+        if target.state(&self.m, self.row)? == 4 && matches!(op, Op::Reset | Op::Free) {
             return Err(Fault::Busy.into());
         }
         if self.active.is_some() {
@@ -279,7 +275,7 @@ impl<M: Mmio> Controller<M> {
         let mut wait = Paced::start(h, a.target.wait(), self.config.timeouts.command);
         loop {
             if self.check()?.is_some() {
-                let actual = a.target.state(&self.m)?;
+                let actual = a.target.state(&self.m, self.row)?;
                 if actual == op.state()
                     || actual == 5 && matches!(op, Op::Start)
                     || actual == 4 && matches!(op, Op::Stop | Op::DoorbellStop)
@@ -302,7 +298,7 @@ impl<M: Mmio> Controller<M> {
         if channel >= 32 || self.channels & (1 << channel) == 0 {
             return Err(Invalid::Index.into());
         }
-        Ok(Target::Channel(channel).state(&self.m)? == 5)
+        Ok(Target::Channel(channel).state(&self.m, self.row)? == 5)
     }
     /// The outstanding generic command, if any.
     pub fn pending_remote(&self) -> Option<Remote> {
