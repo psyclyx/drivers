@@ -1,0 +1,24 @@
+[package]
+name = "pure-gunyah-model"
+description = "Device model for pure-gunyah"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gunyah_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-gunyah"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+gunyah.workspace = true
+gunyah-rm.workspace = true
+
+[lints]
+workspace = true

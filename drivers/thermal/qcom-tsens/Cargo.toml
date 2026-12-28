@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-tsens"
-description = "Qualcomm TSENS 2.6 temperature monitor and shared firmware recovery"
+description = "Qualcomm TSENS 2.6 and v2 temperature monitor and shared firmware recovery"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

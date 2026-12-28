@@ -40,6 +40,8 @@ members = [
   "spec/qca-fw",
   "spec/rpmh-stats",
   "spec/cmd-db",
+  "spec/scmi",
+  "spec/gunyah-rm",
   "spec/jpeg",
   "spec/mdt",
   "spec/fastrpc",
@@ -225,6 +227,8 @@ members = [
   "drivers/irq/apic/model",
   "drivers/irq/gic",
   "drivers/irq/gic/model",
+  "drivers/irq/gic-its",
+  "drivers/irq/gic-its/model",
   "drivers/rtc/rtc-cmos",
   "drivers/rtc/rtc-cmos/model",
   "drivers/rtc/pl031",
@@ -332,6 +336,14 @@ members = [
   "drivers/platform/qcom-ipcc/model",
   "drivers/platform/qcom-ipclite",
   "drivers/platform/qcom-ipclite/model",
+  "drivers/platform/qcom-llcc",
+  "drivers/platform/qcom-llcc/model",
+  "drivers/platform/qcom-cpucp",
+  "drivers/platform/qcom-cpucp/model",
+  "drivers/platform/gunyah",
+  "drivers/platform/gunyah/model",
+  "drivers/platform/arm-sdei",
+  "drivers/platform/arm-sdei/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
@@ -685,6 +697,8 @@ members = [
   "drivers/wireless/qcom-modem/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
+  "drivers/power/psci-domain",
+  "drivers/power/psci-domain/model",
   "drivers/accel/google-edgetpu",
   "drivers/accel/google-edgetpu/model",
   "drivers/power/qcom-pshold",
@@ -874,6 +888,8 @@ protobuf = { package = "pure-protobuf", path = "spec/protobuf" }
 qca-fw = { package = "pure-qca-fw", path = "spec/qca-fw" }
 rpmh-stats = { package = "pure-rpmh-stats", path = "spec/rpmh-stats" }
 cmd-db = { package = "pure-cmd-db", path = "spec/cmd-db" }
+scmi = { package = "pure-scmi", path = "spec/scmi" }
+gunyah-rm = { package = "pure-gunyah-rm", path = "spec/gunyah-rm" }
 jpeg = { package = "pure-jpeg", path = "spec/jpeg" }
 mdt = { package = "pure-mdt", path = "spec/mdt" }
 fastrpc = { package = "pure-fastrpc", path = "spec/fastrpc" }
@@ -1056,6 +1072,8 @@ apic = { package = "pure-apic", path = "drivers/irq/apic" }
 apic-model = { package = "pure-apic-model", path = "drivers/irq/apic/model" }
 gic = { package = "pure-gic", path = "drivers/irq/gic" }
 gic-model = { package = "pure-gic-model", path = "drivers/irq/gic/model" }
+gic-its = { package = "pure-gic-its", path = "drivers/irq/gic-its" }
+gic-its-model = { package = "pure-gic-its-model", path = "drivers/irq/gic-its/model" }
 rtc-cmos = { package = "pure-rtc-cmos", path = "drivers/rtc/rtc-cmos" }
 rtc-cmos-model = { package = "pure-rtc-cmos-model", path = "drivers/rtc/rtc-cmos/model" }
 pl031 = { package = "pure-pl031", path = "drivers/rtc/pl031" }
@@ -1165,6 +1183,14 @@ qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
 qcom-ipclite = { package = "pure-qcom-ipclite", path = "drivers/platform/qcom-ipclite" }
 qcom-ipclite-model = { package = "pure-qcom-ipclite-model", path = "drivers/platform/qcom-ipclite/model" }
+qcom-llcc = { package = "pure-qcom-llcc", path = "drivers/platform/qcom-llcc" }
+qcom-llcc-model = { package = "pure-qcom-llcc-model", path = "drivers/platform/qcom-llcc/model" }
+qcom-cpucp = { package = "pure-qcom-cpucp", path = "drivers/platform/qcom-cpucp" }
+qcom-cpucp-model = { package = "pure-qcom-cpucp-model", path = "drivers/platform/qcom-cpucp/model" }
+gunyah = { package = "pure-gunyah", path = "drivers/platform/gunyah" }
+gunyah-model = { package = "pure-gunyah-model", path = "drivers/platform/gunyah/model" }
+arm-sdei = { package = "pure-arm-sdei", path = "drivers/platform/arm-sdei" }
+arm-sdei-model = { package = "pure-arm-sdei-model", path = "drivers/platform/arm-sdei/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
@@ -1517,6 +1543,8 @@ qcom-modem = { package = "pure-qcom-modem", path = "drivers/wireless/qcom-modem"
 qcom-modem-model = { package = "pure-qcom-modem-model", path = "drivers/wireless/qcom-modem/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
+psci-domain = { package = "pure-psci-domain", path = "drivers/power/psci-domain" }
+psci-domain-model = { package = "pure-psci-domain-model", path = "drivers/power/psci-domain/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
 google-edgetpu-model = { package = "pure-google-edgetpu-model", path = "drivers/accel/google-edgetpu/model" }
 mali-csf = { package = "pure-mali-csf", path = "drivers/gpu/mali-csf" }

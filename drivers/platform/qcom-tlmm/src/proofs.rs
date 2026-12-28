@@ -1,5 +1,5 @@
-use crate::{Pin, wire};
-use gpio::Bias;
+use crate::{Pin, Soc, wire};
+use gpio::{Bias, Trigger};
 #[kani::proof]
 fn address() {
     let n: u8 = kani::any();
@@ -45,5 +45,53 @@ fn partial() {
     assert_eq!(
         v & (1 << 12) != 0,
         old & (1 << 12) != 0 || (mux.is_some() && old & (1 << 11) != 0)
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(17)]
+fn canoe_address() {
+    let n: u8 = kani::any();
+    match Pin::on(Soc::Canoe, n) {
+        Ok(p) => {
+            assert!(n < 217 && p.page().end <= 0x1d_9000);
+            assert!(p.wake().is_none() && p.mpm().is_none());
+            assert!(p.pdc().is_none_or(|irq| (84..=176).contains(&irq)));
+        }
+        Err(_) => assert!(n >= 217 || matches!(n, 36..=43 | 74 | 119 | 120 | 144..=147)),
+    }
+}
+
+#[kani::proof]
+fn routes() {
+    let old: u32 = kani::any();
+    let t = match kani::any::<u8>() % 5 {
+        0 => Trigger::Low,
+        1 => Trigger::High,
+        2 => Trigger::Rising,
+        3 => Trigger::Falling,
+        _ => Trigger::Both,
+    };
+    let v = wire::route(Soc::Canoe, old, t);
+    assert_eq!(v & 1, 0);
+    assert_eq!((v >> 8) & 7, 3);
+    // The wake gate and its flag belong to somebody else.
+    assert_eq!(v & !0x71f, old & !0x71f);
+    let h = wire::route(Soc::Holi, old, t);
+    assert_eq!((h >> 5) & 7, 3);
+    assert_eq!(h & 0x1f, v & 0x1f);
+}
+
+#[kani::proof]
+fn ownership() {
+    let old: u32 = kani::any();
+    let v = wire::owner(old, kani::any());
+    assert_eq!(v & !wire::EGPIO_ENABLE, old & !wire::EGPIO_ENABLE);
+    if old & wire::EGPIO_PRESENT == 0 {
+        assert_eq!(v, old);
+    }
+    assert_eq!(
+        wire::owner(wire::owner(old, true), false),
+        wire::owner(old, false)
     );
 }

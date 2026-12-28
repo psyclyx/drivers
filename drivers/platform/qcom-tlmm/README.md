@@ -8,11 +8,29 @@ and MPM tables and dedicated UFS, SD and eMMC pads come from
 The neighboring `pinctrl-msm.c` supplies the configuration, IRQ,
 extended-GPIO and write-zero-to-clear semantics.
 
+Canoe (SM8850, OnePlus 15) is the same block with other tables, so it is
+a row of this crate and not a new one: `Controller::on(Soc::Canoe, ..)` and
+`Pin::on(Soc::Canoe, n)`. Its 217 pads, PDC inputs, storage pads and I3C pad
+modes come from the phone's `pinctrl-canoe.c`, the reserved GPIOs from
+`qcom,gpios-reserved` of both boards. What differs from Holi:
+
+| | Holi | Canoe |
+|---|---|---|
+| KPSS target | bits 7:5 of the interrupt word | bits 10:8 |
+| wake gate | bit in one of 7 shared words | bit 7 of the same word, if bit 6 says so |
+| wake parent | `Pin::mpm` | `Pin::pdc`; the PDC then delivers the interrupt, awake too |
+| second owner | - | function `egpio` or `set_remote` |
+| eMMC pads | yes | no (`Unsupported::Pad`) |
+
+Function names are those of the phone's device tree (`qup2_se0_l0`), not
+the joined ones of mainline (`qup2_se0`). A pin of one chip given to the
+controller of the other fails before any access.
+
 ## Integration
 
 Use one controller per TLMM. Check the pin number with `Pin::new`,
 save its state and configure the physical level or exact DT mux name.
-Eight reserved numbers are rejected. For GPIO IRQs select input then
+Reserved numbers are rejected (8 on Holi, 15 on Canoe). For GPIO IRQs select input then
 `interrupt`. The route, sense, mask and forwarding writes are checked
 by reading back static configuration fields. A level source can remain
 asserted after acknowledgement. On failure keep the parent masked,
@@ -69,10 +87,14 @@ T1 field properties, T2 simulation of pad state, level and edge IRQs,
 storage sharing and reset. The two probe audits and removal sweep
 cover 79 accesses. A separate worker-level test sweeps 35 accesses
 for every combination of polarity and target level. T3 proofs cover
-address ranges, field packing and disjoint storage fields. The 20
-tests passed natively and under Miri. Four Kani harnesses. The model demo is
+address ranges, field packing and disjoint storage fields. The Holi
+tests are 20, and 7 more cover Canoe with its own audit and removal
+sweep. Seven Kani harnesses. The 20 Holi tests also passed under Miri. The model demo is
 `qcom_tlmm_wasm_demo`. Criterion builds GPIO sample and mux lookup.
 All operations are synchronous.
 
 The caller supplies clocks, pin ownership and parent MPM, PDC and GIC
 routing. No hardware debounce, open drain emulation or T4 phone test.
+Canoe is model-only. Vendor and mainline disagree on PDC input 87: the
+phone's kernel gives it to GPIO 198, which this crate follows, mainline
+to GPIO 213. TLMM direct connects are not used on Canoe.

@@ -95,6 +95,7 @@ Each row links to a driver or family crate and its model where available.
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
 | irq | [`pure-apic`](drivers/irq/apic/) | x86 local APIC (xAPIC MMIO, x2APIC MSRs behind a caller trait), its timer and IPIs, and the I/O APIC (`arch/x86/kernel/apic/{apic,io_apic,ipi,x2apic_*}.c`) + [`pure-apic-model`](drivers/irq/apic/model/) |
 | irq | [`pure-gic`](drivers/irq/gic/) | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic{-v3,,-common}.c`) + [`pure-gic-model`](drivers/irq/gic/model/) |
+| irq | [`pure-gic-its`](drivers/irq/gic-its/) | Arm GICv3 interrupt translation service: PCIe messages to LPIs, with their tables + [`pure-gic-its-model`](drivers/irq/gic-its/model/) |
 | irq | [`pure-qcom-mpm`](drivers/irq/qcom-mpm/) | Qualcomm Holi 96-source MPM wake controller and RPM sleep handoff + [`pure-qcom-mpm-model`](drivers/irq/qcom-mpm/model/) |
 | irq | [`pure-qcom-pdc`](drivers/irq/qcom-pdc/) | Qualcomm power domain controller of SM8850: wakeable interrupts, also of PCIe + [`pure-qcom-pdc-model`](drivers/irq/qcom-pdc/model/) |
 | rtc | [`pure-pl031`](drivers/rtc/pl031/) | Arm PrimeCell PL031 RTC with the ST variants, calendar from [`pure-rtc`](spec/rtc/) (`drivers/rtc/rtc-pl031.c`) + [`pure-pl031-model`](drivers/rtc/pl031/model/) |
@@ -302,6 +303,10 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-pmic-glink`](drivers/platform/qcom-pmic-glink/) | Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client + [`pure-qcom-pmic-glink-model`](drivers/platform/qcom-pmic-glink/model/) |
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-ipclite`](drivers/platform/qcom-ipclite/) | Qualcomm IPCLite shared memory between fence processors: messages, global locks, crash recovery + [`pure-qcom-ipclite-model`](drivers/platform/qcom-ipclite/model/) |
+| platform | [`pure-qcom-llcc`](drivers/platform/qcom-llcc/) | Qualcomm last level cache controller v6: slices, ECC errors and read counters + [`pure-qcom-llcc-model`](drivers/platform/qcom-llcc/model/) |
+| platform | [`pure-qcom-cpucp`](drivers/platform/qcom-cpucp/) | Qualcomm CPU control processors of the SM8850: mailbox, SCMI performance domains, memory latency governor, logs + [`pure-qcom-cpucp-model`](drivers/platform/qcom-cpucp/model/) |
+| platform | [`pure-gunyah`](drivers/platform/gunyah/) | Gunyah hypervisor: doorbells, message queues, resource manager and mem-buf + [`pure-gunyah-model`](drivers/platform/gunyah/model/) |
+| platform | [`pure-arm-sdei`](drivers/platform/arm-sdei/) | Arm software delegated exceptions: firmware events that interrupt even masked code + [`pure-arm-sdei-model`](drivers/platform/arm-sdei/model/) |
 | platform | [`pure-qcom-memdump`](drivers/platform/qcom-memdump/) | Qualcomm V2 crash table and SMEM minidump registration + [`pure-qcom-memdump-model`](drivers/platform/qcom-memdump/model/) |
 | platform | [`pure-qcom-memshare`](drivers/platform/qcom-memshare/) | Qualcomm QMI remote heap sharing with SCM ownership transfers + [`pure-qcom-memshare-model`](drivers/platform/qcom-memshare/model/) |
 | platform | [`pure-qcom-pas`](drivers/platform/qcom-pas/) | Qualcomm secure peripheral image loading and remote processor lifecycle + [`pure-qcom-pas-model`](drivers/platform/qcom-pas/model/) |
@@ -320,7 +325,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P v1 and v2 signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
 | platform | [`pure-qcom-spcom`](drivers/platform/qcom-spcom/) | Qualcomm secure processor message channels, image choice and measurements + [`pure-qcom-spcom-model`](drivers/platform/qcom-spcom/model/) |
 | platform | [`pure-qcom-ssr`](drivers/platform/qcom-ssr/) | Qualcomm remote subsystem restart, SSCTL and GLINK cleanup + [`pure-qcom-ssr-model`](drivers/platform/qcom-ssr/model/) |
-| platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm Holi TLMM pin controller, GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
+| platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm TLMM pin controller (Holi, Canoe), GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
 | platform | [`pure-qcom-tzlog`](drivers/platform/qcom-tzlog/) | Qualcomm firmware diagnostic records, public rings and SCM log registration + [`pure-qcom-tzlog-model`](drivers/platform/qcom-tzlog/model/) |
 | platform | [`pure-qpnp`](drivers/platform/qpnp/) | Qualcomm SPMI PMIC keys, GPIO, clock, alarm, SDAM and vibrator + [`pure-qpnp-model`](drivers/platform/qpnp/model/) |
 | platform | [`pure-ramoops`](drivers/platform/ramoops/) | Persistent RAM console, message, trace and crash records + [`pure-ramoops-model`](drivers/platform/ramoops/model/) |
@@ -346,6 +351,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, with the Holi graphics and the canoe (SM8850) domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
 | power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 and revision 5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
 | power | [`pure-qcom-pmic-telemetry`](drivers/power/qcom-pmic-telemetry/) | Qualcomm PMIC rail power, AMOLED panel current and battery temperature records + [`pure-qcom-pmic-telemetry-model`](drivers/power/qcom-pmic-telemetry/model/) |
+| power | [`pure-psci-domain`](drivers/power/psci-domain/) | PSCI idle states of CPUs, clusters and the system + [`pure-psci-domain-model`](drivers/power/psci-domain/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |
 | power | [`pure-qcom-lpm`](drivers/power/qcom-lpm/) | Qualcomm low-power modes, RIMPS timers and RPM system sleep + [`pure-qcom-lpm-model`](drivers/power/qcom-lpm/model/) |
 | power | [`pure-qcom-pshold`](drivers/power/qcom-pshold/) | Qualcomm PS_HOLD and IMEM with SPMI PON system reset + [`pure-qcom-pshold-model`](drivers/power/qcom-pshold/model/) |
@@ -486,6 +492,8 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-rtc`](spec/rtc/) | Real-time-clock vocabulary: `RtcTime`, seconds ↔ date over the proleptic Gregorian calendar, leap years, weekday, BCD (`drivers/rtc/lib.c`, `include/linux/bcd.h`) |
 | [`pure-s10b`](spec/s10b/) | Samsung split 8+2 ten-bit image storage and plane arithmetic |
 | [`pure-sbwc`](spec/sbwc/) | Samsung block compression pitch, planes and allocation geometry |
+| [`pure-scmi`](spec/scmi/) | Arm SCMI message headers, shared memory layout, base and performance protocols |
+| [`pure-gunyah-rm`](spec/gunyah-rm/) | Messages of the Gunyah resource manager and of mem-buf |
 | [`pure-scsi`](spec/scsi/) | SCSI CDB, sense, INQUIRY and VPD, REPORT LUNS, UNMAP, READ CAPACITY, MODE SENSE codecs (`scsi_common.c`, `sd.c`) for virtio-scsi, USB BOT, UAS and UFS + [`pure-scsi-model`](spec/scsi/model/) (a SCSI disk target with unit attentions, sense and fault injection, used by the transport models) |
 | [`pure-serial-audio`](spec/serial-audio/) | I²S and TDM frame geometry, clock and slot validation and signed sample packing |
 | [`pure-sff`](spec/sff/) | SFP module management (SFF-8472 / SFF-8079): the `0xA0` serial ID and `0xA2` diagnostics pages, identifier and compliance codes, vendor OUI, the ethtool module-info decision and dump layout (`ixgbe_get_module_info()`, `igb_get_module_info()`) for ixgbe and igb |

@@ -63,3 +63,14 @@ fn quality() {
         assert_eq!(sample.milli, decode(words[usize::from(same)]));
     }
 }
+#[kani::proof]
+fn peaks() {
+    let v: u32 = kani::any();
+    match crate::Peak::from_bits(v) {
+        Some(p) => {
+            assert!(p.sensor < 16 && v & 1 << 20 != 0);
+            assert!(p.milli >= -3_276_800 && p.milli <= 3_276_700);
+        }
+        None => assert_eq!(v & 1 << 20, 0),
+    }
+}

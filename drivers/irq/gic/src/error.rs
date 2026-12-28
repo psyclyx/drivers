@@ -34,6 +34,8 @@ hw::errors! {
         NotSgi { intid: u32 } => "INTID {intid} is not an SGI",
         /// Routing an SGI/PPI (`gic_set_affinity` on an rdist interrupt, `-EINVAL`).
         NotRoutable { intid: u32 } => "INTID {intid} is private to a PE",
+        /// A class for an SPI that goes to one PE only.
+        NotShared { intid: u32 } => "INTID {intid} goes to one PE",
         /// Not a PPI or EPPI, or empty or ambiguous CPU ownership.
         Partition { intid:u32 } => "invalid partition of INTID {intid}",
     }
@@ -46,6 +48,8 @@ hw::errors! {
         /// `ICC_SRE_EL1.SRE` would not set: the system-register interface is
         /// disabled at EL2 (`gic_cpu_sys_reg_enable`: "unable to set SRE").
         SreDisabled => "ICC_SRE_EL1.SRE disabled at EL2",
+        /// Shared SPIs without classes, or no shared SPIs.
+        Classes => "no classes for shared interrupts",
         /// No redistributor in the region matches this PE's affinity
         /// (`gic_populate_rdist`: "has no re-distributor!"); `affinity` is
         /// the `GICR_TYPER[63:32]` value looked for.

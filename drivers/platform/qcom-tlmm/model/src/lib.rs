@@ -1,10 +1,11 @@
-//! Holi pin levels, edge latch, level reassertion and shared SD pads.
+//! Holi and Canoe pin levels, edge latch, level reassertion and shared SD pads.
 #![forbid(unsafe_code)]
 use gpio::Trigger;
 use hw::Reg;
 use qcom_tlmm::{
-    Pin,
+    Pin, Soc,
     regs::{GPIO_CFG, WAKE_ENABLE},
+    wire::{EGPIO_PRESENT, WAKE_GATE, WAKE_PRESENT},
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use std::collections::BTreeMap;
@@ -28,7 +29,8 @@ pub enum Injection {
 /// Sparse TLMM window.
 pub struct TlmmModel {
     cfg: ModelConfig,
-    levels: [bool; 156],
+    soc: Soc,
+    levels: [bool; 217],
     presence: Presence,
     words: BTreeMap<usize, u32>,
     drop_wake: Option<(usize, u32)>,
@@ -41,9 +43,27 @@ impl Default for TlmmModel {
 impl TlmmModel {
     /// Construct the register window.
     pub fn new(cfg: ModelConfig) -> Self {
+        Self::build(Soc::Holi, cfg)
+    }
+    /// The Canoe window after reset. Each pad says by itself if it has a
+    /// second owner and a wake gate.
+    pub fn canoe() -> Self {
+        let mut d = Self::build(Soc::Canoe, ModelConfig::default());
+        for pin in (0..=u8::MAX).filter_map(|n| Pin::on(Soc::Canoe, n).ok()) {
+            if pin.mux("egpio").is_ok() {
+                d.extended(pin);
+            }
+            if pin.pdc().is_some() {
+                d.words.insert(base(pin) + 8, WAKE_PRESENT);
+            }
+        }
+        d
+    }
+    fn build(soc: Soc, cfg: ModelConfig) -> Self {
         let mut d = Self {
             cfg,
-            levels: [false; 156],
+            soc,
+            levels: [false; 217],
             presence: Presence::new(0x80_0000),
             words: BTreeMap::new(),
             drop_wake: None,
@@ -78,12 +98,28 @@ impl TlmmModel {
     pub fn reg(&self, r: Reg<u32>) -> u32 {
         self.at(r.offset)
     }
+    fn is_pad(&self, o: usize) -> bool {
+        let end = match self.soc {
+            Soc::Holi => WAKE_ENABLE.offset,
+            Soc::Canoe => GPIO_CFG.at(217, 4096).offset,
+        };
+        (GPIO_CFG.offset..end).contains(&o)
+    }
+    // Enabled, and on Canoe also routed to the application processor.
+    fn forwards(&self, cfg: u32) -> bool {
+        cfg & 1 != 0 && (self.soc == Soc::Holi || (cfg >> 8) & 7 == 3)
+    }
+    /// The level that the PDC sees on a Canoe pin, if its gate is open.
+    pub fn pdc_input(&self, pin: Pin) -> Option<bool> {
+        let open = WAKE_PRESENT | WAKE_GATE;
+        (self.at(base(pin) + 8) & open == open).then(|| self.at(base(pin) + 4) & 1 != 0)
+    }
     fn at(&self, o: usize) -> u32 {
         self.words.get(&o).copied().unwrap_or(0)
     }
     /// Mark a pin extended.
     pub fn extended(&mut self, pin: Pin) {
-        *self.words.entry(base(pin)).or_default() |= 1 << 11;
+        *self.words.entry(base(pin)).or_default() |= EGPIO_PRESENT;
     }
     /// External input transition.
     pub fn input(&mut self, pin: Pin, high: bool) {
@@ -124,9 +160,13 @@ impl DwordRegs for TlmmModel {
         self.at(o)
     }
     fn write_dword(&mut self, _: &mut Ctx, o: usize, value: u32) {
-        if (GPIO_CFG.offset..WAKE_ENABLE.offset).contains(&o) {
+        if self.is_pad(o) {
             let v = match o & 4095 {
+                0 => (value & !EGPIO_PRESENT) | (self.at(o) & EGPIO_PRESENT),
                 4 => (self.at(o) & 1) | (value & 2),
+                8 if self.soc == Soc::Canoe => {
+                    (value & !WAKE_PRESENT) | (self.at(o) & WAKE_PRESENT)
+                }
                 12 => self.at(o) & value,
                 _ => value,
             };
@@ -159,7 +199,7 @@ impl Device for TlmmModel {
     fn irq_asserted(&self) -> bool {
         self.presence.is_present()
             && (self.words.iter().any(|(&o, &v)| {
-                o < WAKE_ENABLE.offset && o & 4095 == 12 && v & 1 != 0 && self.at(o - 4) & 1 != 0
+                self.is_pad(o) && o & 4095 == 12 && v & 1 != 0 && self.forwards(self.at(o - 4))
             }))
     }
 }

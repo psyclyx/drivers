@@ -1,0 +1,20 @@
+[package]
+name = "pure-scmi"
+description = "Arm SCMI message headers, shared memory layout, base and performance protocols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "scmi"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

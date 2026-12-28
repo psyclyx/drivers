@@ -1,0 +1,23 @@
+[package]
+name = "pure-gic-its-model"
+description = "Device model for pure-gic-its"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gic_its_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-gic-its"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+gic-its.workspace = true
+
+[lints]
+workspace = true

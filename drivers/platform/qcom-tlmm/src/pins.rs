@@ -1,9 +1,9 @@
-//! Holi mux geometry in GPIO order. Each string lists alternate names
+//! Pin numbers of the two SoCs, and the Holi mux geometry in GPIO order. Each string lists alternate names
 //! by selector, '-' marking a hole. The other columns are the packed
 //! wake bit (16 per word) and the independent MPM IRQ. Source:
 //! linux: pinctrl-holi.c, holi_groups and holi_mpm_map.
-use crate::{Error, Invalid, Result, Unsupported};
-const NONE: u8 = 255;
+use crate::{Error, Invalid, Result, Unsupported, canoe};
+pub(crate) const NONE: u8 = 255;
 const PINS: [(&str, u8, u8); 156] = [
     ("ibi_i3c qup00 cri_trng", 96, 84),               // 0
     ("ibi_i3c qup00 cri_trng", NONE, NONE),           // 1
@@ -203,37 +203,85 @@ const PINS: [(&str, u8, u8); 156] = [
     ("", 32, 77),                                     // 155
 ];
 
+/// The chips whose pads this crate knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soc {
+    /// SM4350.
+    Holi,
+    /// SM8850, `qcom,canoe-tlmm`. Mainline calls it Kaanapali.
+    Canoe,
+}
+/// The selector that Linux uses for "another processor owns this pad".
+/// It is no mux value: bit 12 of GPIO_CFG goes to zero instead.
+pub const EGPIO: u8 = 11;
+
 /// A non-reserved pin. Dedicated SDC and UFS pads have separate APIs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pin(u8);
+pub struct Pin {
+    soc: Soc,
+    number: u8,
+}
 impl Pin {
-    /// Check before any MMIO, including firmware reservations.
+    /// A Holi pin. Check before any MMIO, including firmware reservations.
     pub const fn new(number: u8) -> Result<Self> {
-        match number {
-            13..=16 | 45 | 46 | 56 | 57 => Err(Error::Unsupported(Unsupported::Reserved(number))),
-            0..=155 => Ok(Self(number)),
-            _ => Err(Error::Invalid(Invalid::Pin(number))),
+        Self::on(Soc::Holi, number)
+    }
+    /// A pin of the given chip, checked like [`Self::new`].
+    pub const fn on(soc: Soc, number: u8) -> Result<Self> {
+        let (reserved, count) = match soc {
+            Soc::Holi => (
+                matches!(number, 13..=16 | 45 | 46 | 56 | 57),
+                PINS.len() as u8,
+            ),
+            Soc::Canoe => (contains(&canoe::RESERVED, number), canoe::PINS.len() as u8),
+        };
+        if number >= count {
+            return Err(Error::Invalid(Invalid::Pin(number)));
         }
+        if reserved {
+            return Err(Error::Unsupported(Unsupported::Reserved(number)));
+        }
+        Ok(Self { soc, number })
     }
     /// TLMM hardware pin number.
     pub const fn number(self) -> u8 {
-        self.0
+        self.number
     }
-    /// First supported function selector for an exact DT name.
+    /// The chip that has this pin.
+    pub const fn soc(self) -> Soc {
+        self.soc
+    }
+    const fn functions(self) -> &'static str {
+        match self.soc {
+            Soc::Holi => PINS[self.number as usize].0,
+            Soc::Canoe => canoe::PINS[self.number as usize].0,
+        }
+    }
+    /// First supported function selector for an exact DT name. `"egpio"`
+    /// gives [`EGPIO`] on the pads that have it.
     pub fn mux(self, function: &str) -> Result<u8> {
         if function == "gpio" {
             return Ok(0);
         }
-        PINS[self.0 as usize]
-            .0
+        self.functions()
             .split_ascii_whitespace()
             .position(|f| f != "-" && f == function)
-            .map(|i| i as u8 + 1)
+            .map(|i| {
+                if function == "egpio" {
+                    EGPIO
+                } else {
+                    i as u8 + 1
+                }
+            })
             .ok_or(Error::Unsupported(Unsupported::Function))
     }
-    /// Word index and bit mask of the wake gate.
+    /// Word index and bit mask of the wake gate. Only Holi has separate
+    /// words for it. On Canoe the gate is in the pad's interrupt register.
     pub const fn wake(self) -> Option<(usize, u32)> {
-        let bit = PINS[self.0 as usize].1;
+        let Soc::Holi = self.soc else {
+            return None;
+        };
+        let bit = PINS[self.number as usize].1;
         if bit == NONE {
             None
         } else {
@@ -242,7 +290,36 @@ impl Pin {
     }
     /// Parent wake interrupt if routed through MPM.
     pub const fn mpm(self) -> Option<u8> {
-        let irq = PINS[self.0 as usize].2;
-        if irq == NONE { None } else { Some(irq) }
+        match self.soc {
+            Soc::Holi => some(PINS[self.number as usize].2),
+            Soc::Canoe => None,
+        }
     }
+    /// Input of the power domain controller (PDC), which delivers this
+    /// pin's interrupt in place of the TLMM summary line, also in sleep.
+    pub const fn pdc(self) -> Option<u8> {
+        match self.soc {
+            Soc::Holi => None,
+            Soc::Canoe => some(canoe::PINS[self.number as usize].1),
+        }
+    }
+    /// The pad's own page in the TLMM window, to lend to a virtual machine.
+    /// linux: msm_gpio_get_pin_address.
+    pub const fn page(self) -> core::ops::Range<usize> {
+        let start = 0x10_0000 + self.number as usize * 0x1000;
+        start..start + 0x1000
+    }
+}
+const fn some(irq: u8) -> Option<u8> {
+    if irq == NONE { None } else { Some(irq) }
+}
+const fn contains(list: &[u8], n: u8) -> bool {
+    let mut i = 0;
+    while i < list.len() {
+        if list[i] == n {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
