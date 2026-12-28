@@ -187,6 +187,7 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
         let link = self.trained.ok_or(Invalid::State)?.link;
         let stream = video.stream(link)?;
         enter(h, &mut self.state, State::Configuring);
+        self.idle = false;
         let r = async {
             self.pixel = video.mode.clock_khz >> u32::from(self.cfg.wide);
             self.vote(op, Vote::Pixel, true).await?;
@@ -248,7 +249,7 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
     /// Return the link to the idle pattern. linux: dp_ctrl_push_idle and
     /// dp_ctrl_stream_off.
     pub(crate) async fn end_stream(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
-        if self.votes.status(Vote::Pixel as u8) == Some(false) {
+        if self.idle || self.votes.status(Vote::Pixel as u8) == Some(false) {
             return Ok(());
         }
         let m = &self.m;
@@ -264,16 +265,35 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
         }
         change(m, MMSS_DP_DSC_DTO, !0, 2)?;
         self.video = None;
+        self.idle = true;
         Ok(())
     }
-    /// Disconnect the stream. Stop the raster of the display engine only
-    /// after this returns.
+    /// End the stream and keep the pixel clock. Then stop the raster of the
+    /// display engine, which needs this clock, and call [`Self::stop_video`].
+    /// linux: dp_bridge_disable, before the encoder stops.
+    pub async fn idle_video(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
+        if self.state != State::Running {
+            return Err(Invalid::State.into());
+        }
+        enter(h, &mut self.state, State::Configuring);
+        let r = self.end_stream(h).await;
+        let next = if r.is_ok() {
+            State::Idle
+        } else {
+            State::Failed
+        };
+        enter(h, &mut self.state, next);
+        r
+    }
+    /// Return the pixel clock, after ending the stream if it still runs. A
+    /// running raster of the display engine loses its clock here.
+    /// linux: dp_bridge_post_disable, after the encoder stopped.
     pub async fn stop_video(
         &mut self,
         h: &(impl Sleep + Diag + ?Sized),
         op: &mut impl AsyncFnMut(Request) -> bool,
     ) -> Result<()> {
-        if self.state != State::Running {
+        if !matches!(self.state, State::Running | State::Idle) {
             return Err(Invalid::State.into());
         }
         enter(h, &mut self.state, State::Configuring);

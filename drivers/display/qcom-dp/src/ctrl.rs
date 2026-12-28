@@ -177,6 +177,8 @@ pub enum State {
     Configuring,
     /// The link accepts the raster of the display engine.
     Running,
+    /// The link sends the idle pattern and the pixel clock still runs.
+    Idle,
     /// Shutdown in progress.
     Stopping,
     /// All resources returned.
@@ -193,6 +195,7 @@ hw::staged! {
         Trained => Configured,
         Configuring => Configured,
         Running => Running,
+        Idle => Configured,
         Stopping => Stopped,
         Stopped => Stopped,
         Failed => Failed,
@@ -262,6 +265,8 @@ pub struct Controller<M, P> {
     pub(crate) sink: Option<Capabilities>,
     pub(crate) trained: Option<Training>,
     pub(crate) video: Option<Video>,
+    /// The stream ended, only its clock is left.
+    pub(crate) idle: bool,
 }
 
 impl<M: Mmio, P: Mmio> Controller<M, P> {
@@ -286,6 +291,7 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
             sink: None,
             trained: None,
             video: None,
+            idle: false,
         })
     }
     /// Current stage.
@@ -314,9 +320,12 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
     }
     pub(crate) fn check_aux(&self) -> Result<()> {
         match self.state {
-            State::Aux | State::Training | State::Trained | State::Configuring | State::Running => {
-                Ok(())
-            }
+            State::Aux
+            | State::Training
+            | State::Trained
+            | State::Configuring
+            | State::Running
+            | State::Idle => Ok(()),
             _ => Err(Invalid::State.into()),
         }
     }

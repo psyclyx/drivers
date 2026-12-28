@@ -104,7 +104,8 @@ than the raster, up to four times. The caller votes for it.
 Give each path its own pipes. The paths share interrupt enables and bus
 words: never run a setup, stop or recovery of two paths at once. For a
 monitor, start the video of `pure-qcom-dp` first and pass the same mode and
-clock factor to `Monitor`. Stop `Monitor` before the pixel clock. If the
+clock factor to `Monitor`. To end, call `idle_video` of the
+source, stop `Monitor`, then return the pixel clock with `stop_video`. If the
 clock is already gone, `stop` waits for two blanks in vain, then halts the bus
 clients, which frees the buffers.
 
