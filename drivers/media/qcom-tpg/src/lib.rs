@@ -1,6 +1,6 @@
 //! # pure-qcom-tpg
 //!
-//! Qualcomm top CSI-2 test pattern generator v1.0.1.
+//! Qualcomm top CSI-2 test pattern generator v1.0.1, and v1.0.4 in [`v14`].
 //!
 //! ## Layers
 //!
@@ -45,6 +45,7 @@ pub mod error;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
+pub mod v14;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};

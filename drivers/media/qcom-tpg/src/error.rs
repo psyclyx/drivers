@@ -4,6 +4,8 @@ hw::errors! {
     pub enum Wait{
         /// Enable latch in the generator control register.
         Enable=>"TPG enable latch",
+        /// The running generator takes over a new program, 1.0.4.
+        Update=>"TPG register update",
     }
     /// Rejected before programming.
     pub enum Invalid{

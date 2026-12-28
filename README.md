@@ -196,7 +196,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-ope`](drivers/media/qcom-ope/) | Qualcomm OPE offline image processing engine + [`pure-qcom-ope-model`](drivers/media/qcom-ope/model/) |
 | media | [`pure-qcom-ppi`](drivers/media/qcom-ppi/) | Qualcomm PPI 1.0 bridge for CSI-2 camera decoders + [`pure-qcom-ppi-model`](drivers/media/qcom-ppi/model/) |
 | media | [`pure-qcom-tfe`](drivers/media/qcom-tfe/) | Qualcomm Titan Front End 530 camera input and DMA bus + [`pure-qcom-tfe-model`](drivers/media/qcom-tfe/model/) |
-| media | [`pure-qcom-tpg`](drivers/media/qcom-tpg/) | Qualcomm CSI-2 test pattern generator 1.0.1 + [`pure-qcom-tpg-model`](drivers/media/qcom-tpg/model/) |
+| media | [`pure-qcom-tpg`](drivers/media/qcom-tpg/) | Qualcomm CSI-2 test pattern generator 1.0.1 and 1.0.4 + [`pure-qcom-tpg-model`](drivers/media/qcom-tpg/model/) |
 | media | [`pure-qcom-vidc`](drivers/media/qcom-vidc/) | Qualcomm Venus AR50 Lite HFI video encoder and decoder + [`pure-qcom-vidc-model`](drivers/media/qcom-vidc/model/) |
 | media | [`pure-uvc`](drivers/media/uvc/) | USB Video Class 1.0/1.1/1.5 over [`pure-usb`](subsys/usb/): VC/VS descriptor parsing and the chain scan, `uvc_ids` (86 rows) and `uvc_ctrls` (43 rows) tables, probe/commit negotiation with Linux's fix-ups, altsetting selection, isochronous and bulk payload reassembly into caller frame buffers, controls, the status endpoint (`drivers/media/usb/uvc/`) + [`pure-uvc-model`](drivers/media/uvc/model/) (camera with YUYV/NV12/MJPEG/H.264); model-only (QEMU has no UVC device) |
 

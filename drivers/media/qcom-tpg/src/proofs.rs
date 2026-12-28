@@ -62,3 +62,23 @@ fn source_fields() {
         assert_eq!(plan.vc[0], u32::from(vc));
     }
 }
+
+/// Channel slots of 1.0.4 never alias each other or the interrupt block.
+#[kani::proof]
+fn v14_slots_are_disjoint() {
+    use crate::v14::regs as v14;
+    let pick = || {
+        let (vc, dt, field): (usize, usize, usize) = kani::any();
+        kani::assume(vc < 4 && dt < 4 && field < 3);
+        ((vc, dt, field), v14::dt(vc, dt, field).offset)
+    };
+    let (a, x) = pick();
+    let (b, y) = pick();
+    assert_eq!(a == b, x == y);
+    assert!(x >= v14::VC0_DT.offset && x < v14::TOP_IRQ_STATUS.offset);
+    let vc: usize = kani::any();
+    kani::assume(vc < 4);
+    for reg in [v14::VC_CFG0, v14::VC_LFSR_SEED, v14::VC_THROTTLE] {
+        assert_ne!(reg.at(vc, 0x60).offset, x);
+    }
+}

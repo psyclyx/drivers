@@ -4,7 +4,32 @@ use hw::Window;
 use qcom_tpg::{Config, Controller, Pattern, Slot};
 use qcom_tpg_model::{ModelConfig, TOP_BASE, TpgModel};
 use sim::{DMA_BASE, Sim};
+/// Two staggered exposures from the 1.0.4 generator.
+fn staggered() {
+    use qcom_tpg::v14::{Channel, Config, Controller, Interleave};
+    let slot = Slot {
+        width: 4096,
+        height: 3072,
+        raw: Raw::Bits10,
+        pattern: Pattern::Bars,
+    };
+    let lanes = Lanes::new(Phy::Cphy, &[0, 1, 2]).unwrap();
+    let mut cfg = Config::new(lanes, Channel::new(0, slot));
+    cfg.channels[1] = Some(Channel::new(1, slot));
+    cfg.interleave = Interleave::Shdr;
+    let model = qcom_tpg_model::v14::V14Model::new(0x1000_0004, hw::time::ms(33));
+    let s = Sim::new(model, DMA_BASE);
+    let mut c = Controller::new(s.mmio(), cfg).unwrap();
+    c.start(&s).unwrap();
+    c.update(cfg).unwrap();
+    s.run(c.wait_update(&s)).unwrap();
+    assert_eq!(s.with_device(|m, _| m.streams().len()), 2);
+    c.stop(&s).unwrap();
+    println!("qcom-tpg 1.0.4 updated two exposures");
+}
+
 fn main() {
+    staggered();
     let s = Sim::new(TpgModel::new(ModelConfig::default()), DMA_BASE);
     let slot = Slot {
         width: 8,
