@@ -430,3 +430,52 @@ fn device_translation_denies_registered_command_list() {
     s.with_device(|m, _| assert_eq!(m.take_writes().len(), 1));
     s.run(c.stop(&s)).unwrap();
 }
+
+/// The phone's `cam-rt-cdm2_2` nodes: one context of 64 entries.
+#[test]
+fn revision_2_2_waits_for_the_pause() {
+    let world = |version| {
+        Sim::new(
+            CdmModel::new(ModelConfig {
+                version,
+                ..ModelConfig::default()
+            }),
+            DMA_BASE,
+        )
+    };
+    let mut config = Config::new(
+        Arbitration::Priority {
+            implicit_wait: false,
+        },
+        128,
+    );
+    config.depths = [64, 0, 0, 0];
+    for (version, unpaused) in [(regs::V22, false), (regs::V22, true), (regs::V21, false)] {
+        let s = world(version);
+        if unpaused {
+            inject(&s, Injection::Unpaused);
+        }
+        let arena = buffer(&s, config.bytes().unwrap());
+        let mut c = Controller::new(s.mmio(), arena, config).unwrap();
+        s.run(c.start(&s)).unwrap();
+        assert_eq!(c.version(), Some(version));
+        assert_eq!(s.mmio().read(regs::CORE_CFG), 0x11f);
+        let paused = s.with_device(|m, _| m.pauses());
+        assert_eq!(paused, usize::from(version == regs::V22 && !unpaused));
+        let t = c.submit(&s, Fifo::F0, &WRITE).unwrap();
+        s.run(c.wait(&s, t)).unwrap();
+        assert_eq!(
+            c.submit(&s, Fifo::F1, &WRITE),
+            Err(Invalid::Disabled(1).into())
+        );
+        inject(&s, Injection::Stall);
+        c.submit(&s, Fifo::F0, &WRITE).unwrap();
+        s.run(c.recover(&s)).unwrap();
+        inject(&s, Injection::Recover);
+        assert!(c.idle());
+        let t = c.submit(&s, Fifo::F0, &WRITE).unwrap();
+        s.run(c.wait(&s, t)).unwrap();
+        s.run(c.stop(&s)).unwrap();
+        assert_eq!(s.with_device(|m, _| m.resets()), 3);
+    }
+}

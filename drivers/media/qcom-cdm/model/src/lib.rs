@@ -1,4 +1,4 @@
-//! CDM 2.1 register, DMA, arbitration and event model. Lists execute
+//! CDM 2.1 and 2.2 register, DMA, arbitration and event model. Lists execute
 //! from the bus once their FIFO wins arbitration.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -42,6 +42,8 @@ pub enum Fault {
     Stall,
     /// Ignore core configuration.
     Discard,
+    /// Never acknowledge a pause (2.2).
+    Unpaused,
     /// Fail writes to this camera-relative byte address.
     Ahb(u32),
     /// Raise a raw status interrupt.
@@ -71,6 +73,8 @@ pub struct CdmModel {
     halted: bool,
     stall: bool,
     stuck: bool,
+    unpaused: bool,
+    pauses: usize,
     discard: bool,
     ahb: Option<u32>,
 }
@@ -99,6 +103,8 @@ impl CdmModel {
             halted: false,
             stall: false,
             stuck: false,
+            unpaused: false,
+            pauses: 0,
             discard: false,
             ahb: None,
         }
@@ -127,11 +133,13 @@ impl CdmModel {
             Fault::StuckReset => self.stuck = true,
             Fault::Stall => self.stall = true,
             Fault::Discard => self.discard = true,
+            Fault::Unpaused => self.unpaused = true,
             Fault::Ahb(addr) => self.ahb = Some(addr),
             Fault::Status(f, bits) => self.raise(f, bits),
             Fault::Tag(f, tag) => self.inline(f, tag),
             Fault::Recover => {
                 self.stuck = false;
+                self.unpaused = false;
                 self.stall = false;
                 self.discard = false;
                 self.ahb = None;
@@ -163,6 +171,11 @@ impl CdmModel {
     #[must_use]
     pub const fn resets(&self) -> usize {
         self.resets
+    }
+    /// Reads that found a 2.2 core paused.
+    #[must_use]
+    pub const fn pauses(&self) -> usize {
+        self.pauses
     }
     /// Number of pending jobs including a blocked list.
     #[must_use]
@@ -252,6 +265,13 @@ impl DwordRegs for CdmModel {
     fn read_dword(&mut self, _: &mut Ctx, off: usize) -> u32 {
         if off == r::IRQ_CONTEXT_STATUS.offset {
             return self.summary();
+        }
+        if off == r::CORE_STATUS.offset {
+            let paused = r::reports_pause(self.cfg.version)
+                && self.word(r::CORE_EN) & 2 != 0
+                && !self.unpaused;
+            self.pauses += usize::from(paused);
+            return u32::from(paused) << 1;
         }
         for i in 0..2 {
             if off == r::PENDING_REQ.at(i, 4).offset {
