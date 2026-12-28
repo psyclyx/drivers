@@ -35,8 +35,8 @@ USB Power Delivery. The callback fulfills each `Request` before it returns:
 `Link` and `Pixel`. It returns `false` to refuse. The driver polls, so keep
 the controller interrupt masked in the MDSS interrupt controller.
 
-Then `start`, `probe`, `read_edid`, `train`, `start_video` and start the
-display engine interface. Call `maintain` on an attention message. After an
+Then `start`, `probe`, `read_edid`, `train`, `start_video` and start
+`Monitor` of `pure-qcom-sde13` with the same mode and clock factor. Call `maintain` on an attention message. After an
 unplug call `release_removed` or `stop`. A dropped future leaves a state
 from which only `stop` continues.
 
@@ -69,12 +69,11 @@ does not simulate symbols. The futures of `start`, `probe`, `read_edid`,
 
 ## Known gaps
 
-* The display engine side. `pure-qcom-sde13` has no DisplayPort interface
-  (INTF0 video timing), so an external monitor cannot show a picture with
-  these two crates alone.
-* Multi-stream, the second stream, DSC, HDCP, audio and secondary data
+* No test runs this crate and `pure-qcom-sde13` in one simulated system.
+* Multi-stream, the second stream, DSC, audio and secondary data
   packets (HDR metadata, VSC colorimetry).
 * YCbCr formats, spread spectrum, DP 2.x rates, repeater capabilities,
   eDP, DDC/CI (each I2C transaction ends with STOP).
+* HDCP 1.x. HDCP 2.2 is in [`pure-qcom-hdcp`](../qcom-hdcp/).
 * Compliance test patterns.
 * PHYs below version 6 return `Unsupported`. Only the 3 nm PLL is described.

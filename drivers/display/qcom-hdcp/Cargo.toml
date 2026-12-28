@@ -1,0 +1,39 @@
+[package]
+name = "pure-qcom-hdcp"
+description = "Qualcomm HDCP 2.2 client for DisplayPort over a trusted application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_hdcp"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+dp.workspace = true
+dp-aux.workspace = true
+hw.workspace = true
+
+[dev-dependencies]
+dp-aux-model.workspace = true
+probe.workspace = true
+proptest.workspace = true
+qcom-dp.workspace = true
+qcom-dp-model.workspace = true
+qcom-hdcp-model.workspace = true
+qcom-smcinvoke.workspace = true
+qcom-smcinvoke-model.workspace = true
+qtee.workspace = true
+sim.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

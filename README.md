@@ -119,6 +119,7 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-gs-cm4`](drivers/display/gs-cm4/) | CM4 OLED controller with DSC, variable refresh and low-power modes + [`pure-gs-cm4-model`](drivers/display/gs-cm4/model/) |
 | display | [`pure-mdss-panel`](drivers/display/mdss-panel/) | Qualcomm MDSS DSI panel command sets, CABC and status reads + [`pure-mdss-panel-model`](drivers/display/mdss-panel/model/) |
 | display | [`pure-qcom-dp`](drivers/display/qcom-dp/) | Qualcomm DisplayPort source with the version 8 combo PHY and 3 nm PLL (SM8850) + [`pure-qcom-dp-model`](drivers/display/qcom-dp/model/) |
+| display | [`pure-qcom-hdcp`](drivers/display/qcom-hdcp/) | Qualcomm HDCP 2.2 client for DisplayPort over a trusted application + [`pure-qcom-hdcp-model`](drivers/display/qcom-hdcp/model/) |
 | display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 and v2.10 hosts, v3 and v7.2 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
 | display | [`pure-qcom-rotator`](drivers/display/qcom-rotator/) | Qualcomm SDE R3 rotator, downscaler and register DMA queues + [`pure-qcom-rotator-model`](drivers/display/qcom-rotator/model/) |
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
