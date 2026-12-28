@@ -1,0 +1,33 @@
+[package]
+name = "pure-qcom-tfe1080"
+description = "Qualcomm TFE 1080 and VFE lite 1080 write masters: raw, statistics and focus outputs to memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_tfe1080"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+csi2.workspace = true
+cdm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-tfe1080-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

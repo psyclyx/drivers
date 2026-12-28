@@ -389,6 +389,8 @@ members = [
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
   "drivers/media/qcom-csid/model",
+  "drivers/media/qcom-csid1080",
+  "drivers/media/qcom-csid1080/model",
   "drivers/thermal/gs-tmu",
   "drivers/thermal/gs-tmu/model",
   "drivers/media/qcom-ppi",
@@ -411,6 +413,8 @@ members = [
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
   "drivers/media/qcom-tfe/model",
+  "drivers/media/qcom-tfe1080",
+  "drivers/media/qcom-tfe1080/model",
   "drivers/input/google-tbn",
   "drivers/input/google-tbn/model",
   "drivers/platform/qcom-rpm",
@@ -1148,6 +1152,8 @@ s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
 qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
+qcom-csid1080 = { package = "pure-qcom-csid1080", path = "drivers/media/qcom-csid1080" }
+qcom-csid1080-model = { package = "pure-qcom-csid1080-model", path = "drivers/media/qcom-csid1080/model" }
 gs-tmu = { package = "pure-gs-tmu", path = "drivers/thermal/gs-tmu" }
 gs-tmu-model = { package = "pure-gs-tmu-model", path = "drivers/thermal/gs-tmu/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
@@ -1170,6 +1176,8 @@ ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
 qcom-tfe-model = { package = "pure-qcom-tfe-model", path = "drivers/media/qcom-tfe/model" }
+qcom-tfe1080 = { package = "pure-qcom-tfe1080", path = "drivers/media/qcom-tfe1080" }
+qcom-tfe1080-model = { package = "pure-qcom-tfe1080-model", path = "drivers/media/qcom-tfe1080/model" }
 google-tbn = { package = "pure-google-tbn", path = "drivers/input/google-tbn" }
 google-tbn-model = { package = "pure-google-tbn-model", path = "drivers/input/google-tbn/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
