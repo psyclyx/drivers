@@ -46,6 +46,11 @@ fn descriptor_layout() {
         assert_eq!(clear.arginfo(), 2);
         assert_eq!(&clear.words()[..2], &[1, u64::from(engine)]);
     }
+    let derive = service::ice_secret(BusAddr(0x1000), 100, BusAddr(0x2000), 32);
+    assert_eq!(derive.mode, Mode::Once);
+    assert_eq!(derive.command.id(), 0x0200_1007);
+    assert_eq!(derive.arginfo(), 0x224);
+    assert_eq!(&derive.words()[..4], &[0x1000, 100, 0x2000, 32]);
     assert_eq!(
         service::available(p.start().command).words()[0],
         0x0200_0205

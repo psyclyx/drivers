@@ -65,6 +65,8 @@ pub const PREPARE_ATOS: Command = Command(0x0200_0c21);
 pub const ICE_CONFIG: Command = Command(0x0200_1005);
 /// Remove an inline encryption context.
 pub const ICE_CLEAR: Command = Command(0x0200_1006);
+/// `QCOM_SCM_ES_DERIVE_RAW_SECRET`.
+pub const ICE_DERIVE_RAW_SECRET: Command = Command(0x0200_1007);
 /// Secure display register update.
 pub const HDCP: Command = Command(0x0200_1101);
 /// Set a hardware power limit.
@@ -130,6 +132,27 @@ pub const fn ice_config(
 pub const fn ice_clear(index: u32, engine: u32) -> Request {
     Request::new(ICE_CLEAR, [Value(index as u64), Value(engine as u64)])
         .with_mode(crate::Mode::Once)
+}
+/// Derive the software secret of a hardware-wrapped storage key, for
+/// file names and metadata. Both buffers must stay mapped for firmware
+/// until the call returns.
+/// linux: vendor `qcom_scm_derive_sw_secret()`.
+pub const fn ice_secret(
+    key: BusAddr,
+    key_bytes: u32,
+    secret: BusAddr,
+    secret_bytes: u32,
+) -> Request {
+    Request::new(
+        ICE_DERIVE_RAW_SECRET,
+        [
+            ReadWrite(key),
+            Value(key_bytes as u64),
+            ReadWrite(secret),
+            Value(secret_bytes as u64),
+        ],
+    )
+    .with_mode(crate::Mode::Once)
 }
 /// Peripheral Authentication Service identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
