@@ -59,6 +59,24 @@ processes and concurrently submitted jobs. Uses the
    invoke, inspecting poll markers or accepting completion. Use `after_reset` only after confirming
    remote reset and DMA quiescence. Drain obsolete packets before reuse.
 
+### SM8850
+
+Use `Config::SM8850` and `Space::Wide` with the `reg` of the context bank
+for both DSPs. The GLINK channel, contexts and shared metadata did not
+change. References are `dsp/fastrpc.c` and `dsp/fastrpc_rpmsg.c` of
+`dsp-kernel` in the
+[SM8850 modules](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850-modules).
+
+- `Event::Process` tells that a user process ended or crashed.
+- `Controller::try_signal` and `Event::Signal` carry the signals of
+  `dspqueue`. The host keeps which of the 1024 numbers a process uses.
+- Thread bits 26 to 31 hold the priority of a call. The host puts it in.
+- The optional pages at process creation are left out: configuration,
+  root heap, shared root page and mapping log. The DSP starts without them.
+- So are polling without a response, persistent headers by default,
+  multi-domain contexts, process dumps and the QRTR transport of a trusted
+  VM.
+
 ### Physical remote heaps
 
 When the approved VM grant removes host access, pass a
@@ -123,7 +141,7 @@ service endpoints. The downstream reference is
 | Payload lengths and page isolation | Invocation, cancellation and domain reset | Method and session validation |
 
 The native suite also passes under Miri with four cases per property.
-50 tests exercise direct simulation, property checks, the ten-access
+52 tests exercise direct simulation, property checks, the ten-access
 direct removal sweep, a 66-access GLINK removal sweep, 92 accesses during
 reboot with an outstanding invocation and all 15 service
 listener boundaries during a protection-domain restart. Delegated heap

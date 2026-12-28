@@ -78,8 +78,8 @@ impl Session {
         let cfg = self.identity;
         if cfg.client == 0
             || self.domain.is_some()
-            || cfg.secondary && profile == Protocol::Mainline
-            || cfg.access.dynamic.is_some_and(|a| !a.valid())
+            || cfg.secondary && profile != Protocol::Downstream
+            || cfg.access.dynamic.is_some_and(|a| !a.supported(profile))
         {
             return Err(SESSION);
         }
@@ -360,7 +360,7 @@ impl<D: DmaBuffer> Origin<'_, D> {
         let cfg = self.session.identity;
         match mapping {
             Mapping::Memory { fd, .. } if m.fd != Some(fd) => return Err(FD),
-            Mapping::Legacy(_) if self.protocol == Protocol::Mainline => {
+            Mapping::Legacy(_) if self.protocol != Protocol::Downstream => {
                 return Err(Error::Unsupported(Unsupported::Protocol));
             }
             Mapping::Compat(flags) | Mapping::Legacy(flags)

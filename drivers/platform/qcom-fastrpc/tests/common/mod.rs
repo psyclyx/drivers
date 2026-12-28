@@ -67,14 +67,14 @@ pub(crate) fn services(
         DMA_BASE,
     );
     let first = identity(model.space);
-    let second = if cfg.protocol == Protocol::Mainline {
+    let second = if cfg.protocol == Protocol::Downstream {
         Identity {
-            client: 93,
+            secondary: true,
             ..first
         }
     } else {
         Identity {
-            secondary: true,
+            client: 93,
             ..first
         }
     };

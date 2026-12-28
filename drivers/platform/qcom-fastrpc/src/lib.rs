@@ -70,7 +70,7 @@ pub use argument::{Record, Slot};
 pub use control::{Config, Controller, State, Timeouts, pdr};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use fastrpc::{
-    Domain, Protocol, Space,
+    Domain, Process, Protocol, Space,
     service::{Attributes, Mapping, Mode, Pages},
 };
 pub use job::{Completion, Event, Phase, Ticket, Value};
