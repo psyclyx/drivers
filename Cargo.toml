@@ -369,6 +369,8 @@ members = [
   "drivers/display/qcom-sde/model",
   "drivers/display/qcom-sde13",
   "drivers/display/qcom-sde13/model",
+  "drivers/display/qcom-dp",
+  "drivers/display/qcom-dp/model",
   "drivers/platform/lpass-lpi",
   "drivers/platform/lpass-lpi/model",
   "drivers/media/ir-spi",
@@ -1132,6 +1134,8 @@ qcom-sde = { package = "pure-qcom-sde", path = "drivers/display/qcom-sde" }
 qcom-sde-model = { package = "pure-qcom-sde-model", path = "drivers/display/qcom-sde/model" }
 qcom-sde13 = { package = "pure-qcom-sde13", path = "drivers/display/qcom-sde13" }
 qcom-sde13-model = { package = "pure-qcom-sde13-model", path = "drivers/display/qcom-sde13/model" }
+qcom-dp = { package = "pure-qcom-dp", path = "drivers/display/qcom-dp" }
+qcom-dp-model = { package = "pure-qcom-dp-model", path = "drivers/display/qcom-dp/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 ir-spi = { package = "pure-ir-spi", path = "drivers/media/ir-spi" }

@@ -6072,6 +6072,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-dp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dp",
+ "pure-dp-aux",
+ "pure-fb",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-dp-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-dp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dp",
+ "pure-fb",
+ "pure-hw",
+ "pure-qcom-dp",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-dsi"
 version = "0.1.0"
 dependencies = [
