@@ -12,7 +12,7 @@ so not in a worktree; read them there, never copy vendor source here).
 
 | Path | What |
 |---|---|
-| `phones/infiniti/infiniti-24831.{dts,nodes}` | production device tree, overlays applied. `.nodes` lists the enabled nodes; it decides what is on the phone. `infiniti-24863.dts` is the other market's board |
+| `phones/infiniti/infiniti-24831.{dts,nodes}` | production device tree, overlays applied. `.nodes` lists the enabled nodes; it decides what is on the phone. Built on `canoe-v2.dts`, the base with the modem; `modemless/` holds the same on `canoep-v2.dts`, which lacks IPA and the SMEM mailbox, and board 24863 |
 | `android_device_oneplus_sm8850-common/modules.load*` | modules the phone loads (lineage-24.0, 025f3da9) |
 | `android_device_oneplus_infiniti` | board configuration (17e40e73) |
 | `android_kernel_oneplus_sm8850` | Qualcomm SoC drivers, 6.12 (b41ca28f) |
@@ -33,13 +33,14 @@ Check `.nodes` first.
 | pmic | SPMI arbiter v8; the PMK8850, PMH0101, PMH0110, PMIH010x, PMH0104, PMD802x, PMR735D parts: GPIO, PON, RTC, SDAM, PWM, temp alarm, ADC5 gen4, BCL v5, flash, AMOLED ECM, eUSB2 repeater, HV haptics (SPMI and SoundWire), power telemetry, ECID |
 | charging | PMIC GLINK: battery manager, UCSI, altmode, ADC, log; the Oplus charging stack that runs on the host: VOOC/ADSP voocphy, UFCS, PPS, CPA, NU1669 wireless receiver, HL7603, dual-battery and impedance logic |
 | io | MSM PCIe root complex and PHY with CRM; UFS QMP v4-canoe PHY and host rows, ICE and HWKM; M31 eUSB2 PHY; QMP USB3/DP combo for canoe; `dwc3-msm`, WCD939x USB subsystem switch; GENI and GPI rows; SDHCI row; EUD |
-| wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI, direct link; Bluetooth on WCN786x with its SoundWire audio ports; SN-series NFC and eSE; canoe IPA/rmnet where enabled |
+| wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI, direct link; Bluetooth on WCN786x with its SoundWire audio ports; SN-series NFC and eSE; IPA in its own lane |
 | display | SDE for canoe, HFI core, DSI 2.10 and PHY v7.2, 3 nm DP PLL and DP controller, DSC/VDC, HDCP, writeback, the phone's panels; Synaptics S3910 touch over the HBP bus, ultrasonic fingerprint, MKH100A cover sensor, IR blaster, ICC MCU |
 | gpu | Adreno 840 (gen8-2-1): GMU, HFI, hardware scheduling, preemption, recovery; its SMMU; hardware fences, IPCLite, synx |
 | camera | CPAS, CDM 2.2, CSIPHY 2.4.0, CSID 1080, MC-TFE 1080, lite paths, TPG 1.0.4, ICP v2.1, IPE, OFE, JPEG 780, camera CRM; the phone's sensors, actuators, OIS, EEPROM, flash; TOF8806 |
 | video | canoe v2 VIDC (HFI gen 2+), EVA/CVP |
 | audio | GPR, AudioReach (SPF, PRM, audio packet), LPASS CDC macros and clock manager, LPI pins, SoundWire masters, WCD939x, TFA98xx, `lpass-bt-swr`, SLIMbus 1.5, USB audio offload |
 | remote | canoe PAS (ADSP, CDSP, modem, SoCCP, SPSS), SPCOM and SPSS utilities, SMP2P/IPCC/SMEM rows, FastRPC and CDSP resource manager, memshare, minidump, dump table, ramoops; SMMU rows (QTB500, `qsmmu-v500`), SMMU proxy; smcinvoke, TME, QCE and BAM 1.7, TRNG, TZ log; CoreSight additions (UETM, secure ETR, trace NoC, CSR), RSMC and satellite control pins |
+| ipa | IPA v5.5 with its GSI, `rmnet_ipa`, the SMP2P handshake with the modem, SMEM mailbox |
 
 ## Rules for this branch
 
