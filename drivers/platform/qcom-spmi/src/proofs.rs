@@ -1,4 +1,53 @@
-use crate::wire::{self, Entry};
+use crate::wire::{self, Entry, Layout, Version};
+/// Channels of a bank never overlap, and stay inside the canoe windows
+/// (0x400000 for chnls and obsrvr) for the six EEs Linux accepts.
+#[kani::proof]
+fn v8_channels() {
+    let l = Layout::V8;
+    let (a, b): (u16, u16) = kani::any();
+    let ee: u8 = kani::any();
+    kani::assume(a < b && b < l.apids && ee < 6);
+    let w = l.offset(b, ee, false);
+    assert!(l.offset(a, ee, false) + 0x10c <= w && w + 0x10c <= 0x40_0000);
+    let r = l.offset(b, ee, true);
+    assert!(l.offset(a, ee, true) + 32 <= r && r + 32 <= 0x40_0000);
+}
+#[kani::proof]
+fn layout_row() {
+    let version: u32 = kani::any();
+    match Layout::of(version) {
+        None => assert!(version < 0x5000_0000),
+        Some(l) => {
+            assert_eq!(l.version == Version::V8, version >= 0x8000_0000);
+            assert_eq!(l.version == Version::V5, version < 0x7000_0000);
+            assert!(l.count(kani::any()) <= l.apids * 4);
+        }
+    }
+}
+#[kani::proof]
+fn v8_entry() {
+    let map: u32 = kani::any();
+    let owner: u32 = kani::any();
+    match Layout::V8.entry(map, owner) {
+        Some(e) => {
+            assert_eq!(u32::from(e.page.id()), map & 0x1fff);
+            assert_eq!(e.irq, map >> 31 == 1);
+            assert_eq!(u32::from(e.owner), owner & 7);
+        }
+        None => assert!(map == 0 || map & 0x1000 != 0),
+    }
+}
+#[kani::proof]
+fn bus_group() {
+    let (apid, base): (u16, u16) = kani::any();
+    kani::assume(base <= apid && apid < 8192);
+    let (word, bit) = wire::bus_summary(apid, base);
+    assert!(word < 256);
+    assert_eq!(
+        (word + usize::from(base / 32)) * 32 + bit.trailing_zeros() as usize,
+        usize::from(apid)
+    );
+}
 #[kani::proof]
 fn channel_ranges() {
     let id: u16 = kani::any();

@@ -1,11 +1,12 @@
-//! Arbiter v5 channel selection and PIO. linux: spmi-pmic-arb.c.
+//! Arbiter channel selection and PIO. linux: spmi-pmic-arb.c.
 use crate::{
     Error, Fault, Invalid, Result, Unsupported, Wait,
     regs::{
-        APID_MAP, OWNERSHIP_TABLE, PMIC_ARB_CMD, PMIC_ARB_RDATA0, PMIC_ARB_RDATA1, PMIC_ARB_STATUS,
-        PMIC_ARB_VERSION, PMIC_ARB_WDATA0, PMIC_ARB_WDATA1,
+        APID_MAP, APID_MAP_V7, APID_MAP_V8, OWNER, OWNERSHIP_TABLE, PMIC_ARB_CMD,
+        PMIC_ARB_FEATURES, PMIC_ARB_RDATA0, PMIC_ARB_RDATA1, PMIC_ARB_STATUS, PMIC_ARB_VERSION,
+        PMIC_ARB_WDATA0, PMIC_ARB_WDATA1,
     },
-    wire::{self, CHANNELS, Entry},
+    wire::{self, CHANNELS, Entry, Layout, Version},
 };
 use core::time::Duration;
 use hw::{Bound, Diag, Field, Mmio, Reg, Sleep, lifecycle::enter, wait};
@@ -24,6 +25,16 @@ pub struct Windows<M> {
     pub intr: M,
     /// Ownership.
     pub cnfg: M,
+    /// Channel tables of v8, `None` before.
+    pub tables: Option<Tables<M>>,
+}
+/// Windows that hold the channel tables on v8.
+#[derive(Clone, Copy)]
+pub struct Tables<M> {
+    /// chnl_map, shared by all buses.
+    pub map: M,
+    /// chnl_owner of this bus.
+    pub owner: M,
 }
 /// Command timeout.
 #[derive(Debug, Clone, Copy)]
@@ -42,7 +53,10 @@ impl Timeouts {
 pub struct Config {
     /// Execution environment, qcom,ee.
     pub ee: u8,
-    /// Number of APID mappings in core.
+    /// Position of the bus among the arbiter's enabled children.
+    pub bus: u8,
+    /// Number of APID mappings in the core window (v5). Later arbiters
+    /// report the count of each bus.
     pub channels: u16,
     /// Transfer bounds.
     pub timeouts: Timeouts,
@@ -51,9 +65,15 @@ impl Config {
     /// Holi with the full 0x1100 core window.
     pub const HOLI: Self = Self {
         ee: 0,
+        bus: 0,
         channels: 512,
         timeouts: Timeouts::LINUX,
     };
+    /// SM8850 (canoe, v8). Bus 0 has the PMK8850, PMH0101 and PMH0110s,
+    /// bus 1 the PMIH010x, PMH0104, PMD802x, PMR735D and PM8010s.
+    pub const fn canoe(bus: u8) -> Self {
+        Self { bus, ..Self::HOLI }
+    }
 }
 /// Controller lifecycle.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -78,15 +98,22 @@ hw::staged! {
         Failed => Failed,
     }
 }
-/// An exclusive adapter and its local APID cache.
-pub struct Controller<M> {
+/// An exclusive adapter for one bus and its local APID cache. `N` bounds
+/// the channels of the bus. An arbiter with two buses has a controller for
+/// each, which share only read-only windows.
+pub struct Controller<M, const N: usize = CHANNELS> {
     pub(crate) regs: Windows<M>,
     pub(crate) cfg: Config,
-    pub(crate) routes: [Option<Entry>; CHANNELS],
+    pub(crate) layout: Layout,
+    // The bus owns channels base..base + count. The tables below count
+    // from base.
+    pub(crate) base: u16,
+    pub(crate) count: u16,
+    pub(crate) routes: [Option<Entry>; N],
     // A partially programmed source must keep its APID reserved. Only
     // armed sources are safe to publish to a hard IRQ handler.
-    pub(crate) reserved: [u8; CHANNELS],
-    pub(crate) armed: [u8; CHANNELS],
+    pub(crate) reserved: [u8; N],
+    pub(crate) armed: [u8; N],
     pub(crate) generation: u64,
     pub(crate) ack: Option<(u16, u8)>,
     pending: Option<(u16, bool)>,
@@ -103,12 +130,21 @@ pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
 impl<M: Mmio> Controller<M> {
     /// No hardware access. Store this in caller-provided controller storage.
     pub const fn new(regs: Windows<M>, cfg: Config) -> Self {
+        Self::with_capacity(regs, cfg)
+    }
+}
+impl<M: Mmio, const N: usize> Controller<M, N> {
+    /// As [`Controller::new`] with room for `N` channels.
+    pub const fn with_capacity(regs: Windows<M>, cfg: Config) -> Self {
         Self {
             regs,
             cfg,
-            routes: [None; CHANNELS],
-            reserved: [0; CHANNELS],
-            armed: [0; CHANNELS],
+            layout: Layout::V5,
+            base: 0,
+            count: 0,
+            routes: [None; N],
+            reserved: [0; N],
+            armed: [0; N],
             generation: 0,
             ack: None,
             pending: None,
@@ -141,25 +177,62 @@ impl<M: Mmio> Controller<M> {
         result
     }
     fn discover(&mut self) -> Result<()> {
-        if self.cfg.ee >= 8 || self.cfg.channels == 0 || usize::from(self.cfg.channels) > CHANNELS {
+        self.count = 0;
+        if self.cfg.ee >= 8 {
             return Err(Error::Invalid(Invalid::Config));
         }
         let version = read(&self.regs.core, PMIC_ARB_VERSION)?;
-        if !(0x5000_0000..0x7000_0000).contains(&version) {
-            return Err(Error::Unsupported(Unsupported::Version(version)));
+        self.layout =
+            Layout::of(version).ok_or(Error::Unsupported(Unsupported::Version(version)))?;
+        if self.cfg.bus >= self.layout.buses {
+            return Err(Error::Invalid(Invalid::Config));
         }
-        for (i, entry) in self.routes[..usize::from(self.cfg.channels)]
-            .iter_mut()
-            .enumerate()
-        {
-            let map = read(&self.regs.core, APID_MAP.at(i, 4))?;
-            *entry = if map == 0 {
+        let (base, count) = self.span()?;
+        if count == 0 || base + u32::from(count) > u32::from(self.layout.apids) {
+            return Err(Error::Invalid(Invalid::Config));
+        }
+        if usize::from(count) > N {
+            return Err(Error::Invalid(Invalid::Capacity));
+        }
+        self.base = base as u16;
+        for i in 0..usize::from(count) {
+            let apid = usize::from(self.base) + i;
+            let map = match (self.layout.version, &self.regs.tables) {
+                (Version::V5, _) => read(&self.regs.core, APID_MAP.at(apid, 4)),
+                (Version::V7, _) => read(&self.regs.core, APID_MAP_V7.at(apid, 4)),
+                (Version::V8, Some(t)) => read(&t.map, APID_MAP_V8.at(apid, 4)),
+                (Version::V8, None) => Err(Error::Invalid(Invalid::Config)),
+            }?;
+            self.routes[i] = if map == 0 {
                 None
             } else {
-                Entry::decode(map, read(&self.regs.cnfg, OWNERSHIP_TABLE.at(i, 4))?)
+                let owner = match (self.layout.version, &self.regs.tables) {
+                    (Version::V5, _) => read(&self.regs.cnfg, OWNERSHIP_TABLE.at(i, 4)),
+                    (Version::V7, _) => read(&self.regs.cnfg, OWNER.at(i, 4)),
+                    (Version::V8, Some(t)) => read(&t.owner, OWNER.at(i, 4)),
+                    (Version::V8, None) => Err(Error::Invalid(Invalid::Config)),
+                }?;
+                self.layout.entry(map, owner)
             };
         }
+        self.count = count;
         Ok(())
+    }
+    /// First channel and channel count of this bus. The buses follow each
+    /// other in the channel numbering.
+    /// linux: pmic_arb_init_apid_v7, pmic_arb_init_apid_v8.
+    fn span(&self) -> Result<(u32, u16)> {
+        if self.layout.version == Version::V5 {
+            return Ok((0, self.cfg.channels));
+        }
+        let (mut base, mut count) = (0, 0);
+        for i in 0..=usize::from(self.cfg.bus) {
+            base += u32::from(count);
+            count = self
+                .layout
+                .count(read(&self.regs.core, PMIC_ARB_FEATURES.at(i, 4))?);
+        }
+        Ok((base, count))
     }
     pub(crate) fn ready(&self) -> Result<()> {
         if self.state != State::Running || self.pending.is_some() {
@@ -169,15 +242,13 @@ impl<M: Mmio> Controller<M> {
     }
     /// Resolve a peripheral. The local writer wins over an earlier
     /// read-only mapping. IRQ ownership is checked independently.
+    /// The index counts from the first channel of the bus.
     /// linux: pmic_arb_read_apid_map_v5, pmic_arb_offset_v5.
     pub(crate) fn route(&self, page: Peripheral, write: bool, irq: bool) -> Result<u16> {
         self.ready()?;
         let mut first = None;
         let mut own = None;
-        for (i, v) in self.routes[..usize::from(self.cfg.channels)]
-            .iter()
-            .enumerate()
-        {
+        for (i, v) in self.routes[..usize::from(self.count)].iter().enumerate() {
             let Some(v) = v else { continue };
             if v.page != page {
                 continue;
@@ -197,7 +268,22 @@ impl<M: Mmio> Controller<M> {
     /// The channel that a write to this peripheral would use, for a caller
     /// that has only some of them mapped.
     pub fn writer(&self, page: Peripheral) -> Result<u16> {
-        self.route(page, true, false)
+        Ok(self.base + self.route(page, true, false)?)
+    }
+    /// Offset and size in `chnls` of the registers that write to this
+    /// peripheral, for a caller that hands them to other hardware.
+    /// linux: spmi_pmic_arb_map_address.
+    pub fn write_window(&self, page: Peripheral) -> Result<(usize, usize)> {
+        let offset = self.layout.offset(self.writer(page)?, self.cfg.ee, false);
+        Ok((offset, self.layout.channel))
+    }
+    /// Geometry found by [`Self::start`].
+    pub const fn layout(&self) -> &Layout {
+        &self.layout
+    }
+    /// PIC registers of a channel of this bus.
+    pub(crate) fn pic_window(&self, index: u16) -> hw::Window<&M> {
+        self.channel(index, false)
     }
     /// Release after disabling owned IRQ lines.
     pub fn stop(&mut self, h: &(impl Diag + ?Sized)) -> Result<()> {
@@ -207,13 +293,13 @@ impl<M: Mmio> Controller<M> {
         enter(h, &mut self.state, State::Stopped);
         Ok(())
     }
-    fn channel(&self, apid: u16, reading: bool) -> hw::Window<&M> {
+    fn channel(&self, index: u16, reading: bool) -> hw::Window<&M> {
         let m = if reading {
             &self.regs.obsrvr
         } else {
             &self.regs.chnls
         };
-        m.window(wire::offset(apid, self.cfg.ee, reading))
+        m.window(self.layout.offset(self.base + index, self.cfg.ee, reading))
     }
     async fn done(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
         let (apid, reading) = self.pending.ok_or(Error::Invalid(Invalid::State))?;
@@ -262,7 +348,7 @@ impl<M: Mmio> Controller<M> {
         r
     }
 }
-impl<M: Mmio> Spmi for Controller<M> {
+impl<M: Mmio, const N: usize> Spmi for Controller<M, N> {
     type Error = Error;
     async fn transfer<H: Sleep + Diag + ?Sized>(
         &mut self,

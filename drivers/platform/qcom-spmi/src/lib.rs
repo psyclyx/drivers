@@ -1,18 +1,18 @@
 //! # pure-qcom-spmi
 //!
-//! Qualcomm PMIC arbiter v5 on Holi.
+//! Qualcomm PMIC arbiter v5 (Holi), v7 and v8 (canoe).
 //!
 //! ## Layers
 //!
-//! [`regs`] describes the five resources. [`wire`] holds PPID, offset,
-//! command and sense fields. [`ctrl`] routes transactions. [`irq`]
+//! [`regs`] describes the resources. [`wire`] holds PPID, command and sense
+//! fields and the [`Layout`] row of each version. [`ctrl`] routes transactions. [`irq`]
 //! separates synchronous PIC acknowledgement from the SPMI worker.
 //!
 //! ## Who owns what
 //!
-//! The platform maps five DT resources, selects the local execution
-//! environment and owns the MPM parent. One [`Controller`] snapshots
-//! the firmware APID table, never rewriting channel ownership.
+//! The platform maps the DT resources, selects the local execution
+//! environment and owns the MPM parent. One [`Controller`] per
+//! bus snapshots the firmware APID table, never rewriting channel ownership.
 //!
 //! ## Concurrency contract
 //!
@@ -37,8 +37,9 @@
 //!
 //! ## Wiring it into a kernel
 //!
-//! Initialize with [`Config::HOLI`], adjust the APID count to the
-//! mapped core size and call [`Controller::start`]. Give clients
+//! Initialize with [`Config::HOLI`] and adjust the APID count to the
+//! mapped core size, or use [`Config::canoe`] for each bus with
+//! [`Controller::with_capacity`]. Call [`Controller::start`]. Give clients
 //! [`spmi::Peripheral`] values. Register only lines assigned to this EE.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -51,6 +52,7 @@ pub mod irq;
 mod proofs;
 pub mod regs;
 pub mod wire;
-pub use ctrl::{Config, Controller, State, Timeouts, Windows};
+pub use ctrl::{Config, Controller, State, Tables, Timeouts, Windows};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use irq::{Batch, Irq, IrqHandle, Pic, Source};
+pub use wire::{Layout, Version};

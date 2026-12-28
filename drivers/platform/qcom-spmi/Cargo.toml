@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-spmi"
-description = "Qualcomm v5 SPMI PMIC arbiter and interrupt controller"
+description = "Qualcomm v5, v7 and v8 SPMI PMIC arbiter and interrupt controller"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

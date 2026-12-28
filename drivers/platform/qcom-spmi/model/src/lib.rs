@@ -1,7 +1,7 @@
-//! V5 arbiter, independent channel and peripheral interrupt state.
+//! V5, v7 and v8 arbiters, independent channel and peripheral interrupt state.
 #![forbid(unsafe_code)]
 use hw::{Mmio, Window};
-use qcom_spmi::{Windows, regs, wire::Entry};
+use qcom_spmi::{Layout, Tables, Version, Windows, regs, wire::Entry};
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use spmi::{Data, Peripheral};
 use spmi_model::TargetBus;
@@ -9,12 +9,18 @@ use std::collections::BTreeMap;
 mod qpnp;
 pub use qpnp::Qpnp;
 
-const CNFG: usize = 0x2000;
+const CNFG: usize = 0x4000;
+const MAP: usize = 0x1_0000;
+const OWNER: usize = 0x2_0000;
+/// Per-bus stride of the cnfg and chnl_owner windows.
+const BUS: usize = 0x8000;
+/// Per-bus stride of the PIC summary window.
+const BUS_INTR: usize = 0x8_0000;
 /// PIC summary window in the simulated aperture.
 pub const INTR: usize = 0x10_0000;
 const OBS: usize = 0x20_0000;
 /// Read/write channel and PIC window in the simulated aperture.
-pub const RW: usize = 0x30_0000;
+pub const RW: usize = 0x40_0000;
 const END: usize = RW + 0x0200_0000;
 
 /// Split the model's single sparse aperture.
@@ -25,7 +31,53 @@ pub fn windows<M: Mmio>(m: &M) -> Windows<Window<&M>> {
         intr: m.window(INTR),
         obsrvr: m.window(OBS),
         chnls: m.window(RW),
+        tables: None,
     }
+}
+/// As [`windows`] for one bus of a v7 or v8 arbiter.
+pub fn bus_windows<M: Mmio>(m: &M, bus: u8) -> Windows<Window<&M>> {
+    let i = usize::from(bus);
+    Windows {
+        cnfg: m.window(CNFG + i * 0x1000),
+        intr: m.window(INTR + i * BUS_INTR),
+        tables: Some(Tables {
+            map: m.window(MAP),
+            owner: m.window(OWNER + i * BUS),
+        }),
+        ..windows(m)
+    }
+}
+/// Register map of a v8 arbiter with two buses, for probe audits.
+pub fn map_v8() -> hw::RegMap {
+    static MAP_V8: std::sync::LazyLock<Vec<hw::regmap::RegInfo>> = std::sync::LazyLock::new(|| {
+        let mut out = Vec::new();
+        for (base, block) in [
+            (0, regs::CORE),
+            (MAP, regs::CHNL_MAP),
+            (OWNER, regs::CHNL_OWNER),
+            (OWNER + BUS, regs::CHNL_OWNER),
+            (INTR, regs::INTR_V7),
+            (INTR + BUS_INTR, regs::INTR_V7),
+        ] {
+            out.extend(block.iter().map(|r| hw::regmap::RegInfo {
+                offset: r.offset + base,
+                ..*r
+            }));
+        }
+        let l = Layout::V8;
+        for (base, block, stride) in [
+            (OBS, regs::CHANNEL, l.observer),
+            (RW, regs::CHANNEL, l.channel),
+            (RW, regs::PIC, l.channel),
+        ] {
+            out.extend(block.iter().map(|r| hw::regmap::RegInfo {
+                offset: r.offset + base,
+                ..r.array(l.apids.into(), stride)
+            }));
+        }
+        out
+    });
+    &MAP_V8
 }
 /// Combined register map at model offsets for probe audits.
 pub fn map() -> hw::RegMap {
@@ -90,6 +142,8 @@ impl Default for ModelConfig {
 /// Sparse registers with one simulated bus for all channels.
 pub struct ArbModel {
     cfg: ModelConfig,
+    layout: Layout,
+    counts: [u16; 4],
     presence: Presence,
     entries: BTreeMap<u16, Entry>,
     regs: BTreeMap<usize, u32>,
@@ -98,12 +152,17 @@ pub struct ArbModel {
     stalled: Option<(usize, u32)>,
     /// Peripheral targets.
     pub bus: TargetBus,
+    /// Peripheral targets of the second bus.
+    pub secondary: TargetBus,
 }
 impl ArbModel {
     /// No channels allocated initially.
     pub fn new(cfg: ModelConfig) -> Self {
         Self {
             cfg,
+            // An older version register still needs a register geometry.
+            layout: Layout::of(cfg.version).unwrap_or(Layout::V5),
+            counts: [512, 0, 0, 0],
             presence: Presence::new(END),
             entries: BTreeMap::new(),
             regs: BTreeMap::new(),
@@ -111,6 +170,26 @@ impl ArbModel {
             summaries: true,
             stalled: None,
             bus: TargetBus::default(),
+            secondary: TargetBus::default(),
+        }
+    }
+    /// Split the channel numbers among the buses.
+    pub fn with_counts(mut self, counts: [u16; 4]) -> Self {
+        self.counts = counts;
+        self
+    }
+    /// First channel of a bus.
+    pub fn base(&self, bus: usize) -> u16 {
+        self.counts[..bus].iter().sum()
+    }
+    fn bus_of(&self, apid: u16) -> usize {
+        usize::from(self.layout.version != Version::V5 && apid >= self.base(1))
+    }
+    fn targets(&mut self, apid: u16) -> &mut TargetBus {
+        if self.bus_of(apid) == 0 {
+            &mut self.bus
+        } else {
+            &mut self.secondary
         }
     }
     /// Model configuration.
@@ -141,27 +220,44 @@ impl ArbModel {
     }
     /// Configure an APID as firmware would before handoff.
     pub fn assign(&mut self, apid: u16, page: Peripheral, owner: u8, irq: bool) {
-        assert!(apid < 512 && owner < 8);
+        assert!(apid < self.layout.apids && owner < 8);
         self.entries.insert(apid, Entry { page, owner, irq });
         let i = usize::from(apid);
-        self.regs.insert(
-            regs::APID_MAP.at(i, 4).offset,
-            1 | (u32::from(page.id()) << 8) | (u32::from(irq) << 24),
-        );
-        self.regs
-            .insert(CNFG + regs::OWNERSHIP_TABLE.at(i, 4).offset, owner.into());
+        let bus = self.bus_of(apid);
+        let local = i - usize::from(self.base(bus));
+        let old = 1 | (u32::from(page.id()) << 8) | (u32::from(irq) << 24);
+        let (map, word, table) = match self.layout.version {
+            Version::V5 => (
+                regs::APID_MAP.at(i, 4).offset,
+                old,
+                CNFG + regs::OWNERSHIP_TABLE.at(i, 4).offset,
+            ),
+            Version::V7 => (
+                regs::APID_MAP_V7.at(i, 4).offset,
+                old,
+                CNFG + bus * 0x1000 + regs::OWNER.at(local, 4).offset,
+            ),
+            Version::V8 => (
+                MAP + regs::APID_MAP_V8.at(i, 4).offset,
+                u32::from(page.id()) | (u32::from(irq) << 31),
+                OWNER + bus * BUS + regs::OWNER.at(local, 4).offset,
+            ),
+        };
+        self.regs.insert(map, word);
+        self.regs.insert(table, owner.into());
     }
     fn word(&self, o: usize) -> u32 {
         self.regs.get(&o).copied().unwrap_or(0)
     }
     fn run(&mut self, base: usize, word: u32) -> u32 {
         let reading = base < RW;
+        let l = self.layout;
         let apid = if reading {
-            ((base - OBS) % 65536) / 128
+            ((base - OBS) % l.observer_ee) / l.observer
         } else {
-            (base - RW) / 65536
+            (base - RW) / l.channel
         };
-        let Some(entry) = self.entries.get(&(apid as u16)) else {
+        let Some(&entry) = self.entries.get(&(apid as u16)) else {
             return 3;
         };
         if word >> 27 != u32::from(reading) {
@@ -180,7 +276,11 @@ impl ArbModel {
         } else {
             Data::Write(&bytes[..len])
         };
-        if self.bus.execute(entry.page, reg, data).is_err() {
+        if self
+            .targets(apid as u16)
+            .execute(entry.page, reg, data)
+            .is_err()
+        {
             return 3;
         }
         if reading {
@@ -196,8 +296,11 @@ impl ArbModel {
             // *own* PMIC latch has been cleared. Writes to siblings cannot
             // release it. The writer and interrupt APIDs may differ.
             for (id, target) in &self.entries {
-                if target.page == entry.page && target.irq {
-                    let addr = RW + usize::from(*id) * 65536 + regs::IRQ_CLEAR.offset;
+                if target.page == entry.page
+                    && target.irq
+                    && self.bus_of(*id) == self.bus_of(apid as u16)
+                {
+                    let addr = RW + usize::from(*id) * l.channel + regs::IRQ_CLEAR.offset;
                     self.regs.entry(addr).and_modify(|v| *v &= !u32::from(mask));
                 }
             }
@@ -232,16 +335,33 @@ impl ArbModel {
         let Some(e) = self.entries.get(&apid) else {
             return 0;
         };
-        let base = RW + usize::from(apid) * 65536;
+        let base = RW + usize::from(apid) * self.layout.channel;
         if !e.irq || e.owner != self.cfg.ee || self.word(base + regs::ACC_ENABLE.offset) & 1 == 0 {
             return 0;
         }
-        self.bus.pending(e.page) & !(self.word(base + regs::IRQ_CLEAR.offset) as u8)
+        let bus = if self.bus_of(apid) == 0 {
+            &self.bus
+        } else {
+            &self.secondary
+        };
+        bus.pending(e.page) & !(self.word(base + regs::IRQ_CLEAR.offset) as u8)
     }
-    fn status(&self, group: usize) -> u32 {
+    /// Whether the parent interrupt of one bus is active.
+    pub fn bus_asserted(&self, bus: usize) -> bool {
+        self.presence.is_present()
+            && self
+                .entries
+                .keys()
+                .any(|&id| self.bus_of(id) == bus && self.pending(id) != 0)
+    }
+    fn status(&self, bus: usize, group: usize) -> u32 {
+        let first = usize::from(self.base(bus) / 32);
         let mut bits = 0;
         for &id in self.entries.keys() {
-            if usize::from(id / 32) == group && self.pending(id) != 0 {
+            if self.bus_of(id) == bus
+                && usize::from(id / 32) == first + group
+                && self.pending(id) != 0
+            {
                 bits |= 1 << (id % 32);
             }
         }
@@ -253,16 +373,21 @@ impl DwordRegs for ArbModel {
         if o == regs::PMIC_ARB_VERSION.offset {
             return self.cfg.version;
         }
-        let intr = INTR + usize::from(self.cfg.ee) * 65536;
-        if (intr..intr + 64).contains(&o) {
-            return if self.summaries {
-                self.status((o - intr) / 4)
-            } else {
-                0
-            };
+        if self.layout.version != Version::V5 && (4..20).contains(&o) {
+            return self.counts[(o - 4) / 4].into();
         }
-        if o >= RW && o % 65536 == regs::IRQ_STATUS.offset {
-            return self.pending(((o - RW) / 65536) as u16).into();
+        for bus in 0..2 {
+            let intr = INTR + bus * BUS_INTR + usize::from(self.cfg.ee) * self.layout.summary_ee;
+            if (intr..intr + usize::from(self.layout.apids / 8)).contains(&o) {
+                return if self.summaries {
+                    self.status(bus, (o - intr) / 4)
+                } else {
+                    0
+                };
+            }
+        }
+        if o >= RW && (o - RW) % self.layout.channel == regs::IRQ_STATUS.offset {
+            return self.pending(((o - RW) / self.layout.channel) as u16).into();
         }
         self.word(o)
     }
@@ -270,12 +395,16 @@ impl DwordRegs for ArbModel {
         if o < OBS {
             return;
         }
-        let stride = if o < RW { 128 } else { 65536 };
-        if o % stride == regs::PMIC_ARB_CMD.offset {
+        let (bank, stride) = if o < RW {
+            (OBS, self.layout.observer)
+        } else {
+            (RW, self.layout.channel)
+        };
+        if (o - bank) % stride == regs::PMIC_ARB_CMD.offset {
             self.submit(o, v);
             // Once a worker reaches the peripheral, sample its latch again.
-        } else if o >= RW && o % stride == regs::IRQ_CLEAR.offset {
-            let pending = self.pending(((o - RW) / 65536) as u16);
+        } else if o >= RW && (o - bank) % stride == regs::IRQ_CLEAR.offset {
+            let pending = self.pending(((o - RW) / stride) as u16);
             self.regs.insert(o, self.word(o) | (v & u32::from(pending)));
         } else {
             self.regs.insert(o, v);
@@ -299,12 +428,14 @@ impl Device for ArbModel {
     }
     fn tick(&mut self, cx: &mut Ctx) -> Option<hw::Instant> {
         if self.presence.is_present() {
-            self.bus.tick(cx.now())
+            let now = cx.now();
+            let (a, b) = (self.bus.tick(now), self.secondary.tick(now));
+            a.into_iter().chain(b).min()
         } else {
             None
         }
     }
     fn irq_asserted(&self) -> bool {
-        self.presence.is_present() && (self.entries.keys().any(|&id| self.pending(id) != 0))
+        self.bus_asserted(0) || self.bus_asserted(1)
     }
 }
