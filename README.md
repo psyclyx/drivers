@@ -381,6 +381,7 @@ Each row links to a driver or family crate and its model where available.
 | bluetooth | [`pure-hci-uart`](drivers/bluetooth/hci-uart/) | Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990 bring-up + [`pure-hci-uart-model`](drivers/bluetooth/hci-uart/model/) |
 | gnss | [`pure-exynos-gnss`](drivers/gnss/exynos-gnss/) | Samsung Kepler GNSS SPI and GPIO transport + [`pure-exynos-gnss-model`](drivers/gnss/exynos-gnss/model/) |
 | gnss | [`pure-qcom-loc`](drivers/gnss/qcom-loc/) | Qualcomm LOC v2 GNSS, assistance, tracking and raw measurements + [`pure-qcom-loc-model`](drivers/gnss/qcom-loc/model/) |
+| nfc | [`pure-sn-nci`](drivers/nfc/sn-nci/) | NXP SN-series NFC controller and embedded secure element control over I2C + [`pure-sn-nci-model`](drivers/nfc/sn-nci/model/) |
 | nfc | [`pure-st21nfc`](drivers/nfc/st21nfc/) | ST21 NFC I2C transport and NCI controller + [`pure-st21nfc-model`](drivers/nfc/st21nfc/model/) |
 | nfc | [`pure-st54spi`](drivers/nfc/st54spi/) | ST54 secure-element SPI transport, pin ownership and timed resets + [`pure-st54spi-model`](drivers/nfc/st54spi/model/) |
 | uwb | [`pure-qm35`](drivers/uwb/qm35/) | Qorvo QM35 UWB over high-speed SPI + [`pure-qm35-model`](drivers/uwb/qm35/model/) |

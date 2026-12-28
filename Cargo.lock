@@ -9282,6 +9282,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-sn-nci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-nci",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-sn-nci-model",
+]
+
+[[package]]
+name = "pure-sn-nci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-nci",
+ "pure-sim",
+ "pure-sn-nci",
+]
+
+[[package]]
 name = "pure-sof"
 version = "0.1.0"
 dependencies = [

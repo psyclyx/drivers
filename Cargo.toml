@@ -547,6 +547,8 @@ members = [
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
+  "drivers/nfc/sn-nci",
+  "drivers/nfc/sn-nci/model",
   "drivers/nfc/st54spi",
   "drivers/nfc/st54spi/model",
   "drivers/platform/spmi-bitbang",
@@ -1308,6 +1310,8 @@ qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
+sn-nci = { package = "pure-sn-nci", path = "drivers/nfc/sn-nci" }
+sn-nci-model = { package = "pure-sn-nci-model", path = "drivers/nfc/sn-nci/model" }
 st54spi = { package = "pure-st54spi", path = "drivers/nfc/st54spi" }
 st54spi-model = { package = "pure-st54spi-model", path = "drivers/nfc/st54spi/model" }
 spmi-bitbang = { package = "pure-spmi-bitbang", path = "drivers/platform/spmi-bitbang" }
