@@ -5,20 +5,21 @@ use hw::{BusAddr, Instant, Mmio, Reg, Window};
 use qcom_sde13::{
     Config, Controller, Monitor, Result, Settings, Setup, Writeback,
     regs::{
-        CTL, CTL_FETCH_PIPE_ACTIVE, CTL_FLUSH, CTL_INTF_ACTIVE, CTL_LAYER_ACTIVE,
-        CTL_MERGE_3D_ACTIVE, CTL_PIPE_ACTIVE, CTL_PREPARE, CTL_START, CTL_SW_RESET, CTL_WB_ACTIVE,
-        INTF_FRAME_COUNT, INTF_TEAR_TEAR_CHECK_EN, INTF_UNDERRUN_COUNT, INTF0_ACTIVE_HCTL,
-        INTF0_FRAME_COUNT, INTF0_MUX, INTF0_TIMING_ENGINE_EN, INTF0_UNDERRUN_COUNT, INTR_CLEAR,
-        INTR_EN, INTR_STATUS, INTR2_CLEAR, INTR2_EN, INTR2_STATUS, LM_BLEND0_CONST_ALPHA,
-        LM_BLEND0_FG_SRC_SEL, LM_BLEND0_OP, LM_BORDER_COLOR_0, LM_BORDER_COLOR_1,
-        LM_FG_COLOR_FILL_COLOR_0, LM_FG_COLOR_FILL_COLOR_1, LM_FG_COLOR_FILL_SIZE,
-        LM_FG_COLOR_FILL_XY, LM_OP_MODE, LM_OUT_SIZE, MDSS_HW_VERSION, MERGE, MERGE_3D_MODE, MIXER,
-        PAIR, PIPE, SSPP_CLK_CTRL, SSPP_OUT_SIZE, SSPP_OUT_XY, SSPP_SRC_FORMAT, SSPP_SRC_OP_MODE,
-        SSPP_SRC_UNPACK_PATTERN, SSPP_SRC_XY, SSPP_SRC_YSTRIDE0, SSPP_SRC0_ADDR,
-        SSPP_UBWC_ERROR_STATUS, STAGE, TEAR_INTR_CLEAR, TEAR_INTR_EN, TEAR_INTR_STATUS,
-        UBWC_DEC_HW_VERSION, VBIF_XIN_CLR_ERR, VBIF_XIN_HALT_CTRL0, VBIF_XIN_HALT_CTRL1,
-        VBIF_XIN_PND_ERR, VBIF_XIN_SRC_ERR, WB_DST_FORMAT, WB_DST_PACK_PATTERN, WB_DST_YSTRIDE0,
-        WB_DST0_ADDR, WB_MUX, WB_OUT_SIZE, WB_OUT_XY,
+        CTL, CTL_CESTA_FLUSH, CTL_CESTA_FLUSH_COMPLETE, CTL_FETCH_PIPE_ACTIVE, CTL_FLUSH,
+        CTL_INTF_ACTIVE, CTL_LAYER_ACTIVE, CTL_MERGE_3D_ACTIVE, CTL_PIPE_ACTIVE, CTL_PREPARE,
+        CTL_START, CTL_SW_RESET, CTL_WB_ACTIVE, HYP, HYP_CTL_CESTA_RESERVE, INTF_FRAME_COUNT,
+        INTF_TEAR_TEAR_CHECK_EN, INTF_UNDERRUN_COUNT, INTF0_ACTIVE_HCTL, INTF0_FRAME_COUNT,
+        INTF0_MUX, INTF0_TIMING_ENGINE_EN, INTF0_UNDERRUN_COUNT, INTR_CLEAR, INTR_EN, INTR_STATUS,
+        INTR2_CLEAR, INTR2_EN, INTR2_STATUS, LM_BLEND0_CONST_ALPHA, LM_BLEND0_FG_SRC_SEL,
+        LM_BLEND0_OP, LM_BORDER_COLOR_0, LM_BORDER_COLOR_1, LM_FG_COLOR_FILL_COLOR_0,
+        LM_FG_COLOR_FILL_COLOR_1, LM_FG_COLOR_FILL_SIZE, LM_FG_COLOR_FILL_XY, LM_OP_MODE,
+        LM_OUT_SIZE, MDSS_HW_VERSION, MERGE, MERGE_3D_MODE, MIXER, PAIR, PIPE, SSPP_CLK_CTRL,
+        SSPP_OUT_SIZE, SSPP_OUT_XY, SSPP_SRC_FORMAT, SSPP_SRC_OP_MODE, SSPP_SRC_UNPACK_PATTERN,
+        SSPP_SRC_XY, SSPP_SRC_YSTRIDE0, SSPP_SRC0_ADDR, SSPP_UBWC_ERROR_STATUS, STAGE,
+        TEAR_INTR_CLEAR, TEAR_INTR_EN, TEAR_INTR_STATUS, UBWC_DEC_HW_VERSION, VBIF_XIN_CLR_ERR,
+        VBIF_XIN_HALT_CTRL0, VBIF_XIN_HALT_CTRL1, VBIF_XIN_PND_ERR, VBIF_XIN_SRC_ERR,
+        WB_DST_FORMAT, WB_DST_PACK_PATTERN, WB_DST_YSTRIDE0, WB_DST0_ADDR, WB_MUX, WB_OUT_SIZE,
+        WB_OUT_XY,
     },
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
@@ -42,6 +43,9 @@ pub fn writeback<M: Mmio + Clone>(m: M, cfg: Setup) -> Result<Writeback<M, Windo
 /// Time between two blanks of the monitor.
 pub const FRAME: core::time::Duration = hw::time::us(16_667);
 
+/// Time a vote client takes.
+pub const VOTE: core::time::Duration = hw::time::us(120);
+
 /// Event the device never signals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stall {
@@ -53,6 +57,8 @@ pub enum Stall {
     Frame,
     /// Drain of the bus clients.
     Halt,
+    /// Vote clients taking their word.
+    Votes,
 }
 
 /// One scanout engine.
@@ -65,6 +71,8 @@ pub struct Display {
     /// Live banks of the monitor and of the last written frame.
     others: [BTreeMap<usize, u32>; 2],
     blank: Option<Instant>,
+    /// Words that vote clients have not taken: time, path and client.
+    votes: Vec<(Instant, usize, u8)>,
 }
 impl Default for Display {
     fn default() -> Self {
@@ -83,6 +91,7 @@ impl Display {
             late: Vec::new(),
             others: [BTreeMap::new(), BTreeMap::new()],
             blank: None,
+            votes: Vec::new(),
         };
         d.set(MDSS_HW_VERSION, revision);
         d.set(UBWC_DEC_HW_VERSION, 0x6000_0000);
@@ -169,6 +178,11 @@ impl Display {
     // Blanks that have passed since the last access. The configuration
     // changes at the blank, and a stopped engine reports one more.
     fn advance(&mut self, now: Instant) {
+        let (done, rest): (Vec<_>, Vec<_>) = self.votes.drain(..).partition(|v| v.0 <= now);
+        self.votes = rest;
+        for (_, path, client) in done {
+            self.clear(CTL_CESTA_FLUSH_COMPLETE.at(path, CTL), 1 << client);
+        }
         while let Some(at) = self.blank
             && at <= now
         {
@@ -242,6 +256,15 @@ impl Display {
         }
         self.set(INTR_STATUS, self.reg(INTR_STATUS) | 1 << 4);
     }
+    // A client takes the word of a path that may use it.
+    fn vote(&mut self, cx: &mut Ctx, path: usize, client: u8) {
+        let pending = CTL_CESTA_FLUSH_COMPLETE.at(path, CTL);
+        self.set(pending, self.reg(pending) | 1 << client);
+        let allowed = self.reg(HYP_CTL_CESTA_RESERVE.at(path, HYP)) >> client & 1 != 0;
+        if allowed && self.stall != Some(Stall::Votes) {
+            self.votes.push((cx.now() + VOTE, path, client));
+        }
+    }
     fn clear(&mut self, r: Reg<u32>, bits: u32) {
         self.set(r, self.reg(r) & !bits);
     }
@@ -276,6 +299,13 @@ impl DwordRegs for Display {
             self.late.push(o);
         }
         self.words.insert(o, v);
+        for path in 0..3 {
+            for client in 0..9u8 {
+                if o == CTL_CESTA_FLUSH.at(path, CTL).at(client.into(), 4).offset {
+                    self.vote(cx, path, client);
+                }
+            }
+        }
         let control = (1..3).find(|i| (CTL_FLUSH.offset + i * CTL) & !0xfff == o & !0xfff);
         if let Some(i) = control {
             if o == CTL_SW_RESET.at(i, CTL).offset {

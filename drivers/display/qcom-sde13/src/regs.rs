@@ -16,6 +16,8 @@ pub const CTL: usize = 0x1000;
 pub const PAIR: usize = 2 * MIXER;
 /// Distance between pixel mergers.
 pub const MERGE: usize = 0x1000;
+/// Distance between the protected halves of control paths.
+pub const HYP: usize = 0x80;
 hw::regs! {
     /// CTL0, DMA0 to DMA5, LM0, LM1, PP0, PP1, DSC0, DSC1, INTF1, INTF0,
     /// the mergers and WB2. The other paths see their CTL, mixers and
@@ -43,6 +45,8 @@ hw::regs! {
         INTR_CLEAR: u32 = 0x01018, unordered;
         /// Control path completion clear.
         INTR2_CLEAR: u32 = 0x0102c, unordered;
+        /// Vote clients a control path may use.
+        HYP_CTL_CESTA_RESERVE: u32 = 0x03144, array(6, 0x80), unordered;
         /// Interface mode.
         CTL_TOP: u32 = 0x20014, unordered;
         /// Publish shadow banks.
@@ -81,6 +85,10 @@ hw::regs! {
         CTL_LAYER_ACTIVE: u32 = 0x20130, unordered;
         /// Master interface.
         CTL_INTF_MASTER: u32 = 0x20134, unordered;
+        /// Hand a frame to a vote client.
+        CTL_CESTA_FLUSH: u32 = 0x20300, array(9, 4), unordered;
+        /// Vote clients that did not take their word yet.
+        CTL_CESTA_FLUSH_COMPLETE: u32 = 0x20340, unordered;
         /// Force-on gate of a pipe.
         SSPP_CLK_CTRL: u32 = 0x98000, array(6, 0x9000), unordered;
         /// Rectangle multiplexing.
@@ -341,6 +349,12 @@ hw::regs! {
         INTF0_FRAME_COUNT: u32 = 0x0018_e0ac, unordered;
         /// INTF0: line counter.
         INTF0_LINE_COUNT: u32 = 0x0018_e0b0, unordered;
+        /// INTF0: signal to the vote client.
+        INTF0_RSCC_PANIC_CTRL: u32 = 0x0018_e0d0, unordered;
+        /// INTF0: line of the signal.
+        INTF0_RSCC_PANIC_LEVEL: u32 = 0x0018_e0d4, unordered;
+        /// INTF0: first line of a stretched front porch.
+        INTF0_RSCC_PANIC_EXT_VFP_START: u32 = 0x0018_e0d8, unordered;
         /// INTF0: ping-pong input.
         INTF0_MUX: u32 = 0x0018_e25c, unordered;
         /// INTF0: underflow counter.

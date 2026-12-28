@@ -4,7 +4,7 @@ Snapdragon Display Engine 13.0 of SM8850 with the first DSI interface in
 command mode. Two mixers compose half of the panel each and two DSC 1.2
 encoders send one stream. Two further paths send a scene to the
 DisplayPort source or compose one into memory. The caller supplies the link, register windows
-and buffers, and controls clocks, supplies, bandwidth votes, IOMMU, DSI
+and buffers, and controls clocks, supplies, IOMMU, DSI
 host, PHY and panel.
 
 This is a separate crate from `pure-qcom-sde`. Revision 13 moves every
@@ -22,6 +22,34 @@ tree of the phone (`infiniti`, board 24831) enables the register nodes:
 `qcom,sde-kms-hfi`, `qcom,dsi-ctrl-hfi-hw-v2.10` and `qcom,dsi-hfi-phy-v7.2`
 are `status = "disabled"`. `msm_drv.c` picks the interface by the compatible
 string. This driver therefore writes registers.
+
+## Clock and bandwidth votes
+
+A plain RPMh vote does not suffice on this phone. The votes go through
+CESTA, a hardware voter with one client per display path.
+
+* The rate of `disp_cc_mdss_mdp_clk_src` can only be voted for.
+  `dispcc-canoe.c` marks it `HW_CLK_CTRL_MODE` with `clk_rcg2_crmb_ops`,
+  whose `set_rate` and `prepare` write no clock register but send a vote to
+  the display resource manager (`clk_rcg2_vote_bw` in `clk-rcg2.c`). RPMh
+  has no resource for it.
+* The display node of the device tree lists no core clock. Only
+  `qcom,sde_cesta@0x9bd8000` does, and it is enabled. `gki_canoedisp.conf`
+  sets `CONFIG_DRM_SDE_CESTA`.
+* With that node present `sde_core_perf_crtc_update` returns before the
+  RPMh path. Bandwidth is then voted for through the same resource manager.
+  The bus path of the display node only gets its fixed minimum at power-on.
+* Linux programs the voter and a `CTL_CESTA_FLUSH` around every panel
+  frame, and never shows a frame without it.
+
+A software client of the resource manager could hold a fixed clock and
+bandwidth. Linux does so while it sets the display up. No source shows
+that frames work that way, so this crate does not claim it.
+
+`pure-qcom-cesta` drives the voter. It returns a `Flush` that `hand_over`
+of each path writes. `Monitor::arrange` also tells the client at which line
+its votes may change. Without `hand_over` this crate writes none of these registers,
+as for a display whose clock the bootloader left on.
 
 ## Scope and Linux files
 
@@ -76,7 +104,7 @@ Model-only. No hardware has run this code.
 | Tier | Coverage |
 | --- | --- |
 | [T1](tests/properties.rs) | 3 properties: layer bounds, tile storage, encoder latency |
-| [T2](tests/) | 30 tests: register image of the panel, sampled scenes across the seam, firmware takeover, faults, timeouts, lost writes, removal at every access, a monitor beside the panel, pictures composed in memory |
+| [T2](tests/) | 35 tests: register image of the panel, sampled scenes across the seam, firmware takeover, faults, timeouts, lost writes, removal at every access, a monitor beside the panel, pictures composed in memory, frames with hardware votes on all paths |
 | [T3](src/proofs.rs) | 6 Kani harnesses: blend factors, pipe masks, drain mask, split fills, raster lines for all widths, raster frames for totals below 64 |
 
 The model keeps shadow and live banks, starves a halted client and samples
@@ -97,7 +125,7 @@ of the writeback path 544, 272 and 536.
 * DSPP color, demura, SPR, rounded corners, dither and LUT DMA. Linux
   enables sub-pixel rendering for the pentile production panels, so colored
   edges will differ from the stock image.
-* CESTA votes, uidle, system cache, hardware fences, partial update,
+* Auto-refresh together with hardware votes, uidle, system cache, hardware fences, partial update,
   secure sessions, signatures.
 * Dither. A monitor with six or eight bits per component gets truncated
   ten-bit pixels.

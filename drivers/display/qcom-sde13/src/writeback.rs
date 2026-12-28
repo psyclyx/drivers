@@ -2,6 +2,7 @@
 //! linux: sde_encoder_phys_wb.c and sde_hw_wb.c.
 use crate::{
     Error, Frame, Invalid, Pipes, Result, Stage, Timeouts, Wait,
+    arbiter::{self, Flush},
     bus::{self, WRITER},
     format::{Layout, Memory, Packing},
     path::{Path, interrupts, revision},
@@ -128,6 +129,15 @@ impl<M: Mmio, V: Mmio> Writeback<M, V> {
         self.fail(h, r)?;
         enter(h, &mut self.state, Stage::Running);
         Ok(())
+    }
+    /// Hand the next frame, or a stopped path, to its vote client.
+    /// linux: sde_hw_ctl_cesta_flush.
+    pub async fn hand_over(&self, h: &(impl Sleep + Diag), flush: &Flush) -> Result<()> {
+        if !matches!(self.state, Stage::Running | Stage::Stopped) {
+            return Err(Error::Invalid(Invalid::State));
+        }
+        let path = self.path(Rect::from_size(1, 1))?;
+        arbiter::hand_over(h, &self.m, &path.ctl(&self.m), path.index, flush).await
     }
     /// linux: sde_hw_wb_setup_format, sde_hw_wb_roi, sde_hw_wb_setup_qos_lut
     /// and sde_hw_wb_setup_cdp.

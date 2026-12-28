@@ -1,6 +1,8 @@
 //! Control path, bus interface and interrupt ownership.
 use crate::{
-    Error, Fault, Invalid, Result, Unsupported, Wait, bus, compression,
+    Error, Fault, Invalid, Result, Unsupported, Wait,
+    arbiter::{self, Flush},
+    bus, compression,
     mixer::{Frame, MAX_STAGE, VACANT},
     path::Path,
     pipe::{Pipes, Usage, fetching},
@@ -22,7 +24,7 @@ use crate::{
 };
 use dsi::Link;
 use hw::{
-    Barrier, Bound, Diag, Fence, Field, Hal, Mmio, Sleep,
+    Barrier, Bound, Diag, Fence, Field, Hal, Mmio, Sleep, Window,
     lifecycle::enter,
     time::{ms, us},
     wait,
@@ -213,6 +215,7 @@ pub struct Controller<M, V = M> {
     timing: Timing,
     state: State,
     pending: bool,
+    arbitrated: bool,
 }
 impl<M: Mmio, V: Mmio> Controller<M, V> {
     /// Check the configuration without touching either window.
@@ -225,6 +228,7 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
             timing,
             state: State::Attached,
             pending: false,
+            arbitrated: false,
         })
     }
     /// Release both windows.
@@ -439,6 +443,10 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
     /// linux: sde_hw_intf_setup_autorefresh_config.
     pub fn autorefresh(&self, n: u8) -> Result<()> {
         self.available()?;
+        if self.arbitrated {
+            // Linux forces votes for each repeated frame.
+            return Err(Error::Unsupported(Unsupported::Mode));
+        }
         if self.state != State::Running {
             return Err(Error::Invalid(Invalid::State));
         }
@@ -476,6 +484,18 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
         }
         Ok(())
     }
+    /// Hand the next frame, or a stopped path, to its vote client. Votes
+    /// change in hardware from the first call on. Linux does this for every
+    /// frame of a panel. linux: sde_hw_ctl_cesta_flush.
+    pub async fn hand_over(&mut self, h: &(impl Sleep + Diag), flush: &Flush) -> Result<()> {
+        match self.state {
+            State::Stopped => {}
+            _ => self.available()?,
+        }
+        self.arbitrated = true;
+        let ctl = Window::new(&self.m, 0);
+        arbiter::hand_over(h, &self.m, &ctl, 0, flush).await
+    }
     /// Publish one complete frame. The transfer starts at the next tear
     /// window. Keep the old and the new buffers mapped until [Self::poll]
     /// or [Self::on_irq] reports completion.
@@ -489,7 +509,10 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
         if self.repeating()? {
             return Err(Error::Invalid(Invalid::Busy));
         }
-        m.write(CTL_PREPARE, 1);
+        // linux: "avoid ctl-prepare, when cesta is enabled".
+        if !self.arbitrated {
+            m.write(CTL_PREPARE, 1);
+        }
         let path = Path {
             index: 0,
             mixers: 2,

@@ -35,6 +35,9 @@
 //! The paths share interrupt enables and bus words. Never run a setup, stop
 //! or recovery of two paths at once. Frames of different paths may overlap.
 //!
+//! A caller whose votes change in hardware calls `hand_over` before each
+//! frame that comes with a [Flush]. See [arbiter].
+//!
 //! Serialize commits. Complete each with polling or a split [IrqHandle].
 //! Both the old and the new buffers stay mapped until a frame completes.
 //!
@@ -46,6 +49,7 @@
 //! linux: display-drivers/msm/sde and canoe-sde-common.dtsi.
 #![no_std]
 #![forbid(unsafe_code)]
+pub mod arbiter;
 mod bus;
 pub mod compression;
 pub mod ctrl;
@@ -60,6 +64,7 @@ mod proofs;
 pub mod regs;
 pub mod tear;
 pub mod writeback;
+pub use arbiter::Flush;
 pub use ctrl::{Config, Controller, Irq, IrqHandle, Position, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use format::{Footprint, Layout};

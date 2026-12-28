@@ -1,7 +1,9 @@
 //! External monitor on INTF0, the input of the first DisplayPort stream.
 //! linux: sde_encoder_phys_vid.c and sde_hw_intf_setup_timing_engine.
 use crate::{
-    Error, Fault, Frame, Invalid, Pipes, Result, Timeouts, Unsupported, Wait, bus,
+    Error, Fault, Frame, Invalid, Pipes, Result, Timeouts, Unsupported, Wait,
+    arbiter::{self, Flush},
+    bus,
     path::{Path, interrupts, revision},
     pipe::Usage,
     read,
@@ -11,9 +13,9 @@ use crate::{
         INTF0_CONFIG2, INTF0_DISPLAY_DATA_HCTL, INTF0_DISPLAY_HCTL, INTF0_DISPLAY_V_END_F0,
         INTF0_DISPLAY_V_START_F0, INTF0_FRAME_COUNT, INTF0_FRAME_LINE_COUNT_EN, INTF0_HSYNC_CTL,
         INTF0_HSYNC_SKEW, INTF0_LINE_COUNT, INTF0_MUX, INTF0_PANEL_FORMAT, INTF0_POLARITY_CTL,
-        INTF0_TIMING_ENGINE_EN, INTF0_UNDERFLOW_COLOR, INTF0_UNDERRUN_COUNT, INTF0_VSYNC_PERIOD_F0,
-        INTF0_VSYNC_PULSE_WIDTH_F0, INTR_CLEAR, INTR_EN, INTR_STATUS, MIXER, PP_DITHER,
-        PPB_FIFO_SIZE_CFG, PPB_SIZE_OVERLAP,
+        INTF0_RSCC_PANIC_CTRL, INTF0_TIMING_ENGINE_EN, INTF0_UNDERFLOW_COLOR, INTF0_UNDERRUN_COUNT,
+        INTF0_VSYNC_PERIOD_F0, INTF0_VSYNC_PULSE_WIDTH_F0, INTR_CLEAR, INTR_EN, INTR_STATUS, MIXER,
+        PP_DITHER, PPB_FIFO_SIZE_CFG, PPB_SIZE_OVERLAP,
     },
     update,
 };
@@ -170,6 +172,8 @@ pub struct Monitor<M, V = M> {
     raster: Raster,
     state: Stage,
     pending: bool,
+    // Set up ahead of the first frame, for votes in hardware.
+    arranged: bool,
 }
 impl<M: Mmio, V: Mmio> Monitor<M, V> {
     /// Check the configuration without touching either window.
@@ -193,6 +197,7 @@ impl<M: Mmio, V: Mmio> Monitor<M, V> {
             raster,
             state: Stage::Attached,
             pending: false,
+            arranged: false,
         })
     }
     /// Release both windows.
@@ -287,6 +292,42 @@ impl<M: Mmio, V: Mmio> Monitor<M, V> {
         ctl.write(CTL_FLUSH, bits | INTERFACE);
         Ok(())
     }
+    /// Set the path up ahead of [Self::start] when its votes change in
+    /// hardware. Then hand over the first flush of the vote client, let
+    /// the client settle and start.
+    pub async fn arrange(&mut self, h: &(impl Barrier + Sleep + Diag)) -> Result<()> {
+        self.idle()?;
+        let level = arbiter::panic_level(&self.cfg.mode)?;
+        enter(h, &mut self.state, Stage::Starting);
+        let r = self.prepare(h).await;
+        self.fail(h, r)?;
+        arbiter::panic(&self.m, level);
+        self.arranged = true;
+        Ok(())
+    }
+    /// Hand the next frame, or a stopped path, to its vote client.
+    /// linux: sde_hw_ctl_cesta_flush.
+    pub async fn hand_over(&self, h: &(impl Sleep + Diag), flush: &Flush) -> Result<()> {
+        let ready = match self.state {
+            Stage::Starting => self.arranged,
+            state => matches!(state, Stage::Running | Stage::Stopped),
+        };
+        if !ready {
+            return Err(Error::Invalid(Invalid::State));
+        }
+        let path = &self.path;
+        arbiter::hand_over(h, &self.m, &path.ctl(&self.m), path.index, flush).await
+    }
+    fn idle(&self) -> Result<()> {
+        if !matches!(self.state, Stage::Attached | Stage::Stopped) {
+            return Err(Error::Invalid(Invalid::State));
+        }
+        revision(&self.m)?;
+        if read(&self.m, INTF0_TIMING_ENGINE_EN)? & 1 != 0 {
+            return Err(Error::Invalid(Invalid::Busy));
+        }
+        Ok(())
+    }
     /// Start the raster with a first frame. The DisplayPort source must
     /// provide the pixel clock. Continue with [Self::finish].
     pub async fn start(
@@ -294,17 +335,16 @@ impl<M: Mmio, V: Mmio> Monitor<M, V> {
         h: &(impl Barrier + Sleep + Diag),
         frame: &Frame<'_>,
     ) -> Result<()> {
-        if !matches!(self.state, Stage::Attached | Stage::Stopped) {
-            return Err(Error::Invalid(Invalid::State));
+        if !self.arranged {
+            self.idle()?;
         }
         frame.validate(self.path.bounds, self.path.pipes)?;
-        revision(&self.m)?;
-        if read(&self.m, INTF0_TIMING_ENGINE_EN)? & 1 != 0 {
-            return Err(Error::Invalid(Invalid::Busy));
+        if !self.arranged {
+            enter(h, &mut self.state, Stage::Starting);
+            let r = self.prepare(h).await;
+            self.fail(h, r)?;
         }
-        enter(h, &mut self.state, Stage::Starting);
-        let r = self.prepare(h).await;
-        self.fail(h, r)?;
+        self.arranged = false;
         let r = self.publish(h, frame);
         self.fail(h, r)?;
         h.fence(Fence::Full);
@@ -412,6 +452,7 @@ impl<M: Mmio, V: Mmio> Monitor<M, V> {
         p.reset(h, m, t).await?;
         let bits = p.clear(m);
         m.write(INTF0_MUX, 0xf000f);
+        m.write(INTF0_RSCC_PANIC_CTRL, 0);
         p.ctl(m).write(CTL_INTF_FLUSH, 1);
         p.trigger(m, bits | INTERFACE);
         m.write(INTR_CLEAR, OWNED);
@@ -425,6 +466,7 @@ impl<M: Mmio, V: Mmio> Monitor<M, V> {
             return Ok(());
         }
         revision(&self.m)?;
+        self.arranged = false;
         enter(h, &mut self.state, Stage::Stopping);
         let r = self.drain(h).await;
         self.fail(h, r)?;
