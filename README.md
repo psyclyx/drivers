@@ -1,3 +1,4 @@
+| media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
 # drivers
 
 Pure, verified, high-performance Rust reimplementations of Linux device

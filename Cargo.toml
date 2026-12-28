@@ -543,6 +543,8 @@ members = [
   "drivers/uwb/qm35/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
+  "drivers/media/qcom-eva",
+  "drivers/media/qcom-eva/model",
   "drivers/media/qcom-iris",
   "drivers/media/qcom-iris/model",
   "drivers/security/qcom-qce",
@@ -1304,6 +1306,8 @@ qm35 = { package = "pure-qm35", path = "drivers/uwb/qm35" }
 qm35-model = { package = "pure-qm35-model", path = "drivers/uwb/qm35/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
+qcom-eva = { package = "pure-qcom-eva", path = "drivers/media/qcom-eva" }
+qcom-eva-model = { package = "pure-qcom-eva-model", path = "drivers/media/qcom-eva/model" }
 qcom-iris = { package = "pure-qcom-iris", path = "drivers/media/qcom-iris" }
 qcom-iris-model = { package = "pure-qcom-iris-model", path = "drivers/media/qcom-iris/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
