@@ -83,6 +83,60 @@ pub mod client {
     /// Wireless processor.
     pub const WPSS: u16 = 24;
 }
+/// Client IDs of SM8850 (canoe). They count anew in each protocol.
+/// linux: include/dt-bindings/mailbox/qcom-ipcc-canoe.h.
+pub mod canoe {
+    /// MPROC protocol, `qcom,ipcc@1106000`.
+    pub mod mproc {
+        /// Always-on processor.
+        pub const AOP: u16 = 0;
+        /// Trusted world.
+        pub const TZ: u16 = 1;
+        /// Modem.
+        pub const MPSS: u16 = 2;
+        /// Low-power audio.
+        pub const LPASS: u16 = 3;
+        /// Sensor controller.
+        pub const SDC: u16 = 4;
+        /// Compute DSP.
+        pub const CDSP: u16 = 5;
+        /// Application processor.
+        pub const APSS: u16 = 6;
+        /// SoC control processor.
+        pub const SOCCP: u16 = 13;
+        /// Display control processor.
+        pub const DCP: u16 = 14;
+        /// Secure processor.
+        pub const SPSS: u16 = 15;
+        /// Trust management engine.
+        pub const TME: u16 = 16;
+        /// Wireless processor.
+        pub const WPSS: u16 = 17;
+    }
+    /// Compute L0 protocol, `qcom,ipcc_compute_l0@11c3000`.
+    pub mod compute {
+        /// Low-power audio.
+        pub const LPASS: u16 = 1;
+        /// Compute DSP.
+        pub const CDSP: u16 = 2;
+        /// Application processor.
+        pub const APSS: u16 = 3;
+        /// Graphics.
+        pub const GPU: u16 = 4;
+        /// Computer vision.
+        pub const CVP: u16 = 8;
+        /// Camera.
+        pub const CAM: u16 = 9;
+        /// Second camera client.
+        pub const CAM1: u16 = 10;
+        /// Display control processor.
+        pub const DCP: u16 = 11;
+        /// Video.
+        pub const VPU: u16 = 12;
+        /// SoC control processor.
+        pub const SOCCP: u16 = 16;
+    }
+}
 /// MPROC signal IDs.
 pub mod signal {
     /// GLINK or QMP data.

@@ -12,6 +12,11 @@ Based on `drivers/soc/qcom/qcom_ipcc.c` and
 [`drivers/mailbox/qcom-ipcc.c`](https://github.com/torvalds/linux/blob/master/drivers/mailbox/qcom-ipcc.c)
 for explicit acknowledgment mode.
 
+The SM8850 has the same registers, for the `mproc` and the `compute`
+protocol. The `canoe` module names their clients, from
+`include/dt-bindings/mailbox/qcom-ipcc-canoe.h` in the OnePlus SM8850 kernel.
+This use is model-only.
+
 ## Verification and limits
 
 | [T1 properties](tests/protocol.rs) | [T2 model tests](tests/) | [T3 Kani proofs](src/proofs.rs) |
