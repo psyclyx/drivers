@@ -36,6 +36,17 @@ readers belong to the host.
    with `into_buffer`. The host must clear discarded snapshots, exported
    data and returned memory before reuse.
 
+## SM8850
+
+The `qcom,tz-log` node works with the tables above. Its firmware answers
+`Features::query_status`, which can also deny direct access without
+encryption, and an export says whether it wants everything
+(`Shared::export_all`) or only what is new (`Shared::export`). The
+reference is `tz_log/tz_log.c` of `securemsm-kernel` in the
+[SM8850 modules](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850-modules).
+The log of the Trust Management Engine comes from
+[qcom-tme](../../security/qcom-tme/). The node names no resource manager log.
+
 ## Sources
 
 The LineageOS [firmware diagnostic driver](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/firmware/qcom/tz_log.c)
@@ -57,7 +68,7 @@ export. Diagnostic versions 9.2 through 9.4 use wide cursors.
 | SCM | Real SCM controller and simulated endpoint, both public application layouts, opaque export, rejected, lost and cancelled calls |
 | MMIO and DMA | Fence and synchronization audits, removal at 144 image accesses and 34 monitor boundaries over three service scenarios |
 
-Eleven tests and three Kani harnesses cover version selection, cursor
+Thirteen tests and three Kani harnesses cover version selection, cursor
 fields and ring bounds. A host comparison used the LineageOS C record
 definitions to generate 26,936 synthetic pages across the three boot
 and interrupt layouts and the hypervisor ABI. All 121,212 CPU records
@@ -74,5 +85,5 @@ warm-boot accounting.
 
 No physical or production firmware tests. The monitor ABI supports
 up to eight CPUs, sixteen VM labels and thirty-two interrupt records.
-Firmware may update individual counters independently. Polling,
+Firmware may update individual counters independently. Polling, real-time stamps,
 decryption and kernel debug file interfaces are outside the driver.

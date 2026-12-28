@@ -4,7 +4,7 @@ use hw::{BusAddr, Kind, NopHal, dma::HostDma, exec::step, testing::assert_send};
 use proptest::prelude::*;
 use qcom_tzlog::{
     Controller, Cursor, Error, Fault, Features, Invalid, Ownership, Ring, Shared, Snapshot, Source,
-    Target, Unsupported, Width,
+    Target, Unsupported, Width, features::STATUS,
 };
 use qcom_tzlog_model::{Fault as Inject, Model, ModelConfig, RING, SIZE};
 use sim::{DMA_BASE, FlatRegs, Sim};
@@ -293,6 +293,27 @@ fn many_interrupts() {
         if let Ok(p) = parsed {
             p.interrupt(count as u8 - 1).unwrap();
         }
+    }
+}
+
+/// Firmware that answers the status query can deny direct access without
+/// encryption. That must never read as open.
+#[test]
+fn status_policy() {
+    for (status, sealed) in [
+        (0, Some(true)),
+        (1, Some(true)),
+        (2, Some(false)),
+        (3, None),
+    ] {
+        let s = world();
+        let mut monitor = scm_model::Model::default();
+        for word in [0x140_2000, (9 << 22) | (4 << 12), status] {
+            monitor.status(word);
+        }
+        let found = s.run(Features::query_status(&mut monitor, &s));
+        assert_eq!(found.ok().map(|f| f.sealed), sealed, "{status}");
+        assert_eq!(monitor.calls[2].command, STATUS);
     }
 }
 
