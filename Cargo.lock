@@ -6656,6 +6656,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-llcc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-llcc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-llcc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-llcc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-loc"
 version = "0.1.0"
 dependencies = [

@@ -323,6 +323,8 @@ members = [
   "drivers/storage/qcom-ice/model",
   "drivers/platform/qcom-ipcc",
   "drivers/platform/qcom-ipcc/model",
+  "drivers/platform/qcom-llcc",
+  "drivers/platform/qcom-llcc/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
@@ -1082,6 +1084,8 @@ qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
+qcom-llcc = { package = "pure-qcom-llcc", path = "drivers/platform/qcom-llcc" }
+qcom-llcc-model = { package = "pure-qcom-llcc-model", path = "drivers/platform/qcom-llcc/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
