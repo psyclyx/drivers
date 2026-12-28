@@ -6963,6 +6963,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pcie"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-probe",
+ "pure-qcom-pcie-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pcie-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-qcom-pcie",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-pdphy"
 version = "0.1.0"
 dependencies = [

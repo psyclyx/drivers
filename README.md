@@ -60,6 +60,7 @@ Each row links to a driver or family crate and its model where available.
 | i2c | [`pure-qcom-cci`](drivers/i2c/qcom-cci/) | Qualcomm camera control interface I2C master and synchronized writes + [`pure-qcom-cci-model`](drivers/i2c/qcom-cci/model/) |
 | i2c | [`pure-qcom-i2c-pmic`](drivers/i2c/qcom-i2c-pmic/) | Qualcomm I2C PMIC bridge and interrupt concentrator + [`pure-qcom-i2c-pmic-model`](drivers/i2c/qcom-i2c-pmic/model/) |
 | pci | [`pure-exynos-pcie`](drivers/pci/exynos-pcie/) | Samsung Exynos Gen3 PCIe root complex, PHY, iATU, MSI and link power + [`pure-exynos-pcie-model`](drivers/pci/exynos-pcie/model/) |
+| pci | [`pure-qcom-pcie`](drivers/pci/qcom-pcie/) | Qualcomm SM8850 PCIe root complex: PHY sequence, state manager program, ECAM, stream table, link power, speed changes and hand-over while the system sleeps (`drivers/pci/controller/pci-msm.c`) + [`pure-qcom-pcie-model`](drivers/pci/qcom-pcie/model/); model-only |
 | pci | [`pure-s51xx-pcie`](drivers/pci/s51xx-pcie/) | Samsung S51xx external modem PCIe endpoint + [`pure-s51xx-pcie-model`](drivers/pci/s51xx-pcie/model/) |
 | serial | [`pure-pl011`](drivers/serial/pl011/) | Arm PrimeCell PL011 UART with the ST, NVIDIA and SBSA variants (`drivers/tty/serial/amba-pl011.c`) + [`pure-pl011-model`](drivers/serial/pl011/model/) |
 | serial | [`pure-uart8250`](drivers/serial/uart8250/) | 8250/16550-family UART: autoconfig, startup, termios, FIFO data path (`drivers/tty/serial/8250/8250_port.c`, `8250_pci.c` class rows) + [`pure-uart8250-model`](drivers/serial/uart8250/model/) |

@@ -387,6 +387,8 @@ members = [
   "drivers/media/qcom-csiphy/model",
   "drivers/pci/exynos-pcie",
   "drivers/pci/exynos-pcie/model",
+  "drivers/pci/qcom-pcie",
+  "drivers/pci/qcom-pcie/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
@@ -1148,6 +1150,8 @@ qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy"
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
 exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
 exynos-pcie-model = { package = "pure-exynos-pcie-model", path = "drivers/pci/exynos-pcie/model" }
+qcom-pcie = { package = "pure-qcom-pcie", path = "drivers/pci/qcom-pcie" }
+qcom-pcie-model = { package = "pure-qcom-pcie-model", path = "drivers/pci/qcom-pcie/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
