@@ -6488,6 +6488,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-icc-rpmh"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-probe",
+ "pure-qcom-icc-rpmh-model",
+ "pure-qcom-rpmh-rsc-model",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icc-rpmh-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-qcom-icc-rpmh",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ice"
 version = "0.1.0"
 dependencies = [

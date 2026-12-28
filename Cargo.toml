@@ -426,6 +426,8 @@ members = [
   "drivers/media/qcom-cpas/model",
   "drivers/clock/qcom-rpmcc",
   "drivers/clock/qcom-rpmcc/model",
+  "drivers/clock/qcom-rpmhcc",
+  "drivers/clock/qcom-rpmhcc/model",
   "drivers/power/qcom-rpm-regulator",
   "drivers/power/qcom-rpm-regulator/model",
   "drivers/media/qcom-ope",
@@ -1190,6 +1192,8 @@ qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
 qcom-cpas-model = { package = "pure-qcom-cpas-model", path = "drivers/media/qcom-cpas/model" }
 qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
 qcom-rpmcc-model = { package = "pure-qcom-rpmcc-model", path = "drivers/clock/qcom-rpmcc/model" }
+qcom-rpmhcc = { package = "pure-qcom-rpmhcc", path = "drivers/clock/qcom-rpmhcc" }
+qcom-rpmhcc-model = { package = "pure-qcom-rpmhcc-model", path = "drivers/clock/qcom-rpmhcc/model" }
 qcom-rpm-regulator = { package = "pure-qcom-rpm-regulator", path = "drivers/power/qcom-rpm-regulator" }
 qcom-rpm-regulator-model = { package = "pure-qcom-rpm-regulator-model", path = "drivers/power/qcom-rpm-regulator/model" }
 qcom-ope = { package = "pure-qcom-ope", path = "drivers/media/qcom-ope" }

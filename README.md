@@ -88,6 +88,7 @@ Each row links to a driver or family crate and its model where available.
 | clock | [`pure-qcom-cc`](drivers/clock/qcom-cc/) | Qualcomm Holi GCC, DISPCC and GPUCC clocks, resets and frequency measurement + [`pure-qcom-cc-model`](drivers/clock/qcom-cc/model/) |
 | clock | [`pure-qcom-epss`](drivers/clock/qcom-epss/) | Qualcomm EPSS CPU performance domains and CPUCP L3 votes + [`pure-qcom-epss-model`](drivers/clock/qcom-epss/model/) |
 | clock | [`pure-qcom-rpmcc`](drivers/clock/qcom-rpmcc/) | Qualcomm SMD RPM clock and oscillator votes + [`pure-qcom-rpmcc-model`](drivers/clock/qcom-rpmcc/model/) |
+| clock | [`pure-qcom-rpmhcc`](drivers/clock/qcom-rpmhcc/) | Qualcomm RPMh oscillator, clock buffer and IPA clock votes for SM8850 + [`pure-qcom-rpmhcc-model`](drivers/clock/qcom-rpmhcc/model/) |
 | clock | [`pure-s5910`](drivers/clock/s5910/) | S5910 SPMI DCXO buffer power sequences + [`pure-s5910-model`](drivers/clock/s5910/model/) |
 | irq | [`pure-apic`](drivers/irq/apic/) | x86 local APIC (xAPIC MMIO, x2APIC MSRs behind a caller trait), its timer and IPIs, and the I/O APIC (`arch/x86/kernel/apic/{apic,io_apic,ipi,x2apic_*}.c`) + [`pure-apic-model`](drivers/irq/apic/model/) |
 | irq | [`pure-gic`](drivers/irq/gic/) | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic{-v3,,-common}.c`) + [`pure-gic-model`](drivers/irq/gic/model/) |
