@@ -79,3 +79,46 @@ fn split_fill() {
         .is_some_and(|(r, out)| inside(r, x - side as i32 * i32::from(width), y) != out);
     assert_eq!(drawn, inside(rect, x, y) != exterior);
 }
+
+fn raster([hd, hs, he, ht]: [u16; 4], [vd, vs, ve, vt]: [u16; 4], wide: bool) {
+    let mode = fb::Mode {
+        clock_khz: 1,
+        hdisplay: hd,
+        hsync_start: hs,
+        hsync_end: he,
+        htotal: ht,
+        vdisplay: vd,
+        vsync_start: vs,
+        vsync_end: ve,
+        vtotal: vt,
+        interlace: false,
+        phsync: kani::any(),
+        pvsync: kani::any(),
+        width_mm: 0,
+        height_mm: 0,
+    };
+    if let Ok(r) = crate::Raster::calculate(&mode, wide) {
+        let (last, first) = (r.columns >> 16, r.columns & 0xffff);
+        assert_eq!((last + 1 - first) << u32::from(wide), u32::from(hd));
+        assert_eq!(last + 1, r.hsync >> 16);
+        assert!(r.hsync & 0xffff <= first);
+        assert!(r.start <= r.end && r.pulse <= r.start);
+        assert!(r.polarity < 4);
+    }
+}
+/// The active area of any line ends it, after the sync pulse. The frame
+/// has 2250 lines.
+#[kani::proof]
+#[kani::solver(cadical)]
+fn raster_lines() {
+    raster(kani::any(), [2160, 2168, 2178, 2250], kani::any());
+}
+/// The fields of a frame are in order. The products limit this proof to
+/// totals below 64.
+#[kani::proof]
+#[kani::solver(cadical)]
+fn raster_frames() {
+    let (h, v): ([u16; 4], [u16; 4]) = (kani::any(), kani::any());
+    kani::assume(h[3] < 64 && v[3] < 64);
+    raster(h, v, kani::any());
+}

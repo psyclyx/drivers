@@ -1,8 +1,9 @@
 //! Control path, bus interface and interrupt ownership.
 use crate::{
-    Error, Fault, Invalid, Result, Unsupported, Wait, compression,
+    Error, Fault, Invalid, Result, Unsupported, Wait, bus, compression,
     mixer::{Frame, MAX_STAGE, VACANT},
-    pipe::{Pipes, fetching},
+    path::Path,
+    pipe::{Pipes, Usage, fetching},
     read,
     regs::{
         CTL_CDM_ACTIVE, CTL_CWB_ACTIVE, CTL_DSC_FLUSH, CTL_FETCH_PIPE_ACTIVE, CTL_FLUSH,
@@ -13,12 +14,8 @@ use crate::{
         INTF_TEAR_TEAR_CHECK_EN, INTF_UNDERRUN_COUNT, INTR_CLEAR, INTR_EN, INTR_STATUS,
         INTR2_CLEAR, INTR2_EN, INTR2_STATUS, LM_BLEND0_FG_SRC_SEL, LM_BLEND0_OP,
         LM1_BLEND0_FG_SRC_SEL, LM1_BLEND0_OP, MDSS_HW_VERSION, MIXER, PIPE, PP_DITHER,
-        PPB_FIFO_SIZE_CFG, PPB_SIZE_OVERLAP, SSPP_CLK_CTRL, SSPP_UBWC_ERROR_STATUS, STAGE,
-        TEAR_INTR_CLEAR, TEAR_INTR_EN, TEAR_INTR_STATUS, UBWC_CTRL_2, UBWC_DEC_HW_VERSION,
-        UBWC_PREDICTION_MODE, UBWC_STATIC, VBIF_IN_RD_LIM_CONF0, VBIF_OUT_AXI_AINNERSHARED,
-        VBIF_OUT_AXI_AMEMTYPE_CONF0, VBIF_OUT_AXI_ASHARED, VBIF_XIN_CLR_ERR, VBIF_XIN_HALT_CTRL0,
-        VBIF_XIN_HALT_CTRL1, VBIF_XIN_PND_ERR, VBIF_XIN_SRC_ERR, VBIF_XINL_QOS_LVL_REMAP,
-        VBIF_XINL_QOS_RP_REMAP,
+        PPB_FIFO_SIZE_CFG, PPB_SIZE_OVERLAP, SSPP_UBWC_ERROR_STATUS, STAGE, TEAR_INTR_CLEAR,
+        TEAR_INTR_EN, TEAR_INTR_STATUS,
     },
     tear::{self, EXTERNAL, Tear, Timing},
     update,
@@ -82,6 +79,11 @@ impl Timeouts {
         frame: Bound::new(ms(84), us(50)),
         halt: Bound::new(us(0x4000), us(501)),
     };
+    pub(crate) fn valid(&self) -> bool {
+        [self.reset, self.frame, self.halt]
+            .iter()
+            .all(|b| !b.poll.is_zero() && !b.limit.is_zero())
+    }
 }
 
 /// Controller configuration.
@@ -113,13 +115,7 @@ impl Config {
     }
     /// Compute the pacing and check every other setting.
     pub fn validate(&self) -> Result<Timing> {
-        let t = self.timeouts;
-        if !matches!(self.bank, 2 | 3)
-            || self.pipes == Pipes::NONE
-            || [t.reset, t.frame, t.halt]
-                .iter()
-                .any(|b| b.poll.is_zero() || b.limit.is_zero())
-        {
+        if !matches!(self.bank, 2 | 3) || self.pipes == Pipes::NONE || !self.timeouts.valid() {
             return Err(Error::Invalid(Invalid::Config));
         }
         let timing = Timing::calculate(&self.link, self.tear)?;
@@ -325,76 +321,10 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
         .map_err(Into::into);
         self.fail(h, r)
     }
-    async fn halt(&self, h: &(impl Sleep + Diag), clients: u32) -> Result<()> {
-        update(&self.vbif, VBIF_XIN_HALT_CTRL0, clients, clients)?;
-        let mask = clients << 16;
-        wait::until(h, Wait::Halt, self.cfg.timeouts.halt, || {
-            match read(&self.vbif, VBIF_XIN_HALT_CTRL1) {
-                Ok(v) if v & mask != mask => None,
-                Ok(_) => Some(Ok(())),
-                Err(e) => Some(Err(e)),
-            }
-        })
-        .await?
-    }
-    fn clocks(&self, on: bool) -> Result<()> {
-        for p in self.cfg.pipes.iter() {
-            update(
-                &self.m,
-                SSPP_CLK_CTRL.at(p as usize, PIPE),
-                1,
-                u32::from(on),
-            )?;
-        }
-        Ok(())
-    }
-    /// linux: sde_vbif_init_memtypes, sde_vbif_set_ot_limit and
-    /// sde_vbif_set_qos_remap. A new read limit needs halted clients.
-    async fn bus(&self, h: &(impl Sleep + Diag)) -> Result<()> {
-        let v = &self.vbif;
-        let clients = self.cfg.pipes.clients();
-        for p in self.cfg.pipes.iter() {
-            let xin = p.client();
-            let (word, shift) = ((xin / 8) as usize, (xin % 8) * 4);
-            update(
-                v,
-                VBIF_OUT_AXI_AMEMTYPE_CONF0.at(word, 4),
-                7 << shift,
-                3 << shift,
-            )?;
-            // linux: qcom,sde-vbif-qos-rt-remap.
-            for (level, priority) in [4u32, 4, 5, 5, 5, 5, 5, 6].into_iter().enumerate() {
-                for r in [VBIF_XINL_QOS_RP_REMAP, VBIF_XINL_QOS_LVL_REMAP] {
-                    update(v, r.at(level * 2 + word, 4), 7 << shift, priority << shift)?;
-                }
-            }
-            let shift = (xin % 4) * 8;
-            update(
-                v,
-                VBIF_IN_RD_LIM_CONF0.at((xin / 4) as usize, 4),
-                0xff << shift,
-                0x28 << shift,
-            )?;
-        }
-        update(v, VBIF_OUT_AXI_ASHARED, clients, 0)?;
-        update(v, VBIF_OUT_AXI_AINNERSHARED, clients, 0)?;
-        self.halt(h, clients).await?;
-        v.write(VBIF_XIN_CLR_ERR, clients);
-        update(v, VBIF_XIN_HALT_CTRL0, clients, 0)
-    }
-    /// linux: sde_hw_setup_ubwc_static, sde_encoder_helper_split_config
-    /// and sde_hw_ctl_intf_cfg_v1.
+    /// linux: sde_encoder_helper_split_config and sde_hw_ctl_intf_cfg_v1.
     fn display(&self, h: &impl Barrier) -> Result<()> {
         let m = &self.m;
-        // Swizzle levels two and three, static bank spread and macro tiles.
-        m.write(
-            UBWC_STATIC,
-            6 | (1 << 3) | (u32::from(self.cfg.bank) << 4) | (1 << 12),
-        );
-        if read(m, UBWC_DEC_HW_VERSION)? >> 28 == 6 {
-            m.write(UBWC_CTRL_2, 5);
-            m.write(UBWC_PREDICTION_MODE, 1);
-        }
+        bus::layout(m, self.cfg.bank)?;
         m.write(CTL_TOP, 0xf000_0000 | (1 << 17));
         for r in [
             CTL_WB_ACTIVE,
@@ -432,9 +362,11 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
             return Err(Error::Invalid(Invalid::Busy));
         }
         let r = async {
-            self.clocks(true)?;
-            self.bus(h).await?;
-            self.clocks(false)?;
+            let (m, p) = (&self.m, self.cfg.pipes);
+            bus::clocks(m, p, true)?;
+            let limit = self.cfg.timeouts.halt;
+            bus::setup(h, &self.vbif, p, Usage::Portrait, false, limit).await?;
+            bus::clocks(m, p, false)?;
             self.display(h)
         }
         .await;
@@ -533,13 +465,7 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
     }
     /// Report and clear errors of the owned bus clients and decoders.
     pub fn check_bus(&self) -> Result<()> {
-        let v = &self.vbif;
-        let errors =
-            (read(v, VBIF_XIN_PND_ERR)? | read(v, VBIF_XIN_SRC_ERR)?) & self.cfg.pipes.clients();
-        if errors != 0 {
-            v.write(VBIF_XIN_CLR_ERR, errors);
-            return Err(Error::Device(Fault::Bus(errors)));
-        }
+        bus::errors(&self.vbif, self.cfg.pipes.clients())?;
         for p in self.cfg.pipes.iter() {
             let r = SSPP_UBWC_ERROR_STATUS.at(p as usize, PIPE);
             let status = read(&self.m, r)? & 0x7fff_ffff;
@@ -564,7 +490,14 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
             return Err(Error::Invalid(Invalid::Busy));
         }
         m.write(CTL_PREPARE, 1);
-        let flush = frame.program(m, self.timing.bounds)?;
+        let path = Path {
+            index: 0,
+            mixers: 2,
+            bounds: self.timing.bounds,
+            pipes: self.cfg.pipes,
+            usage: Usage::Portrait,
+        };
+        let flush = frame.program(m, &path)?;
         m.write(CTL_INTF_FLUSH, 2);
         m.write(CTL_DSC_FLUSH, 3);
         m.write(INTR2_CLEAR, DONE);
@@ -636,7 +569,7 @@ impl<M: Mmio, V: Mmio> Controller<M, V> {
         tear::disable(m)?;
         // The bootloader may use pipes this controller does not own.
         let clients = self.cfg.pipes.clients() | fetching(read(m, CTL_FETCH_PIPE_ACTIVE)?);
-        self.halt(h, clients).await?;
+        bus::halt(h, &self.vbif, clients, self.cfg.timeouts.halt).await?;
         for (op, source) in [
             (LM_BLEND0_OP, LM_BLEND0_FG_SRC_SEL),
             (LM1_BLEND0_OP, LM1_BLEND0_FG_SRC_SEL),

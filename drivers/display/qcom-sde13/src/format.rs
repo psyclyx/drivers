@@ -26,6 +26,18 @@ pub struct Packing {
 }
 
 impl Packing {
+    /// Encode a linear destination. Alpha is written as a constant.
+    /// linux: sde_hw_wb_setup_format.
+    pub fn write(f: Format) -> Result<Self> {
+        let source = Self::calculate(f, Layout::Linear)?;
+        let deep = source.format >> 14 & 1;
+        let wide = u32::from(f.cpp() == 4);
+        Ok(Self {
+            format: source.format & !(1 << 8 | 1 << 14) | (wide * (1 << 8 | 1 << 14)) | deep << 21,
+            unpack: source.unpack,
+            decoder: 0,
+        })
+    }
     /// Encode a pixel format. Color components are eight or ten bits wide.
     pub fn calculate(f: Format, layout: Layout) -> Result<Self> {
         // The unpack order uses component numbers G=0, B=1, R=2 and A=3

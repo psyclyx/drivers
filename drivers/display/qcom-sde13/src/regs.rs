@@ -10,8 +10,16 @@ pub const STAGE: usize = 0x30;
 pub const ENCODER: usize = 0x100;
 /// Distance between their wrappers.
 pub const WRAPPER: usize = 0x80;
+/// Distance between control paths.
+pub const CTL: usize = 0x1000;
+/// Distance between pairs of mixers.
+pub const PAIR: usize = 2 * MIXER;
+/// Distance between pixel mergers.
+pub const MERGE: usize = 0x1000;
 hw::regs! {
-    /// CTL0, DMA0 to DMA5, LM0, LM1, PP0, PP1, DSC0, DSC1 and INTF1.
+    /// CTL0, DMA0 to DMA5, LM0, LM1, PP0, PP1, DSC0, DSC1, INTF1, INTF0,
+    /// the mergers and WB2. The other paths see their CTL, mixers and
+    /// ping-pong buffers at the offsets of the first path.
     pub map SDE {
         /// Core revision.
         MDSS_HW_VERSION: u32 = 0x00000, unordered;
@@ -38,9 +46,9 @@ hw::regs! {
         /// Interface mode.
         CTL_TOP: u32 = 0x20014, unordered;
         /// Publish shadow banks.
-        CTL_FLUSH: u32 = 0x20018, unordered;
+        CTL_FLUSH: u32 = 0x20018;
         /// Trigger command transfer.
-        CTL_START: u32 = 0x2001c, unordered;
+        CTL_START: u32 = 0x2001c;
         /// Reset request.
         CTL_SW_RESET: u32 = 0x20030, unordered;
         /// Arm shadow configuration.
@@ -59,8 +67,12 @@ hw::regs! {
         CTL_CDM_ACTIVE: u32 = 0x200f8, unordered;
         /// Pipes that fetch.
         CTL_FETCH_PIPE_ACTIVE: u32 = 0x200fc, unordered;
+        /// Merger update mask.
+        CTL_MERGE_3D_FLUSH: u32 = 0x20100, unordered;
         /// Compressor update mask.
         CTL_DSC_FLUSH: u32 = 0x20104, unordered;
+        /// Writeback update mask.
+        CTL_WB_FLUSH: u32 = 0x20108, unordered;
         /// Interface update mask.
         CTL_INTF_FLUSH: u32 = 0x20110, unordered;
         /// Pipes that reach a mixer.
@@ -177,6 +189,58 @@ hw::regs! {
         LM1_FG_COLOR_FILL_SIZE: u32 = 0x0010_c054, array(11, 0x30), unordered;
         /// Solid origin of the right mixer.
         LM1_FG_COLOR_FILL_XY: u32 = 0x0010_c058, array(11, 0x30), unordered;
+        /// Row interleaving of a pair of mixers.
+        MERGE_3D_MUX: u32 = 0x0016_4000, array(3, 0x1000), unordered;
+        /// Merger enable.
+        MERGE_3D_MODE: u32 = 0x0016_4004, array(3, 0x1000), unordered;
+        /// WB2: pixel format.
+        WB_DST_FORMAT: u32 = 0x0016_f000, unordered;
+        /// WB2: compression.
+        WB_DST_OP_MODE: u32 = 0x0016_f004, unordered;
+        /// WB2: component order.
+        WB_DST_PACK_PATTERN: u32 = 0x0016_f008, unordered;
+        /// WB2: first plane address.
+        WB_DST0_ADDR: u32 = 0x0016_f00c, unordered;
+        /// WB2: second plane address.
+        WB_DST1_ADDR: u32 = 0x0016_f010, unordered;
+        /// WB2: third plane address.
+        WB_DST2_ADDR: u32 = 0x0016_f014, unordered;
+        /// WB2: fourth plane address.
+        WB_DST3_ADDR: u32 = 0x0016_f018, unordered;
+        /// WB2: pitches of planes zero and one.
+        WB_DST_YSTRIDE0: u32 = 0x0016_f01c, unordered;
+        /// WB2: pitches of planes two and three.
+        WB_DST_YSTRIDE1: u32 = 0x0016_f020, unordered;
+        /// WB2: bytes per clock of a rotation.
+        WB_TS_WR_CLIENT: u32 = 0x0016_f040, unordered;
+        /// WB2: compressed write options.
+        WB_DST_WRITE_CONFIG: u32 = 0x0016_f048, unordered;
+        /// WB2: written dimensions.
+        WB_OUT_SIZE: u32 = 0x0016_f074, unordered;
+        /// WB2: alpha of opaque pixels.
+        WB_ALPHA_X_VALUE: u32 = 0x0016_f078, unordered;
+        /// WB2: overflow threshold.
+        WB_DANGER_LUT: u32 = 0x0016_f084, unordered;
+        /// WB2: safe threshold.
+        WB_SAFE_LUT: u32 = 0x0016_f088, unordered;
+        /// WB2: danger and safe enable.
+        WB_QOS_CTRL: u32 = 0x0016_f090, unordered;
+        /// WB2: request priority low.
+        WB_CREQ_LUT_0: u32 = 0x0016_f098, unordered;
+        /// WB2: request priority high.
+        WB_CREQ_LUT_1: u32 = 0x0016_f09c, unordered;
+        /// WB2: ping-pong input.
+        WB_MUX: u32 = 0x0016_f150, unordered;
+        /// WB2: force-on gate.
+        WB_CLK_CTRL: u32 = 0x0016_f178, unordered;
+        /// WB2: address protection per plane.
+        WB_DST_ADDR_SW_STATUS: u32 = 0x0016_f2b0, unordered;
+        /// WB2: prefetch options.
+        WB_CDP_CNTL: u32 = 0x0016_f2b4, unordered;
+        /// WB2: image dimensions.
+        WB_OUT_IMAGE_SIZE: u32 = 0x0016_f2c0, unordered;
+        /// WB2: position in the image.
+        WB_OUT_XY: u32 = 0x0016_f2c4, unordered;
         /// Coupling of the two encoders.
         DSC_CMN_MAIN_CNF: u32 = 0x0018_2000, unordered;
         /// Encoder output buffer.
@@ -233,6 +297,54 @@ hw::regs! {
         DSC_4HS_MERGE_EN: u32 = 0x0018_2f10, array(2, 0x80), unordered;
         /// Merge padding.
         DSC_4HS_MERGE_CFG: u32 = 0x0018_2f14, array(2, 0x80), unordered;
+        /// INTF0: timing engine enable.
+        INTF0_TIMING_ENGINE_EN: u32 = 0x0018_e000;
+        /// INTF0: active windows and early fetch.
+        INTF0_CONFIG: u32 = 0x0018_e004, unordered;
+        /// INTF0: line period and sync pulse.
+        INTF0_HSYNC_CTL: u32 = 0x0018_e008, unordered;
+        /// INTF0: frame period.
+        INTF0_VSYNC_PERIOD_F0: u32 = 0x0018_e00c, unordered;
+        /// INTF0: vertical sync pulse.
+        INTF0_VSYNC_PULSE_WIDTH_F0: u32 = 0x0018_e014, unordered;
+        /// INTF0: first displayed clock.
+        INTF0_DISPLAY_V_START_F0: u32 = 0x0018_e01c, unordered;
+        /// INTF0: last displayed clock.
+        INTF0_DISPLAY_V_END_F0: u32 = 0x0018_e024, unordered;
+        /// INTF0: first active clock.
+        INTF0_ACTIVE_V_START_F0: u32 = 0x0018_e02c, unordered;
+        /// INTF0: last active clock.
+        INTF0_ACTIVE_V_END_F0: u32 = 0x0018_e034, unordered;
+        /// INTF0: displayed columns.
+        INTF0_DISPLAY_HCTL: u32 = 0x0018_e03c, unordered;
+        /// INTF0: active columns.
+        INTF0_ACTIVE_HCTL: u32 = 0x0018_e040, unordered;
+        /// INTF0: border color.
+        INTF0_BORDER_COLOR: u32 = 0x0018_e044, unordered;
+        /// INTF0: color without input.
+        INTF0_UNDERFLOW_COLOR: u32 = 0x0018_e048, unordered;
+        /// INTF0: sync skew.
+        INTF0_HSYNC_SKEW: u32 = 0x0018_e04c, unordered;
+        /// INTF0: sync polarities.
+        INTF0_POLARITY_CTL: u32 = 0x0018_e050, unordered;
+        /// INTF0: data window and wide output.
+        INTF0_CONFIG2: u32 = 0x0018_e060, unordered;
+        /// INTF0: columns with data.
+        INTF0_DISPLAY_DATA_HCTL: u32 = 0x0018_e064, unordered;
+        /// INTF0: columns with compressed data.
+        INTF0_ACTIVE_DATA_HCTL: u32 = 0x0018_e068, unordered;
+        /// INTF0: component depth.
+        INTF0_PANEL_FORMAT: u32 = 0x0018_e090, unordered;
+        /// INTF0: counter enable.
+        INTF0_FRAME_LINE_COUNT_EN: u32 = 0x0018_e0a8, unordered;
+        /// INTF0: frame counter.
+        INTF0_FRAME_COUNT: u32 = 0x0018_e0ac, unordered;
+        /// INTF0: line counter.
+        INTF0_LINE_COUNT: u32 = 0x0018_e0b0, unordered;
+        /// INTF0: ping-pong input.
+        INTF0_MUX: u32 = 0x0018_e25c, unordered;
+        /// INTF0: underflow counter.
+        INTF0_UNDERRUN_COUNT: u32 = 0x0018_e268, unordered;
         /// Compressed and wide output.
         INTF_CONFIG2: u32 = 0x0018_f060, unordered;
         /// Frame counter.
@@ -288,6 +400,8 @@ hw::regs! {
     pub map VBIF {
         /// Outstanding reads, four clients in a word.
         VBIF_IN_RD_LIM_CONF0: u32 = 0x00b0, array(4, 4), unordered;
+        /// Outstanding writes, four clients in a word.
+        VBIF_IN_WR_LIM_CONF0: u32 = 0x00c0, array(4, 4), unordered;
         /// Memory type, eight clients in a word.
         VBIF_OUT_AXI_AMEMTYPE_CONF0: u32 = 0x0160, array(2, 4), unordered;
         /// Outer shareable clients.

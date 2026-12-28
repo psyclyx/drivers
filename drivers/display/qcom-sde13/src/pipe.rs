@@ -19,6 +19,17 @@ use scanout::{Alpha, Blend, Layer, Rect};
 /// Widest fetch, from qcom,sde-sspp-linewidth.
 pub const MAX_WIDTH: u32 = 5120;
 
+/// What a path is used for, which selects the rows of the QoS tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Usage {
+    /// Raster no wider than high.
+    Portrait,
+    /// Raster wider than high.
+    Landscape,
+    /// No deadline.
+    Offline,
+}
+
 /// Source pipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -136,7 +147,7 @@ impl<'a> Plane<'a> {
         Ok(())
     }
     /// The frame was checked before. Nothing here waits.
-    pub(crate) fn program(&self, m: &impl Mmio) -> Result<()> {
+    pub(crate) fn program(&self, m: &impl Mmio, usage: Usage) -> Result<()> {
         let l = self.layer;
         let i = self.pipe as usize;
         let w = |r: hw::Reg<u32>, v: u32| m.write(r.at(i, PIPE), v);
@@ -189,12 +200,17 @@ impl<'a> Plane<'a> {
         // Prefetch 64 lines ahead, with metadata and tiles if compressed.
         w(SSPP_CDP_CNTL, 9 | (u32::from(tiled) * 6));
         // linux: qcom,sde-danger-lut, safe-lut and creq-lut. The realtime rows
-        // for linear and tiled buffers of a portrait display are equal.
-        w(SSPP_DANGER_LUT, 0xffff);
-        w(SSPP_SAFE_LUT, 0xff00);
-        w(SSPP_CREQ_LUT_0, 0x4455_6666);
-        w(SSPP_CREQ_LUT_1, 0x0011_2233);
-        w(SSPP_QOS_CTRL, 1);
+        // for linear and tiled buffers are equal.
+        let (danger, safe, low, high, enable) = match usage {
+            Usage::Portrait => (0xffff, 0xff00, 0x4455_6666, 0x0011_2233, 1),
+            Usage::Landscape => (0xffff, 0xfff0, 0x4455_6666, 0x0011_2233, 1),
+            Usage::Offline => (0, 0xffff, 0, 0, 0),
+        };
+        w(SSPP_DANGER_LUT, danger);
+        w(SSPP_SAFE_LUT, safe);
+        w(SSPP_CREQ_LUT_0, low);
+        w(SSPP_CREQ_LUT_1, high);
+        w(SSPP_QOS_CTRL, enable);
         Ok(())
     }
 }

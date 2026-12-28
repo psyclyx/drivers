@@ -2,6 +2,7 @@
 //! linux: sde_crtc.c _sde_crtc_blend_setup_mixer and sde_hw_lm.c.
 use crate::{
     Error, Invalid, Result, Unsupported,
+    path::Path,
     pipe::{Pipes, Plane, origin, size},
     regs::{
         CTL_FETCH_PIPE_ACTIVE, CTL_LAYER_ACTIVE, CTL_PIPE_ACTIVE, LM_BG_SRC_SEL,
@@ -190,19 +191,25 @@ impl Frame<'_> {
         }
         Ok(())
     }
+    /// Update bits of CTL and its two mixers. linux: mixer_tbl.
+    pub(crate) const fn flush(index: usize) -> u32 {
+        (1 << 17) | [3 << 6, 3 << 8, 1 << 10 | 1 << 20][index]
+    }
     /// Write shadow registers and return the flush bits they need.
-    pub(crate) fn program(&self, m: &impl Mmio, bounds: Rect) -> Result<u32> {
-        // CTL itself, LM0 and LM1.
-        let mut flush = (1 << 17) | (3 << 6);
+    pub(crate) fn program(&self, m: &impl Mmio, path: &Path) -> Result<u32> {
+        let (count, bounds) = (path.mixers, path.bounds);
+        let mut flush = Self::flush(path.index);
         let mut pipes = Pipes::NONE;
         for p in self.planes {
-            p.program(m)?;
+            p.program(m, path.usage)?;
             pipes = pipes.with(p.pipe);
             flush |= p.pipe.flush();
         }
+        let ctl = path.ctl(m);
+        let m = &path.pair(m);
         let [gb, ra] = self.border.pack();
-        for i in 0..2 {
-            let part = half(bounds, i);
+        for i in 0..count {
+            let part = if count == 2 { half(bounds, i) } else { bounds };
             m.write(LM_OUT_SIZE.at(i, MIXER), size(part));
             m.write(LM_BORDER_COLOR_0.at(i, MIXER), gb);
             m.write(LM_BORDER_COLOR_1.at(i, MIXER), ra);
@@ -237,9 +244,9 @@ impl Frame<'_> {
             }
             m.write(LM_OP_MODE.at(i, MIXER), (i as u32) << 31);
         }
-        m.write(CTL_LAYER_ACTIVE, 3);
-        m.write(CTL_PIPE_ACTIVE, pipes.active());
-        m.write(CTL_FETCH_PIPE_ACTIVE, pipes.active());
+        ctl.write(CTL_LAYER_ACTIVE, ((1 << count) - 1) << path.buffer());
+        ctl.write(CTL_PIPE_ACTIVE, pipes.active());
+        ctl.write(CTL_FETCH_PIPE_ACTIVE, pipes.active());
         Ok(flush)
     }
 }
