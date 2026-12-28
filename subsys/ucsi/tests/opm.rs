@@ -12,11 +12,15 @@ use ucsi_model::{Connector, Fault as Failure, Model, ModelConfig, attached};
 fn sim() -> Sim<FlatRegs> {
     Sim::new(FlatRegs::new(0), DMA_BASE)
 }
+/// Every test future ends within two virtual minutes.
+fn run<T>(h: &Sim<FlatRegs>, f: impl Future<Output = T>) -> T {
+    h.run_within(ms(120_000), f).expect("future hung")
+}
 fn online(cfg: ModelConfig) -> (Sim<FlatRegs>, Model, Opm) {
     let h = sim();
     let mut m = Model::new(cfg);
     let mut opm = Opm::new(Timeouts::LINUX);
-    h.run(opm.start(&mut m, &h)).unwrap();
+    run(&h, opm.start(&mut m, &h)).unwrap();
     m.commands.clear();
     (h, m, opm)
 }
@@ -31,7 +35,7 @@ fn start_resets_then_enables_supported_notifications() {
             ..ModelConfig::default()
         });
         let mut opm = Opm::new(Timeouts::LINUX);
-        let cap = h.run(opm.start(&mut m, &h)).unwrap();
+        let cap = run(&h, opm.start(&mut m, &h)).unwrap();
         // The reserved top bit of the connector count is dropped.
         assert_eq!((cap.connectors, opm.version()), (1, version));
         let ops: Vec<u8> = m.commands.iter().map(|c| c.opcode()).collect();
@@ -50,11 +54,11 @@ fn start_resets_then_enables_supported_notifications() {
             m.enabled() & notify::SINK_PATH != 0,
             version >= Version::V2_0
         );
-        assert_eq!(h.run(opm.start(&mut m, &h)), Err(Invalid::State.into()));
-        h.run(opm.stop(&mut m, &h)).unwrap();
+        assert_eq!(run(&h, opm.start(&mut m, &h)), Err(Invalid::State.into()));
+        run(&h, opm.stop(&mut m, &h)).unwrap();
         assert_eq!((m.enabled(), opm.state()), (0, State::Stopped));
-        assert_eq!(h.run(opm.poll(&mut m, &h)), Err(Invalid::State.into()));
-        h.run(opm.start(&mut m, &h)).unwrap();
+        assert_eq!(run(&h, opm.poll(&mut m, &h)), Err(Invalid::State.into()));
+        run(&h, opm.start(&mut m, &h)).unwrap();
     }
 }
 #[test]
@@ -67,7 +71,7 @@ fn unknown_versions_and_empty_platforms_are_rejected() {
         });
         let mut opm = Opm::new(Timeouts::LINUX);
         assert_eq!(
-            h.run(opm.start(&mut m, &h)),
+            run(&h, opm.start(&mut m, &h)),
             Err(Unsupported::Version(raw).into())
         );
         assert_eq!(opm.state(), State::Failed);
@@ -78,33 +82,36 @@ fn unknown_versions_and_empty_platforms_are_rejected() {
         ..ModelConfig::default()
     });
     let mut opm = Opm::new(Timeouts::LINUX);
-    assert_eq!(h.run(opm.start(&mut m, &h)), Err(Fault::Empty.into()));
+    assert_eq!(run(&h, opm.start(&mut m, &h)), Err(Fault::Empty.into()));
 }
 #[test]
 fn change_is_acknowledged_once_after_delivery() {
     let (h, mut m, mut opm) = online(ModelConfig::default());
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(None));
-    assert_eq!(h.run(opm.change(&mut m, &h, 1)), Err(Invalid::State.into()));
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(None));
+    assert_eq!(
+        run(&h, opm.change(&mut m, &h, 1)),
+        Err(Invalid::State.into())
+    );
     m.event(1, attached(0x1234_5678));
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(Some(1)));
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(Some(1)));
     // Reading the status alone leaves the change pending.
-    h.run(opm.status(&mut m, &h, 1)).unwrap();
+    run(&h, opm.status(&mut m, &h, 1)).unwrap();
     assert_eq!(m.changed(), 1);
     m.inject(Failure::Error(ErrorStatus(ErrorStatus::COMMUNICATION)));
     assert_eq!(
-        h.run(opm.change(&mut m, &h, 1)),
+        run(&h, opm.change(&mut m, &h, 1)),
         Err(Fault::Command(ErrorStatus(ErrorStatus::COMMUNICATION)).into())
     );
     assert_eq!(m.changed(), 1);
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(Some(1)));
-    let s = h.run(opm.change(&mut m, &h, 1)).unwrap();
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(Some(1)));
+    let s = run(&h, opm.change(&mut m, &h, 1)).unwrap();
     assert!(s.connected());
     assert_eq!(s.changes(), change::CONNECT | change::POWER_MODE);
     assert_eq!((s.power(), s.role()), (PowerMode::Pd, PowerRole::Sink));
     assert_eq!((s.request(), s.battery()), (0x1234_5678, 1));
     assert_eq!((s.reversed(), s.measured()), (Some(false), None));
     assert_eq!(m.changed(), 0);
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(None));
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(None));
 }
 #[test]
 fn objects_and_modes_are_read_in_batches() {
@@ -120,17 +127,21 @@ fn objects_and_modes_are_read_in_batches() {
             ..ModelConfig::default()
         });
         let mut out = [9; 7];
-        let n = h
-            .run(opm.pdos(&mut m, &h, 1, true, PowerRole::Source, &mut out))
-            .unwrap();
+        let n = run(
+            &h,
+            opm.pdos(&mut m, &h, 1, true, PowerRole::Source, &mut out),
+        )
+        .unwrap();
         assert_eq!((n, out), (6, [1, 2, 3, 4, 5, 6, 0]));
         let mut all = Vec::new();
         loop {
             let mut pair = [AltMode::default(); 2];
             let at = all.len() as u8;
-            let n = h
-                .run(opm.alt_modes(&mut m, &h, 1, Recipient::Sop, at, &mut pair))
-                .unwrap();
+            let n = run(
+                &h,
+                opm.alt_modes(&mut m, &h, 1, Recipient::Sop, at, &mut pair),
+            )
+            .unwrap();
             if n == 0 {
                 break;
             }
@@ -145,7 +156,10 @@ fn objects_and_modes_are_read_in_batches() {
         ..ModelConfig::default()
     });
     assert_eq!(
-        h.run(opm.pdos(&mut m, &h, 1, true, PowerRole::Source, &mut [0; 7])),
+        run(
+            &h,
+            opm.pdos(&mut m, &h, 1, true, PowerRole::Source, &mut [0; 7])
+        ),
         Err(Unsupported::Feature(Capability::PDOS).into())
     );
     assert_eq!(m.commands, []);
@@ -153,11 +167,9 @@ fn objects_and_modes_are_read_in_batches() {
 #[test]
 fn role_and_reset_commands() {
     let (h, mut m, mut opm) = online(ModelConfig::default());
-    h.run(opm.set_data_role(&mut m, &h, 1, DataRole::Device))
-        .unwrap();
-    h.run(opm.set_power_role(&mut m, &h, 1, PowerRole::Source))
-        .unwrap();
-    h.run(opm.reset_connector(&mut m, &h, 1, true)).unwrap();
+    run(&h, opm.set_data_role(&mut m, &h, 1, DataRole::Device)).unwrap();
+    run(&h, opm.set_power_role(&mut m, &h, 1, PowerRole::Source)).unwrap();
+    run(&h, opm.reset_connector(&mut m, &h, 1, true)).unwrap();
     let sent: Vec<u64> = m.commands.iter().step_by(2).map(|c| c.raw()).collect();
     assert_eq!(sent, [0x0301_0009, 0x0281_000b, 0x0001_0003]);
     assert_eq!(
@@ -172,10 +184,10 @@ fn role_and_reset_commands() {
         Command::reset_connector(Version::V2_0, 1, false).raw(),
         0x0081_0003
     );
-    assert_eq!(h.run(opm.connector(&mut m, &h, 1)).unwrap().modes(), 0xe4);
+    assert_eq!(run(&h, opm.connector(&mut m, &h, 1)).unwrap().modes(), 0xe4);
     for n in [0, 2, 127, 255] {
         assert_eq!(
-            h.run(opm.status(&mut m, &h, n)),
+            run(&h, opm.status(&mut m, &h, n)),
             Err(Invalid::Connector(n).into())
         );
     }
@@ -185,47 +197,49 @@ fn busy_silent_unsupported_and_hung_commands() {
     let (h, mut m, mut opm) = online(ModelConfig::default());
     m.inject(Failure::Unsupported);
     assert_eq!(
-        h.run(opm.status(&mut m, &h, 1)),
+        run(&h, opm.status(&mut m, &h, 1)),
         Err(Unsupported::Command(0x12).into())
     );
     // A lost notification is found by the last read after the bound.
     m.inject(Failure::Silent);
     let before = h.now();
-    h.run(opm.status(&mut m, &h, 1)).unwrap();
+    run(&h, opm.status(&mut m, &h, 1)).unwrap();
     assert!(h.now().since(before) >= ms(10_000));
     m.commands.clear();
     m.inject(Failure::Busy);
-    assert_eq!(h.run(opm.status(&mut m, &h, 1)), Err(Fault::Busy.into()));
+    assert_eq!(run(&h, opm.status(&mut m, &h, 1)), Err(Fault::Busy.into()));
     let ops: Vec<u8> = m.commands.iter().map(|c| c.opcode()).collect();
     assert_eq!(ops, [0x12, 2, 4]);
     assert_eq!(opm.state(), State::Online);
     m.inject(Failure::Bogus(9));
-    h.run(opm.set_data_role(&mut m, &h, 1, DataRole::Host))
-        .unwrap();
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(None));
+    run(&h, opm.set_data_role(&mut m, &h, 1, DataRole::Host)).unwrap();
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(None));
     m.inject(Failure::Length(3));
     assert_eq!(
-        h.run(opm.status(&mut m, &h, 1)),
+        run(&h, opm.status(&mut m, &h, 1)),
         Err(Fault::Protocol.into())
     );
     m.inject(Failure::Hang);
     assert!(matches!(
-        h.run(opm.status(&mut m, &h, 1)),
+        run(&h, opm.status(&mut m, &h, 1)),
         Err(Error::Timeout { .. })
     ));
     assert_eq!(opm.state(), State::Failed);
-    assert_eq!(h.run(opm.status(&mut m, &h, 1)), Err(Error::Gone));
-    h.run(opm.start(&mut m, &h)).unwrap();
+    assert_eq!(run(&h, opm.status(&mut m, &h, 1)), Err(Error::Gone));
+    run(&h, opm.start(&mut m, &h)).unwrap();
 }
 #[test]
 fn cancelled_command_needs_a_restart() {
     let (h, mut m, mut opm) = online(ModelConfig::default());
     m.inject(Failure::Hang);
     assert!(h.run_within(ms(50), opm.status(&mut m, &h, 1)).is_none());
-    assert_eq!(h.run(opm.status(&mut m, &h, 1)), Err(Invalid::State.into()));
-    assert_eq!(h.run(opm.poll(&mut m, &h)), Err(Invalid::State.into()));
-    h.run(opm.start(&mut m, &h)).unwrap();
-    h.run(opm.status(&mut m, &h, 1)).unwrap();
+    assert_eq!(
+        run(&h, opm.status(&mut m, &h, 1)),
+        Err(Invalid::State.into())
+    );
+    assert_eq!(run(&h, opm.poll(&mut m, &h)), Err(Invalid::State.into()));
+    run(&h, opm.start(&mut m, &h)).unwrap();
+    run(&h, opm.status(&mut m, &h, 1)).unwrap();
 }
 fn session(remove: Option<u64>) -> (u64, Result<(), Kind>) {
     let h = sim();
@@ -277,8 +291,8 @@ proptest! {
         let (h, mut m, mut opm) = online(ModelConfig::default());
         m.event(1, raw);
         m.inject(Failure::Length(len));
-        prop_assert_eq!(h.run(opm.poll(&mut m, &h)), Ok(Some(1)));
-        match h.run(opm.change(&mut m, &h, 1)) {
+        prop_assert_eq!(run(&h, opm.poll(&mut m, &h)), Ok(Some(1)));
+        match run(&h, opm.change(&mut m, &h, 1)) {
             Ok(s) => {
                 prop_assert!(len >= 9);
                 prop_assert_eq!(s.request().to_le_bytes(), [raw[4], raw[5], raw[6], raw[7]]);
