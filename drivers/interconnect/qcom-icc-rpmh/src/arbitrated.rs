@@ -100,10 +100,21 @@ impl<const N: usize> Arbitrated<N> {
         slot: usize,
         bw: Bandwidth,
     ) -> Result<()> {
+        self.set_all(crm, h, [slot], [bw]).await
+    }
+    /// Replace the requests of several slots at once, for instance those
+    /// of the idle and the busy state of a display block.
+    pub async fn set_all<C: Crm + ?Sized, H: Sleep + Diag + ?Sized, const P: usize>(
+        &mut self,
+        crm: &mut C,
+        h: &H,
+        slots: [usize; P],
+        bw: [Bandwidth; P],
+    ) -> Result<()> {
         if self.state != State::Running {
             return Err(Invalid::State.into());
         }
-        let edits = self.table.edit([slot], [bw])?;
+        let edits = self.table.edit(slots, bw)?;
         let mask = self.table.crossed(&edits);
         let want = self.table.votes(mask, &edits);
         let mask = self.table.changed(mask, &want);
@@ -139,6 +150,10 @@ impl<const N: usize> Arbitrated<N> {
     /// A borrowed path for one slot.
     pub fn port(&mut self, slot: usize) -> ArbitratedPort<'_, N> {
         ArbitratedPort { voter: self, slot }
+    }
+    /// Several slots as one borrowed path.
+    pub fn group<const P: usize>(&mut self, slots: [usize; P]) -> ArbitratedGroup<'_, N, P> {
+        ArbitratedGroup { voter: self, slots }
     }
     async fn send<C: Crm + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -193,5 +208,23 @@ impl<C: Crm + ?Sized, const N: usize> Path<C> for ArbitratedPort<'_, N> {
         bw: Bandwidth,
     ) -> Result<()> {
         self.voter.set(crm, h, self.slot, bw).await
+    }
+}
+/// Several paths of an [`Arbitrated`] voter.
+pub struct ArbitratedGroup<'a, const N: usize, const P: usize> {
+    voter: &'a mut Arbitrated<N>,
+    slots: [usize; P],
+}
+impl<C: Crm + ?Sized, const N: usize, const P: usize> Path<C, [Bandwidth; P]>
+    for ArbitratedGroup<'_, N, P>
+{
+    type Error = Error;
+    async fn request<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        crm: &mut C,
+        h: &H,
+        bw: [Bandwidth; P],
+    ) -> Result<()> {
+        self.voter.set_all(crm, h, self.slots, bw).await
     }
 }

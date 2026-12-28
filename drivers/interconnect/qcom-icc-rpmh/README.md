@@ -44,7 +44,7 @@ Where it differs from Linux:
 | Rounding, batches | T3 | two Kani proofs |
 | Tables, routes | T1 | model tests against the counts of `canoe.c` |
 | Votes | T1 | property test against a direct evaluation |
-| Boot, sharing, failure, camera, arbiters, QoS | T2 | model tests |
+| Boot, sharing, failure, camera, arbiters, two states in one resource, QoS | T2 | model tests |
 | Path through the RSC, QoS registers | T2 | audit and removal at every access |
 
 Also a `Send` test, a WASI demo and a Criterion benchmark.

@@ -411,3 +411,35 @@ proptest! {
         }
     }
 }
+/// The idle and the busy state of a display block change in one request.
+#[test]
+fn display_states_together() {
+    let s = sim();
+    let t = database(&[], None);
+    let mut crm = Crm::default();
+    let mut c = Arbitrated::<2>::new(Arbiter::Display(1)).unwrap();
+    c.start(&s, &Db::new(t.as_slice()).unwrap()).unwrap();
+    for slot in 0..2u8 {
+        c.bind(
+            slot.into(),
+            id::MASTER_MDP_DISP_CRM_HW_1,
+            id::SLAVE_EBI1_DISP_CRM_HW_1,
+            Scope::state(slot).unwrap(),
+        )
+        .unwrap();
+    }
+    let bw = Bandwidth::kbps(8_000_000, 8_000_000);
+    let mut pair = c.group([0, 1]);
+    let both = pair.request(&mut crm, &s, [Bandwidth::ZERO, bw]);
+    run(&s, both).unwrap();
+    assert_eq!(crm.votes.len(), 2 * 5);
+    let empty = |v: &rpmh::crm::Vote| Vote::decode(v.data) == Vote::default();
+    assert!(crm.votes.iter().all(|v| v.state == 1 || empty(v)));
+    assert!(crm.votes.iter().any(|v| v.state == 1 && !empty(v)));
+    crm.votes.clear();
+    run(&s, c.group([0, 1]).request(&mut crm, &s, [bw, bw])).unwrap();
+    assert!(!crm.votes.is_empty() && crm.votes.iter().all(|v| v.state == 0));
+    let mut same = c.group([1, 1]);
+    let twice = same.request(&mut crm, &s, [bw, bw]);
+    assert!(run(&s, twice).is_err());
+}
