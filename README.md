@@ -200,6 +200,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-tfe1080`](drivers/media/qcom-tfe1080/) | Qualcomm TFE 1080 and VFE lite 1080 write masters: raw, statistics and focus outputs to memory + [`pure-qcom-tfe1080-model`](drivers/media/qcom-tfe1080/model/) |
 | media | [`pure-qcom-tpg`](drivers/media/qcom-tpg/) | Qualcomm CSI-2 test pattern generator 1.0.1 and 1.0.4 + [`pure-qcom-tpg-model`](drivers/media/qcom-tpg/model/) |
 | media | [`pure-qcom-vidc`](drivers/media/qcom-vidc/) | Qualcomm Venus AR50 Lite HFI video encoder and decoder + [`pure-qcom-vidc-model`](drivers/media/qcom-vidc/model/) |
+| media | [`pure-tof8806`](drivers/media/tof8806/) | ams OSRAM TOF8806 time-of-flight ranging sensor + [`pure-tof8806-model`](drivers/media/tof8806/model/) |
 | media | [`pure-uvc`](drivers/media/uvc/) | USB Video Class 1.0/1.1/1.5 over [`pure-usb`](subsys/usb/): VC/VS descriptor parsing and the chain scan, `uvc_ids` (86 rows) and `uvc_ctrls` (43 rows) tables, probe/commit negotiation with Linux's fix-ups, altsetting selection, isochronous and bulk payload reassembly into caller frame buffers, controls, the status endpoint (`drivers/media/usb/uvc/`) + [`pure-uvc-model`](drivers/media/uvc/model/) (camera with YUYV/NV12/MJPEG/H.264); model-only (QEMU has no UVC device) |
 
 #### Networking · Ethernet and modem data paths (19)
