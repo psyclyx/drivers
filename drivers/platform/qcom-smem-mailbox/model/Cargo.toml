@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-smem-mailbox-model"
+description = "Device model for pure-qcom-smem-mailbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_smem_mailbox_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-smem-mailbox"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-smem-model.workspace = true
+
+[dev-dependencies]
+qcom-smem.workspace = true
+qcom-smem-mailbox.workspace = true
+
+[lints]
+workspace = true
