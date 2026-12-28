@@ -50,6 +50,23 @@ and [the QMI wire tables](https://github.com/LineageOS/android_kernel_oneplus_sm
   recovery, `transport` lends the same domain and mutable channel.
   Keep the peer quiescent while reinitializing and reattaching the SMMU.
 
+## SM8850
+
+The service of the OnePlus 15 kernel speaks the same UAUDIO v01 messages
+with the same layout in the DSP domain, so it is a configuration of this
+crate. Its devicetree gives stream ID `0x0b` and interrupter 2
+(`usb_audio_qmi_dev`), and the event page is at `0x1000`. The Linux side
+moved from the vendor xHCI hooks to the `xhci-sideband` API:
+
+- An endpoint is claimed before its ring is handed out and released again
+  after it stopped. `Platform::prepare` and `Platform::quiesce` are these
+  two points.
+- When the host frees a transfer ring in use, the DSP receives the
+  disconnect indication (`uaudio_sb_notifier`). Call `disconnect` before
+  the ring goes away.
+- The vendor sets a 5 ms delay after control messages for all headsets.
+  This is a quirk of the USB class driver on the host.
+
 ## Verification
 
 | Component | Tier | Evidence |
@@ -60,7 +77,7 @@ and [the QMI wire tables](https://github.com/LineageOS/android_kernel_oneplus_sm
 | SMMUv2 v500 | T2 | Hardware table walks for all four QMI extents, delayed invalidation recovery, sync and fence audits, removal at 127 accesses |
 | USB | T2 | Enumerate, bind and open real USB audio and xHCI drivers against UAC1 and UAC2 device models. Lend actual rings, verify remote playback, feedback and capture on a secondary interrupter, reclaim and close |
 
-37 tests. The WASI example lends and returns a PCM stream. Debug x86-64
+38 tests. The WASI example lends and returns a PCM stream. Debug x86-64
 Send futures for service, disconnect and shutdown measure 976, 1160
 and 344 bytes with the IOMMU model. With the SMMU driver over ZeroMmio,
 HostDma and NopHal they measure 1376, 1560 and 744 bytes. Criterion targets QMI request decoding and mapping
