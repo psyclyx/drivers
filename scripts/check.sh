@@ -113,9 +113,11 @@ if (( ! fast )); then
           printf '    %-20s %s\n' "$c" "$(grep -E '^Complete -' "target/kani/logs/$c.log" | tail -1)"
         else
           rm -f "target/kani/stamps/$c"
-          printf '    %-20s FAILED (see target/kani/logs/%s.log)\n' "$c" "$c"
-          grep -E 'Verification failed|FAILED|error' "target/kani/logs/$c.log" | head -5
+          # First, and whatever the log says: a proof that was killed leaves no
+          # line to find, and an unrecorded failure would pass the gate.
           echo "$c" >> "$fp_file.failed"
+          printf '    %-20s FAILED (see target/kani/logs/%s.log)\n' "$c" "$c"
+          grep -E 'Verification failed|FAILED|error' "target/kani/logs/$c.log" | head -5 || true
         fi
       ) &
     done
