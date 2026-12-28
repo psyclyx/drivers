@@ -436,6 +436,8 @@ members = [
   "drivers/media/qcom-ope/model",
   "drivers/interconnect/qcom-icc",
   "drivers/interconnect/qcom-icc/model",
+  "drivers/interconnect/qcom-icc-rpmh",
+  "drivers/interconnect/qcom-icc-rpmh/model",
   "drivers/sensors/google-usf",
   "drivers/sensors/google-usf/model",
   "drivers/power/qcom-gdsc",
@@ -1204,6 +1206,8 @@ qcom-ope = { package = "pure-qcom-ope", path = "drivers/media/qcom-ope" }
 qcom-ope-model = { package = "pure-qcom-ope-model", path = "drivers/media/qcom-ope/model" }
 qcom-icc = { package = "pure-qcom-icc", path = "drivers/interconnect/qcom-icc" }
 qcom-icc-model = { package = "pure-qcom-icc-model", path = "drivers/interconnect/qcom-icc/model" }
+qcom-icc-rpmh = { package = "pure-qcom-icc-rpmh", path = "drivers/interconnect/qcom-icc-rpmh" }
+qcom-icc-rpmh-model = { package = "pure-qcom-icc-rpmh-model", path = "drivers/interconnect/qcom-icc-rpmh/model" }
 google-usf = { package = "pure-google-usf", path = "drivers/sensors/google-usf" }
 google-usf-model = { package = "pure-google-usf-model", path = "drivers/sensors/google-usf/model" }
 qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
