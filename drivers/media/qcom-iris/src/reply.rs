@@ -91,8 +91,9 @@ pub enum Event {
     Settings(Result<Format>),
     /// The pause arrived without a buffer.
     End(End),
-    /// The firmware dropped its reference to a released picture. The
-    /// reservation has ended.
+    /// The firmware dropped its reference to a picture. The reservation has
+    /// ended, or it ends with the release when the client still holds the
+    /// picture.
     Retired(Ticket),
     /// The firmware gave up the session.
     Failed(Error),
@@ -184,13 +185,17 @@ impl<D: DmaBuffer, const N: usize> Instance<D, N> {
             End::Settings => (f.change, &mut f.change_last),
             End::Drain => (f.drain, &mut f.drain_last),
         };
-        if !pending || *last || !f.input_held {
+        // A drain can overtake a settings change. The resume after the change
+        // then releases the input before the drain ends, and the vendor check
+        // would refuse the marker. The end of the drain holds the input again.
+        if !pending || *last || !(f.input_held || matches!(end, End::Drain)) {
             return Err(Fault::Unexpected(match end {
                 End::Settings => information::PSC_LAST,
                 End::Drain => information::DRAIN_LAST,
             }));
         }
         *last = true;
+        f.input_held = true;
         f.output_held = true;
         Ok(())
     }
@@ -329,9 +334,14 @@ impl<D: DmaBuffer, const N: usize> Instance<D, N> {
             return alone;
         };
         if frame.ownership != Ownership::Device {
-            // The last use of a delivered picture ended.
+            // The last use of a delivered picture ended. A retirement under
+            // way ends with its own answer.
             // linux: handle_non_read_only_buffer
-            if decoding && !has(bit::READONLY) && frame.ownership == Ownership::Reference {
+            if decoding
+                && !has(bit::READONLY)
+                && frame.ownership.retained()
+                && self.retiring & frame.ticket.bit() == 0
+            {
                 return if end.is_some() {
                     self.retired(frame.ticket).and(alone)
                 } else {
@@ -340,8 +350,10 @@ impl<D: DmaBuffer, const N: usize> Instance<D, N> {
             }
             return alone;
         }
+        // The notice of a dropped reference can cross the recycling.
+        // linux: handle_output_buffer ignores an unknown index
         if buffer.index as usize != frame.ticket.index() {
-            return Err(Fault::Lease);
+            return alone;
         }
         let retained = decoding && has(bit::READONLY) && end.is_none();
         // References live in the work memory when the output is a copy.

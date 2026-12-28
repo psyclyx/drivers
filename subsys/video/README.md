@@ -61,7 +61,7 @@ delays the write until its last read.
 | DMA ordering | T3 | Simulated device copy and clean fence and sync audits across an intervening doorbell |
 | Invariants | T3 | Six Kani harnesses for ranges, cursor placement, crop bounds, reference lifetime and invalid completions |
 
-Thirteen tests include four generated properties. The Criterion target
+Seventeen tests include four generated properties. The Criterion target
 compiles a reference-picture round trip. No benchmark numbers are
 available. Queue operations are synchronous.
 

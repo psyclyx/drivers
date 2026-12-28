@@ -1,7 +1,7 @@
 //! Sessions of the firmware: buffers, streaming state and scripted pictures.
 use crate::{Check, HISTORY, Model, Seen, protocol::packet};
 use sim::Ctx;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use vidc_hfi::gen2::{
     Payload, Sequence,
     id::{buffer_firmware as fw, buffer_host as host, command, information, property as p},
@@ -96,6 +96,8 @@ pub(crate) struct Stream {
     paused: [bool; 3],
     // Addresses the firmware still reads, oldest first.
     references: VecDeque<u64>,
+    // Every address that was a reference in this session.
+    known: BTreeSet<u64>,
 }
 impl Stream {
     fn word(&self, port: u32, code: u32) -> Option<u32> {
@@ -216,7 +218,8 @@ impl Model {
         }
         let referenced = stream.references.contains(&lease.address);
         if lease.flags & host::RELEASE != 0 {
-            if !referenced || s.flags & 2 == 0 {
+            // The host may ask while the notice of the end is on its way.
+            if !stream.known.contains(&lease.address) || s.flags & 2 == 0 {
                 return Err("release of an unknown reference");
             }
             stream.references.retain(|a| *a != lease.address);
@@ -493,13 +496,17 @@ impl Model {
         }
         let stream = self.sessions.get_mut(&id).ok_or("session")?;
         let mut flags = 0;
+        let mut dropped = None;
         if item.reference {
             flags = fw::READONLY;
             stream.references.push_back(output.address);
+            stream.known.insert(output.address);
             if stream.references.len() > self.cfg.references {
-                stream.references.pop_front();
+                dropped = stream.references.pop_front();
             }
         }
+        // A buffer that is queued again needs no notice.
+        let dropped = dropped.filter(|a| stream.output.iter().all(|l| l.address != *a));
         let lease = Lease {
             start: 0,
             bytes: data.len() as u32,
@@ -522,7 +529,25 @@ impl Model {
             &description(sink, &lease, flags),
         ));
         self.reply(id, &packets);
+        if let Some(address) = dropped {
+            self.unreferenced(id, address);
+        }
         Ok(true)
+    }
+    // Notice that a delivered picture is not a reference any more. It names
+    // no queued buffer.
+    fn unreferenced(&mut self, session: u32, address: u64) {
+        let lease = Lease {
+            index: u32::MAX,
+            address,
+            size: 0,
+            start: 0,
+            bytes: 0,
+            timestamp: 0,
+            flags: 0,
+        };
+        let words = description(RAW, &lease, 0);
+        self.reply(session, &[packet(command::BUFFER, 1, 5, RAW, 0, &words)]);
     }
     /// Drop the firmware reference to a picture that is not queued.
     pub fn forget(&mut self, cx: &mut Ctx, session: u32, address: u64) -> bool {
@@ -534,17 +559,7 @@ impl Model {
         if stream.references.len() == before {
             return false;
         }
-        let lease = Lease {
-            index: 0,
-            address,
-            size: 0,
-            start: 0,
-            bytes: 0,
-            timestamp: 0,
-            flags: 0,
-        };
-        let words = description(RAW, &lease, 0);
-        self.reply(session, &[packet(command::BUFFER, 1, 5, RAW, 0, &words)]);
+        self.unreferenced(session, address);
         self.publish(cx);
         true
     }

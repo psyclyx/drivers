@@ -157,7 +157,7 @@ fn intra_period_holds_whole_groups() {
 }
 /// Packed quantizers keep their fields apart.
 #[kani::proof]
-#[kani::unwind(2)]
+#[kani::unwind(5)]
 fn quantizer_fields_stay_apart() {
     let q = crate::Quantizers {
         i: kani::any(),
@@ -175,7 +175,7 @@ fn quantizer_fields_stay_apart() {
 }
 /// Every reply crosses off exactly one expectation.
 #[kani::proof]
-#[kani::unwind(3)]
+#[kani::unwind(4)]
 fn replies_match_once() {
     use crate::{Operation, Pending};
     use vidc_hfi::gen2::Port;

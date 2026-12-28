@@ -171,9 +171,11 @@ fn every_wrong_message_fails_only_its_session() {
         });
     }
     // Payload beyond the buffer, wrong slot and wrong address.
-    for (index, shift, bytes, dead) in
-        [(1, 0, u32::MAX, true), (5, 0, 0, true), (1, 4096, 0, false)]
-    {
+    for (index, shift, bytes, dead) in [
+        (1, 0, u32::MAX, true),
+        (5, 0, 0, false),
+        (1, 4096, 0, false),
+    ] {
         with(stream(), async |s, c, id| {
             running(s, c, id).await;
             let address = s.with_device(|m, _| {
@@ -189,7 +191,11 @@ fn every_wrong_message_fails_only_its_session() {
                 let event = next(s, c, id).await;
                 assert_eq!(event, Ok(Event::Failed(Fault::Lease.into())));
             } else {
-                // Linux ignores a picture nobody queued.
+                // Linux ignores a picture nobody queued. Nothing is lost.
+                let mut view = c.session(id).unwrap();
+                let queued = qcom_iris::Session::frames(&mut view, Port::Output);
+                let queued = queued.state().pending();
+                assert_eq!(queued.count_ones(), 1);
                 assert_eq!(c.poll(s), Ok(None));
             }
         });
