@@ -39,6 +39,7 @@ members = [
   "spec/protobuf",
   "spec/qca-fw",
   "spec/rpmh-stats",
+  "spec/cmd-db",
   "spec/jpeg",
   "spec/mdt",
   "spec/fastrpc",
@@ -799,6 +800,7 @@ binary64 = { package = "pure-binary64", path = "spec/binary64" }
 protobuf = { package = "pure-protobuf", path = "spec/protobuf" }
 qca-fw = { package = "pure-qca-fw", path = "spec/qca-fw" }
 rpmh-stats = { package = "pure-rpmh-stats", path = "spec/rpmh-stats" }
+cmd-db = { package = "pure-cmd-db", path = "spec/cmd-db" }
 jpeg = { package = "pure-jpeg", path = "spec/jpeg" }
 mdt = { package = "pure-mdt", path = "spec/mdt" }
 fastrpc = { package = "pure-fastrpc", path = "spec/fastrpc" }

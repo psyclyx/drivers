@@ -447,6 +447,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-sms`](spec/sms/) | Short messages of 3GPP TS 23.040: delivered, submitted and reported ones, and their alphabets |
 | [`pure-rpmb`](spec/rpmb/) | Legacy JEDEC replay protected memory block frames, routing and response validation + [`pure-rpmb-model`](spec/rpmb/model/) |
 | [`pure-rpmh-stats`](spec/rpmh-stats/) | Qualcomm RPMh subsystem sleep statistics records |
+| [`pure-cmd-db`](spec/cmd-db/) | Qualcomm RPMh command database |
 | [`pure-rtc`](spec/rtc/) | Real-time-clock vocabulary: `RtcTime`, seconds ↔ date over the proleptic Gregorian calendar, leap years, weekday, BCD (`drivers/rtc/lib.c`, `include/linux/bcd.h`) |
 | [`pure-s10b`](spec/s10b/) | Samsung split 8+2 ten-bit image storage and plane arithmetic |
 | [`pure-sbwc`](spec/sbwc/) | Samsung block compression pitch, planes and allocation geometry |
