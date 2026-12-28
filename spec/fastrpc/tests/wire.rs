@@ -1,7 +1,7 @@
 //! Packed packet vectors and peer-supplied data.
 use fastrpc::{
-    Class, Context, Domain, Error, Invocation, MAX_SEQUENCE, NOTIFY, Page, Protocol, Reply,
-    Scalars, Signal,
+    Class, Context, Domain, Error, Incoming, Invocation, MAX_SEQUENCE, NOTIFY, Page, Process,
+    Protocol, Reply, Scalars, Signal, signal,
 };
 use proptest::prelude::*;
 const DOWN: Protocol = Protocol::Downstream;
@@ -127,4 +127,41 @@ proptest! {
  prop_assert_eq!(Reply::parse(&out[..n]),Ok(reply));
  }
  }
+}
+#[test]
+fn packets_without_a_call() {
+    const NEW: Protocol = Protocol::Modern;
+    let raw = signal(0x0102_0304, 1023);
+    assert_eq!(raw, [0xff, 3, 0, 0, 4, 3, 2, 1]);
+    assert_eq!(
+        Incoming::parse(NEW, &raw),
+        Ok(Incoming::Signal {
+            client: 0x0102_0304,
+            number: 1023
+        })
+    );
+    assert_eq!(Incoming::parse(DOWN, &raw), Err(Error::Length));
+    let mut raw = [0xee; 24];
+    raw[..8].copy_from_slice(&NOTIFY.to_le_bytes());
+    raw[8..20].copy_from_slice(&[4, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
+    for (n, state) in [
+        Process::Up,
+        Process::Exit,
+        Process::Killed,
+        Process::Exception,
+        Process::Other(4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        raw[16] = n as u8;
+        assert_eq!(
+            Incoming::parse(NEW, &raw),
+            Ok(Incoming::Status { client: 9, state })
+        );
+    }
+    let reply = Reply::normal(Context::new(NEW, 3, 1023, Domain::User, true).unwrap(), -5);
+    let mut raw = [0; 24];
+    let n = reply.write(&mut raw).unwrap();
+    assert_eq!(Incoming::parse(NEW, &raw[..n]), Ok(Incoming::Reply(reply)));
 }
