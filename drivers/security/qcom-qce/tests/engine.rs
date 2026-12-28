@@ -2,11 +2,11 @@
 mod common;
 #[path = "engine/power.rs"]
 mod power;
-use common::{bring_up, config, hash, submit, world, world_with};
+use common::{bring_up, config, fast, hash, submit, world, world_with};
 use dma::bam::Descriptor;
-use hw::{DmaBuffer, Segment, time::us};
+use hw::{DmaBuffer, Mmio, Segment, time::us};
 use qcom_qce::{
-    Config, Error, Fault, Invalid, Job, Operation, State, Unsupported, Wait, regs as r,
+    Config, Error, Fault, Invalid, Job, Operation, Port, State, Unsupported, Wait, regs as r,
     request::{
         Authenc, Ccm, Cipher, Direction, F8, F9, Hash, HmacKey, Key, Mobile, Mode, Sha, Size, Tag,
     },
@@ -463,4 +463,51 @@ fn scatter_in_place() {
     payload.sync_for_cpu(0, 33);
     assert_eq!(payload.read_u8(0), 0x99);
     s.with_device(|d, _| assert_eq!(d.frames()[0].input, [7; 33]));
+}
+/// Command elements carry 18 address bits on version 6, the core
+/// gates its own clocks and the key slot is always selected.
+#[test]
+fn sm8850() {
+    let s = world_with(ModelConfig {
+        version: 0x0600_0000,
+        base: 0x01de_0000,
+        ..Default::default()
+    });
+    let m = s.mmio();
+    let mut slots = fixture::EMPTY;
+    let cfg = Config {
+        timeouts: fast(),
+        ..Config::SM8850
+    };
+    let mut c = fixture::bind(&s, &m, &mut slots, cfg, 32);
+    let id = s.run(c.start(&s)).unwrap();
+    assert!(id.auto_shutdown() && !id.delayed_mac());
+    assert_eq!(m.read(r::CRYPTO_PWR_CTRL), 1);
+    submit(
+        &s,
+        &mut c,
+        Operation::Cipher(block(Key::Aes(&[7; 32]), Mode::Ctr(&[3; 16]))),
+        &[3; 48],
+        reply(48),
+    )
+    .unwrap();
+    submit(&s, &mut c, hash(), &[1; 64], Response::default()).unwrap();
+    s.with_device(|d, _| {
+        assert_eq!(d.frames().len(), 2);
+        for f in d.frames() {
+            assert_eq!(f.get(r::CRYPTO_KM_KEY_INDEX), Some(0));
+            assert_eq!(f.get(r::CRYPTO_PWR_CTRL), Some(1));
+        }
+        assert_eq!(d.violations(), 0);
+    });
+    // An aperture that wraps in 18 bits cannot be addressed.
+    let cfg = Config {
+        port: Port::Bam { base: 0x01d3_0000 },
+        ..cfg
+    };
+    let mut c = fixture::bind(&s, &m, &mut slots, cfg, 32);
+    assert!(matches!(
+        s.run(c.start(&s)),
+        Err(Error::Invalid(Invalid::Address))
+    ));
 }

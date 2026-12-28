@@ -44,6 +44,10 @@ hw::regs! {
         CRYPTO_AUTH_BYTECNT0_REG: u32 = 0x0001_a390, array(4, 4), unordered;
         /// Pipe, burst and byte order.
         CRYPTO_CONFIG_REG: u32 = 0x0001_a400, unordered;
+        /// Slot of the pipe key table on version 6.
+        CRYPTO_KM_KEY_INDEX: u32 = 0x0001_a404, unordered;
+        /// Automatic clock gating, from version 5.9.
+        CRYPTO_PWR_CTRL: u32 = 0x0001_a408, unordered;
         /// Start an authorized hardware-key transfer.
         CRYPTO_GOPROC_QC_KEY_REG: u32 = 0x0001_b000;
         /// Encryption key.
@@ -56,6 +60,8 @@ hw::regs! {
 }
 /// Unlock configuration.
 pub const CRYPTO_CONFIG_RESET: u32 = 0x000e_01ef;
+/// Gate the clocks of the idle core.
+pub const CRYPTO_AUTO_SHUTDOWN_EN: u32 = 1;
 /// DMA payload byte order.
 pub const CRYPTO_LITTLE_ENDIAN_MASK: u32 = 1 << 9;
 /// CCM tag mismatch.
