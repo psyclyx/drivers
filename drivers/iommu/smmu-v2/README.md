@@ -47,10 +47,18 @@ The Adreno command processor writes `TTBR0` and `CONTEXTIDR` of its bank
 itself. `Config::holi_gpu` describes the private SMMUv2 of the Adreno
 619 on SM4350, including the implementation defined registers that every
 start writes. `Config::canoe_gpu` describes the MMU-500 of the Adreno 840 on
-SM8850: coherent walks, one `ACTLR`, nothing implementation defined. Build one page table per process with
+SM8850: coherent walks, one `ACTLR` and the cache lock below. Build one page table per process with
 `DomainConfig { asid, ..controller.domain(0)? }`. The ASIDs 1 to the
 number of banks each belong to a bank, so use its own, zero or larger
 ones. `asid_bits` bounds them.
+
+On an MMU-500 `sACR.CACHE_LOCK` makes `ACTLR` read-only. For canoe every
+start clears it and reads it back, as `qsmmuv500_cfg_probe` does. If the
+secure firmware keeps the lock, the driver reports an ignored result and
+continues with the `ACTLR` that is there, like Linux. Linux clears it once
+at probe; here a restart after a power loss clears it again. No other
+configuration touches the register. The vendor kernel does the same for its
+other MMU-500 units, but `Config::v500` does not (see Known gaps).
 
 `attach_external` routes a stream to exactly the bank asked for and
 fails if the bank or the stream has another user. The secure aperture
@@ -117,7 +125,7 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Fifty-six tests cover extended IDs, handoff, wildcard ACTLR selection,
+Fifty-nine tests cover extended IDs, handoff, wildcard ACTLR selection,
 retargeting and sharing,
 empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
 faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
@@ -137,7 +145,9 @@ for start, 816 for attach, 768 for an external attach, 824 for restart,
 
 This implementation covers stream matching and non-secure stage 1.
 Stream indexing, stage 2, nested translation, AArch32 formats and
-performance/debug buses are outside that path. The model caches
+performance/debug buses are outside that path.
+`Config::v500` leaves `sACR.CACHE_LOCK` alone, so the `ACTLR` of such a unit
+only takes if firmware cleared the lock. The model caches
 leaves and table pointers. It has no speculative hardware walker.
 There is no TTBR1 half, so kernel buffers of a GPU have to be mapped in
 every process table.

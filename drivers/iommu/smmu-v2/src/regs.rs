@@ -7,6 +7,9 @@ hw::regs! {
     pub map GR0 {
         /// Client fault, translation and stream policy.
         SCR0: u32 = 0x00, unordered;
+        /// Auxiliary control of the MMU-500. The secure copy decides whether
+        /// this one can be written.
+        SACR: u32 = 0x10, unordered;
         /// Translation features and stream matching.
         ID0: u32 = 0x20, unordered;
         /// Page layout and context banks.
@@ -191,6 +194,10 @@ pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
         v => Ok(v),
     }
 }
+
+/// Holds the `ACTLR` of every bank read-only.
+/// linux: `ARM_MMU500_ACR_CACHE_LOCK`.
+pub const CACHE_LOCK: u32 = 1 << 26;
 
 pub(crate) fn write_check(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
     write_need(m, r, value, u32::MAX)

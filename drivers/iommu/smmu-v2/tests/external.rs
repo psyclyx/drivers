@@ -15,8 +15,8 @@ use smmu_v2::{
     Invalid, Policy, Query, Resume, Root, Route, Setup, Stall, State, Stream, Tlbi, Unsupported,
     Wait,
     regs::{
-        CFCFG, CFIE, CLIENTPD, EXIDENABLE, FAULT, FSR, GR0, HUPCF, LOCAL_HALT_REQ, RESUME, S2CR,
-        SCR0, SCTLR, TLBIALL, TLBIASID, USFCFG,
+        CACHE_LOCK, CFCFG, CFIE, CLIENTPD, EXIDENABLE, FAULT, FSR, GR0, HUPCF, LOCAL_HALT_REQ,
+        RESUME, S2CR, SACR, SCR0, SCTLR, TLBIALL, TLBIASID, USFCFG,
     },
 };
 use smmu_v2_model::{
@@ -1263,16 +1263,25 @@ fn the_upper_half_is_empty_after_a_switch() {
     assert_eq!(tcr >> 30, 2);
 }
 
-/// The Adreno 840's unit: walks snoop, `ACTLR` is the board's, no register
-/// outside the architecture is written, and tables switch as on the other.
+/// The Adreno 840's unit: walks snoop, `ACTLR` is the board's and only takes
+/// once the cache lock is gone, and tables switch as on the other.
 #[test]
 fn the_gpu_of_canoe() {
     let cfg = Config::canoe_gpu(GPU_BYTES);
-    assert_eq!(cfg.setup, Setup::NONE);
     let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+    // The other bits belong to the firmware.
+    sim.with_device(|m, _| {
+        m.lock_actlr();
+        m.set(SACR.offset, m.reg(SACR.offset) | 0x105);
+    });
     assert_eq!(sim.alloc(4096, 4096).bus_addr().0, UPPER);
     let mut c = Controller::new(sim.mmio(), cfg);
     sim.run(c.start(&sim)).unwrap();
+    let all = writes(&sim);
+    let at = |o| all.iter().position(|w| w.0 == o).unwrap();
+    assert_eq!(all[at(SACR.offset)].1, 0x105);
+    assert!(all.iter().all(|w| w.0 < 0x2000 || w.0 >= 0x8000));
+    assert!(c.state() == State::Ready && sim.events().iter().all(|e| !e.contains("ignored")));
     assert!(c.domain(0).unwrap().coherent_walk);
     let (a, _a) = process(&sim, &c, 20, 1);
     let (b, _b) = process(&sim, &c, 21, 2);
@@ -1287,4 +1296,68 @@ fn the_gpu_of_canoe() {
     assert_eq!(bank_reg(&sim, 4), 0x32b);
     let sctlr = bank_reg(&sim, SCTLR.offset);
     assert_eq!((sctlr & CFCFG, sctlr & HUPCF), (0, HUPCF));
+}
+
+/// The registers go with the power, so a restart has to unlock again.
+#[test]
+fn canoe_unlocks_the_banks_on_every_start() {
+    let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+    sim.with_device(|m, _| m.lock_actlr());
+    let cfg = Config::canoe_gpu(GPU_BYTES);
+    let mut c = Controller::new(sim.mmio(), cfg);
+    sim.run(c.start(&sim)).unwrap();
+    let (a, _a) = process(&sim, &c, 20, 1);
+    let bank = External {
+        policy: cfg.policy,
+        ..external(&a)
+    };
+    sim.run(c.attach_external(&sim, &bank)).unwrap();
+    sim.with_device(|m, _| m.collapse());
+    assert_eq!(sim.with_device(|m, _| m.reg(SACR.offset)), CACHE_LOCK);
+    sim.run(c.restart(&sim, &bank)).unwrap();
+    assert_eq!(bank_reg(&sim, 4), 0x32b);
+    assert_eq!(fetch(&sim, READ), Ok(1));
+}
+
+/// Secure firmware may forbid it. Linux warns and carries on, with whatever
+/// `ACTLR` was there.
+#[test]
+fn a_lock_that_stays_is_reported() {
+    let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+    sim.with_device(|m, _| {
+        m.lock_actlr();
+        m.inject(Injection::Reject(SACR.offset));
+    });
+    let cfg = Config::canoe_gpu(GPU_BYTES);
+    let mut c = Controller::new(sim.mmio(), cfg);
+    sim.run(c.start(&sim)).unwrap();
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e.contains("Unlock") && e.contains("ignored")),
+        "{:?}",
+        sim.events()
+    );
+    let (a, _a) = process(&sim, &c, 20, 1);
+    let bank = External {
+        policy: cfg.policy,
+        ..external(&a)
+    };
+    sim.run(c.attach_external(&sim, &bank)).unwrap();
+    assert_eq!(bank_reg(&sim, 4), 0);
+    assert_eq!(fetch(&sim, READ), Ok(1));
+}
+
+/// The lock belongs to the MMU-500 of canoe. The other units keep the
+/// register as firmware left it.
+#[test]
+fn the_other_units_keep_the_lock() {
+    for cfg in [Config::holi_gpu(GPU_BYTES), Config::cold(GPU_BYTES)] {
+        let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+        sim.with_device(|m, _| m.lock_actlr());
+        let mut c = Controller::new(sim.mmio(), cfg);
+        sim.run(c.start(&sim)).unwrap();
+        assert!(writes(&sim).iter().all(|w| w.0 != SACR.offset));
+        assert_eq!(sim.with_device(|m, _| m.reg(SACR.offset)), CACHE_LOCK);
+    }
 }

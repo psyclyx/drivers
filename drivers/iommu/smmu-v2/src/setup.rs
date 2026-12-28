@@ -4,7 +4,7 @@
 //! both lists belong to the caller.
 use crate::{
     Caps, Error, Result, Unsupported, Wait,
-    regs::{IDLE, LOCAL_HALT_REQ, MICRO_MMU_CTRL, SCR0, read},
+    regs::{CACHE_LOCK, IDLE, LOCAL_HALT_REQ, MICRO_MMU_CTRL, SACR, SCR0, read, write_need},
 };
 use hw::{Bound, Fence, Field, Hal, Mmio, Reg, time::ms, time::us, wait};
 
@@ -28,6 +28,11 @@ const fn set(offset: usize, value: u32) -> ImplDef {
 /// Implementation defined writes and when they happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
+    /// Clear the cache lock of an MMU-500 before any bank is programmed, as
+    /// `ACTLR` is read-only under it. Firmware may keep the lock. Linux
+    /// warns and continues, and so does the driver, with an ignored-result
+    /// event.
+    pub unlock: bool,
     /// Written in order after requesting a local halt and before
     /// releasing it. Empty for no halt. An entry can itself drop the
     /// request, as the first of [`Setup::HOLI_GPU`] does.
@@ -46,6 +51,7 @@ impl Setup {
 
     /// Touch no implementation defined register.
     pub const NONE: Self = Self {
+        unlock: false,
         halted: &[],
         halt: Self::HALT,
         started: &[],
@@ -58,6 +64,7 @@ impl Setup {
     ///
     /// linux: `qsmmuv2_device_reset`, `kgsl_iommu_start`.
     pub const HOLI_GPU: Self = Self {
+        unlock: false,
         halted: &[
             set(0x6000, 0x2378),
             set(0x6060, 0x1055),
@@ -74,6 +81,13 @@ impl Setup {
         ],
         halt: Self::HALT,
         started: &[set(0x6800, 0x2), set(0x64a0, 0x1)],
+    };
+
+    /// The Adreno SMMU of SM8850.
+    /// linux: `qsmmuv500_cfg_probe`.
+    pub const CANOE_GPU: Self = Self {
+        unlock: true,
+        ..Self::NONE
     };
 
     /// Every write stays between the architected global pages and the
@@ -93,6 +107,23 @@ impl Setup {
     fn write(m: &impl Mmio, list: &[ImplDef]) {
         for w in list {
             m.write(Reg::<u32>::new(w.offset), w.value);
+        }
+    }
+
+    /// linux: `qsmmuv500_cfg_probe`. Linux does it once. The register is
+    /// lost with the power, so here it is part of every start.
+    pub(crate) fn unlocked<H: Hal + ?Sized>(&self, h: &H, m: &impl Mmio) -> Result<()> {
+        if !self.unlock {
+            return Ok(());
+        }
+        let acr = read(m, SACR)? & !CACHE_LOCK;
+        match write_need(m, SACR, acr, CACHE_LOCK) {
+            Err(Error::Gone) => Err(Error::Gone),
+            // linux: qsmmuv500_cfg_probe() only warns
+            r => {
+                hw::ignore(h, Wait::Unlock, r);
+                Ok(())
+            }
         }
     }
 

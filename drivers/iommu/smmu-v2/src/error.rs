@@ -16,6 +16,8 @@ hw::errors! {
         Ecats => "ECATS completion",
         /// Local halt before implementation defined writes.
         Halted => "local halt",
+        /// Unlocking of the auxiliary control of the banks.
+        Unlock => "auxiliary control unlock",
     }
     /// Request errors.
     pub enum Invalid {
