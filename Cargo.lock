@@ -5677,6 +5677,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-aoss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-aoss-model",
+ "pure-qcom-ipcc",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-aoss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-hw",
+ "pure-qcom-aoss",
+ "pure-qcom-ipcc",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-apr"
 version = "0.1.0"
 dependencies = [
@@ -6999,6 +7026,27 @@ dependencies = [
  "pure-regulator",
  "pure-scm",
  "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pdc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-pdc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pdc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-pdc",
  "pure-sim",
 ]
 

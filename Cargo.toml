@@ -538,6 +538,8 @@ members = [
   "drivers/media/google-bigwave/model",
   "drivers/irq/qcom-mpm",
   "drivers/irq/qcom-mpm/model",
+  "drivers/irq/qcom-pdc",
+  "drivers/irq/qcom-pdc/model",
   "drivers/bluetooth/btfm-slim",
   "drivers/bluetooth/btfm-slim/model",
   "drivers/platform/qcom-rpm-stats",
@@ -1310,6 +1312,8 @@ google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google
 google-bigwave-model = { package = "pure-google-bigwave-model", path = "drivers/media/google-bigwave/model" }
 qcom-mpm = { package = "pure-qcom-mpm", path = "drivers/irq/qcom-mpm" }
 qcom-mpm-model = { package = "pure-qcom-mpm-model", path = "drivers/irq/qcom-mpm/model" }
+qcom-pdc = { package = "pure-qcom-pdc", path = "drivers/irq/qcom-pdc" }
+qcom-pdc-model = { package = "pure-qcom-pdc-model", path = "drivers/irq/qcom-pdc/model" }
 btfm-slim = { package = "pure-btfm-slim", path = "drivers/bluetooth/btfm-slim" }
 btfm-slim-model = { package = "pure-btfm-slim-model", path = "drivers/bluetooth/btfm-slim/model" }
 qcom-rpm-stats = { package = "pure-qcom-rpm-stats", path = "drivers/platform/qcom-rpm-stats" }
