@@ -187,6 +187,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-exynos-smfc`](drivers/media/exynos-smfc/) | Samsung Exynos standalone JPEG encoder and decoder with dual frame and hardware flow control + [`pure-exynos-smfc-model`](drivers/media/exynos-smfc/model/) |
 | media | [`pure-google-bigwave`](drivers/media/google-bigwave/) | Google Bigwave and BigOcean AV1 register jobs, priority scheduling and SSMT + [`pure-google-bigwave-model`](drivers/media/google-bigwave/model/) |
 | media | [`pure-google-lwis`](drivers/media/google-lwis/) | Google LWIS register I/O, image buffers, interrupts and Zuma capture + [`pure-google-lwis-model`](drivers/media/google-lwis/model/) |
+| media | [`pure-ir-spi`](drivers/media/ir-spi/) | Infrared transmitter on an SPI data line, OnePlus 15 consumer IR (`oplus_ir_spi.c`) + [`pure-ir-spi-model`](drivers/media/ir-spi/model/) |
 | media | [`pure-lm3644`](drivers/media/lm3644/) | TI LM3644 and LM3644TT dual LED flash and torch driver + [`pure-lm3644-model`](drivers/media/lm3644/model/) |
 | media | [`pure-pablo-cmdq`](drivers/media/pablo-cmdq/) | Family crate for Samsung Pablo common camera command queue, C-loader and frame ownership + [`pure-pablo-cmdq-model`](drivers/media/pablo-cmdq/model/) |
 | media | [`pure-pablo-votf`](drivers/media/pablo-votf/) | Family crate for Samsung camera and media VOTF ring and service endpoints + [`pure-pablo-votf-model`](drivers/media/pablo-votf/model/) |

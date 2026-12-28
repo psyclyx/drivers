@@ -4644,6 +4644,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ir-spi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ir-spi-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
+name = "pure-ir-spi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ir-spi",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-iso7816"
 version = "0.1.0"
 dependencies = [
