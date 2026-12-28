@@ -359,6 +359,8 @@ members = [
   "drivers/usb/dwc3-exynos/model",
   "drivers/sound/wcd937x",
   "drivers/sound/wcd937x/model",
+  "drivers/sound/wcd939x",
+  "drivers/sound/wcd939x/model",
   "drivers/misc/at24",
   "drivers/misc/at24/model",
   "drivers/display/exynos-decon",
@@ -1126,6 +1128,8 @@ dwc3-exynos = { package = "pure-dwc3-exynos", path = "drivers/usb/dwc3-exynos" }
 dwc3-exynos-model = { package = "pure-dwc3-exynos-model", path = "drivers/usb/dwc3-exynos/model" }
 wcd937x = { package = "pure-wcd937x", path = "drivers/sound/wcd937x" }
 wcd937x-model = { package = "pure-wcd937x-model", path = "drivers/sound/wcd937x/model" }
+wcd939x = { package = "pure-wcd939x", path = "drivers/sound/wcd939x" }
+wcd939x-model = { package = "pure-wcd939x-model", path = "drivers/sound/wcd939x/model" }
 at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 exynos-decon = { package = "pure-exynos-decon", path = "drivers/display/exynos-decon" }
