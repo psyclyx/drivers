@@ -91,13 +91,12 @@ fn sense() {
 #[kani::proof]
 fn pic_address() {
     let apid: u16 = kani::any();
+    kani::assume(apid < Layout::V8.apids);
     let (word, bit) = wire::summary(apid);
-    assert!(word < 16);
+    // The v5 status block has 16 words, one per 32 of its 512 channels.
+    assert!(apid >= Layout::V5.apids || word < 16);
     assert!(bit.is_power_of_two());
-    assert_eq!(
-        word * 32 + bit.trailing_zeros() as usize,
-        usize::from(apid) % wire::CHANNELS
-    );
+    assert_eq!(word * 32 + bit.trailing_zeros() as usize, usize::from(apid));
 }
 
 #[kani::proof]
