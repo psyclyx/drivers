@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-tlmm"
-description = "Qualcomm Holi TLMM pin controller, GPIO and interrupts"
+description = "Qualcomm TLMM pin controller, GPIO and interrupts (Holi, Canoe)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

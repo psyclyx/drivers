@@ -293,7 +293,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
 | platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
 | platform | [`pure-qcom-ssr`](drivers/platform/qcom-ssr/) | Qualcomm remote subsystem restart, SSCTL and GLINK cleanup + [`pure-qcom-ssr-model`](drivers/platform/qcom-ssr/model/) |
-| platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm Holi TLMM pin controller, GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
+| platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm TLMM pin controller (Holi, Canoe), GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
 | platform | [`pure-qcom-tzlog`](drivers/platform/qcom-tzlog/) | Qualcomm firmware diagnostic records, public rings and SCM log registration + [`pure-qcom-tzlog-model`](drivers/platform/qcom-tzlog/model/) |
 | platform | [`pure-qpnp`](drivers/platform/qpnp/) | Qualcomm SPMI PMIC keys, GPIO, clock, alarm, SDAM and vibrator + [`pure-qpnp-model`](drivers/platform/qpnp/model/) |
 | platform | [`pure-ramoops`](drivers/platform/ramoops/) | Persistent RAM console, message, trace and crash records + [`pure-ramoops-model`](drivers/platform/ramoops/model/) |
