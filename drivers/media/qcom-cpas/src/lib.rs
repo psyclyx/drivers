@@ -1,6 +1,7 @@
 //! # pure-qcom-cpas
 //!
-//! Qualcomm camera power and AHB subsystem for Titan 520, 540 and 545.
+//! Qualcomm camera power and AHB subsystem for Titan 520, 540 and 545, and
+//! Titan 1080 in [`v1080`].
 //!
 //! ## Layers
 //!
@@ -55,6 +56,7 @@ pub mod error;
 mod proofs;
 pub mod publish;
 pub mod regs;
+pub mod v1080;
 pub mod vote;
 pub mod wire;
 pub use ctrl::{Config, Controller, IrqHandle, State, Timeouts};
