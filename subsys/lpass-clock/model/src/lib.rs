@@ -77,6 +77,7 @@ impl Model {
             (Mask::RX_NPL, Mask::RX),
             (Mask::VA_NPL, Mask::VA),
             (Mask::WSA_NPL, Mask::WSA),
+            (Mask::BT_SWR_2X, Mask::BT_SWR),
         ] {
             if next.contains(npl) && !next.contains(core) {
                 return Err(Kind::Invalid);

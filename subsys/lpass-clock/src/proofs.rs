@@ -20,6 +20,7 @@ fn dependencies() {
         assert!(!mask.contains(Mask::RX_NPL) || mask.contains(Mask::RX));
         assert!(!mask.contains(Mask::VA_NPL) || mask.contains(Mask::VA));
         assert!(!mask.contains(Mask::WSA_NPL) || mask.contains(Mask::WSA));
+        assert!(!mask.contains(Mask::BT_SWR_2X) || mask.contains(Mask::BT_SWR));
     }
 }
 #[kani::proof]

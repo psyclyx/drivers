@@ -71,6 +71,7 @@ fn invalid_request_preserves_claim() {
         Mask::TX_NPL,
         Mask::WSA_NPL,
         Mask::RX_NPL,
+        Mask::BT_SWR_2X,
         Mask(1 << 15),
     ] {
         assert_eq!(
@@ -129,9 +130,9 @@ fn cancellation_requires_restart() {
 }
 #[test]
 fn removal_sweep() {
-    let all = Mask(0x03ff);
+    let all = Mask(0x3fff);
     let s = sim();
-    for k in 0..20 {
+    for k in 0..28 {
         let mut manager = Manager::<1>::new();
         let mut p = Model::new(ModelConfig {
             remove: Some(k),
@@ -165,8 +166,8 @@ fn futures() {
 }
 proptest! {
  #[test]
- fn clients_are_independent(old in 0u16..=0x03ff,new in 0u16..=0x03ff,keep in 0u16..=0x03ff){
- let complete=|bits:u16|Mask(bits|((bits&0x02a8)>>1));
+ fn clients_are_independent(old in 0u16..=0x3fff,new in 0u16..=0x3fff,keep in 0u16..=0x3fff){
+ let complete=|bits:u16|Mask(bits|((bits&0x22a8)>>1));
  let s=sim();
  let mut manager=Manager::<2>::new();
  let mut p=Model::new(ModelConfig::default());
