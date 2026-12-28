@@ -282,6 +282,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-llcc`](drivers/platform/qcom-llcc/) | Qualcomm last level cache controller v6: slices, ECC errors and read counters + [`pure-qcom-llcc-model`](drivers/platform/qcom-llcc/model/) |
 | platform | [`pure-qcom-cpucp`](drivers/platform/qcom-cpucp/) | Qualcomm CPU control processors of the SM8850: mailbox, SCMI performance domains, memory latency governor, logs + [`pure-qcom-cpucp-model`](drivers/platform/qcom-cpucp/model/) |
+| platform | [`pure-gunyah`](drivers/platform/gunyah/) | Gunyah hypervisor: doorbells, message queues, resource manager and mem-buf + [`pure-gunyah-model`](drivers/platform/gunyah/model/) |
 | platform | [`pure-qcom-memdump`](drivers/platform/qcom-memdump/) | Qualcomm V2 crash table and SMEM minidump registration + [`pure-qcom-memdump-model`](drivers/platform/qcom-memdump/model/) |
 | platform | [`pure-qcom-memshare`](drivers/platform/qcom-memshare/) | Qualcomm QMI remote heap sharing with SCM ownership transfers + [`pure-qcom-memshare-model`](drivers/platform/qcom-memshare/model/) |
 | platform | [`pure-qcom-pas`](drivers/platform/qcom-pas/) | Qualcomm secure peripheral image loading and remote processor lifecycle + [`pure-qcom-pas-model`](drivers/platform/qcom-pas/model/) |
@@ -454,6 +455,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-s10b`](spec/s10b/) | Samsung split 8+2 ten-bit image storage and plane arithmetic |
 | [`pure-sbwc`](spec/sbwc/) | Samsung block compression pitch, planes and allocation geometry |
 | [`pure-scmi`](spec/scmi/) | Arm SCMI message headers, shared memory layout, base and performance protocols |
+| [`pure-gunyah-rm`](spec/gunyah-rm/) | Messages of the Gunyah resource manager and of mem-buf |
 | [`pure-scsi`](spec/scsi/) | SCSI CDB, sense, INQUIRY and VPD, REPORT LUNS, UNMAP, READ CAPACITY, MODE SENSE codecs (`scsi_common.c`, `sd.c`) for virtio-scsi, USB BOT, UAS and UFS + [`pure-scsi-model`](spec/scsi/model/) (a SCSI disk target with unit attentions, sense and fault injection, used by the transport models) |
 | [`pure-serial-audio`](spec/serial-audio/) | I²S and TDM frame geometry, clock and slot validation and signed sample packing |
 | [`pure-sff`](spec/sff/) | SFP module management (SFF-8472 / SFF-8079): the `0xA0` serial ID and `0xA2` diagnostics pages, identifier and compliance codes, vendor OUI, the ethtool module-info decision and dump layout (`ixgbe_get_module_info()`, `igb_get_module_info()`) for ixgbe and igb |

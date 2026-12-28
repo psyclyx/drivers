@@ -40,6 +40,7 @@ members = [
   "spec/qca-fw",
   "spec/rpmh-stats",
   "spec/scmi",
+  "spec/gunyah-rm",
   "spec/jpeg",
   "spec/mdt",
   "spec/fastrpc",
@@ -328,6 +329,8 @@ members = [
   "drivers/platform/qcom-llcc/model",
   "drivers/platform/qcom-cpucp",
   "drivers/platform/qcom-cpucp/model",
+  "drivers/platform/gunyah",
+  "drivers/platform/gunyah/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
@@ -807,6 +810,7 @@ protobuf = { package = "pure-protobuf", path = "spec/protobuf" }
 qca-fw = { package = "pure-qca-fw", path = "spec/qca-fw" }
 rpmh-stats = { package = "pure-rpmh-stats", path = "spec/rpmh-stats" }
 scmi = { package = "pure-scmi", path = "spec/scmi" }
+gunyah-rm = { package = "pure-gunyah-rm", path = "spec/gunyah-rm" }
 jpeg = { package = "pure-jpeg", path = "spec/jpeg" }
 mdt = { package = "pure-mdt", path = "spec/mdt" }
 fastrpc = { package = "pure-fastrpc", path = "spec/fastrpc" }
@@ -1094,6 +1098,8 @@ qcom-llcc = { package = "pure-qcom-llcc", path = "drivers/platform/qcom-llcc" }
 qcom-llcc-model = { package = "pure-qcom-llcc-model", path = "drivers/platform/qcom-llcc/model" }
 qcom-cpucp = { package = "pure-qcom-cpucp", path = "drivers/platform/qcom-cpucp" }
 qcom-cpucp-model = { package = "pure-qcom-cpucp-model", path = "drivers/platform/qcom-cpucp/model" }
+gunyah = { package = "pure-gunyah", path = "drivers/platform/gunyah" }
+gunyah-model = { package = "pure-gunyah-model", path = "drivers/platform/gunyah/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }

@@ -4064,6 +4064,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gunyah"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gunyah-model",
+ "pure-gunyah-rm",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gunyah-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gunyah",
+ "pure-gunyah-rm",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gunyah-rm"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-hci-uart"
 version = "0.1.0"
 dependencies = [
