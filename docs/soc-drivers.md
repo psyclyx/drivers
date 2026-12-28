@@ -9,7 +9,7 @@ supplies, timings, queues and peer responses belong to the test fixtures.
 
 ## Hardware references
 
-Two LineageOS configurations motivated this work. They describe the mix of
+Three LineageOS configurations motivated this work. They describe the mix of
 devices and revisions. Each driver's README identifies the Linux routines,
 register definitions or specifications it implements.
 
@@ -28,6 +28,13 @@ register definitions or specifications it implements.
   and [attached devices](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/arch/arm64/boot/dts/vendor/dre/dre-mtp-overlay.dtsi).
   The display and touch parts have multiple suppliers. Use the matching
   panel command set, sensor configuration and firmware.
+* For the OnePlus 15, see the [device trees](https://github.com/LineageOS/android_kernel_oneplus_sm8850-devicetrees/tree/b15fc52171c5e52a2c52d03d2d6641d9ffdc95d7),
+  [SoC drivers](https://github.com/LineageOS/android_kernel_oneplus_sm8850/tree/b41ca28f591b992d4a6141c14f253877a6f2420a),
+  [vendor modules](https://github.com/LineageOS/android_kernel_oneplus_sm8850-modules/tree/68e2422e0ef71e3938f5b545256b53e4807093de)
+  and [module lists](https://github.com/LineageOS/android_device_oneplus_sm8850-common/tree/025f3da91a5feb92acbbe5762a801e1ed545e12a).
+  Build the tree on `canoe-v2.dts`, the base with the modem. The module
+  lists cover several phones, so check the enabled nodes first.
+  [OnePlus 15](oneplus-15.md) lists what is covered and what is not.
 
 There is no machine selection or automatic probing of a phone. An embedder
 chooses the drivers and passes resources from its own platform description.
@@ -207,7 +214,7 @@ wire layouts have unit tests, property tests and bounded proofs. Models
 exercise lifecycle, ordering, cancellation, device removal and recovery.
 WASI examples run the same library against a software device. QEMU tests
 cover the existing emulated controllers and transports. These checks do
-not establish that either phone boots or that its peripherals have been
+not establish that any of the phones boots or that its peripherals have been
 validated on hardware.
 
 Several paths depend on external information. Examples include camera

@@ -1,5 +1,3 @@
-| media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
-| display | [`pure-qcom-cesta`](drivers/display/qcom-cesta/) | Qualcomm display side of the CESTA hardware voter (SM8850) + [`pure-qcom-cesta-model`](drivers/display/qcom-cesta/model/) |
 # drivers
 
 Pure, verified, high-performance Rust reimplementations of Linux device
@@ -32,12 +30,12 @@ point down the layers, and never from one driver to another.
 
 Each row links to a driver or family crate and its model where available.
 
-#### Audio (15)
+#### Audio (18)
 
 | Class | Crate | Role |
 |-------|-------|------|
 | sound | [`pure-aoc-audio`](drivers/sound/aoc-audio/) | AoC PCM, compressed audio, microphones, call and media control over service IPC + [`pure-aoc-audio-model`](drivers/sound/aoc-audio/model/) |
-| sound | [`pure-bolero`](drivers/sound/bolero/) | Qualcomm Bolero 2.x LPASS receive, transmit and voice-activation macros + [`pure-bolero-model`](drivers/sound/bolero/model/) |
+| sound | [`pure-bolero`](drivers/sound/bolero/) | Qualcomm Bolero 2.x and LPASS CDC 2.8 receive, transmit and voice-activation macros + [`pure-bolero-model`](drivers/sound/bolero/model/) |
 | sound | [`pure-cirrus-dsp`](drivers/sound/cirrus-dsp/) | Family crate for Cirrus HALO DSP register protocol, firmware and coefficient loader + [`pure-cirrus-dsp-model`](drivers/sound/cirrus-dsp/model/) |
 | sound | [`pure-cs35l41`](drivers/sound/cs35l41/) | Cirrus Logic CS35L41 smart amplifier with SPI and HALO speaker protection + [`pure-cs35l41-model`](drivers/sound/cs35l41/model/) |
 | sound | [`pure-hda`](drivers/sound/hda/) | Intel HD Audio controller and codecs with the scoped generic parser; sync verb submit/poll, `Escalation` command-mode ladder (`sound/hda/{core,common,controllers/intel.c,codecs/generic.c}`) + [`pure-hda-model`](drivers/sound/hda/model/) (controller, virtual codec, stream DMA) |
@@ -55,7 +53,7 @@ Each row links to a driver or family crate and its model where available.
 | sound | [`pure-wcd937x`](drivers/sound/wcd937x/) | Qualcomm WCD9370 and WCD9375 SoundWire codec, microphone and headset control + [`pure-wcd937x-model`](drivers/sound/wcd937x/model/) |
 | sound | [`pure-wcd939x`](drivers/sound/wcd939x/) | Qualcomm WCD9395 SoundWire codec with headphone, earpiece, four converters and microphone supplies + [`pure-wcd939x-model`](drivers/sound/wcd939x/model/) |
 
-#### Buses and peripherals · I²C, PCI, serial, SPI, USB and virtio (24)
+#### Buses and peripherals · I²C, PCI, serial, SPI, USB and virtio (28)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -88,7 +86,7 @@ Each row links to a driver or family crate and its model where available.
 | usb | [`pure-xhci`](drivers/usb/xhci/) | xHCI host controller with suspend, secondary event rings and external producers; feature `usb` implements `usb::HostController` (`XhciHost`) (`drivers/usb/host/xhci*.c`) + [`pure-xhci-model`](drivers/usb/xhci/model/) (xHC with root hub and virtual devices) |
 | virtio | [`pure-virtio`](drivers/virtio/virtio/) | virtio PCI (modern/legacy) and MMIO transports, split/packed virtqueues; device classes as features: net, blk, scsi, console, rng, input, gpu (2D), balloon, Trusty IPC (`drivers/virtio/`, `virtio_{net,blk,scsi,console}.c`, `virtio-rng.c`, `drm/virtio/`) + [`pure-virtio-model`](drivers/virtio/virtio/model/) |
 
-#### Clocks, interrupts, timers, RTCs and watchdogs (18)
+#### Clocks, interrupts, timers, RTCs and watchdogs (22)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -115,7 +113,7 @@ Each row links to a driver or family crate and its model where available.
 | watchdog | [`pure-qcom-core-hang`](drivers/watchdog/qcom-core-hang/) | Qualcomm secure per-CPU stall detector + [`pure-qcom-core-hang-model`](drivers/watchdog/qcom-core-hang/model/) |
 | watchdog | [`pure-qcom-wdt`](drivers/watchdog/qcom-wdt/) | Qualcomm MSM APSS watchdog + [`pure-qcom-wdt-model`](drivers/watchdog/qcom-wdt/model/) |
 
-#### Displays, GPUs, accelerators and LEDs (21)
+#### Displays, GPUs, accelerators and LEDs (26)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -136,6 +134,7 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 and v2.10 hosts, v3 and v7.2 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
 | display | [`pure-qcom-rotator`](drivers/display/qcom-rotator/) | Qualcomm SDE R3 rotator, downscaler and register DMA queues + [`pure-qcom-rotator-model`](drivers/display/qcom-rotator/model/) |
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
+| display | [`pure-qcom-cesta`](drivers/display/qcom-cesta/) | Qualcomm display side of the CESTA hardware voter (SM8850) + [`pure-qcom-cesta-model`](drivers/display/qcom-cesta/model/) |
 | display | [`pure-qcom-sde13`](drivers/display/qcom-sde13/) | Qualcomm Snapdragon Display Engine 13.0 (SM8850) + [`pure-qcom-sde13-model`](drivers/display/qcom-sde13/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
@@ -145,7 +144,7 @@ Each row links to a driver or family crate and its model where available.
 | leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel and PMH0101 four-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
 
-#### DMA, interconnects and IOMMUs (17)
+#### DMA, interconnects and IOMMUs (19)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -169,7 +168,7 @@ Each row links to a driver or family crate and its model where available.
 | iommu | [`pure-smmu-v3`](drivers/iommu/smmu-v3/) | Arm SMMUv3: ID decode with Linux's errata and options, bring-up and disable, command queue (sync submit/poll, `CMD_SYNC`, error skip) and event queue as values, linear and two-level stream tables, hitless STE/CD updates, stage-1 LPAE page tables in caller pages with all-or-nothing map/unmap returning `Flush` values, range TLBI, GERROR (`drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c`, `io-pgtable-arm.c`) + [`pure-smmu-v3-model`](drivers/iommu/smmu-v3/model/) (SMMU with STE/CD/TLB/walk caches, stage-1 walker, event queue, faults) |
 | iommu | [`pure-sysmmu-v9`](drivers/iommu/sysmmu-v9/) | Samsung SysMMU v9 and PCIe SysMMU DMA translation and fault handling + [`pure-sysmmu-v9-model`](drivers/iommu/sysmmu-v9/model/) |
 
-#### Input, sensors and industrial I/O (16)
+#### Input, sensors and industrial I/O (17)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -191,7 +190,7 @@ Each row links to a driver or family crate and its model where available.
 | sensors | [`pure-oplus-sensors`](drivers/sensors/oplus-sensors/) | Oplus SSC sensor configuration and shared memory feedback + [`pure-oplus-sensors-model`](drivers/sensors/oplus-sensors/model/) |
 | sensors | [`pure-qcom-see`](drivers/sensors/qcom-see/) | Qualcomm SEE sensor client over QMI, GLINK and RPMsg + [`pure-qcom-see-model`](drivers/sensors/qcom-see/model/) |
 
-#### Media · cameras, image processing and video (24)
+#### Media · cameras, image processing and video (32)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -217,6 +216,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-csiphy`](drivers/media/qcom-csiphy/) | Qualcomm CSI PHY 1.2.5 and 2.4.0 D-PHY and C-PHY camera receiver + [`pure-qcom-csiphy-model`](drivers/media/qcom-csiphy/model/) |
 | media | [`pure-qcom-icp`](drivers/media/qcom-icp/) | Qualcomm camera ICP v2.1 host interface with IPE and OFE sessions + [`pure-qcom-icp-model`](drivers/media/qcom-icp/model/) |
 | media | [`pure-qcom-jpeg`](drivers/media/qcom-jpeg/) | Qualcomm camera JPEG encoder and scaler DMA 780 + [`pure-qcom-jpeg-model`](drivers/media/qcom-jpeg/model/) |
+| media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
 | media | [`pure-qcom-iris`](drivers/media/qcom-iris/) | Qualcomm Iris VPU 4 (canoe v2) HFI gen 2 video decoder and encoder + [`pure-qcom-iris-model`](drivers/media/qcom-iris/model/) |
 | media | [`pure-qcom-ope`](drivers/media/qcom-ope/) | Qualcomm OPE offline image processing engine + [`pure-qcom-ope-model`](drivers/media/qcom-ope/model/) |
 | media | [`pure-qcom-ppi`](drivers/media/qcom-ppi/) | Qualcomm PPI 1.0 bridge for CSI-2 camera decoders + [`pure-qcom-ppi-model`](drivers/media/qcom-ppi/model/) |
@@ -251,7 +251,7 @@ Each row links to a driver or family crate and its model where available.
 | net | [`pure-tg3`](drivers/net/tg3/) | Broadcom Tigon3 (BCM5700–5704/5705/5714/5780/5906/5750/5755/5761/5784/5785/57780/5717/5719/5720/57765/5762): chip revision and the family flag ladder as per-ASIC info rows, bootcode handshake, chip reset quirks, NVRAM, APE locks and driver state, copper PHY with EEE, TBI and MII SerDes autonegotiation, PCI-X and the 5700–5704 errata, the 5906 VCPU, tagged status block, host send ring, standard + jumbo + return rings, TSO/checksum BD encodings, the 5785/57780 external PHYs (phylib drivers' config_init, clause-22 autoneg), CPU firmware loads (5701 A0 fix, firmware TSO) from caller bytes, statistics (`drivers/net/ethernet/broadcom/tg3.c`) + [`pure-tg3-model`](drivers/net/tg3/model/) (BCM5720/5761/5751/5701/5701 A0/5703S/5704/5704S/5705/5714S/5785/57780/5906); model-only (QEMU has no Tigon3) |
 | net | [`pure-usb-ncm`](drivers/net/usb-ncm/) | CDC-NCM over [`pure-usb`](subsys/usb/): NTB16/NTB32 framing, parameter negotiation, allocation-free tx aggregation, zero-copy rx parsing (`drivers/net/usb/cdc_ncm.c`, parts of `cdc_ether.c`/`usbnet.c`); model in [`pure-usb-model`](subsys/usb/model/), model-only |
 
-#### Performance monitoring, tracing and error detection (19)
+#### Performance monitoring, tracing and error detection (23)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -279,7 +279,7 @@ Each row links to a driver or family crate and its model where available.
 | trace | [`pure-qcom-dcc`](drivers/trace/qcom-dcc/) | Qualcomm DCC v2 read-only register snapshots into SRAM + [`pure-qcom-dcc-model`](drivers/trace/qcom-dcc/model/) |
 | trace | [`pure-qcom-qdss`](drivers/trace/qcom-qdss/) | Qualcomm QDSS control, event routing, byte counter and timestamp latch + [`pure-qcom-qdss-model`](drivers/trace/qcom-qdss/model/) |
 
-#### Platform controllers, BMCs and miscellaneous devices (47)
+#### Platform controllers, BMCs and miscellaneous devices (61)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -345,7 +345,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-slim-ngd`](drivers/platform/slim-ngd/) | Qualcomm SLIMbus satellite NGD controller, firmware votes and BAM message queues + [`pure-slim-ngd-model`](drivers/platform/slim-ngd/model/) |
 | platform | [`pure-spmi-bitbang`](drivers/platform/spmi-bitbang/) | GPIO-driven SPMI serial controller + [`pure-spmi-bitbang-model`](drivers/platform/spmi-bitbang/model/) |
 
-#### Power, thermal management and PWM (33)
+#### Power, thermal management and PWM (38)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -388,7 +388,7 @@ Each row links to a driver or family crate and its model where available.
 | thermal | [`pure-qcom-tsens`](drivers/thermal/qcom-tsens/) | Qualcomm TSENS 2.6 temperature monitor and shared firmware recovery + [`pure-qcom-tsens-model`](drivers/thermal/qcom-tsens/model/) |
 | thermal | [`pure-usbc-cooling`](drivers/thermal/usbc-cooling/) | USB Type-C thermal isolation and unplug hysteresis + [`pure-usbc-cooling-model`](drivers/thermal/usbc-cooling/model/) |
 
-#### Security (14)
+#### Security (15)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -423,7 +423,7 @@ Each row links to a driver or family crate and its model where available.
 | storage | [`pure-ufs`](drivers/storage/ufs/) | UFS host controller (UFSHCI 3.1/4.x): HCE, UIC/DME, legacy doorbell list and MCQ, UPIU codecs, query/descriptors/`fDeviceInit`, SCSI via [`pure-scsi`](spec/scsi/), RPMB, Qualcomm QUniPro and QMP, Exynos GS PCS and PMA, inline encryption, task management, `ufshcd_err_handler` as an `Escalation` (`drivers/ufs/core/{ufshcd,ufs-mcq}.c`, `ufshcd-pci.c`) + [`pure-ufs-model`](drivers/storage/ufs/model/) (UFSHCI + device with a LU0 RAM disk, MCQ) |
 | storage | [`pure-usb-uas`](drivers/storage/usb-uas/) | USB Attached SCSI over [`pure-usb`](subsys/usb/): IU codecs, detection and quirks with the Bulk-Only fallback, streams at SuperSpeed, Read/Write Ready at high speed, task management (`drivers/usb/storage/{uas.c,uas-detect.h,unusual_uas.h}`); model in [`pure-usb-model`](subsys/usb/model/) |
 
-#### Wireless · Wi-Fi, Bluetooth, GNSS, NFC and UWB (18)
+#### Wireless · Wi-Fi, Bluetooth, GNSS, NFC and UWB (21)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -459,7 +459,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-probe`](base/probe/) | Observation without driver code: `Traced`/`TracedConfig`/`TracedDma`/`TracedHal` adapters into a `Sink` (`CellRing`, `LogSink`), fence and sync auditors, `regs!`-map decoding, metrics, `query` scans, fault injection (`Faulty`/`FaultyConfig` with `Removal`, `GoneAfter`, `Stuck`, `DropWrites`, `Flip`; `FaultyHal`). `no_std`, no alloc, no unsafe |
 | [`pure-sim`](base/sim/) | Deterministic simulator: virtual clock, bus memory, the `Device` trait over a `Ctx` (interrupt line and MSI-X vectors), dword register files, PCI configuration bytes, `run`/`run_within`; every access, fence, DMA access and sync recorded as `probe` records |
 
-#### Specifications · protocol and wire formats (50)
+#### Specifications · protocol and wire formats (56)
 
 | Crate | Role |
 |-------|------|
@@ -520,7 +520,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-vidc-hfi`](spec/vidc-hfi/) | Qualcomm VIDC Host Firmware Interface packets, rings and codec metadata |
 | [`pure-wlan`](spec/wlan/) | IEEE 802.11 channel, management element and data frame codecs |
 
-#### Subsystems · shared interfaces and bus cores (45)
+#### Subsystems · shared interfaces and bus cores (48)
 
 | Crate | Role |
 |-------|------|
