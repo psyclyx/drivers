@@ -104,6 +104,8 @@ members = [
   "subsys/thermal",
   "subsys/rpm",
   "subsys/rpm/model",
+  "subsys/rpmh",
+  "subsys/rpmh/model",
   "subsys/clock",
   "subsys/clock/model",
   "subsys/lwis",
@@ -865,6 +867,8 @@ lpass-clock-model = { package = "pure-lpass-clock-model", path = "subsys/lpass-c
 thermal = { package = "pure-thermal", path = "subsys/thermal" }
 rpm = { package = "pure-rpm", path = "subsys/rpm" }
 rpm-model = { package = "pure-rpm-model", path = "subsys/rpm/model" }
+rpmh = { package = "pure-rpmh", path = "subsys/rpmh" }
+rpmh-model = { package = "pure-rpmh-model", path = "subsys/rpmh/model" }
 clock = { package = "pure-clock", path = "subsys/clock" }
 clock-model = { package = "pure-clock-model", path = "subsys/clock/model" }
 lwis = { package = "pure-lwis", path = "subsys/lwis" }

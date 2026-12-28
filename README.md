@@ -496,6 +496,7 @@ Each row links to a driver or family crate and its model where available.
 | [`pure-pwm`](subsys/pwm/) | Pulse width modulation provider and pattern requests |
 | [`pure-regulator`](subsys/regulator/) | Voltage selector ranges, ramp times and common regulator status |
 | [`pure-rpm`](subsys/rpm/) | Qualcomm Resource Power Manager vote interface + [`pure-rpm-model`](subsys/rpm/model/) |
+| [`pure-rpmh`](subsys/rpmh/) | Qualcomm RPMh requests, bus and CRM votes and AOSS messages + [`pure-rpmh-model`](subsys/rpmh/model/) |
 | [`pure-scanout`](subsys/scanout/) | Display planes, DMA extents, crop, rotation and blending |
 | [`pure-scm`](subsys/scm/) | Qualcomm secure channel requests, VM ownership transfers and the GPU SMMU aperture + [`pure-scm-model`](subsys/scm/model/) |
 | [`pure-slimbus`](subsys/slimbus/) | MIPI SLIMbus element access, channel scheduling and grouped stream control + [`pure-slimbus-model`](subsys/slimbus/model/) |
