@@ -14,6 +14,7 @@ All references below are in the
 | PM7250B vibrator | `leds/leds-qpnp-vibrator-ldo.c` | millivolt setpoint, bounded ready wait, deadline and stop |
 | Temperature | [qcom-spmi-temp-alarm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qcom-spmi-temp-alarm.c) | Gen1 and Gen2 comparators, hysteresis, ADC acquisition and critical trips |
 | SDAM | `nvmem/qcom-spmi-sdam.c` | byte windows, block sizing and protected metadata |
+| SM8850 PMICs | `thermal/qcom/qcom-spmi-temp-alarm.c`, `pinctrl/qcom/pinctrl-spmi-gpio.c`, `soc/qcom/pmic-ecid.c` in the SM8850 vendor kernel | GPIO banks, independent temperature stages, die identity |
 
 Supply the slave IDs, peripheral pages, interrupt routes, key mapping,
 RTC write permission and voltage limit from platform data. Keep the
@@ -97,9 +98,22 @@ After a cancelled request, recover the bus and ADC then call `stop`.
 Keep the worker active until stop confirms the PMIC has resumed
 autonomous shutdown. Retry a failed stop. Restore with `start`.
 
+## SM8850 PMICs
+
+`pins::Pmic` gives the GPIO bank of PMK8850, PMH0101, PMH0110, PMIH010x,
+PMH0104, PMD802x and PMR735D. Subtypes 0x12 to 0x15 use the LV and MV
+layouts of the older parts.
+
+`StageAlarm` drives the two blocks whose stages have separate thresholds.
+Gen2 v2 takes three DAC codes in steps of 0.625 °C. The lite block has
+two thresholds of four steps each and its middle stage has no comparator.
+`TempAlarm` rejects both blocks, as its single threshold field is at a
+different register there. `ident::Ecid` reads the 12-byte die identity.
+
 ## Verification
 
-39 native tests and eight Kani harnesses. T1 and T3 cover addressing,
+49 native tests and nine Kani harnesses. The SM8850 parts are model-only:
+nothing here ran on the phone. T1 and T3 cover addressing,
 ranges, stage bounds, threshold selection, hysteresis, key timing and
 motor rounding. GPIO tests cover mux encoding, open-drain release,
 locked fields and interruption at all 39 handoff transfers. With zeroed

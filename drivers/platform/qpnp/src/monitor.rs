@@ -19,8 +19,15 @@ impl Thermal {
         h: &H,
         page: Peripheral,
     ) -> Result<Self> {
-        crate::alarm::Revision::probe(b, h, page)
-            .await?
+        let mut id = [0; 6];
+        page.read(b, h, 0, &mut id).await.map_err(bus)?;
+        if let Some(kind) = crate::stages::Kind::from_id(id) {
+            let trips = kind.trips(b, h, page).await?.map(i32::cast_unsigned);
+            let stage = kind.stage(b, h, page).await?;
+            return Ok(Self { stage, trips });
+        }
+        crate::alarm::Revision::from_id(id)
+            .ok_or(Unsupported::Page(id[5]))?
             .settings(b, h, page)
             .await
     }

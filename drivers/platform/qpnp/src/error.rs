@@ -19,6 +19,8 @@ hw::errors! {
         Time => "Invalid calendar time or outside the RTC range",
         /// Voltage or play duration outside board range.
         Drive => "Voltage or play duration outside board range",
+        /// Temperature trips out of range or order.
+        Trip => "Temperature trips out of range or order",
         /// Invalid SDAM range.
         Range => "Invalid SDAM range",
     }

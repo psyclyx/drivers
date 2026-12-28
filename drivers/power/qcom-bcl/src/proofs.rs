@@ -74,3 +74,23 @@ fn level_selector() {
         assert!(!(5..8).contains(&id));
     }
 }
+
+/// Revision 5 takes a voltage trip exactly inside its range, and a lower
+/// voltage never gets a higher code. linux: bcl_set_adc_value.
+#[kani::proof]
+fn v5_voltage_trips() {
+    use crate::v5::Chip;
+    let (chip, low, high) = if kani::any() {
+        (Chip::PMIH010X, 2250, 3600)
+    } else {
+        (Chip::PMH0101, 1500, 4000)
+    };
+    let mv: u32 = kani::any();
+    let trip: usize = kani::any();
+    let code = chip.encode(trip, mv);
+    assert_eq!(code.is_ok(), trip < 3 && mv >= low && mv <= high);
+    if let (Ok(code), true) = (code, trip != 0) {
+        let back = low + 25 * u32::from(code);
+        assert!(back <= mv && mv - back < 25);
+    }
+}

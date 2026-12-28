@@ -1,5 +1,6 @@
 //! SPMI ADC requests, threshold banks and TM7 handshake.
 #![forbid(unsafe_code)]
+pub mod mailbox;
 use hw::error::Kind;
 use qcom_vadc::{Calibration, Channel, Config, Generation, Sampling, Timeouts, Window};
 use spmi::{Data, Peripheral};

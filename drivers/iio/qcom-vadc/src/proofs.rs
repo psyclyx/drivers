@@ -203,3 +203,70 @@ fn trip_pairs(scale: crate::ntc::Scale, high: u16, low: u16) {
         }
     }
 }
+
+/// A mailbox request names the slave, bus and slot asked for and keeps the
+/// reserved bits. linux: adc5_gen3_configure.
+#[kani::proof]
+fn mailbox_request() {
+    use crate::{
+        Calibration, Channel, Sampling,
+        mailbox::{Model, Request},
+    };
+    let id: u16 = kani::any();
+    let model = if kani::any() {
+        Model::Gen3
+    } else {
+        Model::Gen4
+    };
+    let channel = Channel {
+        id,
+        calibration: Calibration::Ratiometric,
+        fresh: false,
+        settle_us: 200,
+        sampling: Sampling {
+            decimation: 1360,
+            average: 16,
+        },
+    };
+    let limit = if model == Model::Gen3 { 0x1000 } else { 0x8000 };
+    match Request::new(channel, model) {
+        Err(_) => assert!(id >= limit),
+        Ok(r) => {
+            assert!(id < limit);
+            let old: [u8; 7] = kani::any();
+            let mut data = old;
+            let slot = kani::any::<u8>() & 7;
+            let timer = kani::any();
+            r.apply(slot, timer, &mut data);
+            assert_eq!(u16::from(data[0] & 31), id >> 8 & 31);
+            assert_eq!(u16::from(data[0] >> 5), id >> 13);
+            assert_eq!((data[1], data[2]), (0x80 | slot, timer));
+            assert_eq!(data[3], old[3] & 0xc3 | 0x18);
+            assert_eq!(data[4], old[4] & 0x78 | 0x84);
+            assert_eq!(u16::from(data[5]), id & 0xff);
+            assert_eq!(data[6], old[6] & 0xf0 | 2);
+        }
+    }
+}
+/// Every accepted mailbox window can be told apart from an idle slot.
+#[kani::proof]
+fn mailbox_limits() {
+    use crate::mailbox::Model;
+    let w = Window {
+        low: kani::any(),
+        high: kani::any(),
+        interval: kani::any(),
+    };
+    let model = if kani::any() {
+        Model::Gen3
+    } else {
+        Model::Gen4
+    };
+    if let Ok([en, l0, l1, h0, h1]) = w.limits(model) {
+        let (low, high) = (u16::from_le_bytes([l0, l1]), u16::from_le_bytes([h0, h1]));
+        assert!(matches!(w.interval, 2..=4) && matches!(en, 1..=3) && low < high);
+        assert_eq!(en & 1 != 0, w.low.is_some());
+        assert_eq!(en & 2 != 0, w.high.is_some());
+        assert!(model == Model::Gen4 || high <= 0x7fff);
+    }
+}

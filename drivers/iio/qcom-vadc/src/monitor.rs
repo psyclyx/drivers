@@ -1,7 +1,7 @@
 //! ADC_TM5 and ADC_TM7 threshold measurement workers.
 use crate::{
     Channel, Config, Error, Fault, Generation, Invalid, Result, Revision, Sampling, Unsupported,
-    Wait, error::bus, wire::Fields,
+    Wait, error::bus, mailbox::Model, wire::Fields,
 };
 use hw::{Diag, Sleep, wait::Paced};
 use spmi::Spmi;
@@ -57,6 +57,28 @@ impl Window {
         let [l0, l1] = low.to_le_bytes();
         let [h0, h1] = high.to_le_bytes();
         Ok([l0, l1, h0, h1, en])
+    }
+    /// Enables followed by four threshold bytes, as the mailbox takes them.
+    /// Its ratios fill 16 bits on Gen4 and an off side takes the end of the
+    /// range. linux: adc_tm5_gen3_configure.
+    pub fn limits(self, model: Model) -> Result<[u8; 5]> {
+        let end = match model {
+            Model::Gen3 => 0x7fff,
+            Model::Gen4 => u16::MAX,
+        };
+        let low = self.low.unwrap_or(0);
+        let high = self.high.unwrap_or(end);
+        if !(2..=4).contains(&self.interval)
+            || self.low.is_none() && self.high.is_none()
+            || low >= high
+            || high > end
+        {
+            return Err(Invalid::Window.into());
+        }
+        let en = u8::from(self.low.is_some()) | (u8::from(self.high.is_some()) << 1);
+        let [l0, l1] = low.to_le_bytes();
+        let [h0, h1] = high.to_le_bytes();
+        Ok([en, l0, l1, h0, h1])
     }
 }
 /// IRQ events for armed slots. Read at most eight held codes.

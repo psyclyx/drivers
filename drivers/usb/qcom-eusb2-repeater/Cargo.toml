@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-eusb2-repeater"
+description = "Qualcomm PMIC eUSB2 repeater enable, tuning and role workaround"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_eusb2_repeater"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-eusb2-repeater-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

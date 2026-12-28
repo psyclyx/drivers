@@ -1,13 +1,15 @@
 //! # pure-qcom-vadc
 //!
-//! Qualcomm SPMI PMIC ADC5, ADC5 charger channels, ADC7 and threshold
-//! monitors TM5 and TM7.
+//! Qualcomm SPMI PMIC ADC5, ADC5 charger channels, ADC7, threshold
+//! monitors TM5 and TM7, and the ADC5 Gen3 and Gen4 mailbox.
 //!
 //! ## Layers
 //!
 //! [`wire`] validates channel parameters and packs fields. [`ctrl`]
 //! runs single conversions. [`scale`] converts ADC codes to physical
 //! units and [`monitor`] programs independent comparator slots.
+//! [`mailbox`] does both jobs on ADC5 Gen3 and Gen4, whose requests go
+//! through shared memory pages.
 //!
 //! ## Who owns what
 //!
@@ -46,6 +48,7 @@ pub const DEVICE: &str = "qcom-vadc";
 pub mod channel;
 pub mod ctrl;
 pub mod error;
+pub mod mailbox;
 pub mod monitor;
 pub mod ntc;
 #[cfg(kani)]
@@ -54,5 +57,6 @@ pub mod scale;
 pub mod wire;
 pub use ctrl::{Config, Controller, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
+pub use mailbox::Mailbox;
 pub use monitor::{Irq, Monitor, Timers, Window};
 pub use wire::{Calibration, Channel, Generation, Revision, Sampling};

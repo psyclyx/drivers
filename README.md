@@ -69,6 +69,7 @@ Each row links to a driver or family crate and its model where available.
 | usb | [`pure-dwc3-exynos`](drivers/usb/dwc3-exynos/) | Exynos9 DWC3 and xHCI glue, role transitions, shared DisplayPort votes and power + [`pure-dwc3-exynos-model`](drivers/usb/dwc3-exynos/model/) |
 | usb | [`pure-dwc3-msm`](drivers/usb/dwc3-msm/) | Qualcomm USB3 MSM wrapper with QSCRATCH, role and power management, DBM and GSI offload + [`pure-dwc3-msm-model`](drivers/usb/dwc3-msm/model/) |
 | usb | [`pure-eusb-repeater`](drivers/usb/eusb-repeater/) | Single-port eUSB2 to USB 2.0 I2C repeater power and analog tuning + [`pure-eusb-repeater-model`](drivers/usb/eusb-repeater/model/) |
+| usb | [`pure-qcom-eusb2-repeater`](drivers/usb/qcom-eusb2-repeater/) | Qualcomm PMIC eUSB2 repeater enable, tuning and role workaround + [`pure-qcom-eusb2-repeater-model`](drivers/usb/qcom-eusb2-repeater/model/) |
 | usb | [`pure-exynos-usbdrd`](drivers/usb/exynos-usbdrd/) | Exynos USB DRD, eUSB2, Synopsys USB and DisplayPort combo PHY + [`pure-exynos-usbdrd-model`](drivers/usb/exynos-usbdrd/model/) |
 | usb | [`pure-max77759`](drivers/usb/max77759/) | MAX77759 and MAX77779 USB Type-C port controller and BC1.2 detector + [`pure-max77759-model`](drivers/usb/max77759/model/) |
 | usb | [`pure-qcom-eud`](drivers/usb/qcom-eud/) | Qualcomm EUD USB mux, cable state and charger handoff + [`pure-qcom-eud-model`](drivers/usb/qcom-eud/model/) |
@@ -126,7 +127,7 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
 | gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
 | gpu | [`pure-mali-csf`](drivers/gpu/mali-csf/) | Arm Mali CSF GPU, architecture 11 (tTUx, Mali-G715): reset, firmware, address spaces, queue groups, tiler heap and recovery ([design](docs/gpu-design.md)) + [`pure-mali-csf-model`](drivers/gpu/mali-csf/model/) |
-| leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
+| leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel and PMH0101 four-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
 
 #### DMA, interconnects and IOMMUs (17)
@@ -155,8 +156,9 @@ Each row links to a driver or family crate and its model where available.
 
 | Class | Crate | Role |
 |-------|-------|------|
-| iio | [`pure-qcom-vadc`](drivers/iio/qcom-vadc/) | Qualcomm SPMI ADC5 and ADC7 voltage, temperature and threshold monitoring + [`pure-qcom-vadc-model`](drivers/iio/qcom-vadc/model/) |
+| iio | [`pure-qcom-vadc`](drivers/iio/qcom-vadc/) | Qualcomm SPMI ADC5, ADC7 and ADC5 Gen3/Gen4 voltage, temperature and threshold monitoring + [`pure-qcom-vadc-model`](drivers/iio/qcom-vadc/model/) |
 | input | [`pure-cs40l26`](drivers/input/cs40l26/) | Cirrus Logic CS40L26 and CS40L27 haptics with HALO firmware and ASP + [`pure-cs40l26-model`](drivers/input/cs40l26/model/) |
+| input | [`pure-qcom-hv-haptics`](drivers/input/qcom-hv-haptics/) | Qualcomm PMIH010x high-voltage haptics over SPMI and SoundWire + [`pure-qcom-hv-haptics-model`](drivers/input/qcom-hv-haptics/model/) |
 | input | [`pure-fp-tee`](drivers/input/fp-tee/) | FPC1020 and Goodix trusted fingerprint sideband control + [`pure-fp-tee-model`](drivers/input/fp-tee/model/) |
 | input | [`pure-google-tbn`](drivers/input/google-tbn/) | Touch bus ownership arbitration with Google AoC or GPIO + [`pure-google-tbn-model`](drivers/input/google-tbn/model/) |
 | input | [`pure-gpio-keys`](drivers/input/gpio-keys/) | GPIO keys, switches and interrupt-only buttons over local or bus-backed pins + [`pure-gpio-keys-model`](drivers/input/gpio-keys/model/) |
@@ -293,7 +295,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-sleep-stats`](drivers/platform/qcom-sleep-stats/) | Family crate for Qualcomm remote sleep and residency snapshots over SMEM + [`pure-qcom-sleep-stats-model`](drivers/platform/qcom-sleep-stats/model/) |
 | platform | [`pure-qcom-smem`](drivers/platform/qcom-smem/) | Family crate for Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock + [`pure-qcom-smem-model`](drivers/platform/qcom-smem/model/) |
 | platform | [`pure-qcom-smp2p`](drivers/platform/qcom-smp2p/) | Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues + [`pure-qcom-smp2p-model`](drivers/platform/qcom-smp2p/model/) |
-| platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
+| platform | [`pure-qcom-spmi`](drivers/platform/qcom-spmi/) | Qualcomm v5, v7 and v8 SPMI PMIC arbiter and interrupt controller + [`pure-qcom-spmi-model`](drivers/platform/qcom-spmi/model/) |
 | platform | [`pure-qcom-ssr`](drivers/platform/qcom-ssr/) | Qualcomm remote subsystem restart, SSCTL and GLINK cleanup + [`pure-qcom-ssr-model`](drivers/platform/qcom-ssr/model/) |
 | platform | [`pure-qcom-tlmm`](drivers/platform/qcom-tlmm/) | Qualcomm Holi TLMM pin controller, GPIO and interrupts + [`pure-qcom-tlmm-model`](drivers/platform/qcom-tlmm/model/) |
 | platform | [`pure-qcom-tzlog`](drivers/platform/qcom-tzlog/) | Qualcomm firmware diagnostic records, public rings and SCM log registration + [`pure-qcom-tzlog-model`](drivers/platform/qcom-tzlog/model/) |
@@ -318,8 +320,9 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-nu1669`](drivers/power/nu1669/) | NuVolta NU1669 wireless power receiver with direct charging and reverse transmitter + [`pure-nu1669-model`](drivers/power/nu1669/model/) |
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
 | power | [`pure-psci`](drivers/power/psci/) | Arm PSCI CPU and system power management over SMCCC + [`pure-psci-model`](drivers/power/psci/model/) |
-| power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
 | power | [`pure-qcom-gdsc`](drivers/power/qcom-gdsc/) | Qualcomm global distributed switch controller, with the Holi graphics and the canoe (SM8850) domains + [`pure-qcom-gdsc-model`](drivers/power/qcom-gdsc/model/) |
+| power | [`pure-qcom-bcl`](drivers/power/qcom-bcl/) | Qualcomm PMIC5 and revision 5 battery current limit monitor and voltage comparators + [`pure-qcom-bcl-model`](drivers/power/qcom-bcl/model/) |
+| power | [`pure-qcom-pmic-telemetry`](drivers/power/qcom-pmic-telemetry/) | Qualcomm PMIC rail power, AMOLED panel current and battery temperature records + [`pure-qcom-pmic-telemetry-model`](drivers/power/qcom-pmic-telemetry/model/) |
 | power | [`pure-qcom-lcdb`](drivers/power/qcom-lcdb/) | Qualcomm PM6150L LCD bias regulator + [`pure-qcom-lcdb-model`](drivers/power/qcom-lcdb/model/) |
 | power | [`pure-qcom-lpm`](drivers/power/qcom-lpm/) | Qualcomm low-power modes, RIMPS timers and RPM system sleep + [`pure-qcom-lpm-model`](drivers/power/qcom-lpm/model/) |
 | power | [`pure-qcom-pshold`](drivers/power/qcom-pshold/) | Qualcomm PS_HOLD and IMEM with SPMI PON system reset + [`pure-qcom-pshold-model`](drivers/power/qcom-pshold/model/) |
@@ -333,7 +336,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-s51xx-power`](drivers/power/s51xx-power/) | Samsung external CP GPIO power, reset, PCIe wake and shared-region ownership + [`pure-s51xx-power-model`](drivers/power/s51xx-power/model/) |
 | power | [`pure-slg51002`](drivers/power/slg51002/) | SLG51002 camera PMIC, LDO, GPIO and sequencer driver + [`pure-slg51002-model`](drivers/power/slg51002/model/) |
 | power | [`pure-smb1396`](drivers/power/smb1396/) | Qualcomm SMB1396 paired charge pumps + [`pure-smb1396-model`](drivers/power/smb1396/model/) |
-| pwm | [`pure-qcom-lpg`](drivers/pwm/qcom-lpg/) | Qualcomm light pulse generator PWM and shared pattern RAM + [`pure-qcom-lpg-model`](drivers/pwm/qcom-lpg/model/) |
+| pwm | [`pure-qcom-lpg`](drivers/pwm/qcom-lpg/) | Qualcomm light pulse generator PWM up to 15 bits, shared pattern RAM and SDAM patterns + [`pure-qcom-lpg-model`](drivers/pwm/qcom-lpg/model/) |
 | thermal | [`pure-cp-thermal`](drivers/thermal/cp-thermal/) | Modem-reported thermal zones and update notifications + [`pure-cp-thermal-model`](drivers/thermal/cp-thermal/model/) |
 | thermal | [`pure-gs-cooling`](drivers/thermal/gs-cooling/) | Exynos CPU power, cluster and ISP cooling devices + [`pure-gs-cooling-model`](drivers/thermal/gs-cooling/model/) |
 | thermal | [`pure-gs-tmu`](drivers/thermal/gs-tmu/) | Google Tensor thermal management unit v3 and ACPM thermal plugin + [`pure-gs-tmu-model`](drivers/thermal/gs-tmu/model/) |

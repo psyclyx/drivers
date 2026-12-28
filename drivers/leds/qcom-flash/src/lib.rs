@@ -1,12 +1,14 @@
 //! # pure-qcom-flash
 //!
-//! Qualcomm PM6150L three-channel camera flash, torch and strobe.
+//! Qualcomm PM6150L three-channel and PMH0101 four-channel camera flash,
+//! torch and strobe.
 //!
 //! ## Layers
 //!
 //! [`wire`] encodes LED and strobe requests. [`power`] derives the input
 //! budget. [`profile`] holds static trim and thermal settings. [`Controller`]
-//! serializes shared converter and per-channel changes.
+//! serializes shared converter and per-channel changes. [`quad`] is the
+//! controller of the four-channel block.
 //!
 //! ## Who owns what
 //!
@@ -48,6 +50,7 @@ pub mod power;
 pub mod profile;
 #[cfg(kani)]
 mod proofs;
+pub mod quad;
 pub mod regs;
 pub mod wire;
 pub use ctrl::{Config, Controller, State, Timeouts};

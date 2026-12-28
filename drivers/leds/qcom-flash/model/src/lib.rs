@@ -1,6 +1,7 @@
 //! PM6150L three-channel MVFLASH target. Includes timer expiry,
 //! strobe gating, thermal comparators and ramp interrupts.
 #![forbid(unsafe_code)]
+pub mod quad;
 use hw::Kind;
 use qcom_flash::{
     Channel, Config, Mode, Request,

@@ -6270,6 +6270,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-eusb2-repeater"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-eusb2-repeater-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-eusb2-repeater-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-eusb2-repeater",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-fastrpc"
 version = "0.1.0"
 dependencies = [
@@ -6473,6 +6500,36 @@ dependencies = [
  "pure-hw",
  "pure-qcom-gsi",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-hv-haptics"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-hv-haptics-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-soundwire",
+ "pure-soundwire-model",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-hv-haptics-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-hv-haptics",
+ "pure-sim",
+ "pure-soundwire-model",
+ "pure-spmi",
+ "pure-spmi-model",
 ]
 
 [[package]]
@@ -7123,6 +7180,33 @@ dependencies = [
  "pure-qcom-pmic-glink",
  "pure-sim",
  "pure-ucsi-model",
+]
+
+[[package]]
+name = "pure-qcom-pmic-telemetry"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-pmic-telemetry-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-pmic-telemetry-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-pmic-telemetry",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
 ]
 
 [[package]]

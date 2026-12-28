@@ -206,6 +206,8 @@ members = [
   "drivers/input/i8042/model",
   "drivers/input/i2c-hid",
   "drivers/input/i2c-hid/model",
+  "drivers/input/qcom-hv-haptics",
+  "drivers/input/qcom-hv-haptics/model",
   "drivers/serial/uart8250",
   "drivers/serial/uart8250/model",
   "drivers/serial/pl011",
@@ -341,6 +343,8 @@ members = [
   "drivers/sound/qcom-uaudio/model",
   "drivers/usb/eusb-repeater",
   "drivers/usb/eusb-repeater/model",
+  "drivers/usb/qcom-eusb2-repeater",
+  "drivers/usb/qcom-eusb2-repeater/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
   "drivers/usb/exynos-usbdrd",
@@ -466,6 +470,8 @@ members = [
   "drivers/wireless/ath10k/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
+  "drivers/power/qcom-pmic-telemetry",
+  "drivers/power/qcom-pmic-telemetry/model",
   "drivers/iommu/smmu-v2",
   "drivers/iommu/smmu-v2/model",
   "drivers/gpu/adreno",
@@ -1095,6 +1101,8 @@ dwc3-msm = { package = "pure-dwc3-msm", path = "drivers/usb/dwc3-msm" }
 dwc3-msm-model = { package = "pure-dwc3-msm-model", path = "drivers/usb/dwc3-msm/model" }
 cs40l26 = { package = "pure-cs40l26", path = "drivers/input/cs40l26" }
 cs40l26-model = { package = "pure-cs40l26-model", path = "drivers/input/cs40l26/model" }
+qcom-hv-haptics = { package = "pure-qcom-hv-haptics", path = "drivers/input/qcom-hv-haptics" }
+qcom-hv-haptics-model = { package = "pure-qcom-hv-haptics-model", path = "drivers/input/qcom-hv-haptics/model" }
 qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
@@ -1115,6 +1123,8 @@ qcom-uaudio = { package = "pure-qcom-uaudio", path = "drivers/sound/qcom-uaudio"
 qcom-uaudio-model = { package = "pure-qcom-uaudio-model", path = "drivers/sound/qcom-uaudio/model" }
 eusb-repeater = { package = "pure-eusb-repeater", path = "drivers/usb/eusb-repeater" }
 eusb-repeater-model = { package = "pure-eusb-repeater-model", path = "drivers/usb/eusb-repeater/model" }
+qcom-eusb2-repeater = { package = "pure-qcom-eusb2-repeater", path = "drivers/usb/qcom-eusb2-repeater" }
+qcom-eusb2-repeater-model = { package = "pure-qcom-eusb2-repeater-model", path = "drivers/usb/qcom-eusb2-repeater/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
 exynos-usbdrd = { package = "pure-exynos-usbdrd", path = "drivers/usb/exynos-usbdrd" }
@@ -1239,6 +1249,8 @@ ath10k = { package = "pure-ath10k", path = "drivers/wireless/ath10k" }
 ath10k-model = { package = "pure-ath10k-model", path = "drivers/wireless/ath10k/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
+qcom-pmic-telemetry = { package = "pure-qcom-pmic-telemetry", path = "drivers/power/qcom-pmic-telemetry" }
+qcom-pmic-telemetry-model = { package = "pure-qcom-pmic-telemetry-model", path = "drivers/power/qcom-pmic-telemetry/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
 adreno = { package = "pure-adreno", path = "drivers/gpu/adreno" }
