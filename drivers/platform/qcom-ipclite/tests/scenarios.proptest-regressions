@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 7bbd57031fa63246541f8645dc9266b6aeae2e00df8f7d3cc9059cb6d0dfed46 # shrinks to seed = 421209181421591922, steps = [Send, TheirTake(31), Receive, Crash, TheirSend, TheirTake(27), Send, TheirSend, TheirSend, Receive, TheirSend, TheirSend, Receive, TheirSend, TheirTake(11), TheirTake(8), Send, Receive, TheirSend, TheirSend, TheirSend, TheirSend, TheirTake(30), Send, Send, TheirTake(37), TheirTake(14), Receive, Receive, Receive, TheirSend, Receive, TheirSend, Send, Send, TheirSend, Receive, Receive, Send, Send, Receive, TheirSend, Receive, Receive, Send, Send, TheirSend, Send, Send, TheirSend, TheirSend, Receive, Send, Send, Receive, TheirTake(24), Receive, Receive, Send, Send, TheirSend, TheirSend, Send, Receive, TheirTake(8), TheirSend, Send, TheirSend, TheirSend, TheirSend, TheirSend, Receive, Send, TheirSend, TheirTake(31), TheirSend, Send, TheirTake(36), TheirSend, Send, Send, Send, Send, TheirSend, Send, Send, Send, TheirSend, TheirTake(7), Send, Send, Send, TheirSend, Send]

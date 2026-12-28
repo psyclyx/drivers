@@ -117,7 +117,7 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Sixty-one tests cover extended IDs, handoff, wildcard ACTLR selection,
+Fifty-six tests cover extended IDs, handoff, wildcard ACTLR selection,
 retargeting and sharing,
 empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
 faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
