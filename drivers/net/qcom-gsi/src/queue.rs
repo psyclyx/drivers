@@ -298,6 +298,10 @@ impl<'a, M: Mmio, D: DmaBuffer, const N: usize> Queues<'a, M, D, N> {
     pub const fn state(&self) -> QueueState {
         self.state
     }
+    /// Register generation.
+    pub const fn version(&self) -> Version {
+        self.row.version
+    }
     /// Caller-supplied event configuration.
     pub const fn event(&self) -> EventRing {
         self.event
