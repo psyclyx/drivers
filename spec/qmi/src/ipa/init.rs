@@ -93,6 +93,10 @@ impl Init {
     /// Write the modem memory and endpoint description.
     pub fn write(&self, dst: &mut [u8], transaction: u16) -> ServiceResult<usize> {
         let mut w = Builder::new(dst, Header::request(transaction, INIT))?;
+        self.fill(&mut w)?;
+        Ok(w.finish()?)
+    }
+    fn fill(&self, w: &mut Builder<'_>) -> ServiceResult<()> {
         if let Some(v) = self.platform {
             w.u32(0x10, v)?;
         }
@@ -150,7 +154,7 @@ impl Init {
         if let Some(v) = self.drops_size {
             w.u32(0x22, v)?;
         }
-        Ok(w.finish()?)
+        Ok(())
     }
     /// Read the modem memory and endpoint description.
     pub fn parse(msg: Message<'_>) -> ServiceResult<Self> {
@@ -162,6 +166,9 @@ impl Init {
                 0x1e, 0x1f, 0x20, 0x21, 0x22,
             ],
         )?;
+        Self::fields(msg)
+    }
+    fn fields(msg: Message<'_>) -> ServiceResult<Self> {
         Ok(Self {
             platform: msg.optional_u32(0x10)?,
             headers: msg.optional::<8>(0x11)?.map(Bounds::read),
@@ -182,6 +189,83 @@ impl Init {
             quota_size: msg.optional_u32(0x20)?,
             drops: msg.optional_u32(0x21)?,
             drops_size: msg.optional_u32(0x22)?,
+        })
+    }
+}
+
+/// Rule counter allocation of the modem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counters {
+    /// First local byte offset of the shared counter array.
+    pub start: u32,
+    /// Bytes available to the modem.
+    pub size: u32,
+    /// First counter index of the modem.
+    pub first: u8,
+    /// Last counter index of the modem.
+    pub last: u8,
+}
+impl Counters {
+    fn bytes(self) -> [u8; 10] {
+        let mut b = [0; 10];
+        b[..4].copy_from_slice(&self.start.to_le_bytes());
+        b[4..8].copy_from_slice(&self.size.to_le_bytes());
+        b[8] = self.first;
+        b[9] = self.last;
+        b
+    }
+    fn read(b: [u8; 10]) -> Self {
+        Self {
+            start: super::word(&b, 0),
+            size: super::word(&b, 4),
+            first: b[8],
+            last: b[9],
+        }
+    }
+}
+
+/// The memory description with the fields later firmware adds.
+/// linux: the downstream ipa_init_modem_driver_req_msg_v01.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extended {
+    /// Local SRAM and endpoints.
+    pub init: Init,
+    /// Modem part of the rule counters.
+    pub counters: Option<Counters>,
+    /// Shared memory reserved for the modem's IPA driver.
+    pub shared: Option<Span>,
+    /// Shared memory for periodic statistics, as a bus address.
+    pub periodic: Option<Span>,
+}
+impl Extended {
+    /// Write the complete description.
+    pub fn write(&self, dst: &mut [u8], transaction: u16) -> ServiceResult<usize> {
+        let mut w = Builder::new(dst, Header::request(transaction, INIT))?;
+        self.init.fill(&mut w)?;
+        if let Some(v) = self.counters {
+            w.bytes(0x23, &v.bytes())?;
+        }
+        if let Some(v) = self.shared {
+            w.bytes(0x24, &v.bytes())?;
+        }
+        if let Some(v) = self.periodic {
+            w.bytes(0x25, &v.bytes())?;
+        }
+        Ok(w.finish()?)
+    }
+    /// Read a description of either size.
+    pub fn parse(msg: Message<'_>) -> ServiceResult<Self> {
+        service::expect(msg, Kind::Request, INIT)?;
+        let mut known = [0; 22];
+        for (id, k) in (0x10..).zip(&mut known) {
+            *k = id;
+        }
+        msg.validate(&[], &known)?;
+        Ok(Self {
+            init: Init::fields(msg)?,
+            counters: msg.optional::<10>(0x23)?.map(Counters::read),
+            shared: msg.optional::<8>(0x24)?.map(Span::read),
+            periodic: msg.optional::<8>(0x25)?.map(Span::read),
         })
     }
 }
