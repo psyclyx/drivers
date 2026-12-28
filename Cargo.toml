@@ -422,6 +422,8 @@ members = [
   "drivers/platform/qcom-rpmh-rsc/model",
   "drivers/platform/qcom-crm",
   "drivers/platform/qcom-crm/model",
+  "drivers/platform/qcom-aoss",
+  "drivers/platform/qcom-aoss/model",
   "drivers/platform/aoc-channel",
   "drivers/platform/aoc-channel/model",
   "drivers/media/qcom-cpas",
@@ -1196,6 +1198,8 @@ qcom-rpmh-rsc = { package = "pure-qcom-rpmh-rsc", path = "drivers/platform/qcom-
 qcom-rpmh-rsc-model = { package = "pure-qcom-rpmh-rsc-model", path = "drivers/platform/qcom-rpmh-rsc/model" }
 qcom-crm = { package = "pure-qcom-crm", path = "drivers/platform/qcom-crm" }
 qcom-crm-model = { package = "pure-qcom-crm-model", path = "drivers/platform/qcom-crm/model" }
+qcom-aoss = { package = "pure-qcom-aoss", path = "drivers/platform/qcom-aoss" }
+qcom-aoss-model = { package = "pure-qcom-aoss-model", path = "drivers/platform/qcom-aoss/model" }
 aoc-channel = { package = "pure-aoc-channel", path = "drivers/platform/aoc-channel" }
 aoc-channel-model = { package = "pure-aoc-channel-model", path = "drivers/platform/aoc-channel/model" }
 qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
