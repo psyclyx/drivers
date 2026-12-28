@@ -36,6 +36,9 @@ fn world(subtype: u8, digital: u16) -> (Sim<FlatRegs>, TargetBus) {
         TargetBus::default().with(THERMAL, page),
     )
 }
+fn run<F: Future>(s: &Sim<FlatRegs>, f: F) -> F::Output {
+    s.run_within(ms(500), f).expect("hung")
+}
 fn page(b: &mut TargetBus) -> &mut Page {
     b.target(THERMAL).unwrap()
 }
@@ -44,7 +47,7 @@ fn page(b: &mut TargetBus) -> &mut Page {
 fn dac_stages() {
     let (h, mut b) = world(9, 0x200);
     let mut c = StageAlarm::new(THERMAL, PHONE);
-    h.run(c.start(&mut b, &h)).unwrap();
+    run(&h, c.start(&mut b, &h)).unwrap();
     assert_eq!((c.kind(), c.trips()), (Some(Kind::Dac), PHONE));
     let regs = [0x47, 0x48, 0x49, 0x46].map(|r| page(&mut b).reg(r));
     assert_eq!(regs, [24, 56, 104, 0x80]);
@@ -62,10 +65,10 @@ fn dac_stages() {
             stage,
             temperature: t,
         };
-        assert_eq!(h.run(c.sample(&mut b, &h)), Ok(want));
+        assert_eq!(run(&h, c.sample(&mut b, &h)), Ok(want));
         assert_eq!(c.cached_temperature(()), Some(t));
     }
-    let now = h.run(Thermal::read(&mut b, &h, THERMAL)).unwrap();
+    let now = run(&h, Thermal::read(&mut b, &h, THERMAL)).unwrap();
     assert_eq!((now.stage, now.trips), (0, [95_000, 115_000, 145_000]));
     // The block for older revisions would program the wrong registers.
     let mut old = TempAlarm::new(alarm::Config {
@@ -75,12 +78,12 @@ fn dac_stages() {
         critical: None,
     });
     assert_eq!(
-        h.run(old.start(&mut b, &h)),
+        run(&h, old.start(&mut b, &h)),
         Err(Unsupported::Page(9).into())
     );
     c.stop(&h);
     assert_eq!(c.cached_temperature(()), None);
-    assert_eq!(h.run(c.sample(&mut b, &h)), Err(Invalid::State.into()));
+    assert_eq!(run(&h, c.sample(&mut b, &h)), Err(Invalid::State.into()));
 }
 
 #[test]
@@ -91,7 +94,7 @@ fn lite_stages() {
     page(&mut b).set(0x51, 0xff);
     assert!(page(&mut b).thermal_state(1));
     let mut c = StageAlarm::new(THERMAL, PHONE_LITE);
-    h.run(c.start(&mut b, &h)).unwrap();
+    run(&h, c.start(&mut b, &h)).unwrap();
     assert_eq!(c.kind(), Some(Kind::Lite));
     assert_eq!(
         [page(&mut b).reg(0x50), page(&mut b).reg(0x51)],
@@ -100,8 +103,8 @@ fn lite_stages() {
     // Started hot, then cooled below the warning.
     assert_eq!(c.cached_temperature(()), Some(125_000));
     assert!(page(&mut b).thermal_state(0));
-    assert_eq!(h.run(c.sample(&mut b, &h)).unwrap().temperature, 123_000);
-    let now = h.run(Thermal::read(&mut b, &h, THERMAL)).unwrap();
+    assert_eq!(run(&h, c.sample(&mut b, &h)).unwrap().temperature, 123_000);
+    let now = run(&h, Thermal::read(&mut b, &h, THERMAL)).unwrap();
     assert_eq!(now.trips, [125_000, 145_000, 145_000]);
 }
 
@@ -118,7 +121,7 @@ fn rejected_before_writing() {
     ] {
         let (h, mut b) = world(subtype, digital);
         let mut c = StageAlarm::new(THERMAL, trips);
-        assert_eq!(h.run(c.start(&mut b, &h)), Err(error));
+        assert_eq!(run(&h, c.start(&mut b, &h)), Err(error));
         assert_eq!(c.state(), State::Failed);
         assert!(b.log.iter().all(|v| !v.2));
     }
@@ -131,10 +134,10 @@ fn threshold_faults_and_cancellation() {
         page(&mut b).inject(Inject::Register(Injection::Ignore(reg)));
         let mut c = StageAlarm::new(THERMAL, PHONE);
         assert_eq!(
-            h.run(c.start(&mut b, &h)),
+            run(&h, c.start(&mut b, &h)),
             Err(Error::Device(Fault::Control(reg)))
         );
-        h.run(c.start(&mut b, &h)).unwrap();
+        run(&h, c.start(&mut b, &h)).unwrap();
     }
     let mut boundaries = 0;
     loop {
@@ -155,7 +158,7 @@ fn threshold_faults_and_cancellation() {
         boundaries += 1;
         assert_eq!(c.cached_temperature(()), None);
         let mut b = b.into_inner();
-        h.run(c.start(&mut b, &h)).unwrap();
+        run(&h, c.start(&mut b, &h)).unwrap();
         assert_eq!(page(&mut b).reg(0x49), 104);
     }
     // Identity, three registers per threshold and enable, two stages.
@@ -182,18 +185,24 @@ fn gpio_banks_and_subtypes() {
     ] {
         let at = bank.page(5).unwrap();
         let mut b = TargetBus::default().with(at, Page::gpio(at, subtype));
-        let mut pin = sim.run(Pin::probe(&mut b, &h, bank, 5)).unwrap();
+        let mut pin = run(&sim, Pin::probe(&mut b, &h, bank, 5)).unwrap();
         let pad = |source| Pad {
             source,
             bias: Bias::None,
             buffer: Buffer::PushPull,
             strength: 1,
         };
-        sim.run(pin.configure(&mut b, &h, Mode::Output(true), pad(sources - 1)))
-            .unwrap();
-        assert_eq!(sim.run(pin.get(&mut b, &h)), Ok(true));
+        run(
+            &sim,
+            pin.configure(&mut b, &h, Mode::Output(true), pad(sources - 1)),
+        )
+        .unwrap();
+        assert_eq!(run(&sim, pin.get(&mut b, &h)), Ok(true));
         assert_eq!(
-            sim.run(pin.configure(&mut b, &h, Mode::Output(true), pad(sources))),
+            run(
+                &sim,
+                pin.configure(&mut b, &h, Mode::Output(true), pad(sources))
+            ),
             Err(Invalid::Pad.into())
         );
         // FUNC4 exists on all LV and MV pads.
@@ -201,7 +210,7 @@ fn gpio_banks_and_subtypes() {
             function: Some(Function::Alternate(4)),
             ..Settings::default()
         };
-        sim.run(pin.apply(&mut b, &h, mux)).unwrap();
+        run(&sim, pin.apply(&mut b, &h, mux)).unwrap();
         assert_eq!(b.target::<Page>(at).unwrap().reg(0x44) & 15, 5);
     }
 }
@@ -215,11 +224,11 @@ fn die_identity() {
     }
     let mut b = TargetBus::default().with(revid, ram);
     let sim = Sim::new(FlatRegs::new(0), DMA_BASE);
-    let id = sim.run(Ecid::read(&mut b, &sim, revid)).unwrap();
+    let id = run(&sim, Ecid::read(&mut b, &sim, revid)).unwrap();
     assert_eq!(id.to_string(), "0xa0a1a2a3a4a5a6a7a8a9aaab");
     b.inject(Bus::Device);
     assert_eq!(
-        sim.run(Ecid::read(&mut b, &sim, revid)),
+        run(&sim, Ecid::read(&mut b, &sim, revid)),
         Err(Error::Device(Fault::Bus(Bus::Device)))
     );
 }
