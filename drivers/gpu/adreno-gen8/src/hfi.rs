@@ -260,7 +260,7 @@ pub struct Ack {
     pub error: u32,
 }
 
-const fn header(id: u8, len: u8, seq: u32) -> u32 {
+pub(crate) const fn header(id: u8, len: u8, seq: u32) -> u32 {
     id as u32 | (len as u32) << 8 | (seq & 0xfff) << 20
 }
 
@@ -441,6 +441,8 @@ impl<D: DmaBuffer> Queues<D> {
         self.mine[queue] = next;
         self.mem.write_u32_le(field(queue, READ), next);
         self.mem.sync_for_device(field(queue, READ), 4);
+        // The GMU learns of the room before it is asked for anything else.
+        b.fence(Fence::DmaWrite);
         Ok(Some(incoming))
     }
 }

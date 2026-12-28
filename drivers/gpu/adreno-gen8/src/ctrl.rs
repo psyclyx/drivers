@@ -4,7 +4,7 @@ use crate::chip::{Pipe, SECURE_BASE, SECURE_SIZE, TRAP_BASE, Ubwc};
 use crate::config::Config;
 use crate::fault::{Block, Capture, Position, Progress, SmmuFault};
 use crate::gmu::{Gmu, Tcm};
-use crate::hfi::{self, Ack, Incoming, Message, id};
+use crate::hfi::{self, Ack, Incoming, Message, Queues, id};
 use crate::irq::{AO_TAKEN, Awake, GMU_TAKEN, IrqHandle, TAKEN, aperture};
 use crate::queue::{Doorbell, Queue, RB_CNTL, Table};
 use crate::regs::{
@@ -12,6 +12,7 @@ use crate::regs::{
     HangIntCntl, HostIntr, P2sStatus, ProtectCntl, RbbmInt0, ReinitDone, RscStatus0, RsccControl,
     SqeCntl, SwFuse, TcsStatus,
 };
+use crate::rpmh::Tables;
 use crate::{Error, Fault, Invalid, Result, Wait, pm4};
 use core::future::Future;
 use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, Reg, Sleep, lifecycle, wait};
@@ -546,22 +547,28 @@ impl<M: Mmio> Controller<M> {
         Ok(result)
     }
 
-    /// Send a message and wait for its answer
-    /// (`gen8_hfi_send_cmd_wait_inline()`). An answer to an earlier message,
-    /// whose sender was cancelled, is dropped.
-    async fn ask<H, D, const R: usize>(
+    /// Send a message. The header names its answer. Apart from the wait, so
+    /// that no future has to hold a message.
+    fn post<H: Hal + ?Sized, D: DmaBuffer>(
         &self,
         hal: &H,
-        gmu: &mut Gmu<'_, D, R>,
+        queues: &mut Queues<D>,
         message: &Message,
-    ) -> Result<Ack>
+    ) -> Result<u32> {
+        let header = queues.send(hal, message)?;
+        self.io.gmu.write(regs::GMUCX_HOST2GMU_INTR_SET, 1);
+        Ok(header)
+    }
+
+    /// Wait for the answer to the message with this header
+    /// (`gen8_hfi_send_cmd_wait_inline()`). An answer to an earlier message,
+    /// whose sender was cancelled, is dropped.
+    async fn answer<H, D>(&self, hal: &H, queues: &mut Queues<D>, header: u32) -> Result<Ack>
     where
         H: Hal + ?Sized,
         D: DmaBuffer,
     {
         let io = &self.io.gmu;
-        let header = gmu.queues.send(hal, message)?;
-        io.write(regs::GMUCX_HOST2GMU_INTR_SET, 1);
         let mut waiting = wait::Paced::start(hal, Wait::Ack, self.cfg.timeouts.message);
         loop {
             let info = io.read(regs::GMUCX_GMU2HOST_INTR_INFO);
@@ -573,7 +580,7 @@ impl<M: Mmio> Controller<M> {
                 // would lose its bit.
                 hal.fence(Fence::Full);
             }
-            while let Some(m) = gmu.queues.receive(hal)? {
+            while let Some(m) = queues.receive(hal)? {
                 match m {
                     Incoming::Ack(ack) if ack.answers(header) => return Ok(waiting.ready(ack)),
                     Incoming::Error { code } => return Err(Fault::GmuError { code }.into()),
@@ -583,37 +590,6 @@ impl<M: Mmio> Controller<M> {
             self.firmware()?;
             waiting.not_yet(info.0).await?;
         }
-    }
-
-    /// [`ask`](Self::ask), for a message that is only done or not.
-    async fn tell<H, D, const R: usize>(
-        &self,
-        hal: &H,
-        gmu: &mut Gmu<'_, D, R>,
-        message: &Message,
-    ) -> Result<()>
-    where
-        H: Hal + ?Sized,
-        D: DmaBuffer,
-    {
-        self.ask(hal, gmu, message).await?.done().map(|_| ())
-    }
-
-    /// The same for one whose answer has an error code of its own.
-    async fn enable<H, D, const R: usize>(
-        &self,
-        hal: &H,
-        gmu: &mut Gmu<'_, D, R>,
-        feature: u32,
-        data: u32,
-    ) -> Result<()>
-    where
-        H: Hal + ?Sized,
-        D: DmaBuffer,
-    {
-        let minor = gmu.versions().hfi_minor();
-        let ack = self.ask(hal, gmu, &Message::feature(feature, data)).await?;
-        ack.value(minor).map(|_| ())
     }
 
     /// Rung 4: the firmware has the power tables and knows what it may do by
@@ -627,65 +603,78 @@ impl<M: Mmio> Controller<M> {
         H: Hal + ?Sized,
         D: DmaBuffer,
     {
-        let first = self.vote(gmu, Some(self.level.core), Some(self.level.memory), None)?;
+        let Level { core, memory } = self.level;
+        self.vote(&gmu.tables, Some(core), Some(memory), None)?;
         self.begin(hal, State::Listening)?;
+        let minor = gmu.versions().hfi_minor();
+        let Gmu { queues, tables, .. } = gmu;
+        let q = queues;
         let chip = self.cfg.chip;
         let features = self.cfg.features;
-        let tables = gmu.tables;
-        self.tell(hal, gmu, &tables.perf).await?;
-        self.tell(hal, gmu, &tables.bus).await?;
+        let sent = self.post(hal, q, &tables.perf)?;
+        self.answer(hal, q, sent).await?.done()?;
+        let sent = self.post(hal, q, &tables.bus)?;
+        self.answer(hal, q, sent).await?.done()?;
         if let (true, Some(acd)) = (features.adaptive_clock, &tables.acd) {
-            self.enable(hal, gmu, hfi::FEATURE_ACD, 0).await?;
-            self.tell(hal, gmu, acd).await?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_ACD, 0))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
+            let sent = self.post(hal, q, acd)?;
+            self.answer(hal, q, sent).await?.done()?;
             // EVENT_PWR_ACD_THROTTLE_PROF. Only for the log, so Linux does
             // not look at the result either.
-            let log = Message::set_value(hfi::VALUE_LOG_EVENT_ON, 44, 0);
-            self.ask(hal, gmu, &log).await?;
+            let sent = self.post(hal, q, &Message::set_value(hfi::VALUE_LOG_EVENT_ON, 44, 0))?;
+            self.answer(hal, q, sent).await?;
         }
         if self.battery_limit() {
-            self.enable(hal, gmu, hfi::FEATURE_BCL, chip.bcl).await?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_BCL, chip.bcl))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
         }
         if let (true, Some(_)) = (features.min_bandwidth, features.collapse) {
             // HFI_MINBW_DEFAULT
             let data = 0x1e00 | 1 << 16;
-            self.enable(hal, gmu, hfi::FEATURE_MINBW, data).await?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_MINBW, data))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
         }
         if self.limits && features.current_limit {
-            self.enable(hal, gmu, hfi::FEATURE_CLX, 0).await?;
-            let limits = Message::current_limits(&chip.clx);
-            self.tell(hal, gmu, &limits).await?;
-            self.enable(hal, gmu, hfi::FEATURE_IFF_PCLX, 0).await?;
-            let rows = Message::mitigations(chip.mitigations);
-            self.tell(hal, gmu, &rows).await?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_CLX, 0))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
+            let sent = self.post(hal, q, &Message::current_limits(&chip.clx))?;
+            self.answer(hal, q, sent).await?.done()?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_IFF_PCLX, 0))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
+            let sent = self.post(hal, q, &Message::mitigations(chip.mitigations))?;
+            self.answer(hal, q, sent).await?.done()?;
         }
         if let Some(after) = features.collapse {
             let after = u32::from(after);
-            self.enable(hal, gmu, hfi::FEATURE_IFPC, after).await?;
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_IFPC, after))?;
+            self.answer(hal, q, sent).await?.value(minor)?;
         }
-        let run = Message::new(id::CORE_START).with(&[0]);
-        self.tell(hal, gmu, &run).await?;
+        let sent = self.post(hal, q, &Message::new(id::CORE_START).with(&[0]))?;
+        self.answer(hal, q, sent).await?.done()?;
         if self.averages.is_none() {
             // linux: gen8_gmu_first_boot(). A firmware that does not know
             // the question does not do it.
             let question = Message::get_value(hfi::VALUE_AB_VOTE);
-            let minor = gmu.versions().hfi_minor();
-            let answer = self.ask(hal, gmu, &question).await?.value(minor);
+            let sent = self.post(hal, q, &question)?;
+            let answer = self.answer(hal, q, sent).await?.value(minor);
             self.averages = Some(matches!(answer, Ok(1)));
         }
-        self.tell(hal, gmu, &first).await?;
+        let first = &self.vote(tables, Some(core), Some(memory), None)?;
+        let sent = self.post(hal, q, first)?;
+        self.answer(hal, q, sent).await?.done()?;
         self.enter(hal, State::Managed);
         Ok(())
     }
 
     /// Check levels and build the vote (`gen8_gmu_dcvs_set()`).
-    fn vote<D, const R: usize>(
+    fn vote(
         &self,
-        gmu: &Gmu<'_, D, R>,
+        t: &Tables,
         core: Option<u8>,
         memory: Option<u8>,
         average: Option<u32>,
     ) -> Result<Message> {
-        let t = &gmu.tables;
         let core = match core {
             None => hfi::KEEP,
             // Index 0 of the table is off.
@@ -726,8 +715,10 @@ impl<M: Mmio> Controller<M> {
         if self.state != State::Running {
             return Err(Invalid::State.into());
         }
-        let vote = self.vote(gmu, core, memory, average)?;
-        self.tell(hal, gmu, &vote).await?;
+        let vote = &self.vote(&gmu.tables, core, memory, average)?;
+        let q = &mut gmu.queues;
+        let sent = self.post(hal, q, vote)?;
+        self.answer(hal, q, sent).await?.done()?;
         self.level.core = core.unwrap_or(self.level.core);
         self.level.memory = memory.unwrap_or(self.level.memory);
         Ok(())
@@ -755,12 +746,14 @@ impl<M: Mmio> Controller<M> {
     {
         self.begin(hal, State::Managed)?;
         self.hold(hal).await?;
-        self.tell(hal, gmu, &Message::new(id::START)).await?;
         let power = self.io.gmu.read(regs::GMUCX_GFX_PWR_CLK_STATUS);
         let status = present(power.0)?;
         if !power.is_on() {
             return Err(Fault::CoreOff { status }.into());
         }
+        let q = &mut gmu.queues;
+        let sent = self.post(hal, q, &Message::new(id::START))?;
+        self.answer(hal, q, sent).await?.done()?;
         self.enter(hal, State::Awake);
         Ok(())
     }
@@ -1236,7 +1229,9 @@ impl<M: Mmio> Controller<M> {
         };
         let level = u32::from(self.level.core) + 1;
         let bus = u32::from(self.level.memory) | average;
-        self.tell(hal, gmu, &Message::slumber(level, bus)).await?;
+        let q = &mut gmu.queues;
+        let sent = self.post(hal, q, &Message::slumber(level, bus))?;
+        self.answer(hal, q, sent).await?.done()?;
         io.write(regs::GMUAO_AHB_FENCE_CTRL, 0);
         // The way down must not be cut short by the memory network going to
         // sleep (`gen8_gmu_notify_slumber()`).

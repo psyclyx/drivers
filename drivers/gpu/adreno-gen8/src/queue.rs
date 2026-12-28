@@ -14,10 +14,15 @@
 //!
 //! # After a reset
 //!
-//! A submission also stores its number when it *starts*. So
-//! [`settle`](Queue::settle) knows which one was running and which never
-//! began, and [`replay`](Queue::replay) emits the latter again under the
-//! same numbers. A [`Point`] someone waits for keeps its meaning.
+//! Each thread also stores the number of a submission when it *starts* on
+//! it. So [`settle`](Queue::settle) knows which one was running, and
+//! [`replay`](Queue::replay) emits those behind it again under the same
+//! numbers. A [`Point`] someone waits for keeps its meaning.
+//!
+//! Within one address space BV may already be in the submission after the
+//! one BR is in. Then the older one is blamed, whichever thread failed, and
+//! the visibility half of the younger one runs a second time. A change of
+//! space keeps the threads together, so this never crosses into another.
 //!
 //! # The write pointer may be refused
 //!
@@ -55,6 +60,8 @@ const UCODE_MAX: usize = (SPAN - UCODE) as usize;
 const FENCE: usize = 0x00;
 const FENCE_BV: usize = 0x40;
 const STARTED: usize = 0x80;
+/// BV starts a submission before BR does, so it has a word of its own.
+const STARTED_BV: usize = 0x180;
 const READ_BR: usize = 0xc0;
 const READ_BV: usize = 0x100;
 /// The word `first_fence` uses, apart from the submissions' own.
@@ -213,7 +220,7 @@ pub struct Queue<D, const N: usize, const S: usize = 4> {
 /// Words one submission takes at most.
 #[must_use]
 pub const fn words(streams: usize) -> usize {
-    3 * 2 + 4 + pm4::SWITCH + 2 * 2 + 4 * streams + 4 * 2 + 2 + 5 + 2 + 5 + 5 + 3 * 2
+    3 * 2 + 4 + pm4::SWITCH + 2 + 4 + 2 * 2 + 4 * streams + 4 * 2 + 2 + 5 + 2 + 5 + 5 + 3 * 2
 }
 
 impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
@@ -442,6 +449,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         let r = *self.record(i);
         let (fence, fence_bv) = (self.shared_va(FENCE), self.shared_va(FENCE_BV));
         let started = self.shared_va(STARTED);
+        let started_bv = self.shared_va(STARTED_BV);
         let switch = r.table != self.current;
         let before = self.emitted;
         let seqno = <u32 as Counter>::truncate(r.seqno);
@@ -456,6 +464,8 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             w.extend(pm4::switch_table(fence, before, r.table.ttbr0, r.table.tag));
         }
         w.extend(pm4::store(started, seqno));
+        w.extend(pm4::threads(BV));
+        w.extend(pm4::store(started_bv, seqno));
         w.extend(pm4::threads(BOTH));
         w.extend(pm4::marker(pm4::MARK_STREAMS));
         for s in &r.streams[..usize::from(r.count)] {
@@ -642,13 +652,14 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         }
         self.observe(b);
         let reached = self.reached;
-        let ahead = <u32 as Counter>::ahead(self.word(STARTED), reached);
-        // A number that was never emitted says nothing.
-        let started = if ahead <= self.timeline.issued() - reached {
-            reached + ahead
-        } else {
-            reached
-        };
+        // Whichever thread was further. A number that was never emitted says
+        // nothing.
+        let most = self.timeline.issued() - reached;
+        let begun = [STARTED, STARTED_BV].map(|word| {
+            let ahead = <u32 as Counter>::ahead(self.word(word), reached);
+            if ahead <= most { ahead } else { 0 }
+        });
+        let started = reached + begun[0].max(begun[1]);
         let mut guilty = None;
         for i in 0..self.len {
             let r = self.record_mut(i);
@@ -722,7 +733,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             .unwrap_or(self.timeline.issued());
         self.reached = last;
         self.emitted = <u32 as Counter>::truncate(last);
-        for word in [FENCE, FENCE_BV, STARTED] {
+        for word in [FENCE, FENCE_BV, STARTED, STARTED_BV] {
             self.shared.write_u32_le(word, self.emitted);
         }
         for word in [READ_BR, READ_BV, PROBE] {
