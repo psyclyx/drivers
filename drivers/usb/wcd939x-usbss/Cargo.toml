@@ -1,0 +1,35 @@
+[package]
+name = "pure-wcd939x-usbss"
+description = "WCD939x USB-C analog switch: USB, charger, DisplayPort AUX and headset routing over I2C"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "wcd939x_usbss"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+wcd939x-usbss-model.workspace = true
+i2c-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
