@@ -283,6 +283,7 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-llcc`](drivers/platform/qcom-llcc/) | Qualcomm last level cache controller v6: slices, ECC errors and read counters + [`pure-qcom-llcc-model`](drivers/platform/qcom-llcc/model/) |
 | platform | [`pure-qcom-cpucp`](drivers/platform/qcom-cpucp/) | Qualcomm CPU control processors of the SM8850: mailbox, SCMI performance domains, memory latency governor, logs + [`pure-qcom-cpucp-model`](drivers/platform/qcom-cpucp/model/) |
 | platform | [`pure-gunyah`](drivers/platform/gunyah/) | Gunyah hypervisor: doorbells, message queues, resource manager and mem-buf + [`pure-gunyah-model`](drivers/platform/gunyah/model/) |
+| platform | [`pure-arm-sdei`](drivers/platform/arm-sdei/) | Arm software delegated exceptions: firmware events that interrupt even masked code + [`pure-arm-sdei-model`](drivers/platform/arm-sdei/model/) |
 | platform | [`pure-qcom-memdump`](drivers/platform/qcom-memdump/) | Qualcomm V2 crash table and SMEM minidump registration + [`pure-qcom-memdump-model`](drivers/platform/qcom-memdump/model/) |
 | platform | [`pure-qcom-memshare`](drivers/platform/qcom-memshare/) | Qualcomm QMI remote heap sharing with SCM ownership transfers + [`pure-qcom-memshare-model`](drivers/platform/qcom-memshare/model/) |
 | platform | [`pure-qcom-pas`](drivers/platform/qcom-pas/) | Qualcomm secure peripheral image loading and remote processor lifecycle + [`pure-qcom-pas-model`](drivers/platform/qcom-pas/model/) |

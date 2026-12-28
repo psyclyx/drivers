@@ -1,0 +1,25 @@
+[package]
+name = "pure-arm-sdei-model"
+description = "Device model for pure-arm-sdei"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_sdei_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-arm-sdei"
+
+[dependencies]
+hw.workspace = true
+smccc.workspace = true
+
+[dev-dependencies]
+arm-sdei.workspace = true
+
+[lints]
+workspace = true

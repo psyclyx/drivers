@@ -676,6 +676,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-sdei"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-sdei-model",
+ "pure-hw",
+ "pure-smccc",
+]
+
+[[package]]
+name = "pure-arm-sdei-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-sdei",
+ "pure-hw",
+ "pure-smccc",
+]
+
+[[package]]
 name = "pure-arm-sysreg"
 version = "0.1.0"
 dependencies = [

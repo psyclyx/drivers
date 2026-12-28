@@ -331,6 +331,8 @@ members = [
   "drivers/platform/qcom-cpucp/model",
   "drivers/platform/gunyah",
   "drivers/platform/gunyah/model",
+  "drivers/platform/arm-sdei",
+  "drivers/platform/arm-sdei/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
@@ -1100,6 +1102,8 @@ qcom-cpucp = { package = "pure-qcom-cpucp", path = "drivers/platform/qcom-cpucp"
 qcom-cpucp-model = { package = "pure-qcom-cpucp-model", path = "drivers/platform/qcom-cpucp/model" }
 gunyah = { package = "pure-gunyah", path = "drivers/platform/gunyah" }
 gunyah-model = { package = "pure-gunyah-model", path = "drivers/platform/gunyah/model" }
+arm-sdei = { package = "pure-arm-sdei", path = "drivers/platform/arm-sdei" }
+arm-sdei-model = { package = "pure-arm-sdei-model", path = "drivers/platform/arm-sdei/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
