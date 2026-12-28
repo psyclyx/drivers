@@ -43,6 +43,23 @@ baseline or delta report and converts it into column-major mutual
 samples followed by separate row and column channels. Keep normal
 reports quiesced until the command sequence completes.
 
+## S3910 of the OnePlus 15
+
+The controller sits behind the `oplus,hbp_spi_bus` client: SPI mode 0 at
+19 MHz with a chip select setup time of 50 clocks, first a write of one
+byte to find the protocol, then TouchComm. That bus driver adds nothing to
+the wire, so `Controller::new` with a client of these settings is enough.
+Power up with 10 ms between bus pins, AVDD, 1.8 V VDDI and reset, then wait
+100 ms. Reset holds for 10 ms.
+
+After reset the firmware reports contacts itself. The stock system
+switches to host processing and computes contacts in a closed service from
+sensor frames, report 0x23. This crate keeps `Processing::Firmware` and
+passes such frames on as `Event::Other`. `gesture` decodes drawn figures,
+taps and the fingerprint press from the two extra report entities. Wake
+gestures are chosen by the bits in `Field::GestureType`, fingerprint
+presses by `gesture::fingerprint`.
+
 ## Firmware
 
 Authenticate and select the image and exact target in the host.
@@ -79,6 +96,8 @@ interrupted flash write can require a full bootloader update.
 - [Legacy TCM core](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/input/touchscreen/synaptics_tcm) including
   `synaptics_tcm_i2c.c`, `synaptics_tcm_core.c`, `synaptics_tcm_touch.c`,
   `synaptics_tcm_reflash.c` and `synaptics_tcm_zeroflash.c`.
+- S3910: `android_kernel_oneplus_sm8850-modules`, `oplus/kernel/tp/hbp/hbp`,
+  `hbp_spi.c`, `chips/synaptics/s3910/syna_tcm2.c` and its `tcm` directory.
 
 ## Verification
 
@@ -94,9 +113,10 @@ interrupted flash write can require a full bootloader update.
 | Controller | SPI through Exynos USI and I²C through GENI with removal sweeps at 495 and 146 MMIO accesses respectively, fence and sync audits |
 | SPI DMA | PL330-backed USI reads a touch report and a 576-cell mutual heatmap |
 | Power and controls | Suspend reset retries, software reset, retained wake IRQ, gesture handoff, failed restoration, sensor ordering and cleanup on timeout |
+| S3910 | Fingerprint press over both protocols, all figures, arbitrary entities |
 | Firmware | Truncation, metadata and bit errors, generic and TDDI flash, wide erase, selection limits, readback, cancellation, boot faults, legacy I²C continuation and volatile F35 configuration |
 
-All 46 tests passed natively. Miri covered the 11 controller tests,
+All 49 tests passed natively. Miri covered the 11 controller tests,
 including reset detection. A prior Miri pass covered 45 tests with four
 cases per property. Seven Kani harnesses passed. Debug x86-64 futures
 for start and report measure 1,880 and 1,256 bytes over USI,
@@ -117,4 +137,5 @@ object loop. Like the reference core the v1 path recognizes optional
 trailer bytes without verifying a receive CRC. Commands can consume
 intervening asynchronous packets. Serialize with the report worker.
 The controller and bootloader models are synthetic. No physical
-hardware testing.
+hardware testing. The S3910 frame format for host processing is not documented in the kernel
+sources, so contacts from those frames are not computed.

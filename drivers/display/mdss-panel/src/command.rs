@@ -10,6 +10,41 @@ pub struct Command<'a> {
     pub message: Message<'a>,
     /// Minimum delay before issuing the next command.
     pub wait_ms: u8,
+    /// Send this packet in the blanking of a running panel. Set up the
+    /// command window of the host for programs which use it.
+    /// linux: MIPI_DSI_MSG_CMD_DMA_SCHED.
+    pub blanked: bool,
+}
+/// Meaning of the second and fourth descriptor bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    /// The second byte or flag 3 ends a batch.
+    #[default]
+    Last,
+    /// Every packet ends a batch unless flag 6 is set. The second byte
+    /// selects the controller of a split link and has to be zero.
+    /// Flag 5 asks for a transfer between two frames, see [Command::blanked].
+    /// linux: sm8850 dsi_panel_create_cmd_packets, MIPI_DSI_MSG_BATCH_COMMAND.
+    Batch,
+}
+impl Dialect {
+    /// Whether the packet ends its batch.
+    const fn last(self, second: u8, flags: u8) -> Result<bool> {
+        let (limit, known) = match self {
+            Self::Last => (1, 0xb),
+            Self::Batch => (0, 0x63),
+        };
+        if second > limit {
+            return Err(Error::Invalid(Invalid::Header));
+        }
+        if flags & !known != 0 {
+            return Err(Error::Unsupported(Unsupported::Flags(flags)));
+        }
+        Ok(match self {
+            Self::Last => second == 1 || flags & 8 != 0,
+            Self::Batch => flags & 0x40 == 0,
+        })
+    }
 }
 /// A command table from a panel description, including its signaling mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +53,8 @@ pub struct Set<'a> {
     pub bytes: &'a [u8],
     /// Send all commands in low-power mode.
     pub lp: bool,
+    /// Descriptor revision.
+    pub dialect: Dialect,
 }
 pub(crate) const fn count(hi: u8, lo: u8) -> usize {
     u16::from_be_bytes([hi, lo]) as usize
@@ -27,6 +64,7 @@ impl<'a> Set<'a> {
     pub const EMPTY: Self = Self {
         bytes: &[],
         lp: false,
+        dialect: Dialect::Last,
     };
     /// Decode one descriptor and hand back the unconsumed tail.
     pub fn split(self) -> Result<Option<(Command<'a>, Self)>> {
@@ -37,21 +75,16 @@ impl<'a> Set<'a> {
             .bytes
             .split_first_chunk::<7>()
             .ok_or(Error::Invalid(Invalid::Header))?;
-        let [kind, last, vc, flags, wait_ms, hi, lo] = *h;
-        if last > 1 {
-            return Err(Error::Invalid(Invalid::Header));
-        }
+        let [kind, second, vc, raw, wait_ms, hi, lo] = *h;
         let channel = Channel::new(vc).ok_or(Error::Invalid(Invalid::Header))?;
-        if flags & !0xb != 0 {
-            return Err(Error::Unsupported(Unsupported::Flags(flags)));
-        }
+        let last = self.dialect.last(second, raw)?;
         let (bytes, tail) = body
             .split_at_checked(count(hi, lo))
             .ok_or(Error::Invalid(Invalid::Header))?;
         let flags = Flags {
-            lp: self.lp || flags & 2 != 0,
-            ack: flags & 1 != 0,
-            last: last == 1 || flags & 8 != 0,
+            lp: self.lp || raw & 2 != 0,
+            ack: raw & 1 != 0,
+            last,
         };
         let message = Message {
             channel,
@@ -63,7 +96,11 @@ impl<'a> Set<'a> {
             .header(usize::from(message.read()))
             .map_err(|_| Error::Invalid(Invalid::Packet))?;
         Ok(Some((
-            Command { message, wait_ms },
+            Command {
+                message,
+                wait_ms,
+                blanked: self.dialect == Dialect::Batch && raw & 0x20 != 0,
+            },
             Self {
                 bytes: tail,
                 ..self

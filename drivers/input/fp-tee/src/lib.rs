@@ -2,12 +2,14 @@
 //!
 //! Trusted fingerprint sideband control for FPC1020 and Goodix sensors.
 //! linux: drivers/input/oplus_fp_drivers, fpc1020_tee.c, gf_spi.c,
-//! gf_platform.c and gf_netlink.c.
+//! gf_platform.c and gf_netlink.c, and the OnePlus 15's unified driver
+//! biometrics/fingerprints/bsp/uff.
 //!
 //! ## Layers
 //!
 //! [`Controller`] manages rails, reset, optional clocks and wake events.
-//! [`Event`] encodes the Goodix notification payload. [`straps`] samples
+//! [`Event`] encodes the Goodix notification payload, [`Notice`] the
+//! unified driver's record. [`straps`] samples
 //! caller-selected identification pins before chip selection.
 //!
 //! ## Who owns what
@@ -54,12 +56,14 @@ mod proofs;
 mod control;
 pub mod error;
 mod event;
+mod notice;
 pub use control::{Controller, State, Wake};
 use core::time::Duration;
 pub use error::{Error, Fault, Invalid, Result, Unsupported};
 pub use event::{Event, NOTICE_SIZE, Touch};
 use gpio::{Gpio, Line, Trigger};
 use hw::{error::BusError, time::ms};
+pub use notice::{DETAIL, Notice, RECORD_SIZE};
 
 /// Maximum number of power sequence entries. linux: FP_MAX_PWR_LIST_LEN.
 pub const MAX_RAILS: usize = 4;
@@ -143,6 +147,8 @@ pub struct Timeouts {
     pub release: Duration,
     /// Goodix power-reset off interval.
     pub off: Duration,
+    /// Additional reset hold after the supplies return in a power reset.
+    pub restore: Duration,
     /// Goodix power-reset recovery.
     pub restart: Duration,
     /// Timed host command wake hold.
@@ -158,9 +164,17 @@ impl Timeouts {
         pulse: ms(5),
         release: ms(10),
         off: ms(50),
+        restore: Duration::ZERO,
         restart: ms(3),
         command: ms(1000),
         interrupt: ms(500),
+    };
+    /// The unified driver holds reset for another 10 ms in a power reset.
+    /// linux: uff fp_platform.c fp_power_on, fp_hw_reset and fp_power_reset,
+    /// fp_driver.c FP_IOC_RESET.
+    pub const UFF: Self = Self {
+        restore: ms(10),
+        ..Self::LINUX
     };
 }
 /// Supplied physical resources.

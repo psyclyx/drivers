@@ -5,8 +5,8 @@ use dsi_model::TargetBus;
 use qcom_dsi::{
     power::Index,
     regs::{
-        CTRL, CTRL0, FIFO_STATUS, HW_VERSION, LANE_CTRL, LANE_CTRL1, LANE_CTRL2, LANE_STATUS0,
-        LANE_STATUS1, LN_DCTRL, PLL_CNTRL, VERSION,
+        CTRL, CTRL0, LANE_CTRL, LANE_CTRL1, LANE_CTRL2, LANE_STATUS0, LANE_STATUS1, LN_DCTRL,
+        PLL_CNTRL,
     },
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
@@ -130,14 +130,7 @@ impl Model {
             return false;
         }
         self.frozen = true;
-        self.host.words.fill(0);
-        self.host.set(VERSION, self.cfg.host.version);
-        self.host.set(HW_VERSION, self.cfg.host.hardware);
-        self.host.set(FIFO_STATUS, self.cfg.host.fifo);
-        self.host.fifo.clear();
-        self.host.flush = false;
-        self.host.running_total = 0;
-        self.host.running_vertical = 0;
+        self.host.collapse();
         self.phy = PhyModel::new(self.cfg.phy);
         // No StopState indication is available behind the clamps.
         self.phy.words[LANE_STATUS1.offset / 4] = 0;

@@ -117,6 +117,25 @@ impl Timeouts {
         settle: us(100),
     };
 }
+/// Programming differences between controller versions.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Core {
+    /// 24-bit pixel bus and lane routing in the host.
+    #[default]
+    V2_4,
+    /// 48-bit bus for compressed command streams, lane routing only in the PHY and a
+    /// priority for the command DMA. linux: dsi_catalog_ctrl_setup.
+    V2_10,
+}
+/// Lines after the active area in which a command may start while the panel
+/// paces the frames. linux: dsi_configure_command_scheduling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandWindow {
+    /// First line.
+    pub line: u16,
+    /// How many lines.
+    pub lines: u16,
+}
 /// Settings from the caller's panel and hardware description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -144,6 +163,11 @@ pub struct Config {
     pub check_rx: bool,
     /// Enable the v2 PHY isolation control.
     pub isolation: bool,
+    /// Controller version.
+    pub core: Core,
+    /// The display processor starts each command frame, on its own tearing
+    /// check. [`Controller::frame`] is not for such a link.
+    pub source_paced: bool,
     /// Host polling and pulse lengths.
     pub timeouts: Timeouts,
 }
@@ -151,7 +175,7 @@ pub struct Config {
 impl Config {
     // Register image and stable v2.4 control fields for live takeover.
     fn host(self) -> [(Reg<u32>, u32, u32); 7] {
-        let mdp = if self.link.traffic != Traffic::Command {
+        let mdp = if self.link.traffic != Traffic::Command || self.source_paced {
             0
         } else if self.external_te {
             6
@@ -206,6 +230,8 @@ impl Config {
             ignore_rx_eot: false,
             check_rx: true,
             isolation: false,
+            core: Core::V2_4,
+            source_paced: false,
             timeouts: Timeouts::LINUX,
         }
     }
@@ -254,6 +280,7 @@ pub struct Controller<M, B = HostDma<[u8; 0]>, F = NopHal> {
     pub(crate) state: State,
     pub(crate) enabled: u32,
     pub(crate) line_offset: u16,
+    pub(crate) window: Option<CommandWindow>,
     pub(crate) timing_pending: bool,
     pub(crate) batch: crate::io::Batch,
     saved_clocks: Option<u32>,
@@ -291,6 +318,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
             state: State::Attached,
             enabled: 0,
             line_offset: 1,
+            window: None,
             timing_pending: false,
             batch: crate::io::Batch::EMPTY,
             saved_clocks: None,
@@ -428,7 +456,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let f = self.frame;
         if self.cfg.link.traffic == Traffic::Command {
             m.write(COMMAND_MODE_MDP_CTRL, f.command);
-            m.write(COMMAND_MODE_MDP_CTRL2, 1 << 16);
+            m.write(COMMAND_MODE_MDP_CTRL2, f.command2);
             m.write(COMMAND_MODE_MDP_DCS_CMD_CTRL, 0x1_3c2c);
             m.write(COMMAND_COMPRESSION, f.compress);
             m.write(COMMAND_COMPRESSION2, f.slice);
@@ -456,6 +484,13 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     /// and offsets outside the porch fall back to the first line.
     pub fn set_schedule_line(&mut self, offset: u16) {
         self.line_offset = offset;
+    }
+
+    /// Where commands start in a command-mode stream. Without a window they go
+    /// out at once, also between the lines of a frame. The panel says which of
+    /// its command sets need one.
+    pub fn set_command_window(&mut self, window: Option<CommandWindow>) {
+        self.window = window;
     }
 
     /// True while waiting for a frame to latch new timing.
@@ -531,6 +566,9 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let link = c.link;
         read(m, CTRL)?;
         for (reg, value, _) in c.host() {
+            if c.core == Core::V2_10 && reg == LANE_SWAP_CTRL {
+                continue;
+            }
             m.write(reg, value);
         }
         if c.isolation {
@@ -540,7 +578,11 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let ctrl = c.ctrl();
         m.write(CTRL, ctrl);
         if link.traffic == Traffic::Command {
-            m.write(HS_TIMER_CTRL, 0x3fd08);
+            let timer = match c.core {
+                Core::V2_4 => 0x3_fd08,
+                Core::V2_10 => 0x4_9c3c,
+            };
+            m.write(HS_TIMER_CTRL, timer);
         }
         self.timing();
         update(m, LANE_CTRL, 1 << 28, u32::from(continuous) << 28)?;
@@ -595,7 +637,10 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         if self.pending_bytes() != 0 {
             return Err(Error::Invalid(Invalid::Busy));
         }
-        if self.state != State::Streaming || self.cfg.link.traffic != Traffic::Command {
+        if self.state != State::Streaming
+            || self.cfg.link.traffic != Traffic::Command
+            || self.cfg.source_paced
+        {
             return Err(Error::Invalid(Invalid::State));
         }
         read(&self.regs, CTRL)?;

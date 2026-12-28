@@ -40,6 +40,9 @@ pub enum Field {
     InhibitGesture = 0x0f,
     /// Disable proximity.
     DisableProximity = 0x10,
+    /// Contacts from the host or the firmware, see
+    /// [`crate::gesture::Processing`]. S3910 only.
+    Processing = 0x11,
     /// Single-tap position jitter.
     TapJitter = 0xc2,
     /// Single-tap maximum contact size.
@@ -58,6 +61,10 @@ pub enum Field {
     TapMaxY = 0xca,
     /// High sensitivity.
     Sensitivity = 0xcb,
+    /// Fixed sensing frequency. S3910 only.
+    Hopping = 0xd2,
+    /// Fingerprint presses, see [`crate::gesture::fingerprint`]. S3910 only.
+    TouchHold = 0xd4,
     /// Long-press left boundary.
     HoldMinX = 0xd7,
     /// Long-press right boundary.
@@ -112,7 +119,10 @@ pub enum Field {
     CoordinateFilter = 0xf8,
     /// Combined heatmap selector.
     Heatmap = 0xfc,
-    /// Single tap, long press or both.
+    /// Low temperature mode. S3910 only.
+    LowTemperature = 0xfd,
+    /// Single tap, long press or both. The S3910 uses the bits
+    /// [`crate::gesture::DOUBLE_TAP`] and [`crate::gesture::SINGLE_TAP`].
     GestureType = 0xfe,
 }
 
@@ -176,6 +186,10 @@ pub enum Report {
     Raw = 0x13,
     /// Baseline sensor data.
     Baseline = 0x14,
+    /// Sensor frame for host processing. S3910 only.
+    Frame = 0x23,
+    /// Firmware log. S3910 only.
+    Log = 0x9f,
     /// Firmware status change.
     Status = 0xc2,
     /// Compressed heatmap.

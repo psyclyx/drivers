@@ -1,5 +1,5 @@
 //! linux: dsi_ctrl_hw_cmn.c and dsi_ctrl_hw_2_2.c.
-use crate::{Config, Error, Invalid, Result, Unsupported};
+use crate::{Config, Core, Error, Invalid, Result, Unsupported};
 use dsi::{Format, Header, Traffic, link::Lanes};
 
 /// The pattern-generator FIFO includes the command header.
@@ -85,6 +85,8 @@ pub struct Frame {
     pub video: u32,
     /// Command format.
     pub command: u32,
+    /// Bus width and idle time between commands and frames.
+    pub command2: u32,
     /// Command stream stride and DCS type.
     pub stream: u32,
     /// Command interface dimensions.
@@ -133,6 +135,14 @@ impl Frame {
             | (u32::from(lp.front) << 24)
             | (u32::from(c.pulse) << 28)
             | (u32::from(c.interleave) << 31);
+        // linux: widebus_support, six compressed bytes per pixel clock.
+        let wide = c.core == Core::V2_10 && link.compression.is_some();
+        // Without the wide bus linux sends ten-bit streams as RGB888.
+        let deep = link.compression.is_some_and(|c| c.profile.depth() == 10);
+        let cmd = if wide && deep { 9 } else { cmd };
+        if wide && link.traffic != Traffic::Command {
+            return Err(Error::Unsupported(Unsupported::Compression));
+        }
         let (bytes, compress, slice) = if let Some(dsc) = link.compression {
             let sw = dsc.geometry.slice_width;
             let slices = u16::from(c.slices);
@@ -162,6 +172,7 @@ impl Frame {
         if bytes >= u32::from(u16::MAX) && link.traffic == Traffic::Command {
             return Err(Error::Unsupported(Unsupported::Size));
         }
+        let columns = if wide { width.div_ceil(2) } else { width };
         let hs = m.htotal - m.hsync_start;
         let vs = m.vtotal - m.vsync_start;
         Ok(Self {
@@ -172,8 +183,9 @@ impl Frame {
             vsync: pair(m.vsync_end - m.vsync_start, 0),
             video,
             command: cmd,
+            command2: 1 << 16 | u32::from(wide) << 20,
             stream: ((bytes + 1) << 16) | (vc << 8) | 0x39,
-            size: pair(m.vdisplay, width),
+            size: pair(m.vdisplay, columns),
             compress,
             slice,
         })

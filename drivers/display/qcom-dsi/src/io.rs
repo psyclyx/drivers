@@ -1,13 +1,14 @@
 //! Embedded packets, DMA submission and the rolling readback window.
 use crate::{
     Controller, Error, Fault, Invalid, Result, State, Unsupported, Wait,
-    ctrl::{BTA, DONE, ERR},
+    ctrl::{BTA, CommandWindow, Core, DONE, ERR},
     read,
     regs::{
         CMD_DMA_SW_TRIGGER, COMMAND_MODE_DMA_CTRL, CTRL, DMA_CMD_LENGTH, DMA_CMD_OFFSET,
-        DMA_FIFO_CTRL, DMA_SCHEDULE_CTRL, INT_CTRL, RDBK_DATA, RDBK_DATA_CTRL, TPG_CMD_DATA,
-        TPG_CTRL, TPG_DMA_FIFO_RESET,
+        DMA_FIFO_CTRL, DMA_SCHEDULE_CTRL, DMA_SCHEDULE_CTRL2, INT_CTRL, RDBK_DATA, RDBK_DATA_CTRL,
+        TPG_CMD_DATA, TPG_CTRL, TPG_DMA_FIFO_RESET, TRIG_CTRL, VBIF_CTRL,
     },
+    update,
     wire::{FIFO_BYTES, MAX_RX, can_append, embedded, length, next, read_prefix, schedule},
 };
 use dsi::{Dsi, Header, Message, Response, Traffic};
@@ -23,6 +24,15 @@ fn payload(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
         data[..src.len()].copy_from_slice(src);
         u32::from_le_bytes(data)
     })
+}
+
+/// When the next command may start.
+#[derive(Clone, Copy)]
+struct Slot {
+    /// Line control of a video stream.
+    video: u32,
+    /// Lines of a command stream.
+    window: Option<CommandWindow>,
 }
 
 /// Coalesce descriptors in host memory. In particular a vendor page
@@ -70,7 +80,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     pub const fn pending_bytes(&self) -> usize {
         self.batch.used * 4
     }
-    fn line(&self) -> Result<u32> {
+    fn line(&self) -> Result<Slot> {
         if !matches!(self.state, State::Running | State::Streaming) {
             return Err(Error::Invalid(Invalid::State));
         }
@@ -80,14 +90,20 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let link = self.cfg.link;
         if self.state == State::Streaming && link.traffic != Traffic::Command {
             let m = link.mode;
-            schedule(m.vtotal, m.vsync_start - m.vdisplay, self.line_offset)
+            Ok(Slot {
+                video: schedule(m.vtotal, m.vsync_start - m.vdisplay, self.line_offset)?,
+                window: None,
+            })
         } else {
-            Ok(0)
+            Ok(Slot {
+                video: 0,
+                window: self.window.filter(|_| self.state == State::Streaming),
+            })
         }
     }
     fn submit(
         &mut self,
-        line: u32,
+        line: Slot,
         readback: bool,
         dma: Option<(Message<'_>, Header)>,
     ) -> Result<()> {
@@ -98,7 +114,13 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         self.request_commands()?;
         let m = &self.regs;
         m.write(INT_CTRL, self.enabled | BTA | DONE);
-        m.write(DMA_SCHEDULE_CTRL, line);
+        m.write(DMA_SCHEDULE_CTRL, line.video);
+        if let Some(window) = line.window {
+            // linux: dsi_ctrl_hw_22_configure_cmddma_window.
+            let first = u32::from(window.line) + u32::from(self.cfg.link.mode.vdisplay);
+            update(m, TRIG_CTRL, 0xf, 0xc)?;
+            m.write(DMA_SCHEDULE_CTRL2, first | u32::from(window.lines) << 16);
+        }
         if readback {
             m.write(RDBK_DATA_CTRL, 1);
             read(m, RDBK_DATA_CTRL)?;
@@ -113,6 +135,9 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
             self.buffer.sync_for_device(0, len);
             m.write(TPG_CTRL, 0);
             m.write(DMA_FIFO_CTRL, 0x11_0000);
+            if self.cfg.core == Core::V2_10 {
+                update(m, VBIF_CTRL, 7, 7)?;
+            }
             m.write(DMA_CMD_OFFSET, self.buffer.bus_addr().0 as u32);
             (len, msg.flags.lp)
         } else {
@@ -138,7 +163,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     async fn send<H: Sleep + Diag + ?Sized>(
         &mut self,
         h: &H,
-        line: u32,
+        line: Slot,
         readback: bool,
         dma: Option<(Message<'_>, Header)>,
     ) -> Result<()> {
@@ -158,6 +183,11 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         })
         .await
         .unwrap_or_else(|e| Err(e.into()));
+        if result != Err(Error::Gone) && line.window.is_some() {
+            // linux: dsi_ctrl_hw_22_reset_trigger_controls.
+            update(m, TRIG_CTRL, 0xf, 4)?;
+            m.write(DMA_SCHEDULE_CTRL2, 0);
+        }
         if result != Err(Error::Gone) && fifo {
             m.write(TPG_CTRL, 0);
             m.write(TPG_DMA_FIFO_RESET, 1);
@@ -218,7 +248,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         h: &H,
         msg: Message<'_>,
         head: Header,
-        line: u32,
+        line: Slot,
         rx: &mut [u8],
     ) -> Result<usize> {
         let mut done = 0;

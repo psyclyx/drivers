@@ -97,6 +97,8 @@ hw::regs! {
         TPG_CMD_DATA: u32 = 0x17c, unordered;
         /// Idle insertion and wide bus.
         COMMAND_MODE_MDP_CTRL2: u32 = 0x1b8, unordered;
+        /// Priority of the command DMA, from v2.8.
+        VBIF_CTRL: u32 = 0x1cc, unordered;
         /// Readback count and clear.
         RDBK_DATA_CTRL: u32 = 0x1d4, unordered;
         /// Commit video timing.

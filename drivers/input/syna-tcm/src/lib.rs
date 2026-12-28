@@ -8,6 +8,7 @@
 //! [`wire`] frames the two protocols. [`transport`] handles responses,
 //! continuations and retry sequencing. [`report`] interprets firmware's
 //! object layout. [`heatmap`] expands the Google combined-report format.
+//! [`gesture`] decodes the figures and fingerprint presses of the S3910.
 //! [`ctrl`] owns the discovered configuration and lifecycle. [`power`]
 //! adapts it to a shared IRQ and supply worker. [`dynamic`] and [`sensor`]
 //! control active scanning and manual reports. [`image`], [`flash`] and
@@ -64,6 +65,7 @@ pub mod endpoint;
 pub use endpoint::{Config, Endpoint, Format, I2cEndpoint, Retries, Timeouts};
 pub mod error;
 pub mod flash;
+pub mod gesture;
 pub mod heatmap;
 pub mod power;
 #[cfg(kani)]

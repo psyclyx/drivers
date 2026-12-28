@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-hdcp-model"
+description = "Device model for pure-qcom-hdcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_hdcp_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-hdcp"
+
+[dependencies]
+dp.workspace = true
+dp-aux.workspace = true
+dp-aux-model.workspace = true
+hw.workspace = true
+qcom-hdcp.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

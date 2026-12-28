@@ -2,17 +2,18 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 pub mod power;
+pub mod v7;
 use dsi::Flags;
 use dsi_model::{TargetBus, Wire};
 use hw::{BusAddr, Reg};
 use qcom_dsi::regs::{
     ACK_ERR_STATUS, CLK_CFG0, CLK_STATUS, CMD_DMA_SW_TRIGGER, CMD_MDP_SW_TRIGGER,
     COMMAND_MODE_DMA_CTRL, CTRL, CTRL0, DLN0_PHY_ERR, DMA_CMD_LENGTH, DMA_CMD_OFFSET,
-    DMA_SCHEDULE_CTRL, FIFO_STATUS, HW_VERSION, INT_CTRL, LANE_CTRL1, LANE_CTRL2, LANE_CTRL3,
-    LANE_STATUS0, LANE_STATUS1, PHY_STATUS, PLL_CNTRL, PLL_COMMON_STATUS_ONE,
-    PLL_DECIMAL_DIV_START_1, PLL_SYSTEM_MUXES, RDBK_DATA, RDBK_DATA_CTRL, SOFT_RESET, STATUS,
-    TIMEOUT_STATUS, TIMING_DB_MODE, TIMING_FLUSH, TPG_CMD_DATA, TPG_CTRL, TPG_DMA_FIFO_RESET,
-    VERSION, VIDEO_MODE_ACTIVE_V, VIDEO_MODE_TOTAL,
+    DMA_SCHEDULE_CTRL, DMA_SCHEDULE_CTRL2, FIFO_STATUS, HW_VERSION, INT_CTRL, LANE_CTRL1,
+    LANE_CTRL2, LANE_CTRL3, LANE_STATUS0, LANE_STATUS1, PHY_STATUS, PLL_CNTRL,
+    PLL_COMMON_STATUS_ONE, PLL_DECIMAL_DIV_START_1, PLL_SYSTEM_MUXES, RDBK_DATA, RDBK_DATA_CTRL,
+    SOFT_RESET, STATUS, TIMEOUT_STATUS, TIMING_DB_MODE, TIMING_FLUSH, TPG_CMD_DATA, TPG_CTRL,
+    TPG_DMA_FIFO_RESET, TRIG_CTRL, VERSION, VIDEO_MODE_ACTIVE_V, VIDEO_MODE_TOTAL,
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 
@@ -60,6 +61,8 @@ pub struct Host {
     pub override_rx: Option<Vec<u8>>,
     /// Devices reached by FIFO and DMA transfers.
     pub link: Wire,
+    /// Commands which waited for their lines.
+    pub windows: u32,
     /// Lose completion until the next reset.
     pub stall: bool,
 }
@@ -85,6 +88,7 @@ impl Host {
             flush: false,
             link: Wire::new(bus),
             stall: false,
+            windows: 0,
             override_rx: None,
         };
         m.set(HW_VERSION, cfg.hardware);
@@ -96,6 +100,17 @@ impl Host {
     #[must_use]
     pub const fn config(&self) -> &ModelConfig {
         &self.cfg
+    }
+    /// Lose all settings in a power cycle. The peripherals keep theirs.
+    pub fn collapse(&mut self) {
+        self.words.fill(0);
+        self.set(VERSION, self.cfg.version);
+        self.set(HW_VERSION, self.cfg.hardware);
+        self.set(FIFO_STATUS, self.cfg.fifo);
+        self.fifo.clear();
+        self.flush = false;
+        self.running_total = 0;
+        self.running_vertical = 0;
     }
     /// Apply a command-path or receive fault.
     pub fn inject(&mut self, fault: Fault) {
@@ -177,6 +192,15 @@ impl Host {
             }
         } else if schedule & (1 << 28) != 0 {
             return false;
+        }
+        // A window for the start needs both, or the trigger waits forever.
+        let windowed = self.get(TRIG_CTRL) & 15 == 0xc;
+        let window = self.get(DMA_SCHEDULE_CTRL2);
+        if windowed != (window != 0) || windowed && self.get(CTRL) & 2 != 0 {
+            return false;
+        }
+        if windowed {
+            self.windows += 1;
         }
         let len = self.get(DMA_CMD_LENGTH) as usize;
         if !(4..=256).contains(&len) || !len.is_multiple_of(4) {

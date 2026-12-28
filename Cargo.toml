@@ -380,8 +380,16 @@ members = [
   "drivers/dma/pl330/model",
   "drivers/display/qcom-sde",
   "drivers/display/qcom-sde/model",
+  "drivers/display/qcom-sde13",
+  "drivers/display/qcom-sde13/model",
+  "drivers/display/qcom-dp",
+  "drivers/display/qcom-dp/model",
+  "drivers/display/qcom-hdcp",
+  "drivers/display/qcom-hdcp/model",
   "drivers/platform/lpass-lpi",
   "drivers/platform/lpass-lpi/model",
+  "drivers/media/ir-spi",
+  "drivers/media/ir-spi/model",
   "drivers/media/lm3644",
   "drivers/media/lm3644/model",
   "drivers/sound/bolero",
@@ -1205,8 +1213,16 @@ pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 qcom-sde = { package = "pure-qcom-sde", path = "drivers/display/qcom-sde" }
 qcom-sde-model = { package = "pure-qcom-sde-model", path = "drivers/display/qcom-sde/model" }
+qcom-sde13 = { package = "pure-qcom-sde13", path = "drivers/display/qcom-sde13" }
+qcom-sde13-model = { package = "pure-qcom-sde13-model", path = "drivers/display/qcom-sde13/model" }
+qcom-dp = { package = "pure-qcom-dp", path = "drivers/display/qcom-dp" }
+qcom-dp-model = { package = "pure-qcom-dp-model", path = "drivers/display/qcom-dp/model" }
+qcom-hdcp = { package = "pure-qcom-hdcp", path = "drivers/display/qcom-hdcp" }
+qcom-hdcp-model = { package = "pure-qcom-hdcp-model", path = "drivers/display/qcom-hdcp/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
+ir-spi = { package = "pure-ir-spi", path = "drivers/media/ir-spi" }
+ir-spi-model = { package = "pure-ir-spi-model", path = "drivers/media/ir-spi/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
 bolero = { package = "pure-bolero", path = "drivers/sound/bolero" }

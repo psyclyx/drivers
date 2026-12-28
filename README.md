@@ -123,9 +123,12 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-exynos-hdcp`](drivers/display/exynos-hdcp/) | Samsung DisplayPort authentication client for the Trusty HDCP service + [`pure-exynos-hdcp-model`](drivers/display/exynos-hdcp/model/) |
 | display | [`pure-gs-cm4`](drivers/display/gs-cm4/) | CM4 OLED controller with DSC, variable refresh and low-power modes + [`pure-gs-cm4-model`](drivers/display/gs-cm4/model/) |
 | display | [`pure-mdss-panel`](drivers/display/mdss-panel/) | Qualcomm MDSS DSI panel command sets, CABC and status reads + [`pure-mdss-panel-model`](drivers/display/mdss-panel/model/) |
-| display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 host and v3 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
+| display | [`pure-qcom-dp`](drivers/display/qcom-dp/) | Qualcomm DisplayPort source with the version 8 combo PHY and 3 nm PLL (SM8850) + [`pure-qcom-dp-model`](drivers/display/qcom-dp/model/) |
+| display | [`pure-qcom-hdcp`](drivers/display/qcom-hdcp/) | Qualcomm HDCP 2.2 client for DisplayPort over a trusted application + [`pure-qcom-hdcp-model`](drivers/display/qcom-hdcp/model/) |
+| display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 and v2.10 hosts, v3 and v7.2 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
 | display | [`pure-qcom-rotator`](drivers/display/qcom-rotator/) | Qualcomm SDE R3 rotator, downscaler and register DMA queues + [`pure-qcom-rotator-model`](drivers/display/qcom-rotator/model/) |
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
+| display | [`pure-qcom-sde13`](drivers/display/qcom-sde13/) | Qualcomm Snapdragon Display Engine 13.0 (SM8850) + [`pure-qcom-sde13-model`](drivers/display/qcom-sde13/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
 | gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
@@ -195,6 +198,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-exynos-smfc`](drivers/media/exynos-smfc/) | Samsung Exynos standalone JPEG encoder and decoder with dual frame and hardware flow control + [`pure-exynos-smfc-model`](drivers/media/exynos-smfc/model/) |
 | media | [`pure-google-bigwave`](drivers/media/google-bigwave/) | Google Bigwave and BigOcean AV1 register jobs, priority scheduling and SSMT + [`pure-google-bigwave-model`](drivers/media/google-bigwave/model/) |
 | media | [`pure-google-lwis`](drivers/media/google-lwis/) | Google LWIS register I/O, image buffers, interrupts and Zuma capture + [`pure-google-lwis-model`](drivers/media/google-lwis/model/) |
+| media | [`pure-ir-spi`](drivers/media/ir-spi/) | Infrared transmitter on an SPI data line, OnePlus 15 consumer IR (`oplus_ir_spi.c`) + [`pure-ir-spi-model`](drivers/media/ir-spi/model/) |
 | media | [`pure-lm3644`](drivers/media/lm3644/) | TI LM3644 and LM3644TT dual LED flash and torch driver + [`pure-lm3644-model`](drivers/media/lm3644/model/) |
 | media | [`pure-pablo-cmdq`](drivers/media/pablo-cmdq/) | Family crate for Samsung Pablo common camera command queue, C-loader and frame ownership + [`pure-pablo-cmdq-model`](drivers/media/pablo-cmdq/model/) |
 | media | [`pure-pablo-votf`](drivers/media/pablo-votf/) | Family crate for Samsung camera and media VOTF ring and service endpoints + [`pure-pablo-votf-model`](drivers/media/pablo-votf/model/) |

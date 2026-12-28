@@ -18,6 +18,20 @@ fn wake_expiration() {
         assert!(d > now && d >= a && d >= b);
     }
 }
+/// A record never leaves its area and keeps the detail's length.
+#[kani::proof]
+#[kani::unwind(3)]
+fn record_detail() {
+    let data: [u8; crate::DETAIL + 1] = kani::any();
+    let len: usize = kani::any_where(|n| *n <= crate::DETAIL + 1);
+    let r = crate::Notice::Film.encode(&data[..len]);
+    assert_eq!(r.is_some(), len <= crate::DETAIL);
+    if let Some(r) = r {
+        assert_eq!(usize::from(r[140]), len);
+        let i: usize = kani::any_where(|i| *i < crate::DETAIL);
+        assert_eq!(r[144 + i], if i < len { data[i] } else { 0 });
+    }
+}
 #[kani::proof]
 #[kani::unwind(34)]
 fn detail_opt_in() {

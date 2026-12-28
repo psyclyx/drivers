@@ -11,10 +11,10 @@ use crate::{
     verify,
     wire::swap,
 };
-use core::time::Duration;
+use core::{future::Future, time::Duration};
 use dsi::{handoff::Setup, link::Lanes};
 use hw::{
-    Bound, Diag, Fence, Field, Hal, Mmio, Sleep,
+    Barrier, Bound, Diag, Fence, Field, Hal, Mmio, Sleep,
     lifecycle::enter,
     time::{ms, ns, us},
     wait,
@@ -108,6 +108,37 @@ pub struct PhyConfig {
     pub external: bool,
     /// Lane and clock timing.
     pub timeouts: PhyTimeouts,
+}
+
+/// What a host needs from its PHY to keep the link over a power collapse. The
+/// driver of each PHY version has it, see [`crate::Controller::suspend`].
+pub trait Retain {
+    /// Enabled data lanes and their pads.
+    fn wiring(&self) -> (u8, Lanes);
+    /// Last observed lane state.
+    fn state(&self) -> PhyState;
+    /// Whether the PLL runs, here or in another PHY.
+    fn clocked(&self) -> bool;
+    /// Whether the local PLL is off.
+    fn unclocked(&self) -> bool;
+    /// Whether the pads are held for a power collapse.
+    fn clamped(&self) -> bool;
+    /// Toggle the resync FIFO after the clocks came back.
+    fn resync(&mut self) -> Result<()>;
+    /// Enter or leave ultra-low power.
+    fn ulps<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        entering: bool,
+    ) -> impl Future<Output = Result<()>>;
+    /// Finish interrupted lane signaling.
+    fn settle<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> impl Future<Output = Result<()>>;
+    /// Hold the pads in ultra-low power and give up what the PHY may lose.
+    fn idle_off<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()>;
+    /// Configure the PHY again and request ultra-low power behind the clamps.
+    fn idle_on<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> impl Future<Output = Result<()>>;
+    /// Release the pads.
+    fn release<H: Barrier + ?Sized>(&mut self, h: &H) -> Result<()>;
 }
 
 /// One PHY register window. Clock synthesis uses the separate PLL region.
