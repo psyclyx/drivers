@@ -204,6 +204,8 @@ members = [
   "drivers/input/i8042/model",
   "drivers/input/i2c-hid",
   "drivers/input/i2c-hid/model",
+  "drivers/input/qcom-hv-haptics",
+  "drivers/input/qcom-hv-haptics/model",
   "drivers/serial/uart8250",
   "drivers/serial/uart8250/model",
   "drivers/serial/pl011",
@@ -1080,6 +1082,8 @@ dwc3-msm = { package = "pure-dwc3-msm", path = "drivers/usb/dwc3-msm" }
 dwc3-msm-model = { package = "pure-dwc3-msm-model", path = "drivers/usb/dwc3-msm/model" }
 cs40l26 = { package = "pure-cs40l26", path = "drivers/input/cs40l26" }
 cs40l26-model = { package = "pure-cs40l26-model", path = "drivers/input/cs40l26/model" }
+qcom-hv-haptics = { package = "pure-qcom-hv-haptics", path = "drivers/input/qcom-hv-haptics" }
+qcom-hv-haptics-model = { package = "pure-qcom-hv-haptics-model", path = "drivers/input/qcom-hv-haptics/model" }
 qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }

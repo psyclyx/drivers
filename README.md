@@ -157,6 +157,7 @@ Each row links to a driver or family crate and its model where available.
 |-------|-------|------|
 | iio | [`pure-qcom-vadc`](drivers/iio/qcom-vadc/) | Qualcomm SPMI ADC5, ADC7 and ADC5 Gen3/Gen4 voltage, temperature and threshold monitoring + [`pure-qcom-vadc-model`](drivers/iio/qcom-vadc/model/) |
 | input | [`pure-cs40l26`](drivers/input/cs40l26/) | Cirrus Logic CS40L26 and CS40L27 haptics with HALO firmware and ASP + [`pure-cs40l26-model`](drivers/input/cs40l26/model/) |
+| input | [`pure-qcom-hv-haptics`](drivers/input/qcom-hv-haptics/) | Qualcomm PMIH010x high-voltage haptics over SPMI and SoundWire + [`pure-qcom-hv-haptics-model`](drivers/input/qcom-hv-haptics/model/) |
 | input | [`pure-fp-tee`](drivers/input/fp-tee/) | FPC1020 and Goodix trusted fingerprint sideband control + [`pure-fp-tee-model`](drivers/input/fp-tee/model/) |
 | input | [`pure-google-tbn`](drivers/input/google-tbn/) | Touch bus ownership arbitration with Google AoC or GPIO + [`pure-google-tbn-model`](drivers/input/google-tbn/model/) |
 | input | [`pure-gpio-keys`](drivers/input/gpio-keys/) | GPIO keys, switches and interrupt-only buttons over local or bus-backed pins + [`pure-gpio-keys-model`](drivers/input/gpio-keys/model/) |
