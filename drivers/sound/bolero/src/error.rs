@@ -33,6 +33,8 @@ hw::errors! {
         Version(u16) => "Unknown digital codec ID {:#06x}",
         /// Native clock requires the receive mux.
         Mux => "Native clock requires the receive mux",
+        /// Haptic link, adaptive block, PCM headphones and paired receive clock need codec 2.8.
+        Extension => "Resource needs codec 2.8",
     }
     /// Device faults.
     pub enum Fault {

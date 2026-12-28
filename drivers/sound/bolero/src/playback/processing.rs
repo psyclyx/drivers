@@ -3,14 +3,13 @@
 //! rx_macro_wcd_clsh_imped_config, rx_macro_hd2_control and rx_macro_enable_vbat.
 use super::{Output, Playback, Regs};
 use crate::{
-    Controller, Result, Windows, rate_code,
+    Controller, Family, Result, Windows, rate_code,
     regs::{
-        PATH, RX_BCL_VBAT_BCL_GAIN_UPD1, RX_BCL_VBAT_CFG, RX_BCL_VBAT_PATH_CTL, RX_CLSH_CRC,
-        RX_CLSH_DECAY_CTRL, RX_CLSH_HPH_V_PA, RX_CLSH_K1_LSB, RX_CLSH_K1_MSB, RX_COMPANDER0_CTL0,
-        RX_COMPANDER0_CTL7, RX_IDLE_DETECT_CFG3, RX_IDLE_DETECT_PATH_CTL, RX_RX0_RX_PATH_CFG3,
-        RX_RX0_RX_PATH_SEC1, RX_RX0_RX_PATH_SEC3, RX_RX2_RX_PATH_SEC7, RX_SOFTCLIP_CRC,
-        RX_SOFTCLIP_SOFTCLIP_CTRL, RX_TOP_HPHL_COMP_LUT, RX_TOP_HPHL_COMP_WR_LSB,
-        RX_TOP_HPHL_COMP_WR_MSB,
+        RX_BCL_VBAT_BCL_GAIN_UPD1, RX_BCL_VBAT_CFG, RX_BCL_VBAT_PATH_CTL,
+        RX_CB_DECODE_CB_DECODE_CTL1, RX_CLSH_CRC, RX_CLSH_DECAY_CTRL, RX_CLSH_HPH_V_PA,
+        RX_CLSH_K1_LSB, RX_CLSH_K1_MSB, RX_IDLE_DETECT_CFG3, RX_IDLE_DETECT_PATH_CTL,
+        RX_SOFTCLIP_CRC, RX_SOFTCLIP_SOFTCLIP_CTRL, RX_TOP_HPHL_COMP_LUT, RX_TOP_HPHL_COMP_WR_LSB,
+        RX_TOP_HPHL_COMP_WR_MSB, RX_TOP_SWR_CTRL,
     },
 };
 use hw::Mmio;
@@ -70,6 +69,18 @@ const CURVES: [[u16; 25]; 2] = [
     ],
 ];
 impl Headphone {
+    /// Six zone levels, the greatest attenuation, the path gain and the
+    /// step of the analog gain. linux: lpass-cdc-comp.c
+    /// lpass_cdc_update_compander_setting and comp_setting_table.
+    const fn zones(self) -> [u8; 9] {
+        if self.ear {
+            [6, 18, 30, 42, 48, 48, 220, 12, 12]
+        } else if self.high_fidelity {
+            [6, 18, 30, 42, 54, 60, 196, 0, 12]
+        } else {
+            [6, 18, 33, 48, 63, 72, 196, 12, 12]
+        }
+    }
     fn threshold(self, s: Playback) -> Option<u8> {
         self.idle
             .then_some(if s.width == 16 && s.mix.is_none_or(|m| m.width == 16) {
@@ -80,32 +91,53 @@ impl Headphone {
     }
 }
 impl<M: Mmio> Windows<M> {
-    fn compander(&self, i: usize, r: &Regs, h: Headphone, rate: u8, on: bool) -> Result<()> {
+    fn compander(&self, r: &Regs, h: Headphone, rate: u8, on: bool) -> Result<()> {
         let delay = match rate {
             0..=5 => 3,
             6..=7 => 1,
             8..=10 => 2,
             _ => 0,
         };
-        self.set(
-            RX_RX0_RX_PATH_CFG3.at(i, PATH),
-            3,
-            if on { delay } else { 3 },
-        )?;
+        self.set(r.cfg3, 3, if on { delay } else { 3 })?;
         if !h.compander {
             return Ok(());
         }
-        let reg = RX_COMPANDER0_CTL0.at(i, 0x40);
+        let reg = r.compander;
         if on {
+            if let Some(zones) = r.zones {
+                for (n, v) in h.zones().into_iter().enumerate() {
+                    self.write(zones.at(n, 4), v);
+                }
+            }
             self.steps(&[(reg, 1, 1), (reg, 2, 2), (reg, 2, 0), (r.cfg, 2, 2)])
         } else {
             self.steps(&[(reg, 4, 4), (r.cfg, 2, 0), (reg, 1, 0), (reg, 4, 0)])
         }
     }
+    /// Headphones with PCM data only have the shared class H stage.
+    fn plain_headphone(&self, r: &Regs, ear: bool, on: bool) -> Result<()> {
+        if on {
+            self.bits(r.cfg, 8, true)?;
+            self.bits(r.cfg1, 1, true)?;
+            self.class_h(r, ear)
+        } else {
+            self.bits(r.cfg1, 1, false)?;
+            self.bits(r.cfg, 0x48, false)?;
+            self.bits(r.half, 1, false)
+        }
+    }
+    fn class_h(&self, r: &Regs, ear: bool) -> Result<()> {
+        self.steps(&[
+            (RX_CLSH_K1_LSB, 0xff, 0xc0),
+            (RX_CLSH_K1_MSB, 15, 0),
+            (RX_CLSH_HPH_V_PA, 0x3f, if ear { 0x39 } else { 0x1c }),
+            (RX_CLSH_DECAY_CTRL, 7, 0),
+            (r.cfg, 0x40, 0x40),
+        ])
+    }
     fn headphone(&self, i: usize, r: &Regs, h: Headphone, rate: u8, on: bool) -> Result<()> {
         let lut = RX_TOP_HPHL_COMP_LUT.at(i, 0x14);
-        let delay = RX_COMPANDER0_CTL7.at(i, 0x40);
-        let harmonic = RX_RX0_RX_PATH_SEC3.at(i, PATH);
+        let (delay, harmonic) = (r.delay, r.harmonic);
         if on {
             // Class H DSM selection also turns on its look-ahead delay.
             self.bits(r.cfg, 8, true)?;
@@ -130,16 +162,10 @@ impl<M: Mmio> Windows<M> {
                 self.bits(lut, 0x80, true)?;
             }
             self.bits(delay, 0x20, !h.high_fidelity)?;
-            self.compander(i, r, h, rate, true)?;
-            self.steps(&[
-                (RX_CLSH_K1_LSB, 0xff, 0xc0),
-                (RX_CLSH_K1_MSB, 15, 0),
-                (RX_CLSH_HPH_V_PA, 0x3f, if h.ear { 0x39 } else { 0x1c }),
-                (RX_CLSH_DECAY_CTRL, 7, 0),
-                (r.cfg, 0x40, 0x40),
-            ])?;
+            self.compander(r, h, rate, true)?;
+            self.class_h(r, h.ear)?;
         } else {
-            self.compander(i, r, h, rate, false)?;
+            self.compander(r, h, rate, false)?;
             if i == 0 && h.ear {
                 self.bits(r.cfg1, 2, false)?;
             }
@@ -154,17 +180,22 @@ impl<M: Mmio> Windows<M> {
             }
             self.bits(r.cfg1, 1, false)?;
             self.bits(r.cfg, 0x48, false)?;
-            self.bits(RX_RX0_RX_PATH_SEC1.at(i, PATH), 1, false)?;
+            self.bits(r.half, 1, false)?;
         }
         Ok(())
     }
     fn limiter(&self, r: &Regs, on: bool) -> Result<()> {
+        if !on && r.zones.is_some() {
+            for n in (0..3).rev() {
+                self.bits(RX_CB_DECODE_CB_DECODE_CTL1.at(n, 4), 1, false)?;
+            }
+        }
         if on {
             self.bits(RX_BCL_VBAT_PATH_CTL, 0x10, true)?;
             self.bits(RX_BCL_VBAT_CFG, 1, true)?;
         }
         self.bits(r.cfg1, 0x80, on)?;
-        self.bits(RX_RX2_RX_PATH_SEC7, 2, on)?;
+        self.bits(r.sec7, 2, on)?;
         self.bits(RX_BCL_VBAT_CFG, 2, !on)?;
         self.bits(r.cfg1, 2, on)?;
         for n in 0..9 {
@@ -172,6 +203,11 @@ impl<M: Mmio> Windows<M> {
                 RX_BCL_VBAT_BCL_GAIN_UPD1.at(n, 4),
                 if on { LIMIT[n % 3] } else { 0 },
             );
+        }
+        if on && r.zones.is_some() {
+            for n in 0..3 {
+                self.bits(RX_CB_DECODE_CB_DECODE_CTL1.at(n, 4), 1, true)?;
+            }
         }
         if !on {
             self.bits(RX_BCL_VBAT_CFG, 1, false)?;
@@ -230,7 +266,7 @@ impl<M: Mmio> Controller<M> {
             self.io.expect(RX_BCL_VBAT_PATH_CTL, 0x10, 0x10)?;
             self.io.expect(RX_BCL_VBAT_CFG, 3, 1)?;
             self.io.expect(r.cfg1, 0x82, 0x82)?;
-            self.io.expect(RX_RX2_RX_PATH_SEC7, 2, 2)?;
+            self.io.expect(r.sec7, 2, 2)?;
             for n in 0..9 {
                 self.io
                     .expect(RX_BCL_VBAT_BCL_GAIN_UPD1.at(n, 4), 0xff, LIMIT[n % 3])?;
@@ -247,6 +283,18 @@ impl<M: Mmio> Controller<M> {
         }
         match s.output {
             Output::Aux(a) => self.io.aux(r, a, on)?,
+            Output::Left(h) | Output::Right(h) if self.pcm => {
+                self.io.plain_headphone(r, h.ear, on)?;
+                let shared = self
+                    .playback
+                    .iter()
+                    .flatten()
+                    .any(|a| a.settings.output.headphone().is_some());
+                // Native rates run the link at another clock.
+                if !shared && rate_code(s.rate)?.1 == Family::Integer {
+                    self.io.bits(RX_TOP_SWR_CTRL, 2, on)?;
+                }
+            }
             Output::Left(h) | Output::Right(h) => {
                 let threshold = self
                     .playback

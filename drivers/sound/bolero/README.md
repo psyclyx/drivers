@@ -3,7 +3,7 @@
 ## Scope and sources
 
 Digital receive, transmit and voice activation macros in Qualcomm Bolero
-2.0 and 2.1. Stable fields eligible for readback follow
+2.0 and 2.1 and in LPASS CDC 2.8 of SM8850. Stable fields eligible for readback follow
 [bolero-cdc-tables.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/bolero-cdc-tables.c).
 The register windows and ID checks follow
 [bolero-cdc-registers.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/bolero-cdc-registers.h) and [bolero-cdc.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/bolero-cdc.c).
@@ -12,6 +12,27 @@ Clock acquisition, frame generation and source migration follow
 [upstream lpass-va-macro.c](https://github.com/torvalds/linux/tree/97d73c8251226cf27cc6656b4c542869bb8c69fa/sound/soc/codecs/lpass-va-macro.c).
 The path sequences come from [rx-macro.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/rx-macro.c),
 [tx-macro.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/tx-macro.c) and [va-macro.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/asoc/codecs/bolero/va-macro.c).
+
+LPASS CDC 2.8 is an extension of this crate, not a new one. It keeps the
+root, macro and path register windows of Bolero 2.x, so most sequences run
+unchanged. `Version` selects what differs, from `asoc/codecs/lpass-cdc` in
+the SM8850 `audio-kernel` tree (`lpass-cdc.c`, `lpass-cdc-clk-rsc.c`,
+`lpass-cdc-rx-macro.c`, `lpass-cdc-tx-macro.c`, `lpass-cdc-va-macro.c`,
+`lpass-cdc-wsa2-macro.c`):
+
+| | 2.0 | 2.1 | 2.8 |
+| --- | --- | --- | --- |
+| Decimators TX, VA | 8, 4 | 4, 2 | 8, 4 |
+| Interpolator stride | 0x80 | 0x80 | 0xc0 |
+| Compander stride | 0x40 | 0x40 | 0x60, with zone levels |
+| Receive clocks | RX and NPL | RX and NPL | RX and RX-TX, no NPL |
+| Adaptive capture block | - | - | one per TX decimator |
+| Pulse code headphones | - | - | yes |
+| Limiter battery current decode | - | - | yes |
+| Haptic link clocks (WSA2) | - | - | yes |
+
+Native clocks still need the receive mux. A request for a 2.8 resource on an
+older codec returns `Unsupported::Extension`.
 
 ## Layout and ownership
 
@@ -51,7 +72,7 @@ The path sequences come from [rx-macro.c](https://github.com/LineageOS/android_k
   checks detect a reset or revision change. They cannot verify each
   retained register. After power loss use `offline` and restart.
 - `capture` supports eight TX and four VA decimators on 2.0, four TX
-  and two VA on 2.1. Each can select a local digital microphone or a
+  and two VA on 2.1, and as on 2.0 again on 2.8. Each can select a local digital microphone or a
   SoundWire input. The fastest active consumer determines the local
   divider of each microphone pair. Set `hold` for sources requiring a
   downstream WCD ADC hold release. The returned `Progress` replaces
@@ -108,15 +129,17 @@ The path sequences come from [rx-macro.c](https://github.com/LineageOS/android_k
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Input mapping, clock votes, rates, gain and coefficients | T1/T3 | Four property tests and nine Kani harnesses |
+| Input mapping, clock votes, rates, gain and coefficients | T1/T3 | four property tests and ten Kani harnesses |
 | Digital codec | T2 | Strict power and source model, delayed startup, ADC holds, cancellation, SSR, revision, codec DMA formats and conflict tests |
 | Analog codec integration | T2 | Two SWRM hosts and WCD937x, per-signal channel maps, ADC hold release, automatic impedance limit, transient overcurrent, dual clock stop, LPI groups, TLMM gate confirmation, switch wake with IRQ dispatch, stale manager and codec snapshot rejection and teardown |
 | DSP integration | T2 | Simultaneous codec DMA through AFE, ADM routing and ASM PCM rings, completed playback and capture, LPASS restart with a pending read and recovery of both directions |
 | Speaker route | T2 | Live headset-to-AUX route switch with the same AFE DMA, WCD937x watchdog, SIA8109 one-wire enable through TLMM, I²C profile verification, drift and recovery |
 | Output recovery | T2 | Lost writes to either mixer, silent gain drift, PMIC decoder loss, limiter table, both BCS transitions, gate and gain recovery |
 | Device loss | T2 | Both register maps audited for fences and sync, removal at all 328 MMIO and 40 clock service operations |
+| LPASS CDC 2.8 | T2 | Ten tests: revision and clock ownership, refusal on older codecs, strides and zones, adaptive capture, pulse code headphones, limiter decode, haptic link, map and fence audit, removal at every access |
 
-40 tests passed natively and under Miri with four property cases.
+51 tests passed natively. The 41 for Bolero 2.x also passed under Miri
+with four property cases before the 2.8 extension.
 The WASI example runs simultaneous voice and TX
 capture with a shared microphone pair. Criterion compiles route and
 channel mapping benchmarks. No benchmark measurements.
@@ -140,6 +163,8 @@ No silicon or acoustic measurements. The model covers register state,
 timing and resource ownership. It does not process audio samples.
 The host supplies mappings, routing policy, frequency assignments, the
 microphone and PMIC connections, analog event delivery, and DSP streams.
-This implementation covers TX, RX and VA. It omits the separate WSA
-speaker macro, pre-2.0 clocking, proprietary ANC tuning, DSD and DSP
+This implementation covers TX, RX and VA. Of the WSA2 macro it runs only the
+clocks and frame generator of the haptic SoundWire link. It omits the separate
+WSA speaker macros, the 2.8 receive FIR filter, the PCM haptics path of WSA2,
+pre-2.0 clocking, proprietary ANC tuning, DSD and DSP
 calibration databases.
