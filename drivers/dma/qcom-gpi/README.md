@@ -46,7 +46,7 @@ succeeds. Permanent command loss requires a platform reset.
 | --- | --- | --- |
 | Buffer and event ring geometry | Paired DMA completions and faults | Descriptor and interface bounds |
 
-Nineteen tests cover raw records, paired DMA above 4 GiB, both event
+Twenty tests cover raw records, a chained write, paired DMA above 4 GiB, both event
 orders, ring wrap, late interrupts, corrupt cursors, status faults,
 shared I²C repeated START, SPI echo, UART flow control and removal over
 209 accesses. Four Kani harnesses cover cursor and instance bounds, SPI
@@ -54,12 +54,18 @@ word counts and buffer encoding. The WASI demo exchanges five messages
 through four-slot transfer rings. Criterion builds submission packing
 and event decoding. On a debug x86-64 build with zero MMIO the Send
 futures measure 408 bytes for start, 456 for stop, 384 each for pause
-and resume, 312 for execute and 328 for UART control.
+and resume, 336 for execute and 328 for UART control.
 
 ## SM8850
 
 The OnePlus 15's four instances (`qcom,gpi-dma@800000`, `@a00000`,
-`@1900000` and `@1a00000`) need no change here. In the vendor tree's
+`@1900000` and `@1a00000`) keep their registers. New is `Tx::Split`, for
+engines marked `qcom,split-tx-dma-tre`: up to three chained transmit
+descriptors, of which only the last ends the transfer (`setup_tx_tre` in
+`i2c-msm-geni.c`). The vendor never reads the byte count of a transmit
+event, and whether a chain's event counts its last part or all of it is
+not documented. So a chain that ends without an error counts as sent in
+full. In the vendor tree's
 `msm_gpi_mmio.h` the registers this driver uses keep their offsets.
 `GPI_GPII_n_CH_K_SCRATCH_0` gained an `init_config` bit, which
 `gpi_of_dma_xlate` in `msm_gpi.c` sets for the Q2SPI protocol only. The
@@ -70,7 +76,7 @@ reading the source. Nothing ran on the phone.
 
 Q2SPI, I3C and QSPI descriptors are not implemented.
 The interface permits one outstanding transaction per channel pair.
-Each direction uses one contiguous buffer or an immediate transmit
-payload. Firmware boot, execution environment allocation, clock votes
+Each direction uses one contiguous buffer. Transmit also takes an
+immediate payload, alone or after a buffer. Firmware boot, execution environment allocation, clock votes
 and board resources remain the caller's responsibility. Testing uses
 simulated devices.

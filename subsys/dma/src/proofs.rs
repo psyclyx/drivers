@@ -44,6 +44,38 @@ fn immediate_lengths() {
     }
 }
 
+/// Lengths and placement for every remainder, with and without whole
+/// units. The GENI tests check the contents on the wire.
+#[kani::proof]
+#[kani::unwind(10)]
+fn split_covers_the_payload() {
+    use crate::gpi::{Split, Tx};
+    let n = kani::any::<u8>() & 31;
+    let bytes = [0; 32];
+    let map = Segment::new(BusAddr(kani::any()), u32::from(n));
+    kani::assume(map.addr.0 < 1 << 48);
+    let Some(split) = Split::new(map, &bytes[..n as usize]) else {
+        assert!(n == 0 || map.addr.0 & 15 != 0);
+        return;
+    };
+    let mut at = 0;
+    for part in Tx::Split(split).parts().into_iter().flatten() {
+        match part {
+            Tx::Buffer(s) => {
+                assert_eq!((at, s.addr), (0, map.addr));
+                assert!(s.len % 16 == 0);
+                at += s.len;
+            }
+            Tx::Immediate(i) => {
+                at += u32::from(i.parts().1);
+            }
+            Tx::Split(_) => unreachable!(),
+        }
+    }
+    assert_eq!(at, u32::from(n));
+    assert_eq!(Tx::Split(split).bytes(), at);
+}
+
 #[kani::proof]
 #[kani::unwind(17)]
 fn bam_command_elements() {

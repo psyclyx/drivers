@@ -29,12 +29,39 @@ start sequence and the wake selection are the same. What differs sits in
 | Tuning | built-in tables or the caller's | the caller's `qcom,qmp-phy-init-seq`, as `Write::new(offset, value)` pairs |
 | Power domain | none | `Resource::Domain`, first on, last off, released in suspend (`msm_ssusb_qmp_ldo_enable`, `msm_ssphy_qmp_set_suspend`) |
 | Common reset | released after tuning | also pulsed before the port select (`usb_qmp_update_portselect_phymode`) |
-| DP | v3 tables | `Unsupported::Dp`. The display driver owns it. Join it with `Mode::ExternalDp` |
+| DP | v3 tables | `Unsupported::Dp`. [`pure-qcom-dp`](../../display/qcom-dp/) owns it |
+
+### Sharing the PHY with `pure-qcom-dp`
+
+| | This driver | `pure-qcom-dp` |
+|---|---|---|
+| Common block, 0x0000 | setup, port select, mode, power down | only `exclusive`, for four lanes |
+| USB PLL, lanes and PCS, 0x1000 to 0x21ff | all | never |
+| DP PLL, lanes and PHY, 0x3000 to 0x3fff | never | all |
+| `global_phy_reset` | on a start without a display | never |
+| `phy_reset` | every start | never |
+| `DP_PHY_CTRL` in the display controller | never | after `exclusive` |
+| Power domain, reference and pipe clock | own votes, dropped in suspend | own votes in `Request::Power` |
+
+The provider counts both drivers' votes. The Type-C owner orders them
+(`dwc3_msm_set_dp_mode`):
+
+* Two lanes (pin assignment D): start `Mode::UsbCombo`, call
+  `share_dp(true)`, then start the display. Until `share_dp(false)`, after
+  the display has stopped, USB can suspend, stop and restart with
+  `Mode::ExternalDp` without touching the display. Without this call `stop`
+  resets the common block under it.
+* Four lanes (C or E): stop USB, then start the display, whose `Exclusive`
+  request must be refused while USB runs. Afterwards stop the display and
+  start `Mode::UsbCombo` again, which resets the whole PHY.
+* A changed orientation is a new plug: stop both first.
 
 Beside a live display the vendor driver still pulses the common reset and
-rewrites the port select. This driver leaves the common block alone there
-and refuses a route that does not match. This row is model-only: it has
-not run on the phone.
+rewrites the port select on a restart. This driver leaves the common block
+alone there and refuses a route that does not match. In host mode the
+vendor keeps the power domain on through a bus suspend with a cable
+(`GENPD_FLAG_ALWAYS_ON`), so the provider of `Resource::Domain` must too.
+This row is model-only: it has not run on the phone.
 
 ## Layout and ownership
 
@@ -85,9 +112,10 @@ not run on the phone.
 | Cancellation | T2 | 76 provider boundaries spanning power, both resets, autonomous suspend and resume, DP clocks and shutdown. Removal with an active DP link and suspended USB |
 | Lifecycle | T2 | 2 audits covering fences, sync and surprise removal at every access |
 | SM8850 row | T2, T3 | 6 tests: an audited session, the domain across suspend, an external display owner, refusals before I/O, removal at every access and every interrupted request. 1 more Kani harness for the tuning ranges |
+| Shared PHY | T2 | 5 tests with `pure-qcom-dp` on one model of both halves: suspend, restart and every interrupted USB request under a trained two-lane link, four lanes and back, both orientations, refusals, and the damage of an unannounced stop |
 | Future placement | T1 | 1 Send test. The v3 suite also ran under Miri with four property cases |
 
-25 integration tests total. `qmp_usbdp_wasm_demo` runs under Wasmtime
+30 integration tests total. `qmp_usbdp_wasm_demo` runs under Wasmtime
 on `wasm32-wasip1`. Debug future sizes in bytes with a ready callback,
 `NopHal` and `ZeroMmio` are 512 for start, 328 for suspend, 472 for
 resume, 344 for stop, 568 for start_dp, 272 for stop_dp and 296 for

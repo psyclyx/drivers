@@ -22,10 +22,14 @@ use hw::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     /// MDSS power domain, PHY supplies, register and AUX clocks, and the
-    /// AUX switch for the plug orientation.
+    /// AUX switch for the plug orientation. The power domain, reference
+    /// and pipe clock of the combo PHY are shared with USB: hold votes of
+    /// their own here, so that a USB suspend or stop keeps them on.
+    /// linux: `dp_power_phy_gdsc`, `core_usb_pipe_clk`.
     Power(bool),
     /// All four lane pairs belong to the display. Run
-    /// [`crate::exclusive`] on the common block of the PHY.
+    /// [`crate::exclusive`] on the common block of the PHY. Refuse while
+    /// USB still uses the PHY, because this resets it.
     Exclusive,
     /// Raise the memory supply rail for 8.1 Gbit/s.
     Rail(bool),

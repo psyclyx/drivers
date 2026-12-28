@@ -43,7 +43,10 @@ pub enum Resource {
     /// Set and enable or release both DP output clocks.
     DpClocks(Clocks),
     /// The PHY's own power domain, for layouts that have one. First on,
-    /// last off, and released during suspend.
+    /// last off, and released during suspend. Count this vote together
+    /// with a display driver's. With a cable in host mode keep the domain
+    /// on during suspend, or the PHY forgets its setup.
+    /// linux: `msm_ssphy_qmp_notify_connect`, `GENPD_FLAG_ALWAYS_ON`.
     Domain,
 }
 
@@ -283,6 +286,32 @@ impl<'a, M: Mmio> Controller<'a, M> {
     /// Retrieve the register handle after stopping.
     pub fn into_inner(self) -> M {
         self.mmio
+    }
+
+    /// Tell the owner of a running [`Mode::UsbCombo`] route that another
+    /// driver starts or has stopped using two lanes for DP. While shared
+    /// the route is [`Mode::ExternalDp`], so suspend, stop and a restart
+    /// leave the common block, its reset and the DP half alone. Resume
+    /// USB before sharing. Taking the block back works in every state and
+    /// must wait until the other driver has stopped.
+    /// linux: `dwc3_msm_set_dp_mode`, `PHY_USB_DP_CONCURRENT_MODE`.
+    pub fn share_dp(&mut self, shared: bool) -> Result<()> {
+        let Some(route) = &mut self.route else {
+            return if shared {
+                Err(Invalid::State.into())
+            } else {
+                Ok(())
+            };
+        };
+        match (shared, route.mode) {
+            (true, Mode::UsbCombo) if self.state == State::Running => {
+                route.mode = Mode::ExternalDp;
+            }
+            (false, Mode::ExternalDp) => route.mode = Mode::UsbCombo,
+            (true, Mode::ExternalDp) | (false, Mode::UsbCombo) => {}
+            _ => return Err(Invalid::State.into()),
+        }
+        Ok(())
     }
 
     /// Clone the ungated PCS interrupt handle.

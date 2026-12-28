@@ -5,7 +5,7 @@ use crate::{
     Wait, Wrapper, io,
 };
 use core::future::Future;
-use dma::gpi::{self, Clock, Completion, Operation, Progress, Request, Transfer, Tx};
+use dma::gpi::{self, Clock, Completion, Operation, Progress, Request, Split, Transfer, Tx};
 use hw::{Barrier, Bound, Diag, DmaBuffer, Hal, Mmio, Sleep, lifecycle::enter, wait};
 use i2c::{Adapter, Buf, Func, Msg};
 
@@ -17,6 +17,10 @@ pub trait Transport<M: Mmio> {
     const GSI: bool;
     /// True when transactions must be bracketed with firmware locks.
     fn shared(&self) -> bool;
+    /// True to send I²C writes as chained descriptors.
+    fn split(&self) -> bool {
+        false
+    }
     /// Select mode and configure empty channels.
     fn start<H: Hal + ?Sized>(
         &mut self,
@@ -54,6 +58,10 @@ impl<'a, M: Mmio, T: Transport<M>, B: Hal + ?Sized, D: DmaBuffer> DmaController<
             return Err(Unsupported::Dma.into());
         }
         data.validate().map_err(|_| Invalid::Mapping)?;
+        let align = u64::from(Split::ALIGN);
+        if transport.split() && !data.tx.bus_addr().is_aligned(align) {
+            return Err(Invalid::Mapping.into());
+        }
         Ok(Self {
             state: State::Attached,
             inner: Controller::unprobed(regs, cfg)?,
@@ -236,12 +244,13 @@ impl<M: Mmio, T: Transport<M>, B: Hal + ?Sized, D: DmaBuffer> i2c::I2c
                 let (tx, rx) = match &msg.buf {
                     Buf::Write(data) => {
                         self.data.tx.write_bytes(0, data);
-                        (
-                            Some(Tx::Buffer(
-                                self.data.source(len).map_err(|_| Invalid::Mapping)?,
-                            )),
-                            None,
-                        )
+                        let map = self.data.source(len).map_err(|_| Invalid::Mapping)?;
+                        let tx = if self.transport.split() {
+                            Tx::Split(Split::new(map, data).ok_or(Invalid::Mapping)?)
+                        } else {
+                            Tx::Buffer(map)
+                        };
+                        (Some(tx), None)
                     }
                     Buf::Read(_) => (
                         None,

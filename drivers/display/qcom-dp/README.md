@@ -35,6 +35,11 @@ USB Power Delivery. The callback fulfills each `Request` before it returns:
 `Link` and `Pixel`. It returns `false` to refuse. The driver polls, so keep
 the controller interrupt masked in the MDSS interrupt controller.
 
+The PHY is shared with USB. `pure-qmp-usbdp` owns its common block, and
+[its README](../../usb/qmp-usbdp/README.md#sharing-the-phy-with-pure-qcom-dp) says who does what in which
+order. Beside USB, start that driver and call its `share_dp` first. For
+all four lanes stop it first, and refuse `Exclusive` until then.
+
 Then `start`, `probe`, `read_edid`, `train`, `start_video` and start
 `Monitor` of `pure-qcom-sde13` with the same mode and clock factor. Call
 `maintain` on an attention message. To end the picture call `idle_video`,

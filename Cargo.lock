@@ -9577,6 +9577,8 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-probe",
+ "pure-qcom-dp",
+ "pure-qcom-dp-model",
  "pure-qmp-usbdp-model",
  "pure-sim",
 ]
@@ -11490,12 +11492,15 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-dma",
  "pure-hw",
  "pure-i2c",
  "pure-i2c-model",
  "pure-probe",
  "pure-qcom-geni",
  "pure-qcom-geni-model",
+ "pure-qcom-gpi",
+ "pure-qcom-gpi-model",
  "pure-sim",
  "pure-wcd939x-usbss-model",
 ]

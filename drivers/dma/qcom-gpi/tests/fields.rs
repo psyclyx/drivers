@@ -1,5 +1,5 @@
 //! Independently check descriptor encoding, width arithmetic and bounds.
-use dma::gpi::{Clock, I2c, Inline, Operation, Protocol, Request, Spi, Transfer, Tx};
+use dma::gpi::{Clock, I2c, Inline, Operation, Protocol, Request, Spi, Split, Transfer, Tx};
 use hw::{BusAddr, Segment, dma::HostDma};
 use proptest::prelude::*;
 use qcom_gpi::{
@@ -99,6 +99,39 @@ fn i2c_layout_and_events() {
     assert!(Event::decode(&bytes, 1).is_err());
     assert!(Event::decode(&bytes, usize::MAX).is_err());
     assert!(Event::decode(&Tre([0, 0, 0x0200_0009, 0x30_0000]).bytes(), 0).is_err());
+}
+#[test]
+fn a_split_write_is_one_chain() {
+    let data: [u8; 29] = core::array::from_fn(|i| i as u8);
+    let map = Segment::new(BusAddr(0x1_2000_0010), 29);
+    let x = Transfer {
+        clock: CLK,
+        operation: Operation::I2c(I2c {
+            address: 0x0e,
+            low: 11,
+            high: 5,
+            cycle: 22,
+            delay: 0,
+            noise: 0,
+            stretch: false,
+        }),
+        tx: Some(Tx::Split(Split::new(map, &data).unwrap())),
+        rx: None,
+    };
+    let p = Plan::new(Protocol::I2c, Request::Transfer(x)).unwrap();
+    // linux: setup_tx_tre. Only CHAIN before the end, only IEOT at it.
+    assert_eq!(
+        p.tx()[1..],
+        [
+            Tre([0x0e01, 0, 0, 0x20_0001]),
+            Tre([0x2000_0010, 1, 16, 0x10_0001]),
+            Tre([0x1312_1110, 0x1716_1514, 8, 0x11_0001]),
+            Tre([0x1b1a_1918, 0x1c, 5, 0x11_0200]),
+        ]
+    );
+    let odd = Segment::new(BusAddr(0x1008), 29);
+    assert_eq!(Split::new(odd, &data), None);
+    assert_eq!(Split::new(map, &data[1..]), None);
 }
 fn memory(len: usize, addr: u64) -> HostDma<Vec<u8>> {
     HostDma::new(vec![0; len], BusAddr(addr))

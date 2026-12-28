@@ -74,9 +74,10 @@ the Type-C policy and the codec.
 | Cables and headsets | T2 | 11 scenarios with exact register contents, conflicts, retries and failed routes |
 | Modes and recovery | T2 | 3 scenarios, a drop after every transfer of a headset session, and a property test that undoes a surge after any sequence |
 | Adapter boundary | T2 | fence and sync audit and removal at all 1384 MMIO accesses of a GENI I²C controller |
+| The phone's bus | T2 | 2 tests on a shared GENI engine behind the GPI DMA with split writes, as `i2c@a8c000` is set up: same registers as with plain writes, ring audits, removal at all 4498 DMA register accesses |
 | Placement | T1 | Send test with a GENI adapter |
 
-18 tests. `wcd939x_usbss_wasm_demo` runs under Wasmtime on
+20 tests. `wcd939x_usbss_wasm_demo` runs under Wasmtime on
 `wasm32-wasip1`. Debug future sizes in bytes with a GENI adapter,
 `PresetMmio` and `NopHal`: start 1600, attach 1608, detach 1600, swap_ground
 1664, audio_power 1480, request 1568, check 1320, recover 1536, stop 1648.

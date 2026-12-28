@@ -72,7 +72,7 @@ completions, stop latency and removal without accessing the payload.
 ## Verification
 
 The no_std crate has 15 integration tests including six proptests.
-Six Kani harnesses cover staging ranges, command elements, extended DMA addresses,
+Seven Kani harnesses cover staging ranges, split payloads, command elements, extended DMA addresses,
 inline payloads, FIFO burst bounds and four-period completion geometry
 for power-of-two periods through 32 KiB. The channel model
 simulates finite and cyclic progress with cancellation latency and fault

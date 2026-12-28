@@ -269,6 +269,107 @@ fn gsi_shared_i2c_and_status_translation() {
     });
 }
 #[test]
+fn split_writes_keep_memory_in_whole_units() {
+    // linux: geni_i2c_split_dma_tx_xfer.
+    for (total, n) in (1..=48).map(|n| (n % 2 == 0, n)) {
+        let se = exclusive(I2C);
+        let mut model = Model::new(qcom_gpi_model::ModelConfig {
+            chain_total: total,
+            ..qcom_gpi_model::ModelConfig::default()
+        });
+        model
+            .i2c
+            .attach(EEPROM.addr, i2c_model::Eeprom::from_fn(|i| i));
+        let s = Sim::new(model, DMA_BASE);
+        let transport = Gsi::new(pair(&s, dma::gpi::Protocol::I2c), true).split();
+        let mut c = DmaController::new(se.mmio(), transport, &s, data(&s, 64), fast(I2C)).unwrap();
+        let bytes: Vec<u8> = (0..n).map(|i| i as u8 ^ 0xa5).collect();
+        let mut got = [0; 3];
+        s.run_within(us(100_000), async {
+            c.start(&s).await?;
+            EEPROM.send(&mut c, &s, &bytes).await?;
+            EEPROM.write_read(&mut c, &s, &[4], &mut got).await?;
+            c.stop(&s).await
+        })
+        .expect("bounded")
+        .unwrap();
+        s.with_device(|m, _| {
+            let sent: Vec<u8> = m
+                .i2c
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    BusEvent::Write { byte, .. } => Some(*byte),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent[..n], bytes);
+            // Lock, configuration and command come first.
+            let parts: Vec<_> = m.fetched[3..]
+                .iter()
+                .take_while(|(_, w)| w[3] >> 16 != 0x31)
+                .map(|(_, w)| (w[3] >> 16, w[2] as usize, w[3] & 0x301))
+                .collect();
+            let mut expected = vec![];
+            if n >= 16 {
+                expected.push((0x10, n / 16 * 16, 1));
+            }
+            for rest in [(n % 16).min(8), (n % 16).saturating_sub(8)] {
+                if rest != 0 {
+                    expected.push((0x11, rest, 1));
+                }
+            }
+            expected.last_mut().unwrap().2 = 0x200;
+            assert_eq!(parts, expected, "{n} bytes");
+        });
+    }
+}
+#[test]
+fn split_writes_need_an_aligned_mapping() {
+    let h = NopHal::new();
+    let mem = |addr| HostDma::new([0; 64], BusAddr(addr));
+    for (addr, ok) in [(0x1000, true), (0x1008, false)] {
+        let engine = Gpi::new(
+            ZeroMmio,
+            Buffers {
+                tx: mem(128),
+                rx: mem(192),
+                events: mem(256),
+            },
+            Config::new(0, dma::gpi::Protocol::I2c),
+        )
+        .unwrap();
+        let payloads = Payloads {
+            tx: mem(addr),
+            rx: mem(0x2000),
+        };
+        let transport = Gsi::new(engine, true).split();
+        let made = DmaController::new(ZeroMmio, transport, &h, payloads, fast(I2C));
+        assert_eq!(made.is_ok(), ok);
+    }
+}
+#[test]
+fn a_nak_in_a_split_write_recovers() {
+    let se = exclusive(I2C);
+    let s = Sim::new(Model::default(), DMA_BASE);
+    let transport = Gsi::new(pair(&s, dma::gpi::Protocol::I2c), true).split();
+    let mut c = DmaController::new(se.mmio(), transport, &s, data(&s, 64), fast(I2C)).unwrap();
+    s.run_within(us(100_000), async {
+        c.start(&s).await.unwrap();
+        assert_eq!(
+            EEPROM.send(&mut c, &s, &[1; 27]).await,
+            Err(Error::Device(Fault::Nak))
+        );
+        assert_eq!(c.state(), State::Running);
+        s.with_device(|m, _| {
+            m.i2c.attach(EEPROM.addr, i2c_model::Eeprom::from_fn(|i| i));
+        });
+        EEPROM.send(&mut c, &s, &[1; 27]).await.unwrap();
+        c.stop(&s).await.unwrap();
+    })
+    .expect("bounded");
+}
+#[test]
 fn send_dma_futures() {
     let h = NopHal::new();
     let mem = |addr| HostDma::new([0; 64], BusAddr(addr));
