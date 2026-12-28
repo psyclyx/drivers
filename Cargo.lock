@@ -7571,6 +7571,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-sde13"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dsc",
+ "pure-dsi",
+ "pure-fb",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-sde13-model",
+ "pure-scanout",
+ "pure-sim",
+ "pure-venus",
+]
+
+[[package]]
+name = "pure-qcom-sde13-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dsc",
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-fb",
+ "pure-hw",
+ "pure-qcom-sde13",
+ "pure-scanout",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-secure-buffer"
 version = "0.1.0"
 dependencies = [

@@ -367,6 +367,8 @@ members = [
   "drivers/dma/pl330/model",
   "drivers/display/qcom-sde",
   "drivers/display/qcom-sde/model",
+  "drivers/display/qcom-sde13",
+  "drivers/display/qcom-sde13/model",
   "drivers/platform/lpass-lpi",
   "drivers/platform/lpass-lpi/model",
   "drivers/media/lm3644",
@@ -1126,6 +1128,8 @@ pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 qcom-sde = { package = "pure-qcom-sde", path = "drivers/display/qcom-sde" }
 qcom-sde-model = { package = "pure-qcom-sde-model", path = "drivers/display/qcom-sde/model" }
+qcom-sde13 = { package = "pure-qcom-sde13", path = "drivers/display/qcom-sde13" }
+qcom-sde13-model = { package = "pure-qcom-sde13-model", path = "drivers/display/qcom-sde13/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }

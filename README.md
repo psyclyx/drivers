@@ -121,6 +121,7 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 and v2.10 hosts, v3 and v7.2 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
 | display | [`pure-qcom-rotator`](drivers/display/qcom-rotator/) | Qualcomm SDE R3 rotator, downscaler and register DMA queues + [`pure-qcom-rotator-model`](drivers/display/qcom-rotator/model/) |
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
+| display | [`pure-qcom-sde13`](drivers/display/qcom-sde13/) | Qualcomm Snapdragon Display Engine 13.0 (SM8850) + [`pure-qcom-sde13-model`](drivers/display/qcom-sde13/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
 | gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |

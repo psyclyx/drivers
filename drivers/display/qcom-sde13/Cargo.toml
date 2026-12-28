@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-sde13"
+description = "Qualcomm Snapdragon Display Engine 13.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_sde13"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+dsc.workspace = true
+dsi.workspace = true
+fb.workspace = true
+hw.workspace = true
+scanout.workspace = true
+venus.workspace = true
+
+[dev-dependencies]
+probe.workspace = true
+proptest.workspace = true
+qcom-sde13-model.workspace = true
+sim.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
