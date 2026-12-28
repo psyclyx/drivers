@@ -1,5 +1,5 @@
 //! Edge selection and event semantics.
-use crate::{Action, Button, Wake};
+use crate::{Action, Button, Source, Wake};
 use gpio::{Line, Trigger};
 #[kani::proof]
 fn wake() {
@@ -59,4 +59,22 @@ fn hold() {
     assert_eq!(combo.stop(), None);
     assert_eq!(combo.deadline(), None);
     assert!(!combo.stay_awake());
+}
+
+#[kani::proof]
+fn cover() {
+    let code: u16 = kani::any();
+    let attached: bool = kani::any();
+    let b = Button::mkh100a((), code);
+    let Source::Gpio(line) = b.source else {
+        unreachable!()
+    };
+    // Low while attached, and either change of the level wakes.
+    let level = !attached;
+    assert_eq!(line.invert_if_needed(level), attached);
+    let wake = b.wake.trigger(line.active_low).unwrap();
+    assert!(wake.asserted(level, !level));
+    let event = b.event(attached).unwrap();
+    assert_eq!((event.action, event.code), (Action::Switch, code));
+    assert_eq!(event.value, i32::from(attached));
 }

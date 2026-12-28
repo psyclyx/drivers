@@ -3800,6 +3800,8 @@ dependencies = [
  "pure-hw",
  "pure-i2c-model",
  "pure-probe",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
  "pure-qpnp",
  "pure-qpnp-model",
  "pure-s2mpg14",

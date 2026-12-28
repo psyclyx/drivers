@@ -8,6 +8,7 @@
 //! debounce state in [gpio::Key] with wakeup, suppression and release timers.
 //! [gpio::Input] allows local and bus-backed pins to share one worker.
 //! [combo::Combo] tracks holds and releases across input devices.
+//! [mkh100a] describes a magnetic cover sensor as a switch.
 //!
 //! ## Who owns what
 //!
@@ -46,6 +47,7 @@
 pub mod combo;
 mod ctrl;
 pub mod error;
+pub mod mkh100a;
 #[cfg(kani)]
 mod proofs;
 use core::time::Duration;
