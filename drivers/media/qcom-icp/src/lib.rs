@@ -31,7 +31,7 @@
 //!
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
-//! | Attach | [`Controller::new`] | `cam_icp_v2_probe()` |
+//! | Attach | [`Controller::new`] | `cam_icp_v2_component_bind()` |
 //! | Boot | [`Controller::start`] | `cam_hfi_init()`, `cam_icp_mgr_send_fw_init()` |
 //! | Configure | [`Controller::configure`] | `cam_icp_mgr_send_memory_region_info()`, `hfi_cmd_ubwc_config_ext()` |
 //! | Open | [`Controller::open`], [`Controller::set_io`] | `cam_icp_mgr_acquire_hw()` |
