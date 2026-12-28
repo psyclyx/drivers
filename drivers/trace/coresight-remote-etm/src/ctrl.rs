@@ -7,7 +7,7 @@ use ipc::{
 };
 use qmi::{
     Message,
-    coresight::{self, SetEtm},
+    coresight::{self, AssignEtr, AssignIds, SetEtm},
 };
 use qrtr::{Server, Service};
 
@@ -81,6 +81,7 @@ impl Action {
 struct Transition {
     from: State,
     to: State,
+    message: u16,
 }
 /// Trace owner for a single remote ETM service instance.
 pub struct Controller {
@@ -89,7 +90,7 @@ pub struct Controller {
     state: State,
     bound: Bound,
     pending: Option<Transition>,
-    chan: Channel<[u8; coresight::REQUEST], [u8; coresight::REPLY]>,
+    chan: Channel<[u8; coresight::MAX_REQUEST], [u8; coresight::REPLY]>,
 }
 impl Controller {
     /// Prepare discovery without sending requests.
@@ -103,7 +104,8 @@ impl Controller {
             state: State::Detached,
             bound,
             pending: None,
-            chan: Channel::new([0; coresight::REQUEST], [0; coresight::REPLY]).map_err(channel)?,
+            chan: Channel::new([0; coresight::MAX_REQUEST], [0; coresight::REPLY])
+                .map_err(channel)?,
         })
     }
     /// Current session state.
@@ -186,12 +188,47 @@ impl Controller {
         self.chan
             .begin(h, |dst, id| req.write(dst, id))
             .map_err(channel)?;
+        self.sent(h, to, coresight::SET_ETM);
+        Ok(true)
+    }
+    fn sent(&mut self, h: &(impl Diag + ?Sized), to: State, message: u16) {
         self.pending = Some(Transition {
             from: self.state,
             to,
+            message,
         });
         enter(h, &mut self.state, State::Changing);
-        Ok(true)
+    }
+    fn quiet(&self) -> Result<()> {
+        if self.server.is_none() {
+            return Err(Invalid::Server.into());
+        }
+        match self.state {
+            State::Idle | State::Stopped | State::Suspended => Ok(()),
+            _ => Err(Invalid::State.into()),
+        }
+    }
+    /// Queue the hand over of a trace router while the output is off. The
+    /// new owner must have access to the buffer first and keep it until the
+    /// router was handed back. After an uncertain reply only a confirmed
+    /// stop allows another attempt. linux: coresight_qmi_etr_assign.
+    pub fn begin_router(&mut self, h: &(impl Diag + ?Sized), etr: AssignEtr) -> Result<()> {
+        self.quiet()?;
+        self.chan
+            .begin(h, |dst, id| etr.write(dst, id))
+            .map_err(channel)?;
+        self.sent(h, self.state, coresight::ASSIGN_ETR);
+        Ok(())
+    }
+    /// Queue the trace IDs of a source while the output is off.
+    /// linux: coresight_qmi_assign_atid.
+    pub fn begin_ids(&mut self, h: &(impl Diag + ?Sized), ids: AssignIds<'_>) -> Result<()> {
+        self.quiet()?;
+        self.chan
+            .begin(h, |dst, id| ids.write(dst, id))
+            .map_err(channel)?;
+        self.sent(h, self.state, coresight::ASSIGN_IDS);
+        Ok(())
     }
     /// Retract only an unpublished request. Once sent, finish that
     /// transaction or retire the failed transport.
@@ -221,14 +258,12 @@ impl Controller {
         p: &mut (impl Packet + ?Sized),
         h: &(impl Diag + ?Sized),
     ) -> Result<bool> {
-        if self.pending.is_none() {
-            return Err(Invalid::State.into());
-        }
+        let id = self.pending.ok_or(Invalid::State)?.message;
         let step = self.chan.step(p, h, &mut |_| {}).map_err(channel)?;
         if step != Step::Reply {
             return Ok(false);
         }
-        let reply = status(self.chan.complete(h).map_err(channel)?);
+        let reply = status(self.chan.complete(h).map_err(channel)?, id);
         self.commit(h, reply)?;
         Ok(true)
     }
@@ -238,14 +273,13 @@ impl Controller {
         p: &mut (impl Packet + ?Sized),
         h: &(impl Diag + Sleep + ?Sized),
     ) -> Result<()> {
-        if self.pending.is_none() {
-            return Err(Invalid::State.into());
-        }
+        let id = self.pending.ok_or(Invalid::State)?.message;
         let reply = status(
             self.chan
                 .finish(p, h, self.bound, &mut |_| {})
                 .await
                 .map_err(channel)?,
+            id,
         );
         self.commit(h, reply)
     }
@@ -261,9 +295,29 @@ impl Controller {
         }
         Ok(())
     }
+    /// Hand a trace router over and await the reply.
+    pub async fn assign_router(
+        &mut self,
+        p: &mut (impl Packet + ?Sized),
+        h: &(impl Sleep + Diag + ?Sized),
+        etr: AssignEtr,
+    ) -> Result<()> {
+        self.begin_router(h, etr)?;
+        self.finish(p, h).await
+    }
+    /// Set the trace IDs of a source and await the reply.
+    pub async fn assign_ids(
+        &mut self,
+        p: &mut (impl Packet + ?Sized),
+        h: &(impl Sleep + Diag + ?Sized),
+        ids: AssignIds<'_>,
+    ) -> Result<()> {
+        self.begin_ids(h, ids)?;
+        self.finish(p, h).await
+    }
 }
-fn status(msg: Message<'_>) -> Result<()> {
-    let s = coresight::status(msg).map_err(Fault::Reply)?;
+fn status(msg: Message<'_>, id: u16) -> Result<()> {
+    let s = coresight::status_of(msg, id).map_err(Fault::Reply)?;
     if s.is_ok() {
         Ok(())
     } else {
