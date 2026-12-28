@@ -71,6 +71,7 @@ pub struct QmpModel {
     clear: bool,
     fault: Option<Fault>,
     domain: bool,
+    peer: bool,
 }
 
 impl QmpModel {
@@ -108,7 +109,37 @@ impl QmpModel {
             clear: false,
             fault: None,
             domain: !cfg.layout.domain,
+            peer: false,
         }
+    }
+    /// Another client's votes keep the PHY and its common block powered.
+    pub const fn power_peer(&mut self, on: bool) {
+        self.peer = on;
+    }
+    /// The common block lets the DP half run: powered, out of reset and
+    /// routed to it.
+    pub fn dp_usable(&self) -> bool {
+        self.reset & 1 == 0
+            && self.word(r::DP_COM_POWER_DOWN_CTRL) & 1 != 0
+            && self.word(r::DP_COM_SW_RESET) & 1 == 0
+            && self.word(r::DP_COM_PHY_MODE_CTRL) & 2 != 0
+            && self.word(r::DP_COM_RESET_OVRD_CTRL).trailing_zeros() >= 2
+    }
+    /// The same for the USB half.
+    pub fn usb_usable(&self) -> bool {
+        self.reset & 1 == 0
+            && self.word(r::DP_COM_POWER_DOWN_CTRL) & 1 != 0
+            && self.word(r::DP_COM_SW_RESET) & 1 == 0
+            && self.word(r::DP_COM_PHY_MODE_CTRL) & 1 != 0
+            && self.word(r::DP_COM_RESET_OVRD_CTRL) & 0xc == 0
+    }
+    /// Lane swap by the port select, bit 0.
+    pub fn flipped(&self) -> bool {
+        self.word(r::DP_COM_TYPEC_CTRL) & 1 != 0
+    }
+    /// The USB PCS is running.
+    pub const fn usb_running(&self) -> bool {
+        self.usb.is_some()
     }
     /// Reset the USB half to its power-on values.
     fn reset_usb(&mut self) {
@@ -268,8 +299,9 @@ impl QmpModel {
         true
     }
 
-    fn accessible(&mut self) -> bool {
-        if self.votes.len() != 9 || self.reset != 0 || !self.domain {
+    fn accessible(&mut self, offset: usize) -> bool {
+        let shared = self.peer && offset < 0x1000;
+        if self.reset != 0 || !shared && (self.votes.len() != 9 || !self.domain) {
             self.violations += 1;
             false
         } else {
@@ -283,11 +315,7 @@ impl QmpModel {
             || self.word(self.cfg.layout.start) & 3 != 3
         {
             self.usb = None;
-        } else if self.word(r::DP_COM_POWER_DOWN_CTRL) & 1 != 0
-            && self.word(r::DP_COM_SW_RESET) & 1 == 0
-            && self.word(r::DP_COM_PHY_MODE_CTRL) & 1 != 0
-            && self.word(r::DP_COM_RESET_OVRD_CTRL) & 0xc == 0
-        {
+        } else if self.usb_usable() {
             self.usb = Some(now + self.cfg.usb);
         } else {
             self.violations += 1;
@@ -399,6 +427,9 @@ impl DwordRegs for QmpModel {
         {
             self.usb_start(now);
         }
+        if offset < r::DP_COM_RESET_OVRD_CTRL.offset + 4 && !self.usb_usable() {
+            self.usb = None;
+        }
         if offset == self.cfg.layout.wake_clear.offset {
             if value == 1 {
                 self.clear = true;
@@ -426,13 +457,13 @@ impl Device for QmpModel {
         if let Some(v) = self.presence.guard(offset, width) {
             return v;
         }
-        if !self.accessible() {
+        if !self.accessible(offset) {
             return width.mask();
         }
         self.read_dwords(cx, offset, width)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.presence.accepts(offset, width) && self.accessible() {
+        if self.presence.accepts(offset, width) && self.accessible(offset) {
             self.write_dwords(cx, offset, width, value);
         }
     }

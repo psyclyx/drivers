@@ -147,6 +147,19 @@ impl Board {
     pub fn phy_set(&mut self, r: Reg<u32>, v: u32) {
         self.regs[(PHY + r.offset) / 4] = v;
     }
+    /// The PHY is past its start sequence and drives its lanes.
+    #[must_use]
+    pub fn phy_running(&self, now: Instant) -> bool {
+        self.phy_ready(now) && self.held.link.is_some()
+    }
+    /// The PHY loses its state, as in a reset by its other user.
+    pub fn phy_lost(&mut self) {
+        self.wrong(self.held.link.is_some(), "PHY lost under a running link");
+        self.regs[PHY / 4..].fill(0);
+        self.phy_set(DP_PHY_REVISION_ID.at(3, 4), 0x80);
+        self.locked = None;
+        self.lanes_at = None;
+    }
     /// Remove the device.
     pub fn vanish(&mut self) {
         self.presence.vanish();

@@ -9418,6 +9418,8 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-probe",
+ "pure-qcom-dp",
+ "pure-qcom-dp-model",
  "pure-qmp-usbdp-model",
  "pure-sim",
 ]
