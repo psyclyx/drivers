@@ -119,7 +119,6 @@ impl<M: Mmio, D: DmaBuffer, const S: usize, const N: usize> Controller<'_, M, D,
             r::INTR_MASK,
             quiet & !(Sources::MESSAGE | Sources::WATCHDOG).0,
         );
-        self.accessible = true;
         self.held.firmware = true;
         if resume {
             apply(res, Step::Processor(Firmware::Resume)).await?;
@@ -261,7 +260,6 @@ impl<M: Mmio, D: DmaBuffer, const S: usize, const N: usize> Controller<'_, M, D,
         res: &mut impl Resources,
     ) -> Result<()> {
         let regs = (!self.removed).then_some(&self.regs);
-        self.accessible = false;
         self.held
             .off(
                 h,

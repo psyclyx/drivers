@@ -215,7 +215,6 @@ pub struct Controller<'a, M, D, const S: usize = 1, const N: usize = 32> {
     pub(crate) product: Option<u32>,
     pub(crate) version: Option<[u8; 128]>,
     pub(crate) last: Option<Error>,
-    pub(crate) accessible: bool,
     pub(crate) removed: bool,
     // First command packet of the held message not yet reported.
     pub(crate) cursor: Option<crate::reply::Cursor>,
@@ -246,7 +245,6 @@ impl<'a, M: Mmio, D: DmaBuffer, const S: usize, const N: usize> Controller<'a, M
             product: None,
             version: None,
             last: None,
-            accessible: false,
             removed: false,
             cursor: None,
             next: 0,
