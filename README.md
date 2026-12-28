@@ -244,6 +244,7 @@ Each row links to a driver or family crate and its model where available.
 | trace | [`pure-coresight-tpda`](drivers/trace/coresight-tpda/) | Trace, profiling and diagnostics aggregator with 32 independently configured inputs + [`pure-coresight-tpda-model`](drivers/trace/coresight-tpda/model/) |
 | trace | [`pure-coresight-tpdm`](drivers/trace/coresight-tpdm/) | CoreSight Trace Profiling and Diagnostics Monitor for counters, discrete and continuous signals + [`pure-coresight-tpdm-model`](drivers/trace/coresight-tpdm/model/) |
 | trace | [`pure-coresight-trbe`](drivers/trace/coresight-trbe/) | Arm Trace Buffer Extension per-CPU trace sink + [`pure-coresight-trbe-model`](drivers/trace/coresight-trbe/model/) |
+| trace | [`pure-coresight-uetm`](drivers/trace/coresight-uetm/) | Qualcomm micro-architecture trace monitors of CPU cores and clusters + [`pure-coresight-uetm-model`](drivers/trace/coresight-uetm/model/) |
 | trace | [`pure-exynos-bdu`](drivers/trace/exynos-bdu/) | Exynos bus debug unit and TREX trace selection + [`pure-exynos-bdu-model`](drivers/trace/exynos-bdu/model/) |
 | trace | [`pure-exynos-etr-miu`](drivers/trace/exynos-etr-miu/) | Exynos ETR MIU trace to USB bridge + [`pure-exynos-etr-miu-model`](drivers/trace/exynos-etr-miu/model/) |
 | trace | [`pure-qcom-dcc`](drivers/trace/qcom-dcc/) | Qualcomm DCC v2 read-only register snapshots into SRAM + [`pure-qcom-dcc-model`](drivers/trace/qcom-dcc/model/) |
