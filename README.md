@@ -69,6 +69,7 @@ Each row links to a driver or family crate and its model where available.
 | usb | [`pure-dwc3-exynos`](drivers/usb/dwc3-exynos/) | Exynos9 DWC3 and xHCI glue, role transitions, shared DisplayPort votes and power + [`pure-dwc3-exynos-model`](drivers/usb/dwc3-exynos/model/) |
 | usb | [`pure-dwc3-msm`](drivers/usb/dwc3-msm/) | Qualcomm USB3 MSM wrapper with QSCRATCH, role and power management, DBM and GSI offload + [`pure-dwc3-msm-model`](drivers/usb/dwc3-msm/model/) |
 | usb | [`pure-eusb-repeater`](drivers/usb/eusb-repeater/) | Single-port eUSB2 to USB 2.0 I2C repeater power and analog tuning + [`pure-eusb-repeater-model`](drivers/usb/eusb-repeater/model/) |
+| usb | [`pure-qcom-eusb2-repeater`](drivers/usb/qcom-eusb2-repeater/) | Qualcomm PMIC eUSB2 repeater enable, tuning and role workaround + [`pure-qcom-eusb2-repeater-model`](drivers/usb/qcom-eusb2-repeater/model/) |
 | usb | [`pure-exynos-usbdrd`](drivers/usb/exynos-usbdrd/) | Exynos USB DRD, eUSB2, Synopsys USB and DisplayPort combo PHY + [`pure-exynos-usbdrd-model`](drivers/usb/exynos-usbdrd/model/) |
 | usb | [`pure-max77759`](drivers/usb/max77759/) | MAX77759 and MAX77779 USB Type-C port controller and BC1.2 detector + [`pure-max77759-model`](drivers/usb/max77759/model/) |
 | usb | [`pure-qcom-eud`](drivers/usb/qcom-eud/) | Qualcomm EUD USB mux, cable state and charger handoff + [`pure-qcom-eud-model`](drivers/usb/qcom-eud/model/) |
