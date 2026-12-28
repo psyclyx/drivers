@@ -6,11 +6,20 @@ use probe::{
     audit,
     fault::{Faulty, Removal},
 };
-use qcom_eud::{Controller, Error, Result, Route, regs};
+use qcom_eud::{Config, Controller, Error, Result, Route, regs};
 use qcom_eud_model::{Fault, Monitor, clock};
 
+const DELAYED: Config = Config {
+    enable_delay: true,
+    utmi_delay: Some(0x1ff),
+    ..PROTECTED
+};
+
 async fn exercise(s: &S, m: impl Mmio) -> Result<()> {
-    let mut c = Controller::new(m, PROTECTED)?;
+    exercise_with(s, m, PROTECTED).await
+}
+async fn exercise_with(s: &S, m: impl Mmio, cfg: Config) -> Result<()> {
+    let mut c = Controller::new(m, cfg)?;
     let mut clk = clock(s);
     let mut scm = Monitor(s);
     let r = async {
@@ -43,11 +52,18 @@ fn local_and_monitor_order() {
 }
 #[test]
 fn every_local_access() {
+    for cfg in [PROTECTED, DELAYED] {
+        sweep(cfg);
+    }
+}
+fn sweep(cfg: Config) {
     let run = |n| {
         let (s, _) = protected();
         let removal = Removal::after(n);
         let m = Faulty::new(s.mmio(), &removal);
-        let result = s.run_within(ms(5), exercise(&s, m)).expect("bounded");
+        let result = s
+            .run_within(ms(5), exercise_with(&s, m, cfg))
+            .expect("bounded");
         if removal.lost_reads() > 0 {
             assert_eq!(result, Err(Error::Gone), "n={n}");
         } else {

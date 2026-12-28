@@ -24,6 +24,14 @@ request. `Input::Suspend` installs a zero-current gate.
 `Input::Release` removes that gate, preserving all other limits.
 Withdraw the listener's gate when its route is released.
 
+`Config::SM8850` carries the OnePlus 15 device tree: a protected mode
+manager, a UTMI switch delay of 0xff and the enable delay counter, set
+before the route is read. An active route gets the switch delay before
+its events are enabled. Pair it with `pure-m31-eusb2`, whose `start` takes
+the same route as its debugger flag. The tree routes the interrupt
+through the PDC, so register the listener there. The other defaults
+write neither delay.
+
 Defer `service` to worker context with the host interrupt masked.
 For a safe-mode event the driver establishes a new software attachment
 edge and allows a full 100 microseconds low if initially high.
@@ -49,8 +57,9 @@ vote without touching inaccessible registers.
 
 T0 covers no_std, forbidden unsafe code, clippy, bare metal, wasm32
 and documentation. T1 includes arbitrary level, mask and status words.
-Three T3 Kani harnesses cover simultaneous causes, interrupt register
-locations and protected address alignment. Twenty tests include T2
+Four T3 Kani harnesses cover simultaneous causes, interrupt register
+locations, the switch delay's floor and protected address alignment.
+Twenty-one tests include T2
 coverage of clock failure, active and bypass routes, protected denial,
 all eight optional clock callback boundaries, posted write loss, wake, stale events and handoff to the
 QUSB2 driver and model. The audit checks fences and DMA sync, removal
