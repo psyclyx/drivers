@@ -6628,6 +6628,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-iris"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-venus",
+ "pure-vidc-hfi",
+ "pure-video",
+]
+
+[[package]]
 name = "pure-qcom-lcdb"
 version = "0.1.0"
 dependencies = [

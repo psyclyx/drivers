@@ -543,6 +543,7 @@ members = [
   "drivers/uwb/qm35/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
+  "drivers/media/qcom-iris",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
   "drivers/nfc/st54spi",
@@ -1302,6 +1303,7 @@ qm35 = { package = "pure-qm35", path = "drivers/uwb/qm35" }
 qm35-model = { package = "pure-qm35-model", path = "drivers/uwb/qm35/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
+qcom-iris = { package = "pure-qcom-iris", path = "drivers/media/qcom-iris" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
 st54spi = { package = "pure-st54spi", path = "drivers/nfc/st54spi" }

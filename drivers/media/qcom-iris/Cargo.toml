@@ -1,0 +1,26 @@
+[package]
+name = "pure-qcom-iris"
+description = "Qualcomm Iris fourth-generation video encoder and decoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_iris"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+vidc-hfi.workspace = true
+video.workspace = true
+venus.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
