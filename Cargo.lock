@@ -4827,6 +4827,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-m31-eusb2"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-m31-eusb2-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-m31-eusb2-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-m31-eusb2",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-mali-csf"
 version = "0.1.0"
 dependencies = [

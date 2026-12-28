@@ -1,0 +1,23 @@
+[package]
+name = "pure-m31-eusb2-model"
+description = "Device model for pure-m31-eusb2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "m31_eusb2_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-m31-eusb2"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+m31-eusb2.workspace = true
+
+[lints]
+workspace = true
