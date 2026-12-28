@@ -18,6 +18,7 @@ use hw::{Barrier, Hal, Kind, Mmio, error::BusError};
 pub struct Gsi<E> {
     engine: E,
     shared: bool,
+    split: bool,
     started: bool,
 }
 impl<E> Gsi<E> {
@@ -26,8 +27,17 @@ impl<E> Gsi<E> {
         Self {
             engine,
             shared,
+            split: false,
             started: false,
         }
+    }
+    /// Send I²C writes as memory in whole 16-byte units and immediates
+    /// for the rest, for engines marked `qcom,split-tx-dma-tre`. The
+    /// transmit mapping must be aligned to 16 bytes.
+    #[must_use]
+    pub fn split(mut self) -> Self {
+        self.split = true;
+        self
     }
     /// Recover the channel pair after shutdown.
     pub fn into_engine(self) -> E {
@@ -46,6 +56,9 @@ impl<M: Mmio, E: Engine> Transport<M> for Gsi<E> {
     const GSI: bool = true;
     fn shared(&self) -> bool {
         self.shared
+    }
+    fn split(&self) -> bool {
+        self.split
     }
     async fn start<H: Hal + ?Sized>(&mut self, h: &H, c: &mut Controller<M>) -> Result<()> {
         if self.engine.protocol() as u8 != c.cfg.protocol.id() {

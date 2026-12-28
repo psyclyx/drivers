@@ -82,6 +82,7 @@ impl Tre {
     }
     fn tx(src: Tx) -> Result<Self> {
         match src {
+            Tx::Split(_) => Err(Invalid::Length.into()),
             Tx::Buffer(s) => Self::buffer(s).ok_or(Invalid::Length.into()),
             Tx::Immediate(i) => {
                 let (data, len) = i.parts();
@@ -101,12 +102,14 @@ pub(crate) struct Expected {
     pub tx: u32,
     pub rx: u32,
     pub immediate: bool,
+    /// Several TX descriptors, whose event count is not documented.
+    pub chained: bool,
 }
 /// One indivisible serial submission. Both channel images are validated
 /// before the first descriptor is made visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
-    tx: [Tre; 3],
+    tx: [Tre; 5],
     count: u8,
     rx: Option<Tre>,
     pub(crate) expected: Expected,
@@ -127,13 +130,14 @@ impl Plan {
     #[inline]
     pub fn new(protocol: Protocol, req: Request) -> Result<Self> {
         let mut plan = Self {
-            tx: [Tre::default(); 3],
+            tx: [Tre::default(); 5],
             count: 1,
             rx: None,
             expected: Expected {
                 tx: 0,
                 rx: 0,
                 immediate: false,
+                chained: false,
             },
         };
         match req {
@@ -160,13 +164,21 @@ impl Plan {
             return Err(Invalid::Length.into());
         }
         self.count = 2;
-        if let Some(src) = x.tx {
-            self.tx[2] = Tre::tx(src)?;
-            self.count = 3;
+        let mut immediate = false;
+        for src in x.tx.iter().flat_map(|t| t.parts()).flatten() {
+            // Only the last descriptor of a chain ends the transfer.
+            // linux: setup_tx_tre with dma_chain.
+            let at = self.count as usize;
+            if at > 2 {
+                self.tx[at - 1].0[3] = (self.tx[at - 1].0[3] & !IEOT) | CHAIN;
+            }
+            self.tx[at] = Tre::tx(src)?;
+            self.count += 1;
+            immediate = matches!(src, Tx::Immediate(_));
         }
         if let Some(dst) = x.rx {
             self.rx = Some(Tre::buffer(dst).ok_or(Error::Invalid(Invalid::Length))?);
-            if let Some(Tx::Buffer(s)) = x.tx
+            if let Some(s) = x.tx.and_then(Tx::memory)
                 && overlap(s, dst)
             {
                 return Err(Invalid::Alias.into());
@@ -175,7 +187,8 @@ impl Plan {
         self.expected = Expected {
             tx,
             rx,
-            immediate: matches!(x.tx, Some(Tx::Immediate(_))),
+            immediate,
+            chained: self.count > 3,
         };
         let op = u32::from(tx != 0) | (u32::from(rx != 0) << 1);
         let (a, b, go, words) = match x.operation {

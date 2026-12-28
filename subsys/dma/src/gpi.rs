@@ -142,6 +142,35 @@ impl Inline {
         (u64::from_le_bytes(self.bytes), self.len)
     }
 }
+/// One payload as a chain: the whole 16-byte units from memory, then the
+/// rest as one or two immediates. linux: geni_i2c_split_dma_tx_xfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Split {
+    unit: Option<Segment>,
+    rest: [Option<Inline>; 2],
+}
+impl Split {
+    /// Alignment and granularity of the part read from memory.
+    pub const ALIGN: u32 = 16;
+    /// Divide `data`, which `map` holds at an aligned address.
+    #[inline]
+    #[must_use]
+    pub fn new(map: Segment, data: &[u8]) -> Option<Self> {
+        if data.is_empty()
+            || map.len as usize != data.len()
+            || !map.addr.is_aligned(u64::from(Self::ALIGN))
+        {
+            return None;
+        }
+        let whole = map.len & !(Self::ALIGN - 1);
+        let rest = &data[whole as usize..];
+        let (first, second) = rest.split_at(rest.len().min(8));
+        Some(Self {
+            unit: (whole != 0).then(|| Segment::new(map.addr, whole)),
+            rest: [Inline::new(first), Inline::new(second)],
+        })
+    }
+}
 /// Transmit source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tx {
@@ -149,16 +178,49 @@ pub enum Tx {
     Buffer(Segment),
     /// Immediate data.
     Immediate(Inline),
+    /// Chained descriptors.
+    Split(Split),
 }
 
 impl Tx {
+    /// One source for each descriptor, in order. None of them is a chain.
+    #[inline]
+    #[must_use]
+    pub fn parts(self) -> [Option<Self>; 3] {
+        match self {
+            Self::Split(s) => [
+                s.unit.map(Self::Buffer),
+                s.rest[0].map(Self::Immediate),
+                s.rest[1].map(Self::Immediate),
+            ],
+            single => [Some(single), None, None],
+        }
+    }
+    /// The part the device reads from memory.
+    #[inline]
+    #[must_use]
+    pub const fn memory(self) -> Option<Segment> {
+        match self {
+            Self::Buffer(s) => Some(s),
+            Self::Immediate(_) => None,
+            Self::Split(s) => s.unit,
+        }
+    }
     /// Transfer length.
     #[inline]
     #[must_use]
-    pub const fn bytes(self) -> u32 {
+    pub fn bytes(self) -> u32 {
         match self {
             Self::Buffer(s) => s.len,
-            Self::Immediate(i) => i.len as u32,
+            Self::Immediate(i) => u32::from(i.len),
+            Self::Split(s) => {
+                s.unit.map_or(0, |u| u.len)
+                    + s.rest
+                        .iter()
+                        .flatten()
+                        .map(|i| u32::from(i.len))
+                        .sum::<u32>()
+            }
         }
     }
 }

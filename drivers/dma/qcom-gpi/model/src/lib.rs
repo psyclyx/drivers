@@ -21,6 +21,8 @@ pub struct ModelConfig {
     pub command_delay: u16,
     /// Complete the TX descriptor before its linked RX.
     pub tx_first: bool,
+    /// Report every byte of a TX chain in its event, not the last part.
+    pub chain_total: bool,
 }
 
 /// Injected device behavior.
@@ -304,6 +306,7 @@ impl Model {
         cx: &mut Ctx,
         channel: u8,
         e: Element,
+        total: usize,
         status: u16,
         fault: Option<Injection>,
     ) {
@@ -317,7 +320,7 @@ impl Model {
         } else {
             2
         };
-        let mut len = e.len() as u32;
+        let mut len = if self.cfg.chain_total { total } else { e.len() } as u32;
         if fault == Some(Injection::Short) {
             len = len.saturating_sub(1);
         }
@@ -328,7 +331,12 @@ impl Model {
         };
         let delta = u64::from(fault == Some(Injection::WrongPointer));
         let (payload, ty, meta) = if e.kind() == 0x11 {
-            (e.address(), 0x30, len | ((e.index + delta as u32) << 8))
+            // The field has four bits.
+            (
+                e.address(),
+                0x30,
+                len.min(8) | ((e.index + delta as u32) << 8),
+            )
         } else {
             (e.ptr + delta * 16, 0x22, len)
         };
@@ -342,8 +350,7 @@ impl Model {
             ],
         );
     }
-    fn serial(&mut self, cx: &mut Ctx, go: Element, tx: Element, rx: Option<Element>) -> u16 {
-        let data = tx.data(cx);
+    fn serial(&mut self, cx: &mut Ctx, go: Element, data: &[u8], rx: Option<Element>) -> u16 {
         let mut result = vec![0; rx.map_or(0, Element::len)];
         let protocol = (self.reg(CH_SCRATCH_0) >> 4) & 15;
         let keep = go.w[0] & (1 << 26) != 0;
@@ -362,7 +369,7 @@ impl Model {
                 }
             }
             2 => {
-                self.uart_out.extend_from_slice(&data);
+                self.uart_out.extend_from_slice(data);
                 for byte in &mut result {
                     *byte = self.uart_in.pop_front().unwrap_or(0);
                 }
@@ -409,7 +416,7 @@ impl Model {
                 self.fault = fault;
             }
             self.locked = first.kind() == 0x30;
-            self.tce(cx, 0, first, 0, fault);
+            self.tce(cx, 0, first, 0, 0, fault);
             return;
         }
         if first.kind() != 0x22 || first.w[3] & 1 == 0 || first.w[2].is_multiple_of(4096) {
@@ -420,18 +427,29 @@ impl Model {
             self.inject(Injection::General(1));
             return;
         };
-        let tx = if go.w[3] & 1 != 0 {
-            let Some(data) = self
+        let mut tx = go;
+        let mut data = vec![];
+        while tx.w[3] & 1 != 0 {
+            let Some(next) = self
                 .fetch(cx, 0)
                 .filter(|e| matches!(e.kind(), 0x10 | 0x11))
             else {
                 self.inject(Injection::General(1));
                 return;
             };
-            data
-        } else {
-            go
-        };
+            // Only the end of a chain may ask for an event. The vendor
+            // driver keeps chained memory in whole 16-byte units.
+            let chained = next.w[3] & 1 != 0;
+            let units =
+                next.kind() == 0x11 || (next.address() | next.len() as u64).trailing_zeros() >= 4;
+            if chained && (next.w[3] & 0x300 != 0 || !units) {
+                self.inject(Injection::General(1));
+                return;
+            }
+            data.extend(next.data(cx));
+            tx = next;
+        }
+        let total = data.len();
         let rx = if go.w[3] & (1 << 11) != 0 {
             let Some(dest) = self.fetch(cx, 1).filter(|e| e.kind() == 0x10) else {
                 self.inject(Injection::General(1));
@@ -444,16 +462,16 @@ impl Model {
         let status = if let Some(Injection::Status(code)) = fault {
             code
         } else {
-            self.serial(cx, go, tx, rx)
+            self.serial(cx, go, &data, rx)
         };
         if self.cfg.tx_first {
-            self.tce(cx, 0, tx, status, fault);
+            self.tce(cx, 0, tx, total, status, fault);
         }
         if let Some(dest) = rx {
-            self.tce(cx, 1, dest, status, fault);
+            self.tce(cx, 1, dest, dest.len(), status, fault);
         }
         if !self.cfg.tx_first {
-            self.tce(cx, 0, tx, status, fault);
+            self.tce(cx, 0, tx, total, status, fault);
         }
         if fault == Some(Injection::BadCursor) {
             self.put(EV_RING_RP_LSB, self.reg(EV_RING_RP_LSB) | 1);

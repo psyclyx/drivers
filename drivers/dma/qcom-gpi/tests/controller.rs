@@ -30,6 +30,7 @@ fn world(protocol: Protocol, first: bool) -> (Sim<Model>, Unit) {
     let mut model = Model::new(ModelConfig {
         command_delay: 1,
         tx_first: first,
+        ..ModelConfig::default()
     });
     model.spi = model.spi.with(1, spi_model::Loopback);
     model.i2c.attach(

@@ -94,6 +94,13 @@ selects the event route, issues explicit LOCK and UNLOCK on shared
 sequencers and decodes the firmware status. Ownership changes affecting
 the whole SE still require platform arbitration.
 
+Add `.split()` to the `Gsi` of an engine marked `qcom,split-tx-dma-tre`.
+On the OnePlus 15 that is every I²C engine of the wrapper at 0xac0000,
+including `i2c@a8c000` with the USB switch, which is also shared. An I²C
+write then goes out as one chain: its whole 16-byte units from memory,
+which must be aligned to 16 bytes, and up to 15 more bytes inside one or
+two descriptors (`geni_i2c_split_dma_tx_xfer`).
+
 Supply two disjoint, nonempty DMA mappings via `dma::Payloads` and
 lend the DMA environment for the life of the adapter. Overlap and
 overflow return `Invalid::Mapping`. The I²C side validates all
@@ -135,7 +142,11 @@ RX-level probes. The model example is `qcom_geni_wasm_demo`.
 
 The DMA tests check a GPI-backed SPI message with four fragments,
 shared I²C with repeated START, direct transfers, arbitration loss,
-NACK, short transfers, lost reset interrupts and cancellation. The
+NACK, short transfers, lost reset interrupts and cancellation. Split
+writes of 1 to 48 bytes are checked descriptor by descriptor and on the
+wire, a NACK inside one recovers, and an unaligned mapping is refused. The
+USB switch's driver runs on this path in
+[its own tests](../../usb/wcd939x-usbss/tests/bus.rs). The
 integrated-mode removal audits cover 80 I²C and 82 SPI accesses. The
 external mode is tested through the GPI provider and its device model.
 On debug x86-64 the Send futures for integrated DMA measure 672 bytes
@@ -149,8 +160,6 @@ coordinates shared resource ownership. No ten-bit I²C,
 address-only transfers or UART formats beyond 8N1. No on-phone or T4
 verification: the SM8850 rows are model-only.
 
-On the SM8850 there is no 3.4 MHz high-speed mode, no immediate split of
-long I²C writes into several DMA descriptors (`qcom,split-tx-dma-tre`,
-which the vendor sets for the USB switch's bus), no `do_reg68_war_for_rtl_se`
+On the SM8850 there is no 3.4 MHz high-speed mode, no `do_reg68_war_for_rtl_se`
 stretch workaround, no I3C, and no QSPI or Q2SPI engine modes. Firmware
 loading stays with the caller there too.

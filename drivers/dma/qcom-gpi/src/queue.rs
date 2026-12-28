@@ -166,7 +166,7 @@ impl<D: DmaBuffer> Queues<D> {
             Request::Lock if !self.locked => Some(true),
             Request::Unlock if self.locked => Some(false),
             Request::Transfer(x) => {
-                if let Some(Tx::Buffer(s)) = x.tx {
+                if let Some(s) = x.tx.and_then(Tx::memory) {
                     self.distinct(s)?;
                 }
                 if let Some(s) = x.rx {
@@ -221,11 +221,18 @@ impl<D: DmaBuffer> Queues<D> {
         } else {
             active.expected.rx
         };
+        let mut count = e.length;
         if e.code != 16 && e.status == 0 {
             if (e.code == 4) != (length == 0) {
                 return Err(Fault::Mismatch.into());
             }
-            if e.length != length && length != 0 {
+            if tx && active.expected.chained {
+                // The end of a chain was sent. Whether the event counts
+                // its last part or all of it is not documented, and
+                // linux never reads it: gi2c_gsi_tx_cb.
+                count = length;
+            }
+            if count != length && length != 0 {
                 return Err(Fault::Count.into());
             }
         }
@@ -233,9 +240,9 @@ impl<D: DmaBuffer> Queues<D> {
             return Err(Fault::Mismatch.into());
         }
         if tx {
-            active.result.tx = e.length;
+            active.result.tx = count;
         } else {
-            active.result.rx = e.length;
+            active.result.rx = count;
         }
         active.result.status |= e.status;
         active.result.unexpected |= e.code == 16;
