@@ -51,6 +51,17 @@ thermal limit. The firmware owns the PMIC, charge pump and adapter PHY.
 - Shutdown opens the path first and reads it back. If that cannot be
   confirmed, it also suspends the input and returns `Fault::Unconfirmed`.
   The caller must then cut power by other means.
+- A reply that is late or was never read blocks the same request with
+  `Fault::Unsynchronised`, so an old value cannot answer a new question.
+  A running session stops and a new one cannot start on it. The block ends
+  when the reply arrives or the channel gets a new generation. Writes that
+  remove power are still sent, and count only when every owed reply is in.
+- An unanswered request to close the path could take effect later, so an
+  open reading does not confirm the shutdown until it is answered.
+- Voltage limits are a `CellVoltage`, because the firmware reports the
+  highest cell. `CellVoltage::cell` refuses anything above 5 V, so a limit
+  for a pack in series is not accepted by mistake. `CellVoltage::pack`
+  converts one with an explicit cell count.
 - A cancelled call leaves the session in `Phase::Unknown`, where only
   `end` works.
 
@@ -70,9 +81,20 @@ has no independent sensor.
 4. For direct charging derive `FastLimits` from the cable, pump and
    battery, then use `begin`, `request`, `connect`, periodic `check` and
    `end`. Lower the setpoint in steps smaller than the margins.
-5. Give `Protection::max_uv` in the terms of the phone's gauge. The
-   sources do not state whether a dual-battery gauge reports a cell or
-   the pack.
+5. Give `Protection::max_cell` per cell. The OnePlus 15 has two cells in
+   series (`oplus,batt_num = <2>`) and float voltages near 4.5 V per cell.
+6. After `Fault::Unsynchronised` retry later. If the reply never comes,
+   restart the channel or the remote processor and call `start`.
+
+### Cell or pack
+
+The vendor sources agree that `BATT_VOLT_NOW` is one cell. In
+`oplus_hal_adsp.c`, `fg_sm8350_get_battery_mvolts_max` returns it without
+scaling. `oplus_chg_pps.c` and `oplus_chg_ufcs.c` multiply it by
+`oplus_gauge_get_batt_num()` to get the pack voltage, and `oplus_chg_comm.c`
+compares it directly with `oplus_spec,sw-fv-mv`, 4470 mV here. Only the
+float setpoint goes the other way: `oplus_chg_8350_set_fv` multiplies it by
+the cell count, and `Charger::set_float` does the same.
 
 ## Verification
 
@@ -81,20 +103,24 @@ Model-only. No phone or firmware was used.
 | Tier | Coverage |
 | --- | --- |
 | T1 | [Three property tests](tests/safety.rs): garbage traffic, safe readings, accepted setpoints |
-| T2 | 21 scenarios in [link](tests/link.rs), [safety](tests/safety.rs) and [audit](tests/audit.rs): every limit, missing answers, stop notices, stuck switch, cancellation, restart, stale responses |
-| T3 | Seven [Kani proofs](src/proofs.rs): limits, lost sensor, offers, adapter readings, VOOC events, notification latch, framing |
+| T2 | 29 scenarios in [link](tests/link.rs), [safety](tests/safety.rs), [stale](tests/stale.rs) and [audit](tests/audit.rs): every limit, missing answers, stop notices, stuck switch, cancellation, restart, late replies and late writes, pack limits |
+| T3 | Nine [Kani proofs](src/proofs.rs): limits, lost sensor, offers, adapter readings, VOOC events, notification latch, framing, cell voltage, owed replies |
 
 Removal is swept over all 90 channel accesses of a PPS session, 109 of a
 UFCS session, and 276 register accesses with the real GLINK, SMEM and IPCC
 drivers underneath, where the fence and DMA audits are clean. Debug x86-64
-futures: `get` 520 bytes, `Session::begin` 984, `Session::check` 880, UCSI
-start 1520. All are `Send`.
+futures: `get` 664 bytes, `Session::begin` 1192, `Session::check` 1024, UCSI
+start 1744. All are `Send`.
 
 ## Known gaps
 
-- Messages carry no transaction number. A late response to a timed-out
-  access of the same property can answer the next one if it arrives after
-  that request was sent.
+- Messages carry no transaction number and the firmware's reply order is
+  not documented. If a reply is lost for good, that one request stays
+  blocked until the channel restarts, and with it any charging that needs
+  it. The vendor driver has no such guard: `battery_chg_write` accepts any
+  battery reply as the answer to the request that is waiting.
+- A reply about the same property that the firmware sends twice cannot be
+  detected.
 - VOOC runs in the firmware. Its curves, connector protection and pump
   control are not visible here beyond the status word.
 - UFCS adapter verification, cable e-marker and vendor power information,

@@ -1,14 +1,22 @@
 //! Limits, setpoints and decoders over every input.
 use crate::{
-    Notifications, Offer, Output, Protection, Telemetry, Trip, VoocStatus,
+    CellVoltage, MAX_CELL_UV, Notifications, Offer, Output, Protection, Telemetry, Trip,
+    VoocStatus,
     events::code,
+    pending::{Expect, Pending},
     protect::NO_SENSOR,
     wire::{Frame, HEADER, Header, word},
 };
 
 fn limits() -> Protection {
     let p = Protection {
-        max_uv: kani::any(),
+        max_cell: match CellVoltage::cell(kani::any()) {
+            Ok(v) => v,
+            Err(_) => {
+                kani::assume(false);
+                unreachable!()
+            }
+        },
         max_ua: kani::any(),
         min_temperature: kani::any(),
         max_temperature: kani::any(),
@@ -20,13 +28,13 @@ fn limits() -> Protection {
 fn a_passing_reading_is_inside_every_limit() {
     let p = limits();
     let t = Telemetry {
-        uv: kani::any(),
+        cell_uv: kani::any(),
         ua: kani::any(),
         temperature: kani::any(),
     };
     match p.check(t) {
         Ok(()) => {
-            assert!(t.uv != 0 && t.uv <= p.max_uv);
+            assert!(t.cell_uv != 0 && t.cell_uv <= p.max_cell.uv());
             assert!(t.ua.unsigned_abs() <= p.max_ua);
             assert!(t.temperature >= p.min_temperature && t.temperature <= p.max_temperature);
         }
@@ -39,11 +47,11 @@ fn a_passing_reading_is_inside_every_limit() {
 #[kani::proof]
 fn a_lost_sensor_always_stops() {
     let t = Telemetry {
-        uv: kani::any(),
+        cell_uv: kani::any(),
         ua: kani::any(),
         temperature: kani::any(),
     };
-    kani::assume(t.uv == 0 || t.temperature <= NO_SENSOR);
+    kani::assume(t.cell_uv == 0 || t.temperature <= NO_SENSOR);
     assert_eq!(limits().check(t), Err(Trip::Telemetry));
 }
 #[kani::proof]
@@ -105,4 +113,48 @@ fn frames_round_trip() {
     assert_eq!([word(body, 0), word(body, 1), word(body, 2)], v.map(Some));
     assert_eq!(word(body, 3), None);
     assert_eq!(word(body, usize::MAX), None);
+}
+#[kani::proof]
+fn a_pack_limit_never_passes_for_a_cell_limit() {
+    let (uv, cells): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(cells >= 2 && cells <= 4);
+    if let Ok(cell) = CellVoltage::pack(uv, cells) {
+        assert!(cell.uv() <= MAX_CELL_UV && cell.uv() <= uv / 2);
+        // Every pack voltage of charged cells is refused as a cell.
+        if cell.uv() > MAX_CELL_UV / 2 {
+            assert!(CellVoltage::cell(uv).is_err());
+        }
+    }
+}
+#[kani::proof]
+#[kani::unwind(4)]
+fn an_owed_reply_blocks_its_request_until_it_arrives() {
+    let any = || Expect {
+        owner: kani::any(),
+        opcode: kani::any(),
+        key: Some(kani::any()),
+    };
+    let (a, b) = (any(), any());
+    let mut p = Pending::<2>::new();
+    assert!(!p.owes(a));
+    p.note(a);
+    p.note(b);
+    assert!(p.owes(a) && p.owes(b));
+    // A reply to anything else settles nothing.
+    let c = any();
+    if c != a && c != b {
+        assert!(!p.settle(c.owner, c.opcode, c.key));
+    }
+    assert!(p.settle(b.owner, b.opcode, b.key));
+    assert!(p.owes(a));
+    assert!(p.settle(a.owner, a.opcode, a.key));
+    assert!(!p.owes(a) && !p.owes(b));
+    // An overflow blocks everything.
+    p.note(a);
+    p.note(b);
+    p.note(c);
+    p.note(any());
+    kani::assume(a != b);
+    kani::assume(c != a && c != b);
+    assert!(p.owes(any()));
 }

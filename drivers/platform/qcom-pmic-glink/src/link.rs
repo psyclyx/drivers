@@ -2,6 +2,7 @@
 use crate::{
     AltNotice, Error, Fault, Invalid, Notifications, Result, Wait,
     events::exact,
+    pending::{Expect, Pending},
     props::Property,
     wire::{Frame, HEADER, Header, MAX_LOG_MESSAGE, MAX_MESSAGE, kind, op, owner, word},
 };
@@ -33,6 +34,9 @@ pub struct Timeouts {
     pub ready: Bound,
     /// UFCS state machine stop.
     pub exit: Bound,
+    /// Late reply to an earlier request that ended without one. This is
+    /// not a vendor value. The vendor driver does not wait.
+    pub late: Bound,
 }
 impl Timeouts {
     /// Values of `qti_pmic_glink.c`, `oplus_hal_adsp.c`, `ucsi_glink.c`,
@@ -49,6 +53,7 @@ impl Timeouts {
         offers: Bound::new(ms(120), ms(10)),
         ready: Bound::new(ms(740), ms(20)),
         exit: Bound::new(ms(600), ms(20)),
+        late: Bound::new(ms(200), ms(1)),
     };
 }
 /// Which firmware channel the controller owns.
@@ -86,14 +91,10 @@ pub enum Step {
     /// The awaited response.
     Reply,
 }
-#[derive(Clone, Copy, Debug)]
-struct Expect {
-    owner: u32,
-    opcode: u32,
-    key: Option<u32>,
-}
 /// Type-C ports with latched alternate mode notices.
 pub const PORTS: usize = 4;
+/// Distinct requests that can be owed a reply.
+const OWED: usize = 16;
 /// Receive attempts that clear old traffic before a request.
 const DRAIN: usize = 64;
 
@@ -106,6 +107,9 @@ pub struct Controller<'a> {
     state: State,
     boot: ipc::Binding,
     expect: Option<Expect>,
+    pending: Pending<OWED>,
+    /// Channel generation that `pending` belongs to.
+    owed_by: Option<u64>,
     pub(crate) events: Notifications,
     pub(crate) ucsi_event: bool,
     pub(crate) ucsi_version: Option<ucsi::Version>,
@@ -129,6 +133,8 @@ impl<'a> Controller<'a> {
             state: State::Attached,
             boot: ipc::Binding::new(),
             expect: None,
+            pending: Pending::new(),
+            owed_by: None,
             events: Notifications::new(),
             ucsi_event: false,
             ucsi_version: None,
@@ -159,9 +165,17 @@ impl<'a> Controller<'a> {
             .map(Option::take)
             .ok_or(Error::Invalid(Invalid::Port(port)))
     }
+    /// A request that ended without its reply is owed one.
+    fn abandon(&mut self) {
+        if let Some(e) = self.expect.take() {
+            self.pending.note(e);
+        }
+    }
+    /// Owed replies stay, because a restart by the caller does not empty
+    /// the channel. Only a new generation does.
     fn clear(&mut self) {
+        self.abandon();
         self.boot.reset();
-        self.expect = None;
         self.events = Notifications::new();
         self.ucsi_event = false;
         self.ucsi_version = None;
@@ -187,7 +201,12 @@ impl<'a> Controller<'a> {
     /// unknown: treat every charging path as uncontrolled until the
     /// embedding cut its input. Linux `pmic_glink_state_notify_clients`.
     pub fn lost<H: Diag + ?Sized>(&mut self, h: &H) {
+        // Without generations this call is the only sign of a restart.
+        let unnumbered = self.boot.bound() && self.boot.generation().is_none();
         self.clear();
+        if unnumbered {
+            self.pending = Pending::new();
+        }
         enter(h, &mut self.state, State::Failed);
     }
     fn check(&self) -> Result<()> {
@@ -248,9 +267,14 @@ impl<'a> Controller<'a> {
         if len <= small.len() && self.notice(head, body)? {
             return Ok(Step::Event);
         }
-        if let Some(e) = self.expect
-            && (head.owner, head.opcode) == (e.owner, e.opcode)
-            && e.key.is_none_or(|k| word(body, 0) == Some(k))
+        let first = word(body, 0);
+        // Old replies come first. The last one completes the request.
+        if self.pending.settle(head.owner, head.opcode, first) {
+            return Ok(Step::Dropped);
+        }
+        if self
+            .expect
+            .is_some_and(|e| e.matches(head.owner, head.opcode, first))
         {
             return Ok(Step::Reply);
         }
@@ -265,6 +289,10 @@ impl<'a> Controller<'a> {
         if !self.boot.bind(link.generation()) {
             self.lost(h);
             return Err(Error::Gone);
+        }
+        if self.owed_by != link.generation() {
+            self.owed_by = link.generation();
+            self.pending = Pending::new();
         }
         let Some(len) = link.try_recv(self.rx).map_err(|e| self.transport(h, e))? else {
             return Ok((Step::Idle, 0));
@@ -285,7 +313,7 @@ impl<'a> Controller<'a> {
         h: &H,
         link: &mut P,
     ) -> Result<Step> {
-        self.expect = None;
+        self.abandon();
         self.receive(h, link).map(|(step, _)| step)
     }
     /// Lease the channel for requests.
@@ -293,8 +321,9 @@ impl<'a> Controller<'a> {
         Client { c: self, link }
     }
 }
-/// Temporary owner of the channel. Dropping a request future is safe: a
-/// late response is discarded before the next request is sent.
+/// Temporary owner of the channel. A reply that is still owed after a
+/// timeout or a dropped future blocks the same request with
+/// [`Fault::Unsynchronised`] until it arrives or the channel restarts.
 #[derive(Debug)]
 pub struct Client<'c, 'a, P: ?Sized> {
     pub(crate) c: &'c mut Controller<'a>,
@@ -325,7 +354,8 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
         Ok(())
     }
     /// Send one message and wait for the response of the same operation.
-    /// Return the response without its header.
+    /// Return the response without its header. Nothing is sent while an
+    /// earlier reply to the same request is owed.
     pub(crate) async fn request<H: Sleep + Diag + ?Sized>(
         &mut self,
         h: &H,
@@ -334,8 +364,29 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
         what: Wait,
         bound: Bound,
     ) -> Result<&[u8]> {
+        self.exchange(h, frame, key, what, bound, false).await
+    }
+    /// With `force` send at once and then wait for every owed reply too.
+    /// Only requests that remove power may do that.
+    async fn exchange<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        frame: &[u8],
+        key: Option<u32>,
+        what: Wait,
+        bound: Bound,
+        force: bool,
+    ) -> Result<&[u8]> {
         let (head, _) = Header::parse(frame).ok_or(Error::Invalid(Invalid::State))?;
+        let e = Expect {
+            owner: head.owner,
+            opcode: head.opcode,
+            key,
+        };
         self.poll(h)?;
+        if !force {
+            self.synchronise(h, e).await?;
+        }
         let mut wait = Paced::start(h, Wait::Send, self.c.timeouts.send);
         while !self
             .link
@@ -345,11 +396,7 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
             wait.not_yet_unread().await?;
         }
         wait.ready(());
-        self.c.expect = Some(Expect {
-            owner: head.owner,
-            opcode: head.opcode,
-            key,
-        });
+        self.c.expect = Some(e);
         let mut wait = Paced::start(h, what, bound);
         let len = loop {
             match self.c.receive(h, self.link)? {
@@ -365,18 +412,41 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
             .get(HEADER..len)
             .ok_or(Error::Device(Fault::Response))
     }
+    /// Give an owed reply a short time to arrive.
+    async fn synchronise<H: Sleep + Diag + ?Sized>(&mut self, h: &H, e: Expect) -> Result<()> {
+        let mut wait = Paced::start(h, Wait::Late, self.c.timeouts.late);
+        while self.c.pending.owes(e) {
+            if self.c.receive(h, self.link)?.0 == Step::Idle || wait.expired() {
+                wait.not_yet_unread()
+                    .await
+                    .map_err(|_| Error::Device(Fault::Unsynchronised))?;
+            }
+        }
+        wait.ready(Ok(()))
+    }
+    /// A write of this property may still take effect.
+    pub(crate) fn unsettled(&mut self, p: Property) -> bool {
+        // The write that just timed out is not in the table yet.
+        self.c.abandon();
+        self.c.pending.owes(Expect {
+            owner: owner::BATTERY,
+            opcode: p.set.put(),
+            key: Some(p.id),
+        })
+    }
     pub(crate) async fn property<H: Sleep + Diag + ?Sized>(
         &mut self,
         h: &H,
         opcode: u32,
         id: u32,
         value: u32,
+        force: bool,
     ) -> Result<u32> {
         self.require(Role::Router)?;
         let f = Frame::<24>::words(Header::request(owner::BATTERY, opcode), &[0, id, value]);
         let bound = self.c.timeouts.property;
         let b = self
-            .request(h, f.bytes(), Some(id), Wait::Property, bound)
+            .exchange(h, f.bytes(), Some(id), Wait::Property, bound, force)
             .await?;
         let b = exact(b, 12)?;
         match (word(b, 1), word(b, 2)) {
@@ -387,7 +457,7 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
     }
     /// Read a property as the raw firmware word.
     pub async fn get<H: Sleep + Diag + ?Sized>(&mut self, h: &H, p: Property) -> Result<u32> {
-        self.property(h, p.set.get(), p.id, 0).await
+        self.property(h, p.set.get(), p.id, 0, false).await
     }
     pub(crate) async fn put<H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -395,7 +465,21 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
         p: Property,
         value: u32,
     ) -> Result<()> {
-        self.property(h, p.set.put(), p.id, value).await.map(|_| ())
+        self.property(h, p.set.put(), p.id, value, false)
+            .await
+            .map(|_| ())
+    }
+    /// Write a value that removes power. It is sent even while an earlier
+    /// reply is owed, and succeeds only when every reply has arrived.
+    pub(crate) async fn put_off<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        p: Property,
+        value: u32,
+    ) -> Result<()> {
+        self.property(h, p.set.put(), p.id, value, true)
+            .await
+            .map(|_| ())
     }
     /// Write a property that cannot change a power path. Others return
     /// [`Invalid::Guarded`].

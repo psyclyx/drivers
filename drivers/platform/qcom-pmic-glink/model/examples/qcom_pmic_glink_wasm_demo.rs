@@ -2,7 +2,8 @@
 use charger::Limits;
 use hw::time::ms;
 use qcom_pmic_glink::{
-    Controller, FastLimits, MAX_MESSAGE, Property, Protection, Protocol, Role, Session, Timeouts,
+    CellVoltage, Controller, FastLimits, MAX_MESSAGE, Property, Protection, Protocol, Role,
+    Session, Timeouts,
 };
 use qcom_pmic_glink_model::Model;
 use sim::{DMA_BASE, FlatRegs, Sim};
@@ -22,7 +23,7 @@ fn main() {
         over_ma: 200,
         source_temperature: 80,
         battery: Protection {
-            max_uv: 4_500_000,
+            max_cell: CellVoltage::cell(4_500_000).unwrap(),
             max_ua: 9_000_000,
             min_temperature: 0,
             max_temperature: 4500,

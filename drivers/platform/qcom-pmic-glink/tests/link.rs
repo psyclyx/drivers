@@ -239,7 +239,7 @@ fn plain_writes_cannot_reach_a_power_path() {
         assert_eq!(m.firmware.writes, [(Property::UI_SOC, 80)]);
         let snap = run(&s, c.client(m).snapshot(&s)).unwrap();
         assert_eq!(
-            (snap.temperature, snap.uv, snap.soc),
+            (snap.temperature, snap.cell_uv, snap.soc),
             (253, 4_000_000, 5600)
         );
         run(&s, c.client(m).arm_ship_mode(&s)).unwrap();
