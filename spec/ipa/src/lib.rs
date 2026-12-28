@@ -1,4 +1,6 @@
-//! Wire formats for Qualcomm IPA 4.11.
+//! Wire formats for Qualcomm IPA 4.11, with the 5.5 rule headers and packet
+//! status in [`rule::v5`] and [`status::v5`]. Commands, pointers, equations,
+//! NAT records and counters are the same in both.
 //!
 //! This crate owns no DMA memory. The caller validates physical or
 //! I/O virtual addresses against its mapped regions. Command addresses
