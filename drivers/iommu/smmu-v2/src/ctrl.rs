@@ -127,6 +127,27 @@ impl Config {
             ..Self::cold(bytes)
         }
     }
+    /// The SMMU-500 of the Adreno 840 on SM8850. Only the GPU and its GMU
+    /// are behind it, so nothing of the firmware is preserved. Every stream
+    /// has the same `ACTLR`. Its policy terminates faults and is meant for
+    /// [`External`](crate::External). Walks are coherent, as the device tree
+    /// has `dma-coherent`. The caller holds the clocks and `gpu_cc_cx_gdsc`.
+    /// linux: `qsmmuv500_adreno_impl`, `kgsl_iommu_configure_gpu_sctlr`,
+    /// `qcom,actlr` of `kgsl-smmu@3da0000`.
+    #[must_use]
+    pub const fn canoe_gpu(bytes: usize) -> Self {
+        Self {
+            three_levels: true,
+            coherent: Some(true),
+            atos: false,
+            policy: Policy {
+                actlr: Some(0x32b),
+                hit_under_fault: true,
+                ..Policy::DEFAULT
+            },
+            ..Self::cold(bytes)
+        }
+    }
 }
 /// Controller lifecycle.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

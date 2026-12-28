@@ -1262,3 +1262,29 @@ fn the_upper_half_is_empty_after_a_switch() {
     assert_eq!((tcr >> 16) & 0x3f3f, tcr & 0x3f3f);
     assert_eq!(tcr >> 30, 2);
 }
+
+/// The Adreno 840's unit: walks snoop, `ACTLR` is the board's, no register
+/// outside the architecture is written, and tables switch as on the other.
+#[test]
+fn the_gpu_of_canoe() {
+    let cfg = Config::canoe_gpu(GPU_BYTES);
+    assert_eq!(cfg.setup, Setup::NONE);
+    let sim = Sim::new(Model::new(GPU_IDS), DMA_BASE);
+    assert_eq!(sim.alloc(4096, 4096).bus_addr().0, UPPER);
+    let mut c = Controller::new(sim.mmio(), cfg);
+    sim.run(c.start(&sim)).unwrap();
+    assert!(c.domain(0).unwrap().coherent_walk);
+    let (a, _a) = process(&sim, &c, 20, 1);
+    let (b, _b) = process(&sim, &c, 21, 2);
+    let bank = External {
+        policy: cfg.policy,
+        ..external(&a)
+    };
+    sim.run(c.attach_external(&sim, &bank)).unwrap();
+    assert_eq!(fetch(&sim, READ), Ok(1));
+    switch(&sim, &b, 21);
+    assert_eq!(fetch(&sim, READ), Ok(2));
+    assert_eq!(bank_reg(&sim, 4), 0x32b);
+    let sctlr = bank_reg(&sim, SCTLR.offset);
+    assert_eq!((sctlr & CFCFG, sctlr & HUPCF), (0, HUPCF));
+}

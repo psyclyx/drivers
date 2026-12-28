@@ -46,7 +46,8 @@ wait for success before reusing any memory.
 The Adreno command processor writes `TTBR0` and `CONTEXTIDR` of its bank
 itself. `Config::holi_gpu` describes the private SMMUv2 of the Adreno
 619 on SM4350, including the implementation defined registers that every
-start writes. Build one page table per process with
+start writes. `Config::canoe_gpu` describes the MMU-500 of the Adreno 840 on
+SM8850: coherent walks, one `ACTLR`, nothing implementation defined. Build one page table per process with
 `DomainConfig { asid, ..controller.domain(0)? }`. The ASIDs 1 to the
 number of banks each belong to a bank, so use its own, zero or larger
 ones. `asid_bits` bounds them.
@@ -116,7 +117,7 @@ to subsequent invalidations. An empty snapshot blocks device DMA.
 | --- | --- | --- |
 | Stream matching and shared controls | Context ownership and translation faults | TLB invalidation and match overlap |
 
-Forty-seven tests cover extended IDs, handoff, wildcard ACTLR selection,
+Sixty-one tests cover extended IDs, handoff, wildcard ACTLR selection,
 retargeting and sharing,
 empty-root publication before initial mapping, translation caching, VA and bank invalidations, standard ATS,
 faults, TBU ownership, recovery, cancellation and snapshot permissions. The audit repeats
