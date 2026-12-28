@@ -1,8 +1,10 @@
-//! Qualcomm QMP v3 USB 3 and DisplayPort combo PHY.
+//! Qualcomm QMP v3 USB 3 and DisplayPort combo PHY, and the USB half of
+//! the SM8850's.
 //!
 //! ## Layers
 //!
 //! [`regs`] provides one map from the DP common block to the DP PHY.
+//! [`layout`] places the USB PCS of each version.
 //! [`wire`] encodes routing, USB wake behaviour, DP clocks and training
 //! levels. [`ctrl`] owns shared votes and the USB PCS. [`dp`] adds AUX,
 //! link rate and TX drive control on that same owner.
@@ -48,6 +50,7 @@
 pub mod ctrl;
 pub mod dp;
 pub mod error;
+pub mod layout;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
@@ -55,6 +58,7 @@ mod tuning;
 pub mod wire;
 pub use ctrl::{Config, Controller, Irq, IrqHandle, Resource, State, Timeouts, UsbProgram};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
+pub use layout::Layout;
 pub use wire::{Clocks, Drive, Level, Link, Mode, Orientation, Rate, Route, Wake, Write};
 
 /// Device name in diagnostic events.

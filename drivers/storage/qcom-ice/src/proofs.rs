@@ -77,3 +77,44 @@ fn dun_end() {
     let ok = length != 0 && length % 4096 == 0 && dun <= max_dun && units - 1 <= max_dun - dun;
     assert_eq!(profile.check_io(context, length, max_dun).is_ok(), ok);
 }
+
+/// Pairs never overlap, and firmware is never handed a wrapped number.
+#[kani::proof]
+fn hwkm_slots() {
+    use crate::hwkm::{Generation, translate};
+    let v2: bool = kani::any();
+    let g = if v2 { Generation::V2 } else { Generation::V1 };
+    let ipcat: u32 = kani::any();
+    let (a, b): (u8, u8) = (kani::any(), kani::any());
+    kani::assume(a < b);
+    if let (Some(x), Some(y)) = (translate(g, ipcat, a), translate(g, ipcat, b)) {
+        assert!(y - x >= if v2 { 2 } else { 1 });
+    }
+    if v2 && a < 32 {
+        let base = if (0x0200_0000..0x0201_0000).contains(&ipcat) {
+            10
+        } else {
+            0
+        };
+        assert_eq!(translate(g, ipcat, a), Some(a * 2 + base));
+    }
+}
+
+#[kani::proof]
+fn hwkm_generation() {
+    use crate::hwkm::{Generation, armed};
+    let raw: u32 = kani::any();
+    if let Ok(v) = Version::decode(raw) {
+        assert_eq!(
+            Generation::of(v),
+            match raw {
+                0x0302_0000 => Some(Generation::V1),
+                0x0302_0001..=0x0302_ffff => Some(Generation::V2),
+                0x0400_0000.. => Some(Generation::V2),
+                _ => None,
+            }
+        );
+    }
+    let mask: u8 = kani::any();
+    assert_eq!(armed(mask), 0x8000_0300 | u32::from(mask));
+}

@@ -30,6 +30,8 @@ hw::regs! {
         DLL_CONFIG_3: u32 = 0x258, unordered;
         /// DDR configuration at the revised offset.
         DDR_CONFIG: u32 = 0x25c, unordered;
+        /// Feedback clock source. linux: `VENDOR_SPEC_FUNC4`.
+        VENDOR_SPEC4: u32 = 0x260, unordered;
         /// Core revision, independent of HOST_VERSION.
         MCI_VERSION: u32 = 0x318, unordered;
         /// 7 nm process DLL controls.
@@ -72,6 +74,10 @@ pub const CLK_PWRSAVE: u32 = 1 << 1;
 pub const PWRSAVE_DLL: u32 = 1 << 3;
 /// Alternate FIFO selection.
 pub const FIFO_ALT_EN: u32 = 1 << 10;
+
+/// Sample with the clock fed back from outside the SoC.
+/// linux: `EXTERN_FB_CLK`.
+pub const EXTERNAL_FEEDBACK: u32 = 1 << 24;
 
 /// DLL reset.
 pub const DLL_RST: u32 = 1 << 30;

@@ -55,6 +55,7 @@ pub enum Update<T> {
 /// The initial state permits an external key manager, as before. The
 /// first explicit update or invalidation opts into managed enforcement.
 /// All slots start unavailable in this mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slots {
     active: bool,
     masks: [u8; 256],

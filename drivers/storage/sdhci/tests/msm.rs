@@ -46,6 +46,44 @@ fn sd_uhs_uses_cmd11_and_selects_sdr104() {
 }
 
 #[test]
+fn sm8850_slot_follows_its_device_tree_and_revision() {
+    use hw::time::s;
+    use sdhci::msm::{Config, DllConfig};
+    let device_tree = DllConfig::SM8850_SD;
+    for (revision, user) in [
+        (0x1000_006e, device_tree.user),
+        // The newer DLL replaces the device tree's word.
+        (0x1000_0071, DllConfig::POR.user),
+        (0x1000_0080, DllConfig::POR.user),
+    ] {
+        let mut model = card_model(CardConfig::uhs(2048));
+        model.revision = revision;
+        let (sim, mut c) = world(model, Config::sm8850_sd());
+        let mut scratch = sim.alloc(512, 512);
+        let card = sim
+            .run_within(s(10), sd::attach(&mut c, &sim, &mut scratch))
+            .expect("bounded")
+            .unwrap();
+        assert_eq!(
+            (card.timing, card.bus_width),
+            (Timing::UhsSdr104, BusWidth::W4)
+        );
+        assert_eq!(c.actual_clock(), 202_000_000);
+        sim.with_device(|m, _| {
+            assert_eq!(m.word(r::VENDOR_SPEC4), r::EXTERNAL_FEEDBACK);
+            assert_eq!(m.word(r::DLL_USR_CTL), user);
+            assert_eq!(m.word(r::DLL_CONFIG_3), 0x10);
+            assert_eq!(m.word(r::DDR_CONFIG), 0x8004_0868);
+            assert_eq!(m.word(r::DLL_CONFIG) & 0xffff, 0x442c);
+        });
+        round_trip(&sim, &mut c, &card);
+        sim.run_within(s(10), c.remove_host(&sim))
+            .expect("bounded")
+            .unwrap();
+    }
+}
+
+#[test]
 fn emmc_hs400_trains_in_hs200_and_calibrates_ddr() {
     let (sim, mut c) = world(ModelConfig::default(), emmc());
     let mut scratch = sim.alloc(512, 512);

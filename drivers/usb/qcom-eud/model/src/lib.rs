@@ -64,6 +64,8 @@ pub struct Model {
     pulse: Option<Duration>,
     violations: usize,
     clears: [usize; 2],
+    delays: [Option<u16>; 2],
+    enable_delay: bool,
 }
 impl Model {
     /// Build a synthetic firmware handoff.
@@ -90,7 +92,17 @@ impl Model {
             pulse: None,
             violations: 0,
             clears: [0; 2],
+            delays: [None; 2],
+            enable_delay: false,
         }
+    }
+    /// UTMI switch delay, once both of its bytes were written.
+    pub fn utmi_delay(&self) -> Option<u16> {
+        Some(self.delays[1]? << 8 | self.delays[0]?)
+    }
+    /// The enable delay counter is on.
+    pub const fn enable_delay(&self) -> bool {
+        self.enable_delay
     }
     /// Configuration at boot.
     pub const fn config(&self) -> &ModelConfig {
@@ -271,8 +283,19 @@ impl Device for Model {
         self.read_dwords(cx, o, w)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, o: usize, w: Width, v: u64) {
-        if self.presence.accepts(o, w) {
-            self.write_dwords(cx, o, w, v);
+        if !self.presence.accepts(o, w) {
+            return;
+        }
+        match (o, w) {
+            (0x1030 | 0x1034, Width::W16) if self.power.clock => {
+                // A delay changing under enabled events moves a live switch.
+                if v > 0xff || self.enabled() & 0x1c != 0 {
+                    self.violations += 1;
+                }
+                self.delays[(o - 0x1030) / 4] = Some(v as u16);
+            }
+            (0x118c, Width::W32) if self.power.clock => self.enable_delay = v == 1,
+            _ => self.write_dwords(cx, o, w, v),
         }
     }
     fn irq_asserted(&self) -> bool {

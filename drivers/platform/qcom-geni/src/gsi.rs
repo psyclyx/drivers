@@ -91,6 +91,7 @@ impl<M: Mmio, E: Engine> Transport<M> for Gsi<E> {
     }
     async fn stop<H: Hal + ?Sized>(&mut self, h: &H, c: &mut Controller<M>) -> Result<()> {
         if self.started {
+            c.release_lines()?;
             self.engine.stop(h).await.map_err(provider)?;
             if !self.shared {
                 c.regs.write(SE_GSI_EVENT_EN, 0);

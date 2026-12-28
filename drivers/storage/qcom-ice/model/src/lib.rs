@@ -14,7 +14,7 @@ use qcom_ice::regs as r;
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 
 /// Extent of the engine's non-secure window.
-pub const SIZE: usize = 0x2000;
+pub const SIZE: usize = 0x1_8000;
 /// Standalone model's host-controller window.
 pub const HOST: usize = SIZE;
 
@@ -37,6 +37,8 @@ pub struct ModelConfig {
     pub table: u8,
     /// Raw CRYPTOCAP words.
     pub capabilities: Vec<u32>,
+    /// Self-test word of the key manager slave, if the engine has one.
+    pub key_manager: Option<u32>,
 }
 
 impl Default for ModelConfig {
@@ -50,6 +52,7 @@ impl Default for ModelConfig {
             config_count: 15,
             table: 8,
             capabilities: vec![0x0003_0102, 0x0003_0900],
+            key_manager: None,
         }
     }
 }
@@ -65,6 +68,8 @@ pub enum Fault {
     Bist(u16),
     /// Latch error bits on the interrupt line.
     Irq(u16),
+    /// The secure monitor refuses the next slot change.
+    Refuse,
 }
 
 /// ICE with one non-secure interrupt.
@@ -78,6 +83,31 @@ pub struct IceModel {
     drop_advanced: bool,
     stuck: bool,
     error: u16,
+    refuse: bool,
+    km: KeyManager,
+}
+
+/// Key manager slave state. Slots are numbered as firmware sees them.
+#[derive(Clone, Debug, Default)]
+struct KeyManager {
+    legacy: bool,
+    control: u32,
+    grants: [u32; r::BBAC_WORDS],
+    stale_response: bool,
+    config: Vec<u32>,
+    keys: Vec<u8>,
+}
+
+impl KeyManager {
+    fn reset() -> Self {
+        Self {
+            legacy: true,
+            control: 7,
+            stale_response: true,
+            config: vec![0; r::CRYPTOCFG_SLOTS],
+            ..Self::default()
+        }
+    }
 }
 
 impl IceModel {
@@ -93,6 +123,8 @@ impl IceModel {
             drop_advanced: false,
             stuck: false,
             error: 0,
+            refuse: false,
+            km: KeyManager::reset(),
         }
     }
     /// Static device properties.
@@ -106,6 +138,7 @@ impl IceModel {
             Fault::Stuck => self.stuck = true,
             Fault::Bist(v) => self.error = v,
             Fault::Irq(v) => self.status |= u32::from(v),
+            Fault::Refuse => self.refuse = true,
         }
     }
     /// Resolve persistent test faults.
@@ -113,6 +146,42 @@ impl IceModel {
         self.stuck = false;
         self.error = 0;
         self.drop_advanced = false;
+        self.refuse = false;
+    }
+    /// Secure monitor call `ICE_CONFIG`: unwrap a key into the pair at
+    /// `slot`. Refused unless the slave is open to firmware and the crypto
+    /// configuration that uses the pair is disarmed.
+    pub fn program(&mut self, slot: u8) -> bool {
+        let granted = self.km.grants[usize::from(slot) / 32] >> (slot % 32) & 1 != 0;
+        let armed = logical(slot).is_some_and(|i| self.km.config[i] >> 31 != 0);
+        if core::mem::take(&mut self.refuse)
+            || self.cfg.key_manager.is_none()
+            || self.km.legacy
+            || self.km.control != 6
+            || self.km.stale_response
+            || !granted
+            || armed
+        {
+            return false;
+        }
+        self.km.keys.retain(|&k| k != slot);
+        self.km.keys.push(slot);
+        true
+    }
+    /// Secure monitor call `ICE_CLEAR`.
+    pub fn clear(&mut self, slot: u8) -> bool {
+        if core::mem::take(&mut self.refuse) || self.km.legacy {
+            return false;
+        }
+        self.km.keys.retain(|&k| k != slot);
+        true
+    }
+    /// A descriptor naming `slot` finds an armed configuration for this
+    /// size mask and a key behind it.
+    pub fn bound(&self, slot: u8, size_mask: u8) -> bool {
+        let slot = usize::from(slot);
+        self.km.config.get(slot) == Some(&(0x8000_0300 | u32::from(size_mask)))
+            && self.km.keys.iter().any(|&k| logical(k) == Some(slot))
     }
     /// Reset with the storage controller, retaining injected faults.
     pub fn reset(&mut self) {
@@ -120,6 +189,7 @@ impl IceModel {
         self.mask = self.cfg.mask;
         self.status = 0;
         self.at = None;
+        self.km = KeyManager::reset();
     }
     /// Simulate removal of this aperture.
     pub fn vanish(&mut self) {
@@ -162,6 +232,46 @@ impl IceModel {
     }
 }
 
+// The model has key manager 2.1, with no reserved slots.
+fn logical(slot: u8) -> Option<usize> {
+    let i = usize::from(slot / 2);
+    (slot.is_multiple_of(2) && i < r::CRYPTOCFG_SLOTS).then_some(i)
+}
+
+impl IceModel {
+    fn km_read(&self, off: usize, health: u32) -> u32 {
+        if off == r::ICE_REGS_CONTROL.offset {
+            u32::from(self.km.legacy)
+        } else if off == r::HWKM_IPCAT_VERSION.offset {
+            0x0201_0000
+        } else if off == r::HWKM_TZ_KM_CTL.offset {
+            self.km.control
+        } else if off == r::HWKM_TZ_KM_STATUS.offset && !self.km.legacy {
+            // The slave is not visible in legacy mode.
+            health
+        } else {
+            0
+        }
+    }
+    fn km_write(&mut self, off: usize, v: u32) {
+        let table = r::LUT_KEYS_CRYPTOCFG_R16.offset;
+        let grants = r::HWKM_BANK0_BBAC.offset;
+        if off == r::ICE_REGS_CONTROL.offset {
+            self.km.legacy = v & r::LEGACY_MODE != 0;
+        } else if off == r::HWKM_TZ_KM_CTL.offset {
+            self.km.control = v;
+        } else if off == r::HWKM_BANK0_BANKN_IRQ_STATUS.offset {
+            self.km.stale_response &= v & r::RSP_FIFO_CLEAR == 0;
+        } else if (grants..grants + 4 * r::BBAC_WORDS).contains(&off) {
+            self.km.grants[(off - grants) / 4] = v;
+        } else if (table..table + r::CRYPTOCFG_SLOTS * r::CRYPTOCFG_STRIDE).contains(&off)
+            && (off - table).is_multiple_of(r::CRYPTOCFG_STRIDE)
+        {
+            self.km.config[(off - table) / r::CRYPTOCFG_STRIDE] = v;
+        }
+    }
+}
+
 impl DwordRegs for IceModel {
     fn read_dword(&mut self, cx: &mut Ctx, off: usize) -> u32 {
         if off >= HOST {
@@ -179,6 +289,8 @@ impl DwordRegs for IceModel {
             self.status
         } else if off == r::ICE_REGS_BIST_STATUS.offset {
             self.bist(cx.now())
+        } else if let Some(health) = self.cfg.key_manager {
+            self.km_read(off, health)
         } else {
             0
         }
@@ -199,6 +311,9 @@ impl DwordRegs for IceModel {
         }
         if off == r::ICE_REGS_NON_SEC_IRQ_CLR.offset {
             self.status &= !v;
+        }
+        if self.cfg.key_manager.is_some() {
+            self.km_write(off, v);
         }
     }
 }

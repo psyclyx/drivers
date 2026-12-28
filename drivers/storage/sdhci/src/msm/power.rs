@@ -153,6 +153,11 @@ pub(super) async fn prepare<M: Mmio, D: DmaBuffer, R: Resources, H: Hal>(
     c.regs.write(r::PWRCTL_MASK, 0);
     c.regs.write(r::VENDOR_SPEC, 0xa9c | r::PAD_SWITCH_EN);
     update(&c.regs, r::VENDOR_SPEC3, r::FIFO_ALT_EN, 0)?;
+    if c.platform.external_feedback {
+        // linux: sdhci_enable_ext_fb_clk
+        let fb = r::EXTERNAL_FEEDBACK;
+        update(&c.regs, r::VENDOR_SPEC4, fb, fb)?;
+    }
     c.regs.write(r::VENDOR_CAPABILITIES0, c.info.caps.0);
     // Preserve the power handshake for a warm handoff until RESET_ALL.
     c.platform.powered = pwr.0 & PowerControl::ON != 0;

@@ -40,6 +40,13 @@ fn phase_selection_matches_every_circular_eye() {
     }
 }
 
+#[test]
+fn newer_dll_band_changes_at_150_mhz() {
+    use sdhci::msm::band;
+    assert_eq!(band(0xabcd_ef55, 149_999_999), 0xabcd_ef08);
+    assert_eq!(band(0xabcd_ef55, 150_000_000), 0xabcd_ef10);
+}
+
 proptest! {
     #[test]
     fn sdcc_bandwidth(hz in any::<u32>(),lines in 0u8..3) {

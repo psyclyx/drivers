@@ -17,6 +17,12 @@ hw::regs! {
         CSR_EUD_EN:u32=0x1014,unordered;
         /// Re-establish software attachment after safe mode.
         SW_ATTACH_DET:u32=0x1018,unordered;
+        /// Low byte of the UTMI switch delay, written as a halfword.
+        UTMI_DELAY_LSB:u16=0x1030,unordered;
+        /// High byte of the UTMI switch delay, written as a halfword.
+        UTMI_DELAY_MSB:u16=0x1034,unordered;
+        /// Delay the enable. linux: `EUD_CHIKNBIT_EN_DEL_CNTR`.
+        EN_DEL_CNTR:u32=0x118c,unordered;
     }
 }
 hw::bitfield! {

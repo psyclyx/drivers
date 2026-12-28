@@ -65,6 +65,6 @@ mod proofs;
 pub mod regs;
 pub mod uart;
 pub mod wire;
-pub use ctrl::{Config, Controller, Detected, Protocol, State, Timeouts};
+pub use ctrl::{Config, Controller, Detected, Protocol, State, Timeouts, Wrapper};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use io::{Irq, IrqHandle};

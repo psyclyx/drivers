@@ -98,6 +98,8 @@ hw::regs! {
         SE_GENI_TX_FIFO_STATUS: u32 = 0x800, unordered;
         /// RX occupancy and last byte count.
         SE_GENI_RX_FIFO_STATUS: u32 = 0x804, unordered;
+        /// Input line levels.
+        SE_GENI_IOS: u32 = 0x908, unordered;
         /// TX watermark.
         SE_GENI_TX_WATERMARK_REG: u32 = 0x80c, unordered;
         /// RX watermark.
@@ -162,6 +164,8 @@ hw::regs! {
         SE_HW_PARAM_0: u32 = 0xe24, unordered;
         /// RX FIFO geometry.
         SE_HW_PARAM_1: u32 = 0xe28, unordered;
+        /// Sequencer implementation.
+        SE_HW_PARAM_2: u32 = 0xe2c, unordered;
         /// AHB clock gates.
         SE_DMA_GENERAL_CFG: u32 = 0xe30, unordered;
         /// Active DMA state machines.

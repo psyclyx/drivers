@@ -314,6 +314,8 @@ members = [
   "drivers/sound/tfa98xx/model",
   "drivers/usb/qusb2",
   "drivers/usb/qusb2/model",
+  "drivers/usb/m31-eusb2",
+  "drivers/usb/m31-eusb2/model",
   "drivers/display/mdss-panel",
   "drivers/display/mdss-panel/model",
   "drivers/sound/cirrus-dsp",
@@ -364,6 +366,8 @@ members = [
   "drivers/platform/qcom-qrtr/model",
   "drivers/sound/qcom-uaudio",
   "drivers/sound/qcom-uaudio/model",
+  "drivers/usb/wcd939x-usbss",
+  "drivers/usb/wcd939x-usbss/model",
   "drivers/usb/eusb-repeater",
   "drivers/usb/eusb-repeater/model",
   "drivers/usb/qcom-eusb2-repeater",
@@ -428,6 +432,8 @@ members = [
   "drivers/media/qcom-jpeg/model",
   "drivers/pci/exynos-pcie",
   "drivers/pci/exynos-pcie/model",
+  "drivers/pci/qcom-pcie",
+  "drivers/pci/qcom-pcie/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
@@ -1169,6 +1175,8 @@ tfa98xx = { package = "pure-tfa98xx", path = "drivers/sound/tfa98xx" }
 tfa98xx-model = { package = "pure-tfa98xx-model", path = "drivers/sound/tfa98xx/model" }
 qusb2 = { package = "pure-qusb2", path = "drivers/usb/qusb2" }
 qusb2-model = { package = "pure-qusb2-model", path = "drivers/usb/qusb2/model" }
+m31-eusb2 = { package = "pure-m31-eusb2", path = "drivers/usb/m31-eusb2" }
+m31-eusb2-model = { package = "pure-m31-eusb2-model", path = "drivers/usb/m31-eusb2/model" }
 mdss-panel = { package = "pure-mdss-panel", path = "drivers/display/mdss-panel" }
 mdss-panel-model = { package = "pure-mdss-panel-model", path = "drivers/display/mdss-panel/model" }
 cirrus-dsp = { package = "pure-cirrus-dsp", path = "drivers/sound/cirrus-dsp" }
@@ -1221,6 +1229,8 @@ qcom-qrtr = { package = "pure-qcom-qrtr", path = "drivers/platform/qcom-qrtr" }
 qcom-qrtr-model = { package = "pure-qcom-qrtr-model", path = "drivers/platform/qcom-qrtr/model" }
 qcom-uaudio = { package = "pure-qcom-uaudio", path = "drivers/sound/qcom-uaudio" }
 qcom-uaudio-model = { package = "pure-qcom-uaudio-model", path = "drivers/sound/qcom-uaudio/model" }
+wcd939x-usbss = { package = "pure-wcd939x-usbss", path = "drivers/usb/wcd939x-usbss" }
+wcd939x-usbss-model = { package = "pure-wcd939x-usbss-model", path = "drivers/usb/wcd939x-usbss/model" }
 eusb-repeater = { package = "pure-eusb-repeater", path = "drivers/usb/eusb-repeater" }
 eusb-repeater-model = { package = "pure-eusb-repeater-model", path = "drivers/usb/eusb-repeater/model" }
 qcom-eusb2-repeater = { package = "pure-qcom-eusb2-repeater", path = "drivers/usb/qcom-eusb2-repeater" }
@@ -1285,6 +1295,8 @@ qcom-jpeg = { package = "pure-qcom-jpeg", path = "drivers/media/qcom-jpeg" }
 qcom-jpeg-model = { package = "pure-qcom-jpeg-model", path = "drivers/media/qcom-jpeg/model" }
 exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
 exynos-pcie-model = { package = "pure-exynos-pcie-model", path = "drivers/pci/exynos-pcie/model" }
+qcom-pcie = { package = "pure-qcom-pcie", path = "drivers/pci/qcom-pcie" }
+qcom-pcie-model = { package = "pure-qcom-pcie-model", path = "drivers/pci/qcom-pcie/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }

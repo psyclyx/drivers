@@ -248,6 +248,10 @@ hw::flags! {
         PA_HIBER8TIME = 12, "UFS_DEVICE_QUIRK_PA_HIBER8TIME";
         /// No `qTimestamp` attribute despite UFS 4.0.
         NO_TIMESTAMP_SUPPORT = 13, "UFS_DEVICE_QUIRK_NO_TIMESTAMP_SUPPORT";
+        /// Lengthen the device's HS-G1 synchronisation (Qualcomm hosts).
+        PA_TX_HSG1_SYNC_LENGTH = 16, "UFS_DEVICE_QUIRK_PA_TX_HSG1_SYNC_LENGTH";
+        /// Tune the host's transmitter de-emphasis (Qualcomm hosts).
+        PA_TX_DEEMPHASIS_TUNING = 17, "UFS_DEVICE_QUIRK_PA_TX_DEEMPHASIS_TUNING";
     }
 }
 

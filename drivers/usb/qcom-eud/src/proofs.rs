@@ -44,6 +44,15 @@ fn local_mask_location() {
     assert_eq!(cfg.valid(), ok);
 }
 #[kani::proof]
+fn utmi_delay_has_a_floor() {
+    let delay: u16 = kani::any();
+    let cfg = Config {
+        utmi_delay: Some(delay),
+        ..Config::SM8850
+    };
+    assert_eq!(cfg.valid(), delay > 27);
+}
+#[kani::proof]
 fn protected_word_alignment() {
     let manager: u64 = kani::any();
     let check: u64 = kani::any();

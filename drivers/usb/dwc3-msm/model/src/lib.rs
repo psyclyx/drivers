@@ -23,6 +23,9 @@ pub struct ModelConfig {
     pub mux: Duration,
     /// Delay from SUSPHY to UTMI L2.
     pub l2: Duration,
+    /// A port already in L2 raises no new event when its suspend bits are
+    /// written again.
+    pub l2_once: bool,
     /// Delay from SUSPHY to PIPE P3.
     pub p3: Duration,
     /// Optional GSI register layout.
@@ -35,6 +38,7 @@ impl Default for ModelConfig {
             dbm_reset: ms(1),
             mux: us(2),
             l2: us(11),
+            l2_once: false,
             p3: us(17),
             gsi: None,
         }
@@ -279,6 +283,7 @@ impl MsmModel {
         }
         if self.l2.is_some_and(|at| now >= at) && !self.faults.contains(&Fault::StuckL2) {
             self.l2 = None;
+            self.regs.insert(r::USB_STS.offset, 0);
             *self.regs.entry(r::PWR_EVNT_IRQ_STAT.offset).or_default() |= 16;
         }
     }
@@ -322,10 +327,11 @@ impl DwordRegs for MsmModel {
         } else if offset == r::GENERAL_CFG.offset {
             self.mux_check(now, old, value);
         } else if offset == r::GUSB2PHYCFG.offset {
-            if value & 0x140 == 0x140 {
-                self.l2 = Some(now + self.cfg.l2);
-            } else {
+            if value & 0x140 != 0x140 {
                 self.l2 = None;
+                self.regs.insert(r::USB_STS.offset, r::UTMI_SUSPEND_N);
+            } else if !self.cfg.l2_once || old & 0x140 != 0x140 {
+                self.l2 = Some(now + self.cfg.l2);
             }
         } else if offset == r::GUSB3PIPECTL.offset {
             if value & (1 << 17) == 0 {

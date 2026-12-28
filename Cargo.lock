@@ -5047,6 +5047,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-m31-eusb2"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-m31-eusb2-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-m31-eusb2-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-m31-eusb2",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-mali-csf"
 version = "0.1.0"
 dependencies = [
@@ -7655,6 +7676,31 @@ dependencies = [
  "pure-regulator",
  "pure-scm",
  "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pcie"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-probe",
+ "pure-qcom-pcie-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pcie-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-qcom-pcie",
  "pure-sim",
 ]
 
@@ -11275,6 +11321,33 @@ dependencies = [
  "pure-soundwire",
  "pure-soundwire-model",
  "pure-wcd939x",
+]
+
+[[package]]
+name = "pure-wcd939x-usbss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-wcd939x-usbss-model",
+]
+
+[[package]]
+name = "pure-wcd939x-usbss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+ "pure-wcd939x-usbss",
 ]
 
 [[package]]
