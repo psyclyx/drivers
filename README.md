@@ -324,6 +324,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-qcom-qg`](drivers/power/qcom-qg/) | Qualcomm PMIC5 QG battery monitor, FIFO, ESR and state retention + [`pure-qcom-qg-model`](drivers/power/qcom-qg/model/) |
 | power | [`pure-qcom-refgen`](drivers/power/qcom-refgen/) | Qualcomm reference voltage generator + [`pure-qcom-refgen-model`](drivers/power/qcom-refgen/model/) |
 | power | [`pure-qcom-rpm-regulator`](drivers/power/qcom-rpm-regulator/) | Qualcomm RPM voltage regulators and railway corner votes + [`pure-qcom-rpm-regulator-model`](drivers/power/qcom-rpm-regulator/model/) |
+| power | [`pure-qcom-rpmh-regulator`](drivers/power/qcom-rpmh-regulator/) | Qualcomm RPMh rails: ARC corners, VRM regulators, XOB and PBS switches + [`pure-qcom-rpmh-regulator-model`](drivers/power/qcom-rpmh-regulator/model/) |
 | power | [`pure-qcom-smb5`](drivers/power/qcom-smb5/) | Qualcomm SMB5 charger, USB input and Type-C controls over SPMI + [`pure-qcom-smb5-model`](drivers/power/qcom-smb5/model/) |
 | power | [`pure-ra9530`](drivers/power/ra9530/) | Renesas RA9530 wireless power receiver and transmitter + [`pure-ra9530-model`](drivers/power/ra9530/model/) |
 | power | [`pure-rt6160`](drivers/power/rt6160/) | Richtek RT6160 buck-boost regulator with two programmable voltage selectors + [`pure-rt6160-model`](drivers/power/rt6160/model/) |

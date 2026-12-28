@@ -1,0 +1,29 @@
+[package]
+name = "pure-qcom-rpmh-regulator-model"
+description = "Rail model for pure-qcom-rpmh-regulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rpmh_regulator_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-rpmh-regulator"
+
+[dependencies]
+hw.workspace = true
+rpmh.workspace = true
+rpmh-model.workspace = true
+cmd-db.workspace = true
+qcom-rpmh-regulator.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+regulator.workspace = true
+
+[lints]
+workspace = true
