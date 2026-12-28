@@ -14,11 +14,12 @@ use sim::{Bus, Ctx, Device, Presence, Width, regfile::DwordRegs};
 use smmu_v2::{
     Caps, Ids, Query, Route, Stream,
     regs::{
-        ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CFRE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FSR,
-        FSYNR0, FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2, IDLE,
-        LOCAL_HALT_REQ, MULTI, PAR, RESUME, S2CR, SCR0, SCTLR, SID_HALT, SMR, SMR_VALID, SS,
-        TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL,
-        TLBSTATUS, TLBSYNC, TTBR0, TTBR1, TXN_TRIGGER, USFCFG, VA_ADDR,
+        ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CFRE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FENCE,
+        FENCE_ACK, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2,
+        IDLE, INFLD0, INFLD1, INFLD2, LOCAL_HALT_REQ, MULTI, OUTFLD0, PAR, RESUME, S2CR, SCR0,
+        SCTLR, SID_HALT, SMR, SMR_VALID, SS, STATUS, TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBGSYNC,
+        TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TLBSYNC, TRIGGER, TTBR0, TTBR1,
+        TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
 use std::collections::BTreeMap;
@@ -47,6 +48,8 @@ pub const TBU_BASE: usize = 0x0200_0000;
 pub const TCU_BASE: usize = TBU_BASE + 4096;
 /// TBU lock register.
 pub const LOCK_BASE: usize = TBU_BASE + 8192;
+/// A QTB500 for the same streams.
+pub const QTB_BASE: usize = TBU_BASE + 0x4000;
 /// Per-TBU stream ID prefix for the synthetic fabric.
 pub const FIRST: u16 = 0x400;
 /// Disturbance.
@@ -170,7 +173,7 @@ impl Model {
         Self {
             cfg: ids,
             caps,
-            presence: Presence::new(LOCK_BASE + 8),
+            presence: Presence::new(QTB_BASE + 0x1000),
             regs,
             tlb: Vec::new(),
             links: Vec::new(),
@@ -286,7 +289,10 @@ impl Model {
     /// TBU is no longer held.
     #[must_use]
     pub fn released(&self) -> bool {
-        !self.locked && self.reg(TBU_BASE + SID_HALT.offset) & HALT == 0
+        !self.locked
+            && self.reg(TBU_BASE + SID_HALT.offset) & HALT == 0
+            && self.reg(QTB_BASE + FENCE.offset) & 1 == 0
+            && self.reg(QTB_BASE + TRIGGER.offset) & 1 == 0
     }
     fn find(&self, sid: u16) -> Route {
         if self.reg(SCR0.offset) & CLIENTPD != 0 {
@@ -504,6 +510,50 @@ impl Model {
     }
 }
 
+impl Model {
+    fn qtb(&mut self, cx: &Ctx, trigger: u32) {
+        let p = QTB_BASE;
+        self.put(p + STATUS.offset, 0);
+        self.put(p + OUTFLD0.offset, 0);
+        if trigger & 1 == 0 {
+            return;
+        }
+        self.queries += 1;
+        let (stream, kind) = (self.pair(p + INFLD0.offset), self.pair(p + INFLD1.offset));
+        // Anything but a shareable non-secure request is not modelled.
+        assert_eq!(stream >> 10, 0);
+        assert_eq!(kind & 0xffff_ffff_ffff_cff8, 0x408);
+        let q = Query {
+            sid: FIRST | stream as u16,
+            iova: self.pair(p + INFLD2.offset),
+            access: if kind & 7 == 1 {
+                Access::Write
+            } else {
+                Access::Read
+            },
+            privileged: kind & 1 << 13 != 0,
+            instruction: kind & 1 << 12 != 0,
+        };
+        match self.fault {
+            Some(Injection::Ecats) => (),
+            Some(Injection::Stale) => {
+                self.fault = None;
+                self.put(p + OUTFLD0.offset, 1);
+            }
+            _ => {
+                // A fault never sets the completion bit.
+                match self.translate(cx, q) {
+                    Ok(pa) => {
+                        self.put(p + OUTFLD0.offset, pa & !4095);
+                        self.put(p + STATUS.offset, 1);
+                    }
+                    Err(_) => self.put(p + OUTFLD0.offset, 1),
+                }
+            }
+        }
+    }
+}
+
 impl DwordRegs for Model {
     fn read_dword(&mut self, _cx: &mut Ctx, o: usize) -> u32 {
         if o == LOCK_BASE {
@@ -572,6 +622,13 @@ impl DwordRegs for Model {
                 TBU_BASE + HALT_ACK.offset,
                 u32::from(value & HALT != 0 && self.fault != Some(Injection::Halt)) * 2,
             );
+        }
+        if o == QTB_BASE + FENCE.offset {
+            let on = value & 1 != 0 && self.fault != Some(Injection::Halt);
+            self.set(QTB_BASE + FENCE_ACK.offset, on.into());
+        }
+        if o == QTB_BASE + TRIGGER.offset {
+            self.qtb(cx, value);
         }
         if o == TBU_BASE + TXN_TRIGGER.offset {
             self.ecats(cx, value);
