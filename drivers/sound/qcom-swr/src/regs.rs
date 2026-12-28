@@ -97,6 +97,8 @@ hw::regs! {
         COMP_FEATURE_CFG: u32 = 0x0010, unordered;
         /// Link state.
         COMP_STATUS: u32 = 0x0014, unordered;
+        /// Owning execution environment, from revision 2.0.
+        LINK_MANAGER_EE: u32 = 0x0018, unordered;
         /// Link capabilities.
         COMP_PARAMS: Params = 0x0100, unordered;
         /// Latched IRQ causes.
@@ -135,6 +137,8 @@ hw::regs! {
         ENUMERATOR_SLAVE_DEV_ID_1: u32 = 0x0538, array(11,8), unordered;
         /// Logical address identity high.
         ENUMERATOR_SLAVE_DEV_ID_2: u32 = 0x053c, array(11,8), unordered;
+        /// Frame synchronization without an external source.
+        SELF_GENERATE_FRAME_SYNC: u32 = 0x0714, unordered;
         /// Frame shape and clock divider.
         MCP_FRAME_CTRL_BANK: FrameControl = 0x101c, array(2,0x40), unordered;
         /// Bus commands.
@@ -146,33 +150,51 @@ hw::regs! {
         /// Device PING responses.
         MCP_SLV_STATUS: u32 = 0x1090, unordered;
         /// Data port configuration bank zero.
-        DP_PORT_CTRL_BANK: PortControl = 0x1124, array(8,0x100), unordered;
+        DP_PORT_CTRL_BANK: PortControl = 0x1124, array(14,0x100), unordered;
         /// Lane control bank zero.
-        DP_PORT_CTRL_2_BANK: u32 = 0x1128, array(8,0x100), unordered;
+        DP_PORT_CTRL_2_BANK: u32 = 0x1128, array(14,0x100), unordered;
         /// Unbanked word length.
-        DP_BLOCK_CTRL_1: u32 = 0x112c, array(8,0x100), unordered;
+        DP_BLOCK_CTRL_1: u32 = 0x112c, array(14,0x100), unordered;
         /// Block group bank zero.
-        DP_BLOCK_CTRL2_BANK: u32 = 0x1130, array(8,0x100), unordered;
+        DP_BLOCK_CTRL2_BANK: u32 = 0x1130, array(14,0x100), unordered;
         /// Horizontal limits bank zero.
-        DP_PORT_HCTRL_BANK: u32 = 0x1134, array(8,0x100), unordered;
+        DP_PORT_HCTRL_BANK: u32 = 0x1134, array(14,0x100), unordered;
         /// Packing bank zero.
-        DP_BLOCK_CTRL3_BANK: u32 = 0x1138, array(8,0x100), unordered;
+        DP_BLOCK_CTRL3_BANK: u32 = 0x1138, array(14,0x100), unordered;
         /// Sample interval high bank zero.
-        DP_SAMPLECTRL2_BANK: u32 = 0x113c, array(8,0x100), unordered;
+        DP_SAMPLECTRL2_BANK: u32 = 0x113c, array(14,0x100), unordered;
         /// PCM enable.
-        DP_PCM_PORT_CTRL: u32 = 0x1154, array(8,0x100), unordered;
+        DP_PCM_PORT_CTRL: u32 = 0x1154, array(14,0x100), unordered;
         /// Data port configuration bank one.
-        DP_PORT_CTRL_BANK_1: PortControl = 0x1164, array(8,0x100), unordered;
+        DP_PORT_CTRL_BANK_1: PortControl = 0x1164, array(14,0x100), unordered;
         /// Lane control bank one.
-        DP_PORT_CTRL_2_BANK_1: u32 = 0x1168, array(8,0x100), unordered;
+        DP_PORT_CTRL_2_BANK_1: u32 = 0x1168, array(14,0x100), unordered;
         /// Block group bank one.
-        DP_BLOCK_CTRL2_BANK_1: u32 = 0x1170, array(8,0x100), unordered;
+        DP_BLOCK_CTRL2_BANK_1: u32 = 0x1170, array(14,0x100), unordered;
         /// Horizontal limits bank one.
-        DP_PORT_HCTRL_BANK_1: u32 = 0x1174, array(8,0x100), unordered;
+        DP_PORT_HCTRL_BANK_1: u32 = 0x1174, array(14,0x100), unordered;
         /// Packing bank one.
-        DP_BLOCK_CTRL3_BANK_1: u32 = 0x1178, array(8,0x100), unordered;
+        DP_BLOCK_CTRL3_BANK_1: u32 = 0x1178, array(14,0x100), unordered;
         /// Sample interval high bank one.
-        DP_SAMPLECTRL2_BANK_1: u32 = 0x117c, array(8,0x100), unordered;
+        DP_SAMPLECTRL2_BANK_1: u32 = 0x117c, array(14,0x100), unordered;
+        /// Execution environment one: latched IRQ causes.
+        EE1_INTERRUPT_STATUS: u32 = 0x5000, unordered;
+        /// Execution environment one: interrupt enables.
+        EE1_INTERRUPT_EN: u32 = 0x5004, unordered;
+        /// Execution environment one: interrupt clear.
+        EE1_INTERRUPT_CLEAR: u32 = 0x5008, unordered;
+        /// Execution environment one: command write.
+        EE1_CMD_FIFO_WR_CMD: Command = 0x5020, unordered;
+        /// Execution environment one: command read.
+        EE1_CMD_FIFO_RD_CMD: Command = 0x5024, unordered;
+        /// Execution environment one: read data.
+        EE1_CMD_FIFO_RD_FIFO: Response = 0x5040, unordered;
+        /// Execution environment one: FIFO fill levels.
+        EE1_CMD_FIFO_STATUS: Fifo = 0x5050, unordered;
+        /// Execution environment one: clock start.
+        EE1_CLK_CTRL: u32 = 0x5060, unordered;
+        /// Execution environment one: link state.
+        EE1_LINK_STATUS: u32 = 0x5064, unordered;
     }
 }
 
@@ -226,6 +248,10 @@ pub const CPU1_RD_OVERFLOW: u32 = 0x4_0000;
 pub const CPU1_RD_UNDERFLOW: u32 = 0x8_0000;
 /// Secondary special command complete.
 pub const CPU1_SPECIAL: u32 = 0x10_0000;
+
+/// Revision 2.x: a command got no answer and was skipped. The bit is
+/// that of the secondary read underflow on revision 1.6.
+pub const IGNORED: u32 = 0x8_0000;
 
 /// Offset of an assigned device's enumerator entry.
 pub const fn identity<T>(reg: Reg<T>, device: Number) -> Reg<T> {

@@ -67,6 +67,7 @@ impl Cpu {
         match self {
             Self::Primary => 0x0001_fdfd,
             Self::Secondary => 0x001f_fdfd,
+            Self::Environment => 0x001d_fdfd,
         }
     }
     const fn asynchronous(self) -> u32 {
@@ -77,23 +78,24 @@ impl Cpu {
 #[derive(Clone)]
 pub struct IrqHandle<M> {
     io: M,
-    mask: u32,
+    cpu: Cpu,
     generation: u64,
 }
-fn clear<M: Mmio>(io: &M, causes: u32) {
-    io.write(regs::INTERRUPT_CLEAR, causes);
-    io.write(regs::INTERRUPT_CLEAR, 0);
+fn clear<M: Mmio>(io: &M, cpu: Cpu, causes: u32) {
+    let reg = cpu.layout().clear;
+    io.write(reg, causes);
+    io.write(reg, 0);
 }
 impl<M: Mmio> IrqHandle<M> {
     /// Read and acknowledge an asynchronous snapshot. Return None for
     /// an unrelated or currently polled source.
     #[inline]
     pub fn take_irq(&self) -> Result<Option<Irq>> {
-        let status = self.io.read(regs::INTERRUPT_STATUS);
+        let status = self.io.read(self.cpu.layout().irq);
         if status == u32::MAX {
             return Err(Error::Gone);
         }
-        let mut causes = status & self.mask;
+        let mut causes = status & self.cpu.asynchronous();
         // NEW is not enabled as a standalone interrupt. Preserve its
         // raw attachment indication when handling a status change.
         if causes & regs::CHANGED != 0 {
@@ -106,7 +108,7 @@ impl<M: Mmio> IrqHandle<M> {
         if ping == u32::MAX {
             return Err(Error::Gone);
         }
-        clear(&self.io, causes);
+        clear(&self.io, self.cpu, causes);
         Ok(Some(Irq {
             causes,
             ping,
@@ -116,13 +118,13 @@ impl<M: Mmio> IrqHandle<M> {
 }
 impl<M: Mmio, const N: usize> Controller<M, N> {
     pub(crate) fn clear_irqs(&self, mask: u32) {
-        clear(&self.io, mask);
+        clear(&self.io, self.cfg.cpu, mask);
     }
     pub(crate) fn enable_irqs(&self, mask: u32) {
         if self.cfg.cpu == Cpu::Primary {
             self.io.write(regs::INTERRUPT_EN, mask);
         }
-        self.io.write(regs::CPU1_INTERRUPT_EN, mask);
+        self.io.write(self.cfg.cpu.layout().enable, mask);
     }
     /// Make an independent interrupt handle. Synchronize its lifetime
     /// with stop, reset and external power removal.
@@ -133,7 +135,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.running()?;
         Ok(IrqHandle {
             io: self.io.clone(),
-            mask: self.cfg.cpu.asynchronous(),
+            cpu: self.cfg.cpu,
             generation: self.generation(),
         })
     }
@@ -244,7 +246,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         if id.raw().is_none() {
             return Err(Error::Invalid(Invalid::Peripheral));
         }
-        let causes = self.get(regs::INTERRUPT_STATUS)? & (regs::ENUM_FAILED | regs::TABLE_FULL);
+        let causes = self.get(self.cfg.cpu.layout().irq)? & (regs::ENUM_FAILED | regs::TABLE_FULL);
         if causes != 0 {
             return Err(Error::Device(Fault::Enumeration(causes)));
         }

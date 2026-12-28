@@ -23,7 +23,7 @@ pub(crate) struct Active {
     word: Option<u8>,
     prepare: bool,
 }
-const fn mask(port: Port) -> u8 {
+const fn mask(port: Port) -> u16 {
     1 << (port.get() - 1)
 }
 fn prior(live: &[Option<Active>], device: Number, port: Port) -> Option<Active> {
@@ -56,7 +56,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             {
                 return Err(Error::Invalid(Invalid::Port));
             }
-            if protocol == Protocol::Pcm && n > 6 {
+            if protocol == Protocol::Pcm && n > 6 && !caps.version.environment() {
                 return Err(Error::Unsupported(Unsupported::Pcm));
             }
             let bit = mask(e.port);
@@ -147,21 +147,28 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             wait.not_yet(status).await?;
         }
     }
-    fn pcm_ports(&self, old: u8, new: u8) {
+    fn pcm_ports(&self, old: u16, new: u16) -> Result<()> {
         let changes = old ^ new;
-        for i in 0u8..6 {
+        let second = self.caps()?.version.environment();
+        for i in 0u8..14 {
             let bit = 1 << i;
             if changes & bit != 0 {
                 self.io.write(
                     regs::DP_PCM_PORT_CTRL.at(usize::from(i), 0x100),
-                    u32::from(new & bit != 0),
+                    match new & bit != 0 {
+                        false => 0,
+                        true if second => 3,
+                        true => 1,
+                    },
                 );
             }
         }
-        if (old == 0) != (new == 0) {
+        // Revision 2.x keeps the value of the start.
+        if !second && (old == 0) != (new == 0) {
             self.io
                 .write(regs::COMP_FEATURE_CFG, if new == 0 { 6 } else { 0x1e });
         }
+        Ok(())
     }
     async fn stage<H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -202,7 +209,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             self.program_manager(e, bank, first && self.managers & bit == 0)?;
             removed &= !bit;
         }
-        for i in 0u8..8 {
+        for i in 0u8..14 {
             if removed & (1 << i) != 0 {
                 let control = regs::DP_PORT_CTRL_BANK
                     .at(usize::from(i), 0x100)
@@ -227,7 +234,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             .managers()
             .filter(|(_, _, kind)| *kind == Protocol::Pcm)
             .fold(0, |bits, (e, _, _)| bits | mask(e.port));
-        self.pcm_ports(self.pcm, self.pcm | pcm);
+        self.pcm_ports(self.pcm, self.pcm | pcm)?;
         if self.cfg.div2 && !s.paths().is_empty() {
             self.write_byte(h, BROADCAST, regs::div2(next), 1).await?;
         }
@@ -244,7 +251,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             self.cfg.timeouts.broadcast,
         )
         .await?;
-        self.pcm_ports(self.pcm | pcm, pcm);
+        self.pcm_ports(self.pcm | pcm, pcm)?;
         for i in 0..N {
             if let Some(old) = self.live[i]
                 && old.prepare

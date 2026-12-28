@@ -588,3 +588,121 @@ fn missing_ping_retires_a_used_number_before_the_worker_runs() {
     s.run(c.read(&s, number(1), 0x2060)).unwrap();
     assert_eq!(new, c.assignment(number(1)));
 }
+fn second() -> (qcom_swr::Config, ModelConfig) {
+    (
+        Config {
+            ports: 14,
+            ..Config {
+                cpu: Cpu::Environment,
+                ..config()
+            }
+        },
+        ModelConfig {
+            revision: Version::V2p0 as u32,
+            cpu: Cpu::Environment,
+            params: ModelConfig::default()
+                .params
+                .with(Params::DOUT_PORTS, 13)
+                .with(Params::DIN_PORTS, 0),
+            ..ModelConfig::default()
+        },
+    )
+}
+#[test]
+fn second_generation_starts_twice() {
+    for revision in [Version::V2p0, Version::V2p1, Version::V2p2] {
+        let (cfg, hardware) = second();
+        let (s, mut c) = world_with(
+            &cfg,
+            ModelConfig {
+                revision: revision as u32,
+                ..hardware
+            },
+        );
+        s.run(c.start(&s)).unwrap();
+        assert_eq!(c.detected().unwrap().ports, 13);
+        let tr = s.trace();
+        let writes =
+            |offset| -> Vec<u64> { trace::writes(&tr, offset).iter().map(|w| w.1).collect() };
+        assert_eq!(writes(regs::ENUMERATOR_CFG.offset), [0, 1]);
+        assert_eq!(writes(regs::COMP_FEATURE_CFG.offset), [0x140e, 0x40e]);
+        assert_eq!(writes(regs::EE1_CLK_CTRL.offset), [1, 1]);
+        assert_eq!(writes(regs::MCP_BUS_CTRL.offset), [1]);
+        assert_eq!(writes(regs::EE1_INTERRUPT_EN.offset), [0, 0x1d_fdfd]);
+        // The clock stop of the first pass.
+        assert_eq!(writes(regs::EE1_CMD_FIFO_WR_CMD.offset), [0x02ff_0044]);
+        s.run(c.discover(&s, id())).unwrap();
+        s.run(c.write(&s, number(1), 0x3030, 0x64)).unwrap();
+        assert_eq!(s.run(c.read(&s, number(1), 0x3030)), Ok(0x64));
+        s.run(c.suspend(&s)).unwrap();
+        s.with_device(|m, _| assert!(!m.link()));
+        s.run(c.resume(&s)).unwrap();
+        assert_eq!(s.run(c.read(&s, number(1), 0x3030)), Ok(0x64));
+        s.run(c.stop(&s)).unwrap();
+    }
+}
+#[test]
+fn second_generation_interfaces_do_not_mix() {
+    let (cfg, hardware) = second();
+    for cpu in [Cpu::Primary, Cpu::Secondary] {
+        let (s, mut c) = world_with(
+            &Config {
+                cpu,
+                ports: 8,
+                ..cfg
+            },
+            hardware,
+        );
+        assert_eq!(
+            s.run(c.start(&s)),
+            Err(Error::Unsupported(Unsupported::Cpu))
+        );
+    }
+    let (s, mut c) = world_with(&cfg, ModelConfig::default());
+    assert_eq!(
+        s.run(c.start(&s)),
+        Err(Error::Unsupported(Unsupported::Cpu))
+    );
+}
+#[test]
+fn unanswered_broadcasts_are_no_errors() {
+    let (cfg, hardware) = second();
+    let (s, mut c) = world_with(&cfg, hardware);
+    s.with_device(|m, _| m.detach(number(1)));
+    s.run(c.start(&s)).unwrap();
+    s.run(c.suspend(&s)).unwrap();
+    s.run(c.resume(&s)).unwrap();
+    // Serving the asynchronous causes releases the line.
+    c.irq_handle().unwrap().take_irq().unwrap().unwrap();
+    assert!(!s.irq_asserted());
+    // A skipped command to one device is.
+    s.with_device(|m, _| {
+        m.raise(regs::IGNORED);
+        m.attach(common::node(1));
+    });
+    assert_eq!(
+        s.run(c.write(&s, number(1), 0x3030, 1)),
+        Err(Error::Device(Fault::Fifo(regs::IGNORED)))
+    );
+}
+#[test]
+fn self_generated_synchronization() {
+    let (cfg, hardware) = second();
+    let (s, mut c) = world_with(
+        &Config {
+            clock: qcom_swr::Clock::Mhz12p288,
+            self_sync: true,
+            ..cfg
+        },
+        hardware,
+    );
+    s.run(c.start(&s)).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.value(regs::SELF_GENERATE_FRAME_SYNC), 1);
+        // 64 rows, two columns, 48 frames per period.
+        assert_eq!(m.value(regs::frame(Bank::Zero)), 0x002f_0018);
+    });
+    // Only the bus reset between the two passes.
+    let tr = s.trace();
+    assert_eq!(trace::writes(&tr, regs::MCP_BUS_CTRL.offset).len(), 1);
+}

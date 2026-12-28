@@ -1,4 +1,4 @@
-# pure-qcom-swr
+| Seven revisions, three command layouts, the two-pass start, unanswered broadcasts,# pure-qcom-swr
 
 ## Scope and Linux sources
 
@@ -9,6 +9,22 @@ Qualcomm SoundWire managers on an LPASS AHB link. Based on
 and [swr-slave-registers.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/soc/swr-slave-registers.h).
 Primary command layout on revisions 1.3, 1.5, 1.5.1 and 1.6, plus
 the independent CPU1 layout on 1.6.
+
+Revisions 2.0, 2.1 and 2.2 extend the same crate. Based on
+`audio-kernel/soc/swr-mstr-ctrl.c`, `soc/swr-mstr-registers.h` and
+`soc/swrm_registers.h` of the OnePlus SM8850 vendor modules. The data
+port, frame, enumerator and FIFO word layouts are those of 1.6. Three
+things changed, so a second crate would have repeated the rest.
+
+- Interrupt, command and clock registers moved to one block per
+  execution environment. `Cpu::Environment` selects environment one,
+  the one LPASS gives to the application processor.
+- The link starts twice, with a bus reset and a clock stop between.
+- Every data port is PCM and there are up to 14 of them.
+
+On the OnePlus 15 the four links (`rx`, `wsa2`, `va` with the transmit
+path, and `bt`) all report 2.0. `Config::self_sync` is for the Bluetooth
+link, which has 64 rows and no external frame synchronization.
 
 ## Layout and integration
 
@@ -96,7 +112,7 @@ the independent CPU1 layout on 1.6.
 | Data ports and power | T2 | Clock requests, manager and device tables, bank mirrors, shared ports, preparation, cancellation, native clock switch, retention, wake masks, identity changes and reset |
 | Audit | T2 | Fence and sync checks, surprise removal at all 226 access boundaries in SWRM and HCTL, including restart with a queued IRQ |
 
-37 tests. The WASI demo discovers a synthetic peripheral, enables
+43 tests. The WASI demo discovers a synthetic peripheral, enables
 one path and stops the manager. Debug x86-64 futures over `ZeroMmio`
 and `NopHal` use 472 bytes for start, 720 for read, 712 for write,
 1144 for configure, 744 for suspend, 440 for resume, 896 for wake
@@ -109,5 +125,10 @@ The virtual link models control commands, interrupts, preparation
 and bank visibility. It does not simulate audio samples or physical
 line timing. External resources, runtime power votes, peripheral
 scheduling policy and codec configuration are caller responsibilities.
-No indirect WCD register transport for older controllers, link
+Revision 2.x: the flow control for fractional sample rates
+(`0x1020`, `0x1080`, `0x1084` and the peripheral port registers) is
+missing, so 44.1 kHz streams need a 48 kHz link stream. A reset that
+does not finish is an error, where the vendor code carries on. The
+word length table of the vendor start is not written, since the
+schedule sets each port. No indirect WCD register transport for older controllers, link
 grouping or hardware execution.
