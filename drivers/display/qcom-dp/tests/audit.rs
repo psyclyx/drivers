@@ -36,7 +36,7 @@ fn board() -> S {
 #[test]
 fn coverage() {
     let s = board();
-    s.run(exercise(&s, s.mmio())).unwrap();
+    s.go(exercise(&s, s.mmio())).unwrap();
     let records: Vec<_> = s.records().into_iter().map(|r| r.record).collect();
     for r in &records {
         if let Record::Mmio(io) = r {

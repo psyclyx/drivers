@@ -23,7 +23,7 @@ pub fn trusted(repeater: bool) -> Trusted {
 pub fn once(s: &S, app: &mut Trusted, a: &mut Wire) -> Result<Session> {
     let mut scratch = Scratch::EMPTY;
     let mut c = Controller::new(app, &mut scratch, Config::LINUX).unwrap();
-    s.run(async {
+    s.go(async {
         c.start(s).await?;
         let r = c.authenticate(s, a).await;
         assert_eq!(c.session(), r.ok());
@@ -31,4 +31,15 @@ pub fn once(s: &S, app: &mut Trusted, a: &mut Wire) -> Result<Session> {
         assert!(c.released());
         r
     })
+}
+
+/// Every future ends within a minute of virtual time.
+pub trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

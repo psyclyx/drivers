@@ -84,8 +84,8 @@ fn paged(path: &std::path::Path, on: &[u8], off: &[u8]) {
     let s = Sim::new(sim::FlatRegs::new(0), DMA_BASE);
     let mut b = bus(Chip::Paged5aa5);
     c.prepared(&s);
-    s.run(c.enable(&mut b, &s)).unwrap();
-    s.run(c.post_enable(&mut b, &s)).unwrap();
+    s.go(c.enable(&mut b, &s)).unwrap();
+    s.go(c.post_enable(&mut b, &s)).unwrap();
     let mut sent = 0;
     for file in std::fs::read_dir(path).unwrap() {
         let file = file.unwrap().path();
@@ -94,19 +94,30 @@ fn paged(path: &std::path::Path, on: &[u8], off: &[u8]) {
             continue;
         }
         let data = std::fs::read(&file).unwrap();
-        s.run(c.apply(&mut b, &s, batch(&data)))
+        s.go(c.apply(&mut b, &s, batch(&data)))
             .unwrap_or_else(|e| panic!("{name} {e}"));
         sent += 1;
     }
     // Page programs for status reads leave another page selected.
     let page = std::fs::read(path.join("qcom_mdss-dsi-default-switch-page-command")).unwrap();
-    s.run(c.apply(&mut b, &s, batch(&page))).unwrap();
+    s.go(c.apply(&mut b, &s, batch(&page))).unwrap();
     let g = b.target::<Glass>(CHANNEL).unwrap();
     assert!(g.panel.display && !g.panel.sleeping);
     println!(
         "{} initialization packets, {sent} programs",
         cfg.on.validate().unwrap()
     );
-    s.run(c.disable(&mut b, &s)).unwrap();
+    s.go(c.disable(&mut b, &s)).unwrap();
     assert!(b.target::<Glass>(CHANNEL).unwrap().panel.sleeping);
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

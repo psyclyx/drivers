@@ -161,7 +161,7 @@ layout, alignment, FIFO capacity, readback progress, video scheduling,
 feedback and divider bounds. The v7.2 tests drive host, PHY and PLL with the
 link of the OnePlus 15 panel through start, a scheduled command, collapse and
 wake, with removal at each of 781 accesses, and compare the dividers with the
-tables of `dsi_pll_3nm.h`. Fifty-six tests and eleven Kani harnesses.
+tables of `dsi_pll_3nm.h`. Sixty tests and eleven Kani harnesses.
 `Host::with_config` and `PhyModel::new` support independent identity,
 FIFO and lane settings.
 Both models retain initial settings across injection and removal.

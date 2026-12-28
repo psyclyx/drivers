@@ -118,7 +118,7 @@ fn panel_rate_locks_with_the_dividers_of_linux() {
     let s = Sim::new(PhyV7Model::default(), DMA_BASE);
     let mut phy = Phy::new(s.mmio(), CFG).unwrap();
     let pll = Window::new(s.mmio(), PLL_OFFSET);
-    s.run(phy.enable(&s)).unwrap();
+    s.go(phy.enable(&s)).unwrap();
     s.with_device(|m, _| {
         assert_eq!(m.get(regs::LANE_CTRL0), 0x1f);
         assert_eq!(
@@ -133,7 +133,7 @@ fn panel_rate_locks_with_the_dividers_of_linux() {
         assert_eq!(m.get(regs::LN_CFG2.at(4, 0x80)), 0x8a);
         assert_eq!(m.get(regs::LN_TX_DCTRL.at(3, 0x80)), 0x46);
     });
-    let plan = s.run(phy.lock(&s, &pll, RATE)).unwrap();
+    let plan = s.go(phy.lock(&s, &pll, RATE)).unwrap();
     assert_eq!((plan.vco, plan.out, plan.bit), (u64::from(BIT), 0, 1));
     // 35.5 times twice the reference.
     assert_eq!(plan.fixed, 35 << 18 | 1 << 17);
@@ -160,27 +160,27 @@ fn panel_rate_locks_with_the_dividers_of_linux() {
     assert_eq!(rates, plan.nominal());
     // The generator behind it makes the pixel rate of the whole link.
     assert_eq!(u64::from(rates.pixel) * 2 / 3, u64::from(BIT) * 4 / 30);
-    s.run(phy.reset_lanes(&s)).unwrap();
-    assert_eq!(s.run(phy.disable(&s)), Err(Error::Device(Fault::Pll)));
+    s.go(phy.reset_lanes(&s)).unwrap();
+    assert_eq!(s.go(phy.disable(&s)), Err(Error::Device(Fault::Pll)));
     assert_eq!(phy.retime(CFG.timing, BIT), Err(STATE));
-    s.run(phy.unlock(&s, &pll)).unwrap();
-    s.run(phy.disable(&s)).unwrap();
+    s.go(phy.unlock(&s, &pll)).unwrap();
+    s.go(phy.disable(&s)).unwrap();
     s.with_device(|m, _| {
         assert_eq!(m.get(regs::CTRL_0), 0);
         assert_eq!(m.get(regs::GLBL_DIGTOP_SPARE10), 0);
     });
     // The rate for 60 Hz.
     phy.retime([3; 14], 1_112_600_000).unwrap();
-    s.run(phy.enable(&s)).unwrap();
+    s.go(phy.enable(&s)).unwrap();
     assert_eq!(
-        s.run(phy.lock(&s, &pll, RATE)),
+        s.go(phy.lock(&s, &pll, RATE)),
         Err(Error::Invalid(Invalid::Rate))
     );
     let slow = Clocks {
         bit: 1_112_600_000,
         ..RATE
     };
-    s.run(phy.lock(&s, &pll, slow)).unwrap();
+    s.go(phy.lock(&s, &pll, slow)).unwrap();
 }
 
 #[test]
@@ -200,16 +200,16 @@ fn failures_leave_the_pll_off_and_can_be_retried() {
             "{r:?}"
         );
     };
-    waited(s.run(phy.enable(&s)), Wait::Reference);
+    waited(s.go(phy.enable(&s)), Wait::Reference);
     assert_eq!(phy.state(), PhyState::Failed);
-    s.run(phy.disable(&s)).unwrap();
+    s.go(phy.disable(&s)).unwrap();
     s.with_device(|m, _| {
         m.inject(PhyFault::Reference(true));
         m.inject(PhyFault::IgnoreDivider);
         m.inject(PhyFault::Unlock);
     });
-    s.run(phy.enable(&s)).unwrap();
-    waited(s.run(phy.lock(&s, &pll, RATE)).map(|_| ()), Wait::Lock);
+    s.go(phy.enable(&s)).unwrap();
+    waited(s.go(phy.lock(&s, &pll, RATE)).map(|_| ()), Wait::Lock);
     assert_eq!(phy.pll_state(), PllState::Idle);
     s.with_device(|m, _| {
         assert_eq!(m.get(regs::PLL_CNTRL), 0);
@@ -218,40 +218,40 @@ fn failures_leave_the_pll_off_and_can_be_retried() {
         m.inject(PhyFault::IgnoreDivider);
     });
     assert_eq!(
-        s.run(phy.lock(&s, &pll, RATE)),
+        s.go(phy.lock(&s, &pll, RATE)),
         Err(Error::Device(Fault::Clock))
     );
     s.with_device(|m, _| m.inject(PhyFault::Recover));
-    s.run(phy.lock(&s, &pll, RATE)).unwrap();
+    s.go(phy.lock(&s, &pll, RATE)).unwrap();
     s.with_device(|m, _| m.inject(PhyFault::MissReset(4)));
-    s.run(phy.reset_lanes(&s)).unwrap();
+    s.go(phy.reset_lanes(&s)).unwrap();
     s.with_device(|m, _| m.inject(PhyFault::Stuck));
-    waited(s.run(phy.ulps(&s, true)), Wait::Ulps);
+    waited(s.go(phy.ulps(&s, true)), Wait::Ulps);
     s.with_device(|m, _| m.inject(PhyFault::Recover));
     s.with_device(|m, _| m.inject(PhyFault::IgnoreStop));
-    assert_eq!(s.run(phy.unlock(&s, &pll)), Err(Error::Device(Fault::Pll)));
+    assert_eq!(s.go(phy.unlock(&s, &pll)), Err(Error::Device(Fault::Pll)));
     assert_eq!(phy.pll_state(), PllState::Stopping);
     s.with_device(|m, _| m.inject(PhyFault::Recover));
-    s.run(phy.unlock(&s, &pll)).unwrap();
-    s.run(phy.disable(&s)).unwrap();
+    s.go(phy.unlock(&s, &pll)).unwrap();
+    s.go(phy.disable(&s)).unwrap();
     // A cancelled start is repeated from the vote.
     assert!(s.run_within(us(100), phy.enable(&s)).is_none());
-    s.run(phy.enable(&s)).unwrap();
+    s.go(phy.enable(&s)).unwrap();
     // And a cancelled lock is unlocked first.
     s.with_device(|m, _| m.inject(PhyFault::Unlock));
     assert!(s.run_within(us(50), phy.lock(&s, &pll, RATE)).is_none());
-    assert_eq!(s.run(phy.disable(&s)), Err(Error::Device(Fault::Pll)));
-    s.run(phy.unlock(&s, &pll)).unwrap();
-    s.run(phy.disable(&s)).unwrap();
+    assert_eq!(s.go(phy.disable(&s)), Err(Error::Device(Fault::Pll)));
+    s.go(phy.unlock(&s, &pll)).unwrap();
+    s.go(phy.disable(&s)).unwrap();
 }
 
 #[test]
 fn compressed_command_stream() {
     let s = Sim::new(Board::new(bus()), DMA_BASE);
     let mut c = Controller::with_dma(s.mmio(), host(), s.alloc(256, 8), s.clone()).unwrap();
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     c.start(&s).unwrap();
-    s.run(CLIENT.pps(&mut c, &s, &PPS.pack().unwrap())).unwrap();
+    s.go(CLIENT.pps(&mut c, &s, &PPS.pack().unwrap())).unwrap();
     s.with_device(|b, _| {
         let h = &b.host;
         // Two slices in one packet, six bytes per clock, ten bits.
@@ -267,13 +267,13 @@ fn compressed_command_stream() {
         assert_eq!(h.get(LANE_SWAP_CTRL), 0);
     });
     c.set_command_window(Some(CommandWindow { line: 1, lines: 10 }));
-    s.run(CLIENT.brightness(&mut c, &s, 5)).unwrap();
+    s.go(CLIENT.brightness(&mut c, &s, 5)).unwrap();
     s.with_device(|b, _| assert_eq!(b.host.windows, 0));
     c.stream(&s, true).unwrap();
     // The display processor starts frames by itself.
     assert_eq!(c.frame(), Err(STATE));
     let from = s.trace().len();
-    s.run(CLIENT.brightness(&mut c, &s, 6)).unwrap();
+    s.go(CLIENT.brightness(&mut c, &s, 6)).unwrap();
     let trace = s.trace();
     let writes = |r: usize| {
         query::writes(&trace[from..], r)
@@ -284,7 +284,7 @@ fn compressed_command_stream() {
     assert_eq!(writes(TRIG_CTRL.offset), [0x8000_000c, 0x8000_0004]);
     s.with_device(|b, _| assert_eq!(b.host.windows, 1));
     c.set_command_window(None);
-    s.run(CLIENT.brightness(&mut c, &s, 7)).unwrap();
+    s.go(CLIENT.brightness(&mut c, &s, 7)).unwrap();
     s.with_device(|b, _| assert_eq!(b.host.windows, 1));
 
     // The wide bus is only known for command streams.
@@ -358,28 +358,28 @@ fn collapse_needs_the_unvote_interval_and_a_masked_reset() {
     let mut phy = Phy::new(Window::new(s.mmio(), PHY), CFG).unwrap();
     let pll = Window::new(s.mmio(), PHY + PLL_OFFSET);
     let mut power = Power::new(Window::new(s.mmio(), MISC), Index::Dsi0);
-    s.run(host.stop(&s)).unwrap();
-    s.run(phy.enable(&s)).unwrap();
-    s.run(phy.lock(&s, &pll, RATE)).unwrap();
+    s.go(host.stop(&s)).unwrap();
+    s.go(phy.enable(&s)).unwrap();
+    s.go(phy.lock(&s, &pll, RATE)).unwrap();
     phy.resync().unwrap();
     host.start(&s).unwrap();
-    s.run(host.suspend(&s, &mut phy, &mut power)).unwrap();
+    s.go(host.suspend(&s, &mut phy, &mut power)).unwrap();
     assert!(!s.with_device(|b, _| b.collapse()));
     // Not with the PLL on.
     assert_eq!(host.collapse(&s, &mut phy, &mut power), Err(STATE));
-    s.run(phy.unlock(&s, &pll)).unwrap();
+    s.go(phy.unlock(&s, &pll)).unwrap();
     host.collapse(&s, &mut phy, &mut power).unwrap();
     assert_eq!(phy.state(), PhyState::Clamped);
     let start = s.now();
-    s.run(phy.settle_ulps(&s)).unwrap();
+    s.go(phy.settle_ulps(&s)).unwrap();
     assert_eq!(s.now().since(start), us(2));
-    assert_eq!(s.run(phy.disable(&s)), Err(BUSY));
+    assert_eq!(s.go(phy.disable(&s)), Err(BUSY));
     assert!(s.with_device(|b, _| b.collapse()));
     // Give up the link instead of using it again.
-    s.run(host.abort_sleep(&s, &mut phy, &mut power)).unwrap();
+    s.go(host.abort_sleep(&s, &mut phy, &mut power)).unwrap();
     assert_eq!(host.state(), State::Stopped);
-    s.run(phy.unlock(&s, &pll)).unwrap();
-    s.run(phy.disable(&s)).unwrap();
+    s.go(phy.unlock(&s, &pll)).unwrap();
+    s.go(phy.disable(&s)).unwrap();
 }
 
 #[test]
@@ -455,5 +455,16 @@ fn futures() {
         "suspend" host.suspend(h, &mut phy, &mut power);
         "restore" host.restore(h, &mut phy, &mut power);
         "resume" host.resume(h, &mut phy, &mut power);
+    }
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
     }
 }

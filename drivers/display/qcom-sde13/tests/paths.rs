@@ -77,13 +77,13 @@ fn world() -> Sim<Display> {
 }
 fn on(s: &Sim<Display>, mode: Mode, wide: bool) -> Monitor<SimMmio<Display>, Bus> {
     let mut c = monitor(s.mmio(), settings(mode, wide)).unwrap();
-    s.run(c.start(s, &Frame::BLACK)).unwrap();
-    s.run(c.finish(s)).unwrap();
+    s.go(c.start(s, &Frame::BLACK)).unwrap();
+    s.go(c.finish(s)).unwrap();
     c
 }
 fn writer(s: &Sim<Display>) -> Writeback<SimMmio<Display>, Bus> {
     let mut c = writeback(s.mmio(), SETUP).unwrap();
-    s.run(c.start(s)).unwrap();
+    s.go(c.start(s)).unwrap();
     c
 }
 const fn image(w: u32, h: u32, format: Rgb, map: Map) -> Image {
@@ -173,9 +173,9 @@ fn uhd_monitor_beside_the_panel() {
     let mut cfg = Config::new(LINK, 3);
     cfg.pipes = Pipes::NONE.with(Pipe::Dma0).with(Pipe::Dma1);
     let mut panel = bind(s.mmio(), cfg).unwrap();
-    s.run(panel.reset(&s)).unwrap();
-    s.run(panel.configure(&s)).unwrap();
-    s.run(panel.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(panel.reset(&s)).unwrap();
+    s.go(panel.configure(&s)).unwrap();
+    s.go(panel.commit(&s, &Frame::BLACK)).unwrap();
     let mut c = on(&s, UHD, true);
     s.with_device(|d, _| {
         for (r, v) in [
@@ -215,9 +215,9 @@ fn uhd_monitor_beside_the_panel() {
     c.submit(&s, &frame).unwrap();
     assert_eq!(c.submit(&s, &frame), Err(BUSY));
     // The panel continues while the monitor waits for its blank.
-    s.run(panel.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(panel.commit(&s, &Frame::BLACK)).unwrap();
     assert!(c.pending());
-    s.run(c.finish(&s)).unwrap();
+    s.go(c.finish(&s)).unwrap();
     let wide = |v: u32| v << 2 | v >> 6;
     s.with_device(|d, cx| {
         let at = |x, y| d.sample_path(cx, 1, x, y);
@@ -235,7 +235,7 @@ fn uhd_monitor_beside_the_panel() {
     let p = c.position().unwrap();
     assert!(p.frame >= 2);
     assert_eq!(p.underruns, 0);
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     map.complete(&buffer).unwrap();
     s.with_device(|d, _| {
         assert_eq!(d.reg(INTF0_TIMING_ENGINE_EN), 0);
@@ -246,12 +246,12 @@ fn uhd_monitor_beside_the_panel() {
         // The panel keeps its interrupts.
         assert_eq!(d.reg(INTR_EN), 1 << 26);
     });
-    s.run(panel.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(panel.commit(&s, &Frame::BLACK)).unwrap();
     // The path starts again.
-    s.run(c.start(&s, &frame)).unwrap();
-    s.run(c.finish(&s)).unwrap();
-    s.run(c.stop(&s)).unwrap();
-    s.run(panel.stop(&s)).unwrap();
+    s.go(c.start(&s, &frame)).unwrap();
+    s.go(c.finish(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
+    s.go(panel.stop(&s)).unwrap();
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn small_monitor_on_one_mixer() {
         ..Frame::BLACK
     };
     c.submit(&s, &frame).unwrap();
-    s.run(c.finish(&s)).unwrap();
+    s.go(c.finish(&s)).unwrap();
     s.with_device(|d, cx| {
         assert_eq!(d.sample_path(cx, 1, 639, 479), Some([1023, 1, 0]));
         assert_eq!(d.sample_path(cx, 1, 629, 479), Some([0; 3]));
@@ -286,7 +286,7 @@ fn small_monitor_on_one_mixer() {
     };
     let pipe = Error::Unsupported(Unsupported::Pipe);
     assert_eq!(c.submit(&s, &foreign), Err(pipe));
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
 }
 
 #[test]
@@ -309,8 +309,8 @@ fn monitor_events() {
     };
     assert_eq!(c.on_irq(&s, early), Ok(false));
     assert!(c.pending());
-    s.run(c.finish(&s)).unwrap();
-    assert_eq!(s.run(c.finish(&s)), Err(STATE));
+    s.go(c.finish(&s)).unwrap();
+    assert_eq!(s.go(c.finish(&s)), Err(STATE));
     let under = Blank {
         underrun: true,
         ..quiet
@@ -318,17 +318,17 @@ fn monitor_events() {
     assert_eq!(c.on_irq(&s, under), Err(Error::Device(Fault::Underrun)));
     assert_eq!(c.state(), Stage::Failed);
     assert_eq!(c.submit(&s, &Frame::BLACK), Err(STATE));
-    assert_eq!(s.run(c.start(&s, &Frame::BLACK)), Err(STATE));
-    s.run(c.stop(&s)).unwrap();
+    assert_eq!(s.go(c.start(&s, &Frame::BLACK)), Err(STATE));
+    s.go(c.stop(&s)).unwrap();
     assert_eq!(c.on_irq(&s, under), Ok(false));
     // Errors of the path's own clients only.
-    s.run(c.start(&s, &Frame::BLACK)).unwrap();
-    s.run(c.finish(&s)).unwrap();
+    s.go(c.start(&s, &Frame::BLACK)).unwrap();
+    s.go(c.finish(&s)).unwrap();
     s.with_device(|d, _| d.set(VBIF_XIN_SRC_ERR.at(1, qcom_sde13_model::BUS), 1 << 1));
     c.submit(&s, &Frame::BLACK).unwrap();
     s.with_device(|d, _| d.set(VBIF_XIN_SRC_ERR.at(1, qcom_sde13_model::BUS), 1 << 9));
-    assert_eq!(s.run(c.finish(&s)), Err(Error::Device(Fault::Bus(1 << 9))));
-    s.run(c.stop(&s)).unwrap();
+    assert_eq!(s.go(c.finish(&s)), Err(Error::Device(Fault::Bus(1 << 9))));
+    s.go(c.stop(&s)).unwrap();
 }
 
 #[test]
@@ -343,15 +343,15 @@ fn stalls() {
         let s = world();
         s.with_device(|d, _| d.inject(Some(stall)));
         let mut c = monitor(s.mmio(), settings(VGA, false)).unwrap();
-        timeout(s.run(c.start(&s, &Frame::BLACK)), wait);
+        timeout(s.go(c.start(&s, &Frame::BLACK)), wait);
         let mut w = writeback(s.mmio(), SETUP).unwrap();
-        timeout(s.run(w.start(&s)), wait);
+        timeout(s.go(w.start(&s)), wait);
         // Buffers stay with the device until the clients have stopped.
-        timeout(s.run(c.stop(&s)), wait);
+        timeout(s.go(c.stop(&s)), wait);
         assert_eq!(c.state(), Stage::Failed);
         s.with_device(|d, _| d.inject(None));
-        s.run(c.stop(&s)).unwrap();
-        s.run(w.stop(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
+        s.go(w.stop(&s)).unwrap();
         assert_eq!((c.state(), w.state()), (Stage::Stopped, Stage::Stopped));
     }
     for stall in [Stall::Flush, Stall::Frame] {
@@ -359,14 +359,14 @@ fn stalls() {
         let mut c = on(&s, VGA, false);
         s.with_device(|d, _| d.inject(Some(stall)));
         c.submit(&s, &Frame::BLACK).unwrap();
-        timeout(s.run(c.finish(&s)), Wait::Frame);
+        timeout(s.go(c.finish(&s)), Wait::Frame);
         assert!(c.pending());
         // Without a pixel clock the bus halt still ends the accesses.
-        s.run(c.stop(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
         assert!(!c.pending());
         s.with_device(|d, _| d.inject(None));
-        s.run(c.start(&s, &Frame::BLACK)).unwrap();
-        s.run(c.finish(&s)).unwrap();
+        s.go(c.start(&s, &Frame::BLACK)).unwrap();
+        s.go(c.finish(&s)).unwrap();
     }
 }
 
@@ -375,7 +375,7 @@ fn running_engine_is_not_taken_over() {
     let s = world();
     s.with_device(|d, _| d.set(INTF0_TIMING_ENGINE_EN, 1));
     let mut c = monitor(s.mmio(), settings(VGA, false)).unwrap();
-    assert_eq!(s.run(c.start(&s, &Frame::BLACK)), Err(BUSY));
+    assert_eq!(s.go(c.start(&s, &Frame::BLACK)), Err(BUSY));
     assert_eq!(c.state(), Stage::Attached);
 }
 
@@ -420,7 +420,7 @@ fn composition_in_memory() {
             image: &whole,
             rect: Rect::new(2, 1, 4, 3),
         };
-        s.run(c.write(&s, &frame, &target)).unwrap();
+        s.go(c.write(&s, &frame, &target)).unwrap();
         assert!(!c.pending());
         to.complete(&copy).unwrap();
         let at = |x: usize, y: usize| copy.read_u32_le(y * 256 + x * 4);
@@ -455,7 +455,7 @@ fn composition_in_memory() {
         assert_eq!(d.bus(VBIF_XINL_QOS_LVL_REMAP.at(15, 4)), 0x3300_0000);
         assert_eq!(d.bus(VBIF_IN_WR_LIM_CONF0.at(1, 4)), 0x20 << 16);
     });
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     s.with_device(|d, _| {
         assert_eq!(d.reg(WB_MUX), 15);
         assert_eq!(d.bus(VBIF_XIN_HALT_CTRL0), 1 << 6 | 1 << 14 | 1 << 15);
@@ -474,7 +474,7 @@ fn wide_composition_uses_both_mixers() {
         fills: &fills,
         ..Frame::BLACK
     };
-    s.run(c.write(&s, &frame, &Target::new(&whole))).unwrap();
+    s.go(c.write(&s, &frame, &Target::new(&whole))).unwrap();
     to.complete(&copy).unwrap();
     let at = |x: usize| copy.read_u32_le(12_000 + x * 4);
     assert_eq!(
@@ -503,8 +503,8 @@ fn writeback_order_and_faults() {
     let mut c = writeback(s.mmio(), SETUP).unwrap();
     assert_eq!(c.submit(&s, &Frame::BLACK, &target), Err(STATE));
     assert_eq!(c.poll(&s), Err(STATE));
-    s.run(c.start(&s)).unwrap();
-    assert_eq!(s.run(c.start(&s)), Err(STATE));
+    s.go(c.start(&s)).unwrap();
+    assert_eq!(s.go(c.start(&s)), Err(STATE));
     assert_eq!(c.poll(&s), Ok(false));
     let outside = Target {
         image: &whole,
@@ -524,25 +524,25 @@ fn writeback_order_and_faults() {
     c.submit(&s, &Frame::BLACK, &target).unwrap();
     assert_eq!(c.submit(&s, &Frame::BLACK, &target), Err(BUSY));
     assert!(c.pending());
-    s.run(c.stop(&s)).unwrap();
-    s.run(c.start(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
+    s.go(c.start(&s)).unwrap();
     assert!(matches!(
-        s.run(c.write(&s, &Frame::BLACK, &target)),
+        s.go(c.write(&s, &Frame::BLACK, &target)),
         Err(Error::Timeout {
             waiting_for: Wait::Frame,
             ..
         })
     ));
     s.with_device(|d, _| d.inject(None));
-    s.run(c.stop(&s)).unwrap();
-    s.run(c.start(&s)).unwrap();
-    s.run(c.write(&s, &Frame::BLACK, &target)).unwrap();
+    s.go(c.stop(&s)).unwrap();
+    s.go(c.start(&s)).unwrap();
+    s.go(c.write(&s, &Frame::BLACK, &target)).unwrap();
     s.with_device(|d, _| d.set(VBIF_XIN_SRC_ERR.at(1, qcom_sde13_model::BUS), 1 << 6));
     assert_eq!(
         c.submit(&s, &Frame::BLACK, &target),
         Err(Error::Device(Fault::Bus(1 << 6)))
     );
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     to.complete(&copy).unwrap();
 }
 
@@ -564,15 +564,15 @@ fn cancellation() {
             }
         }
         s.with_device(|d, _| d.inject(None));
-        s.run(c.stop(&s)).unwrap();
-        s.run(c.start(&s, &Frame::BLACK)).unwrap();
-        c.pending().then(|| s.run(c.finish(&s)).unwrap());
+        s.go(c.stop(&s)).unwrap();
+        s.go(c.start(&s, &Frame::BLACK)).unwrap();
+        c.pending().then(|| s.go(c.finish(&s)).unwrap());
         {
             let mut f = core::pin::pin!(c.stop(&s));
             assert!(hw::exec::step(f.as_mut()).is_pending());
         }
         assert_eq!(c.state(), Stage::Stopping);
-        s.run(c.stop(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
     }
     assert!(cuts > 0);
 }
@@ -636,9 +636,9 @@ fn lost_interrupt_enable() {
     );
     let mask = Err(Error::Device(Fault::InterruptMask));
     let mut c = monitor(&blocked, settings(VGA, false)).unwrap();
-    assert_eq!(s.run(c.start(&s, &Frame::BLACK)), mask);
+    assert_eq!(s.go(c.start(&s, &Frame::BLACK)), mask);
     let mut w = writeback(&blocked, SETUP).unwrap();
-    assert_eq!(s.run(w.start(&s)), mask);
+    assert_eq!(s.go(w.start(&s)), mask);
 }
 
 #[test]
@@ -662,8 +662,8 @@ fn compressed_sources() {
         ..Frame::BLACK
     };
     c.submit(&s, &frame).unwrap();
-    s.run(c.finish(&s)).unwrap();
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.finish(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
 }
 
 #[test]
@@ -687,4 +687,15 @@ fn path_futures() {
     size!("writeback start", w.start(&h));
     size!("writeback write", w.write(&h, &Frame::BLACK, &target));
     size!("writeback stop", w.stop(&h));
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

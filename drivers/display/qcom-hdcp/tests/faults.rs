@@ -60,7 +60,7 @@ fn cancel(polls: usize, repeater: bool) -> bool {
             c.start(&s).await?;
             c.authenticate(&s, &mut a).await
         });
-        s.run(core::future::poll_fn(|cx: &mut Context<'_>| {
+        s.go(core::future::poll_fn(|cx: &mut Context<'_>| {
             if left == 0 {
                 return Poll::Ready(false);
             }
@@ -71,9 +71,9 @@ fn cancel(polls: usize, repeater: bool) -> bool {
     if !ended {
         assert_eq!(c.session(), None);
     }
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     assert!(c.released());
-    s.run(async {
+    s.go(async {
         c.start(&s).await.unwrap();
         c.authenticate(&s, &mut a).await.unwrap();
         c.stop(&s).await.unwrap();
@@ -109,12 +109,12 @@ fn cancelled_release() {
         let mut a = wire(false);
         let mut scratch = Scratch::EMPTY;
         let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-        s.run(c.start(&s)).unwrap();
-        s.run(c.authenticate(&s, &mut a)).unwrap();
+        s.go(c.start(&s)).unwrap();
+        s.go(c.authenticate(&s, &mut a)).unwrap();
         let mut left = polls;
         ended = {
             let mut f = pin!(c.stop(&s));
-            s.run(core::future::poll_fn(|cx: &mut Context<'_>| {
+            s.go(core::future::poll_fn(|cx: &mut Context<'_>| {
                 if left == 0 {
                     return Poll::Ready(false);
                 }
@@ -123,7 +123,7 @@ fn cancelled_release() {
             }))
         };
         assert_eq!(c.session(), None);
-        s.run(c.stop(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
         assert!(c.released() && app.released());
         assert!(app.errors.is_empty(), "{:?}", app.errors);
         polls += 1;

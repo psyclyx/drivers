@@ -71,11 +71,11 @@ fn lost_setup_writes_block_scanout() {
         let s = Sim::new(Display::default(), DMA_BASE);
         let blocked = Faulty::new(s.mmio(), DropWrites { offset: r.offset });
         let mut c = bind(&blocked, CFG).unwrap();
-        s.run(c.reset(&s)).unwrap();
-        assert!(matches!(s.run(c.configure(&s)), Err(Error::Device(_))));
+        s.go(c.reset(&s)).unwrap();
+        assert!(matches!(s.go(c.configure(&s)), Err(Error::Device(_))));
         assert!(c.submit(&s, &Frame::BLACK).is_err());
         assert_eq!(c.state(), State::Failed);
-        s.run(c.stop(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
     }
 }
 
@@ -92,6 +92,17 @@ fn stuck_pacing_blocks_stop() {
     );
     let mut c = bind(&blocked, CFG).unwrap();
     assert!(c.handoff(&s).unwrap());
-    assert!(s.run(c.stop(&s)).is_err());
+    assert!(s.go(c.stop(&s)).is_err());
     assert_eq!(c.state(), State::Failed);
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

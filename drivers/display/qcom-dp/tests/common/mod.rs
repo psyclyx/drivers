@@ -29,8 +29,8 @@ pub fn world(monitor: Monitor, cfg: Config) -> (S, C) {
 }
 pub fn ready() -> (S, C) {
     let (s, mut c) = world(Monitor::new(BEST), config(Pin::C, false));
-    s.run(c.start(&s, &mut resources(&s))).unwrap();
-    s.run(c.probe(&s)).unwrap();
+    s.go(c.start(&s, &mut resources(&s))).unwrap();
+    s.go(c.probe(&s)).unwrap();
     (s, c)
 }
 pub fn video() -> Video {
@@ -43,10 +43,21 @@ pub fn video() -> Video {
     }
 }
 pub fn clean(s: &S, c: &mut C) {
-    s.run(c.stop(s, &mut resources(s))).unwrap();
+    s.go(c.stop(s, &mut resources(s))).unwrap();
     assert!(c.released());
     s.with_device(|b, _| {
         assert_eq!(b.held, Held::NONE);
         assert!(b.errors.is_empty(), "{:?}", b.errors);
     });
+}
+
+/// Every future ends within a minute of virtual time.
+pub trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

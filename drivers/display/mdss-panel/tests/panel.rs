@@ -126,19 +126,19 @@ fn batched_programs() {
     c.prepared(&s);
     let program = batch(&[0x15, 0, 0, 0, 0, 0, 2, 0x60, 4]);
     assert_eq!(
-        s.run(c.apply(&mut b, &s, program)),
+        s.go(c.apply(&mut b, &s, program)),
         Err(Error::Invalid(Invalid::State))
     );
-    s.run(c.enable(&mut b, &s)).unwrap();
+    s.go(c.enable(&mut b, &s)).unwrap();
     let last: Vec<_> = b.log.iter().map(|m| m.flags.last).collect();
     assert_eq!(last, [false, false, true, true, true]);
-    s.run(c.post_enable(&mut b, &s)).unwrap();
+    s.go(c.post_enable(&mut b, &s)).unwrap();
     assert_eq!(
-        s.run(c.apply(&mut b, &s, Set::EMPTY)),
+        s.go(c.apply(&mut b, &s, Set::EMPTY)),
         Err(Error::Invalid(Invalid::Empty))
     );
-    s.run(c.apply(&mut b, &s, program)).unwrap();
-    s.run(c.brightness(&mut b, &s, 0x666)).unwrap();
+    s.go(c.apply(&mut b, &s, program)).unwrap();
+    s.go(c.brightness(&mut b, &s, 0x666)).unwrap();
     let g = b.target::<Glass>(CHANNEL).unwrap();
     assert_eq!(g.vendor, [(8, vec![0xc8, 0x62])]);
     assert_eq!(g.panel.brightness, 0x666);
@@ -158,7 +158,7 @@ fn batched_programs() {
             Err(Error::Unsupported(Unsupported::Flags(flags)))
         );
     }
-    s.run(c.disable(&mut b, &s)).unwrap();
+    s.go(c.disable(&mut b, &s)).unwrap();
 }
 proptest! {
 #[test]
@@ -267,5 +267,16 @@ fn reset_waits_for_cancelled_panel_delays() {
         assert_eq!(b.log.len(), n);
         assert_eq!(reset.levels, [false, true]);
         assert_eq!(panel.state(), State::Prepared);
+    }
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
     }
 }

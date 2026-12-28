@@ -29,8 +29,8 @@ fn fingerprint_press_over_both_protocols() {
         spi.bus.target::<Panel>(0).unwrap().format = FORMAT.to_vec();
         let mut touch = Controller::new(syna_tcm_model::CLIENT, 16);
         let mut buf = [0; 2048];
-        s.run(touch.start(&mut spi, &s, &mut buf)).unwrap();
-        s.run(async {
+        s.go(touch.start(&mut spi, &s, &mut buf)).unwrap();
+        s.go(async {
             touch
                 .configure(&mut spi, &s, &mut buf, Processing::Firmware.setting())
                 .await?;
@@ -58,7 +58,7 @@ fn fingerprint_press_over_both_protocols() {
         let mut points = [0; 24];
         points[..6].copy_from_slice(&[0xe8, 0x03, 0xd0, 0x07, 0, 42]);
         p.queue(0x11, &report(0x80, [0; 6], points));
-        let Event::Touch(t, None) = s.run(touch.report(&mut spi, &s, &mut buf)).unwrap() else {
+        let Event::Touch(t, None) = s.go(touch.report(&mut spi, &s, &mut buf)).unwrap() else {
             panic!()
         };
         assert_eq!(t.frame.active(), 0);
@@ -132,5 +132,16 @@ proptest! {
                 .flat_map(u16::to_le_bytes).collect();
             prop_assert_eq!(&raw[..], &points[..]);
         }
+    }
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
     }
 }

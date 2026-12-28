@@ -34,8 +34,8 @@ type Engine = Controller<SimMmio<Display>, hw::Window<SimMmio<Display>>>;
 fn ready() -> (Sim<Display>, Engine) {
     let s = Sim::new(Display::default(), DMA_BASE);
     let mut c = bind(s.mmio(), CFG).unwrap();
-    s.run(c.reset(&s)).unwrap();
-    s.run(c.configure(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
+    s.go(c.configure(&s)).unwrap();
     (s, c)
 }
 fn rgb(w: u32, h: u32, addr: u64) -> Layer {
@@ -105,7 +105,7 @@ fn production_panel_register_image() {
         assert_eq!(d.bus(VBIF_XIN_HALT_CTRL0), 0);
         assert_eq!(d.forced(), 0);
     });
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     s.with_device(|d, _| {
         // The panel's signal joins after the first start.
         assert_eq!(d.active(INTF_TEAR_SYNC_CONFIG_VSYNC), 1 << 19 | 40);
@@ -177,7 +177,7 @@ fn composition_across_the_seam() {
     assert_eq!(c.submit(&s, &frame), Err(BUSY));
     assert_eq!(c.autorefresh(1), Err(BUSY));
     assert!(s.irq_asserted());
-    s.run(c.finish(&s)).unwrap();
+    s.go(c.finish(&s)).unwrap();
     assert!(!s.irq_asserted());
     assert_eq!(c.state(), State::Running);
     let wide = |v: u32| v << 2 | v >> 6;
@@ -201,12 +201,12 @@ fn composition_across_the_seam() {
         assert_eq!(d.active(LM_BLEND0_OP.at(3, STAGE)), 0x4000_0602);
         assert_eq!(d.active(LM_BLEND0_CONST_ALPHA.at(3, STAGE)), 0x03ff_0000);
     });
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     s.with_device(|d, cx| {
         assert_eq!(d.sample(cx, 636, 9), Some([0; 3]));
         assert_eq!(d.active(CTL_FETCH_PIPE_ACTIVE), 0);
     });
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     map.complete(&buffer).unwrap();
 }
 
@@ -243,7 +243,7 @@ fn deep_and_compressed_buffers() {
         },
         Plane::new(Pipe::Dma1, &deep_layer, 1),
     ];
-    s.run(c.commit(
+    s.go(c.commit(
         &s,
         &Frame {
             planes: &planes,
@@ -284,8 +284,8 @@ fn rejected_scenes_leave_the_registers_alone() {
     cfg.pipes = Pipes::NONE.with(Pipe::Dma0);
     let s = Sim::new(Display::default(), DMA_BASE);
     let mut c = bind(s.mmio(), cfg).unwrap();
-    s.run(c.reset(&s)).unwrap();
-    s.run(c.configure(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
+    s.go(c.configure(&s)).unwrap();
     let layer = rgb(16, 16, 4096);
     let mut wide = rgb(16, 16, 4096);
     wide.dst = Rect::new(0, 0, 32, 16);
@@ -376,7 +376,7 @@ fn rejected_configurations() {
     let s = Sim::new(Display::new(0xc000_0000), DMA_BASE);
     let mut c = bind(s.mmio(), CFG).unwrap();
     assert_eq!(
-        s.run(c.reset(&s)),
+        s.go(c.reset(&s)),
         Err(Error::Unsupported(Unsupported::Revision(0xc000_0000)))
     );
 }
@@ -389,11 +389,11 @@ fn refresh_change_between_frames() {
     slow.mode.clock_khz = 228_640;
     c.retime(&s, slow).unwrap();
     s.with_device(|d, _| assert_eq!(d.reg(INTF_TEAR_SYNC_CONFIG_VSYNC), 1 << 19 | 111));
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     c.retime(&s, LINK).unwrap();
     assert_eq!(c.timing().refresh, 165);
     s.with_device(|d, _| assert_eq!(d.reg(INTF_TEAR_SYNC_CONFIG_VSYNC), 3 << 19 | 40));
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     let mut other = LINK;
     other.lanes = 3;
     assert_eq!(
@@ -415,16 +415,16 @@ fn lifecycle_order() {
     let mut c = bind(s.mmio(), CFG).unwrap();
     assert_eq!(s.records().len(), 0);
     assert!(!c.handoff(&s).unwrap());
-    assert_eq!(s.run(c.configure(&s)), Err(STATE));
+    assert_eq!(s.go(c.configure(&s)), Err(STATE));
     assert_eq!(c.submit(&s, &Frame::BLACK), Err(STATE));
     assert_eq!(c.poll(&s), Err(STATE));
-    s.run(c.reset(&s)).unwrap();
-    s.run(c.configure(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
+    s.go(c.configure(&s)).unwrap();
     assert_eq!(c.autorefresh(1), Err(STATE));
-    assert_eq!(s.run(c.finish(&s)), Err(STATE));
-    assert_eq!(s.run(c.reset(&s)), Err(STATE));
-    s.run(c.stop(&s)).unwrap();
-    s.run(c.stop(&s)).unwrap();
+    assert_eq!(s.go(c.finish(&s)), Err(STATE));
+    assert_eq!(s.go(c.reset(&s)), Err(STATE));
+    s.go(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     s.with_device(|d, _| {
         assert_eq!(d.bus(VBIF_XIN_HALT_CTRL0), 0xe222);
         assert_eq!(d.reg(DSC_CTL.at(1, WRAPPER)), 15);
@@ -441,19 +441,19 @@ fn firmware_display_is_drained_before_reset() {
         d.set(CTL_FETCH_PIPE_ACTIVE, 1 << 17);
     });
     let mut c = bind(s.mmio(), CFG).unwrap();
-    assert_eq!(s.run(c.reset(&s)), Err(BUSY));
+    assert_eq!(s.go(c.reset(&s)), Err(BUSY));
     assert!(c.handoff(&s).unwrap());
-    assert_eq!(s.run(c.reset(&s)), Err(STATE));
-    s.run(c.stop(&s)).unwrap();
+    assert_eq!(s.go(c.reset(&s)), Err(STATE));
+    s.go(c.stop(&s)).unwrap();
     s.with_device(|d, _| {
         assert_eq!(d.bus(VBIF_XIN_HALT_CTRL0), 0xe222 | 1 << 4);
         assert_eq!(d.reg(CTL_FETCH_PIPE_ACTIVE), 0);
     });
-    s.run(c.reset(&s)).unwrap();
-    s.run(c.configure(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
+    s.go(c.configure(&s)).unwrap();
     // The client of the foreign pipe is not ours to release.
     s.with_device(|d, _| assert_eq!(d.bus(VBIF_XIN_HALT_CTRL0), 1 << 4));
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
 }
 
 #[test]
@@ -466,25 +466,25 @@ fn timeouts_and_recovery() {
         r => panic!("{r:?}"),
     };
     inject(Some(Stall::Reset));
-    timeout(s.run(c.reset(&s)), Wait::Reset);
+    timeout(s.go(c.reset(&s)), Wait::Reset);
     inject(None);
-    s.run(c.recover(&s)).unwrap();
-    s.run(c.stop(&s)).unwrap();
-    s.run(c.reset(&s)).unwrap();
+    s.go(c.recover(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
     inject(Some(Stall::Halt));
     s.with_device(|d, _| d.set(qcom_sde13::regs::VBIF_XIN_HALT_CTRL1.at(1, BUS), 0));
-    timeout(s.run(c.configure(&s)), Wait::Halt);
+    timeout(s.go(c.configure(&s)), Wait::Halt);
     inject(None);
     for stall in [Stall::Flush, Stall::Frame] {
-        s.run(c.recover(&s)).unwrap();
+        s.go(c.recover(&s)).unwrap();
         inject(Some(stall));
-        timeout(s.run(c.commit(&s, &Frame::BLACK)), Wait::Frame);
+        timeout(s.go(c.commit(&s, &Frame::BLACK)), Wait::Frame);
         assert!(c.pending());
         assert_eq!(c.state(), State::Failed);
         inject(None);
     }
-    s.run(c.recover(&s)).unwrap();
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.recover(&s)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
 }
 
 #[test]
@@ -500,31 +500,31 @@ fn faults_hold_the_frame() {
     // A late event cannot complete it.
     s.with_device(|d, _| d.raise(true, false, 0));
     assert_eq!(c.on_irq(&s, irq.take_irq().unwrap()), Ok(false));
-    s.run(c.recover(&s)).unwrap();
+    s.go(c.recover(&s)).unwrap();
     assert!(!c.pending());
 
     c.submit(&s, &Frame::BLACK).unwrap();
     s.with_device(|d, _| d.set(VBIF_XIN_SRC_ERR.at(1, BUS), 1 << 14 | 1));
-    assert_eq!(s.run(c.finish(&s)), Err(Error::Device(Fault::Bus(1 << 14))));
+    assert_eq!(s.go(c.finish(&s)), Err(Error::Device(Fault::Bus(1 << 14))));
     // The error of the foreign client stays for its owner.
     s.with_device(|d, _| assert_eq!(d.bus(VBIF_XIN_SRC_ERR), 1));
-    s.run(c.recover(&s)).unwrap();
+    s.go(c.recover(&s)).unwrap();
     s.with_device(|d, _| d.set(SSPP_UBWC_ERROR_STATUS.at(4, PIPE), 6));
     assert_eq!(
         c.submit(&s, &Frame::BLACK),
         Err(Error::Device(Fault::Compression(6)))
     );
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     s.with_device(|d, _| d.vanish());
-    assert_eq!(s.run(c.commit(&s, &Frame::BLACK)), Err(Error::Gone));
-    assert_eq!(s.run(c.stop(&s)), Err(Error::Gone));
+    assert_eq!(s.go(c.commit(&s, &Frame::BLACK)), Err(Error::Gone));
+    assert_eq!(s.go(c.stop(&s)), Err(Error::Gone));
 }
 
 #[test]
 fn cancelled_configuration_restarts() {
     let s = Sim::new(Display::default(), DMA_BASE);
     let mut c = bind(s.mmio(), CFG).unwrap();
-    s.run(c.reset(&s)).unwrap();
+    s.go(c.reset(&s)).unwrap();
     s.with_device(|d, _| d.inject(Some(Stall::Halt)));
     {
         let mut f = core::pin::pin!(c.configure(&s));
@@ -535,8 +535,8 @@ fn cancelled_configuration_restarts() {
         assert_eq!(d.forced(), 0x3f);
         d.inject(None);
     });
-    s.run(c.configure(&s)).unwrap();
-    s.run(c.commit(&s, &Frame::BLACK)).unwrap();
+    s.go(c.configure(&s)).unwrap();
+    s.go(c.commit(&s, &Frame::BLACK)).unwrap();
     s.with_device(|d, _| assert_eq!(d.forced(), 0));
 }
 
@@ -556,4 +556,15 @@ fn futures() {
     size!("commit", c.commit(&h, &Frame::BLACK));
     size!("stop", c.stop(&h));
     size!("recover", c.recover(&h));
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
+    }
 }

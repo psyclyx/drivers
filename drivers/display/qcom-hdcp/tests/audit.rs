@@ -47,7 +47,7 @@ async fn protect(s: &B, m: impl Mmio + Clone, app: &mut Trusted) -> core::result
 fn aux_registers() {
     let s = board(true);
     let mut app = trusted(true);
-    s.run(protect(&s, s.mmio(), &mut app)).unwrap();
+    s.go(protect(&s, s.mmio(), &mut app)).unwrap();
     assert!(app.released() && app.errors.is_empty(), "{:?}", app.errors);
     s.with_device(|b, _| {
         assert_eq!(b.errors, [] as [&str; 0]);
@@ -166,8 +166,8 @@ fn object_transport() {
     };
     let mut client = qcom_smcinvoke::Controller::new(s.alloc(8192, 4096), &mut table, cfg).unwrap();
     let mut monitor = Monitored::new(&s);
-    s.run(client.start(&mut monitor, &s)).unwrap();
-    s.run(client.open(&mut monitor, &s, UID)).unwrap();
+    s.go(client.start(&mut monitor, &s)).unwrap();
+    s.go(client.open(&mut monitor, &s, UID)).unwrap();
     let object = client.object(0).unwrap().unwrap();
     let first = monitor.firmware.commands.len();
     for Record { status, output, .. } in &app.trace {
@@ -188,7 +188,7 @@ fn object_transport() {
             object,
         };
         let mut c = Controller::new(remote, &mut scratch, Config::LINUX).unwrap();
-        s.run(async {
+        s.go(async {
             c.start(&s).await.unwrap();
             c.authenticate(&s, &mut a).await.unwrap();
             c.stop(&s).await.unwrap();
@@ -201,7 +201,7 @@ fn object_transport() {
         assert_eq!(u32::from(sent.header.operation.0), call.method);
         assert_eq!(sent.values, call.input);
     }
-    s.run(client.release(&mut monitor, &s, object)).unwrap();
-    s.run(client.stop(&mut monitor, &s)).unwrap();
+    s.go(client.release(&mut monitor, &s, object)).unwrap();
+    s.go(client.stop(&mut monitor, &s)).unwrap();
     assert!(monitor.firmware.idle());
 }

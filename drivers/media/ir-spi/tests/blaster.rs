@@ -34,7 +34,7 @@ fn a_key_arrives_at_the_receiver() {
     let mut buffer = vec![0xff; m.size(&pattern).unwrap() + 3];
     let burst = m.encode(&pattern, &mut buffer).unwrap();
     let mut ir = Blaster::new(CLIENT);
-    s.run(ir.send(&mut spi, &s, burst)).unwrap();
+    s.go(ir.send(&mut spi, &s, burst)).unwrap();
     assert_eq!(ir.state(), State::Ready);
     assert_eq!(spi.bus.messages.len(), 1);
     let r = spi.bus.target::<Receiver>(0).unwrap();
@@ -94,20 +94,20 @@ fn an_interrupted_burst_must_be_darkened() {
     let mut ir = Blaster::new(CLIENT);
     spi.inject(Break::FailAfter(2));
     assert!(matches!(
-        s.run(ir.send(&mut spi, &s, burst)),
+        s.go(ir.send(&mut spi, &s, burst)),
         Err(Error::Device(Fault::Bus(_)))
     ));
     assert_eq!(ir.state(), State::Failed);
     assert!(spi.bus.target::<Receiver>(0).unwrap().lit());
     assert_eq!(
-        s.run(ir.send(&mut spi, &s, burst)),
+        s.go(ir.send(&mut spi, &s, burst)),
         Err(Error::Invalid(Invalid::State))
     );
-    s.run(ir.quiet(&mut spi, &s)).unwrap();
+    s.go(ir.quiet(&mut spi, &s)).unwrap();
     assert!(!spi.bus.target::<Receiver>(0).unwrap().lit());
-    s.run(ir.send(&mut spi, &s, burst)).unwrap();
+    s.go(ir.send(&mut spi, &s, burst)).unwrap();
     spi.vanish();
-    let gone = s.run(ir.send(&mut spi, &s, burst)).unwrap_err();
+    let gone = s.go(ir.send(&mut spi, &s, burst)).unwrap_err();
     assert_eq!((gone, gone.kind()), (Error::Gone, Kind::Gone));
     assert_eq!(ir.state(), State::Failed);
 }
@@ -174,5 +174,16 @@ proptest! {
             prop_assert_eq!(mark.lit, lit as usize);
             time += u64::from(on + off);
         }
+    }
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
     }
 }

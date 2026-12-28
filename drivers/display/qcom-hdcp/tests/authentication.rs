@@ -81,7 +81,7 @@ fn receiver_list_changes() {
     let (mut app, mut a) = (trusted(true), wire(true));
     let mut scratch = Scratch::EMPTY;
     let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-    s.run(async {
+    s.go(async {
         c.start(&s).await.unwrap();
         c.authenticate(&s, &mut a).await.unwrap();
         assert_eq!(c.check(&s, &mut a).await, Ok(Action::Unchanged));
@@ -106,18 +106,18 @@ fn receiver_list_changes() {
 fn support() {
     let s = world();
     let mut a = wire(false);
-    assert_eq!(s.run(capable(&mut a, &s)), Ok(true));
+    assert_eq!(s.go(capable(&mut a, &s)), Ok(true));
     a.receiver.bytes.set(modern::RX_CAPS, 1);
-    assert_eq!(s.run(capable(&mut a, &s)), Ok(false));
+    assert_eq!(s.go(capable(&mut a, &s)), Ok(false));
     for keys in [true, false] {
         let mut app = trusted(false);
         app.keys = keys;
         let mut scratch = Scratch::EMPTY;
         let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-        assert_eq!(s.run(c.provisioned(&s)), Ok(keys));
+        assert_eq!(s.go(c.provisioned(&s)), Ok(keys));
         assert_eq!((c.state(), c.version()), (State::Stopped, VERSION));
-        s.run(c.start(&s)).unwrap();
-        s.run(c.stop(&s)).unwrap();
+        s.go(c.start(&s)).unwrap();
+        s.go(c.stop(&s)).unwrap();
         assert!(app.released() && app.errors.is_empty());
     }
 }
@@ -168,7 +168,7 @@ fn a_refused_release_can_be_repeated() {
         app.faults.push(Bad::Refuse(method, 5));
         let mut scratch = Scratch::EMPTY;
         let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-        s.run(async {
+        s.go(async {
             c.start(&s).await.unwrap();
             c.authenticate(&s, &mut a).await.unwrap();
             assert!(c.stop(&s).await.is_err());
@@ -234,10 +234,10 @@ fn wrong_answers() {
     app.faults.push(Bad::Short(Method::StartAuth));
     let mut scratch = Scratch::EMPTY;
     let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-    s.run(c.start(&s)).unwrap();
-    assert!(s.run(c.authenticate(&s, &mut a)).is_err());
+    s.go(c.start(&s)).unwrap();
+    assert!(s.go(c.authenticate(&s, &mut a)).is_err());
     assert_eq!((c.state(), c.released()), (State::Failed, false));
-    assert!(s.run(c.stop(&s)).is_err());
+    assert!(s.go(c.stop(&s)).is_err());
 }
 #[test]
 fn repetitions_end() {
@@ -255,8 +255,8 @@ fn repetitions_end() {
         };
         let mut scratch = Scratch::EMPTY;
         let mut c = Controller::new(&mut app, &mut scratch, cfg).unwrap();
-        s.run(c.start(&s)).unwrap();
-        let r = s.run(c.authenticate(&s, &mut a));
+        s.go(c.start(&s)).unwrap();
+        let r = s.go(c.authenticate(&s, &mut a));
         assert_eq!(r, Err(Fault::Rounds.into()));
         assert!(c.released() && app.released());
     }
@@ -316,16 +316,13 @@ fn content_type_and_settings() {
     let (mut app, mut a) = (trusted(false), wire(false));
     let mut scratch = Scratch::EMPTY;
     let mut c = Controller::new(&mut app, &mut scratch, cfg).unwrap();
-    assert_eq!(s.run(c.stop(&s)), Ok(()));
-    assert_eq!(
-        s.run(c.authenticate(&s, &mut a)),
-        Err(Invalid::State.into())
-    );
-    assert_eq!(s.run(c.check(&s, &mut a)), Err(Invalid::State.into()));
-    s.run(c.start(&s)).unwrap();
-    s.run(c.authenticate(&s, &mut a)).unwrap();
+    assert_eq!(s.go(c.stop(&s)), Ok(()));
+    assert_eq!(s.go(c.authenticate(&s, &mut a)), Err(Invalid::State.into()));
+    assert_eq!(s.go(c.check(&s, &mut a)), Err(Invalid::State.into()));
+    s.go(c.start(&s)).unwrap();
+    s.go(c.authenticate(&s, &mut a)).unwrap();
     assert_eq!(a.receiver.streams, [1]);
-    s.run(c.stop(&s)).unwrap();
+    s.go(c.stop(&s)).unwrap();
     for cfg in [
         Config {
             rounds: 0,
@@ -355,7 +352,7 @@ fn broken_transport() {
             app.faults.push(Bad::Broken(n, kind));
             let mut scratch = Scratch::EMPTY;
             let mut c = Controller::new(&mut app, &mut scratch, Config::LINUX).unwrap();
-            let r = s.run(async {
+            let r = s.go(async {
                 c.start(&s).await?;
                 c.authenticate(&s, &mut a).await?;
                 c.stop(&s).await

@@ -18,11 +18,11 @@ use qcom_dp_model::{Fault as Bad, Held, Monitor, checksum, link, resources};
 fn picture_on_four_lanes() {
     let (s, mut c) = ready();
     let mut block = [0; 128];
-    s.run(c.read_edid(&s, 0, &mut block)).unwrap();
+    s.go(c.read_edid(&s, 0, &mut block)).unwrap();
     assert_eq!(block, qcom_dp_model::display());
-    let t = s.run(c.train(&s, &mut resources(&s))).unwrap();
+    let t = s.go(c.train(&s, &mut resources(&s))).unwrap();
     assert_eq!((t.link, t.trials, t.drive), (BEST, 1, Drive::ZERO));
-    s.run(c.start_video(&s, &mut resources(&s), video()))
+    s.go(c.start_video(&s, &mut resources(&s), video()))
         .unwrap();
     assert_eq!(c.state(), State::Running);
     s.with_device(|b, _| {
@@ -47,14 +47,14 @@ fn picture_on_four_lanes() {
         assert_eq!(b.monitor.get(d::FEC_STATUS), 1);
     });
     assert_eq!(c.trouble().unwrap(), Trouble::default());
-    s.run(c.stop_video(&s, &mut resources(&s))).unwrap();
+    s.go(c.stop_video(&s, &mut resources(&s))).unwrap();
     assert_eq!(s.with_device(|b, _| b.held.pixel), None);
-    s.run(c.sink_power(&s, false)).unwrap();
+    s.go(c.sink_power(&s, false)).unwrap();
     clean(&s, &mut c);
     // The same owner starts again.
-    s.run(c.start(&s, &mut resources(&s))).unwrap();
-    s.run(c.probe(&s)).unwrap();
-    s.run(c.train(&s, &mut resources(&s))).unwrap();
+    s.go(c.start(&s, &mut resources(&s))).unwrap();
+    s.go(c.probe(&s)).unwrap();
+    s.go(c.train(&s, &mut resources(&s))).unwrap();
     clean(&s, &mut c);
 }
 
@@ -63,9 +63,9 @@ fn picture_on_four_lanes() {
 fn shared_connector() {
     for (flipped, power, mode) in [(false, 0x75, 0x5c), (true, 0x6d, 0x4c)] {
         let (s, mut c) = world(Monitor::new(BEST), config(Pin::D, flipped));
-        s.run(c.start(&s, &mut resources(&s))).unwrap();
-        s.run(c.probe(&s)).unwrap();
-        let t = s.run(c.train(&s, &mut resources(&s))).unwrap();
+        s.go(c.start(&s, &mut resources(&s))).unwrap();
+        s.go(c.probe(&s)).unwrap();
+        let t = s.go(c.train(&s, &mut resources(&s))).unwrap();
         assert_eq!(t.link.lanes, Lanes::Two);
         s.with_device(|b, _| {
             assert!(!b.requests.contains(&Request::Exclusive));
@@ -78,7 +78,7 @@ fn shared_connector() {
         // 4K at 60 Hz with 24 bits needs four lanes at 5.4 Gbit/s or two
         // at 8.1, which carry 12.7 Gbit/s with error correction.
         assert_eq!(
-            s.run(c.start_video(&s, &mut resources(&s), video())),
+            s.go(c.start_video(&s, &mut resources(&s), video())),
             Err(Error::Invalid(Invalid::Bandwidth))
         );
         assert_eq!(c.state(), State::Trained);
@@ -93,9 +93,9 @@ fn every_rate_and_lane_count() {
             let mut cfg = config(Pin::E, true);
             cfg.source = link(rate, lanes);
             let (s, mut c) = world(Monitor::new(BEST), cfg);
-            s.run(c.start(&s, &mut resources(&s))).unwrap();
-            s.run(c.probe(&s)).unwrap();
-            let t = s.run(c.train(&s, &mut resources(&s))).unwrap();
+            s.go(c.start(&s, &mut resources(&s))).unwrap();
+            s.go(c.probe(&s)).unwrap();
+            let t = s.go(c.train(&s, &mut resources(&s))).unwrap();
             assert_eq!(t.link, cfg.source);
             let rail = s.with_device(|b, _| b.held.rail);
             assert_eq!(rail, rate == Rate::Hbr3);
@@ -112,7 +112,7 @@ fn fallback() {
     let run = |edit: fn(&mut Monitor)| {
         let (s, mut c) = ready();
         s.with_device(|b, _| edit(&mut b.monitor));
-        let r = s.run(c.train(&s, &mut resources(&s)));
+        let r = s.go(c.train(&s, &mut resources(&s)));
         assert_eq!(
             c.state(),
             if r.is_ok() {
@@ -165,7 +165,7 @@ fn aux_errors() {
     let mut b = [0; 1];
     // Refused twice, then answered.
     s.with_device(|m, _| m.faults = vec![Bad::Reply(2, 1 << 12)]);
-    s.run(c.dpcd_read(&s, d::REV, &mut b)).unwrap();
+    s.go(c.dpcd_read(&s, d::REV, &mut b)).unwrap();
     assert_eq!(b, [0x14]);
     for (bits, fault) in [
         (1 << 12, AuxFault::Refused),
@@ -175,12 +175,12 @@ fn aux_errors() {
     ] {
         s.with_device(|m, _| m.faults = vec![Bad::Reply(3, bits)]);
         assert_eq!(
-            s.run(c.dpcd_read(&s, d::REV, &mut b)),
+            s.go(c.dpcd_read(&s, d::REV, &mut b)),
             Err(Error::Device(Fault::Aux(fault)))
         );
     }
     s.with_device(|m, _| m.faults = vec![Bad::Hang]);
-    let r = s.run(c.dpcd_read(&s, d::REV, &mut b));
+    let r = s.go(c.dpcd_read(&s, d::REV, &mut b));
     assert!(matches!(
         r,
         Err(Error::Timeout {
@@ -189,12 +189,12 @@ fn aux_errors() {
         })
     ));
     s.with_device(|m, _| m.faults.clear());
-    s.run(c.dpcd_read(&s, d::REV, &mut b)).unwrap();
+    s.go(c.dpcd_read(&s, d::REV, &mut b)).unwrap();
     assert_eq!(outcome(0, true), None);
     assert_eq!(outcome(1 << 24, true), None);
     assert_eq!(outcome(1 << 3 | 1 << 18, true), Some(Ok(())));
     assert!(
-        s.run(c.dpcd_write(&s, 0x10_0000, &b))
+        s.go(c.dpcd_write(&s, 0x10_0000, &b))
             .is_err_and(|e| e == Invalid::Message.into())
     );
     clean(&s, &mut c);
@@ -215,15 +215,15 @@ fn edid_segments() {
     s.with_device(|m, _| m.monitor.edid.clone_from(&blocks));
     let mut b = [0; 128];
     for n in [0u8, 1, 3] {
-        s.run(c.read_edid(&s, n, &mut b)).unwrap();
+        s.go(c.read_edid(&s, n, &mut b)).unwrap();
         assert_eq!(b, blocks[usize::from(n)]);
     }
     assert_eq!(
-        s.run(c.read_edid(&s, 2, &mut b)),
+        s.go(c.read_edid(&s, 2, &mut b)),
         Err(Error::Device(Fault::Edid(2)))
     );
     assert_eq!(
-        s.run(c.read_edid(&s, 9, &mut b)),
+        s.go(c.read_edid(&s, 9, &mut b)),
         Err(Error::Device(Fault::Aux(AuxFault::Refused)))
     );
     clean(&s, &mut c);
@@ -233,16 +233,16 @@ fn edid_segments() {
 #[test]
 fn attention() {
     let (s, mut c) = ready();
-    s.run(c.train(&s, &mut resources(&s))).unwrap();
+    s.go(c.train(&s, &mut resources(&s))).unwrap();
     s.with_device(|b, _| {
         b.monitor.drop_link();
         b.faults = vec![Bad::Pattern];
     });
-    s.run(c.start_video(&s, &mut resources(&s), video()))
+    s.go(c.start_video(&s, &mut resources(&s), video()))
         .unwrap();
-    assert!(!s.run(c.maintain(&s)).unwrap());
+    assert!(!s.go(c.maintain(&s)).unwrap());
     s.with_device(|b, _| b.monitor.drop_link());
-    assert!(s.run(c.maintain(&s)).unwrap());
+    assert!(s.go(c.maintain(&s)).unwrap());
     assert_eq!(c.video(), Some(video()));
     s.with_device(|b, _| {
         b.set(regs::DP_DP_HPD_INT_STATUS, 0x4000_0002);
@@ -263,7 +263,7 @@ fn attention() {
         b.monitor.drop_link();
         b.monitor.limits.lanes = 1;
     });
-    assert_eq!(s.run(c.maintain(&s)), Err(Error::Device(Fault::Retrain)));
+    assert_eq!(s.go(c.maintain(&s)), Err(Error::Device(Fault::Retrain)));
     assert_eq!(c.state(), State::Failed);
     clean(&s, &mut c);
 }
@@ -279,7 +279,7 @@ fn refused_requests() {
     ] {
         let (s, mut c) = world(Monitor::new(BEST), config(Pin::C, false));
         s.with_device(|b, _| b.faults = vec![Bad::Refuse(r)]);
-        let got = s.run(async {
+        let got = s.go(async {
             let mut op = resources(&s);
             c.start(&s, &mut op).await?;
             c.probe(&s).await?;
@@ -303,7 +303,7 @@ fn stuck_hardware() {
             b.faults = vec![fault];
             b.monitor.deaf = true;
         });
-        let got = s.run(async {
+        let got = s.go(async {
             let mut op = resources(&s);
             c.train(&s, &mut op).await?;
             c.start_video(&s, &mut op, video()).await?;
@@ -338,15 +338,15 @@ fn rejected_configurations() {
     assert!(Controller::new(nop(), nop(), cfg).is_err());
 
     let (s, mut c) = world(Monitor::new(BEST), good);
-    assert!(s.run(c.probe(&s)).is_err());
-    assert!(s.run(c.train(&s, &mut resources(&s))).is_err());
-    s.run(c.start(&s, &mut resources(&s))).unwrap();
-    assert!(s.run(c.start(&s, &mut resources(&s))).is_err());
+    assert!(s.go(c.probe(&s)).is_err());
+    assert!(s.go(c.train(&s, &mut resources(&s))).is_err());
+    s.go(c.start(&s, &mut resources(&s))).unwrap();
+    assert!(s.go(c.start(&s, &mut resources(&s))).is_err());
     // A dock without a monitor.
     s.with_device(|b, _| b.monitor.write(d::SINK_COUNT, &[0]));
-    s.run(c.probe(&s)).unwrap();
+    s.go(c.probe(&s)).unwrap();
     assert_eq!(
-        s.run(c.train(&s, &mut resources(&s))),
+        s.go(c.train(&s, &mut resources(&s))),
         Err(Error::Unsupported(Unsupported::Empty))
     );
     clean(&s, &mut c);
@@ -366,7 +366,7 @@ fn rejected_configurations() {
 #[test]
 fn foreign_phy() {
     let (s, mut c) = world(Monitor::new(BEST), config(Pin::C, false));
-    let r = s.run(c.start(&s, &mut async |r| {
+    let r = s.go(c.start(&s, &mut async |r| {
         s.with_device(|b, cx| {
             let ok = b.resource(cx.now(), r);
             b.phy_set(regs::DP_PHY_REVISION_ID.at(3, 4), 0x50);

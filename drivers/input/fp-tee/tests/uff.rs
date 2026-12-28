@@ -11,10 +11,10 @@ fn power_reset_holds_the_sensor_after_the_supply() {
     config.timeouts = Timeouts::UFF;
     let mut c = Controller::new(config).unwrap();
     let mut m = Model::default();
-    s.run(c.start(&mut m.power(), &s)).unwrap();
+    s.go(c.start(&mut m.power(), &s)).unwrap();
     // Rails 7, settle 30, pulse 5 and recovery 10.
     let start = s.now();
-    s.run(c.cycle(&mut m.power(), &s)).unwrap();
+    s.go(c.cycle(&mut m.power(), &s)).unwrap();
     // Off 30 and 50, on 7 and 30, hold 10, recovery 3.
     assert_eq!(s.now() - start, ms(130));
     assert_eq!(c.state(), State::Running);
@@ -26,7 +26,7 @@ fn power_reset_holds_the_sensor_after_the_supply() {
     assert!(s.run_within(ms(126), c.cycle(&mut m.power(), &s)).is_none());
     assert!(!m.pins.reset);
     assert_eq!(m.pins.writes.len(), writes + 3);
-    s.run(c.shutdown(&mut m.power(), &s)).unwrap();
+    s.go(c.shutdown(&mut m.power(), &s)).unwrap();
     assert_eq!(c.state(), State::Stopped);
 }
 
@@ -52,5 +52,16 @@ fn records_match_the_kernel_layout() {
         (Notice::Grip(true), (5, 12)),
     ] {
         assert_eq!(notice.code(), code);
+    }
+}
+
+/// Every future ends within a minute of virtual time.
+trait Bounded {
+    fn go<F: Future>(&self, f: F) -> F::Output;
+}
+impl<D: sim::Device> Bounded for Sim<D> {
+    fn go<F: Future>(&self, f: F) -> F::Output {
+        self.run_within(core::time::Duration::from_secs(60), f)
+            .expect("bounded")
     }
 }
