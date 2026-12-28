@@ -17,11 +17,11 @@ pub struct Revision {
 }
 
 impl Revision {
-    /// linux: `ufs_qcom_get_controller_revision()`. The QMP v3
-    /// integration requires QUniPro (v2 or later).
+    /// linux: `ufs_qcom_get_controller_revision()`. Every PHY here
+    /// requires QUniPro (v2 or later).
     pub fn decode(v: u32) -> Result<Self> {
         let major = (v >> 28) as u8;
-        if !(2..=4).contains(&major) {
+        if major < 2 {
             return Err(Unsupported::Revision(v).into());
         }
         Ok(Self {
@@ -74,11 +74,12 @@ impl Timers {
             150_000_000 => 6,
             201_500_000 => 8,
             300_000_000 => 12,
+            403_000_000 => 16,
             _ => return Err(Invalid::Clock(r.unipro).into()),
         };
         let (bits, shift) = match rev.major {
             2 | 3 => (0xff, 0),
-            4 => (0xfff, 16),
+            4.. => (0xfff, 16),
             _ => return Err(Unsupported::Revision(u32::from(rev.major)).into()),
         };
         let cycles = r.unipro.div_ceil(1_000_000);
@@ -90,7 +91,7 @@ impl Timers {
             cycles: cycles << shift,
             mask: (bits << shift) | CORE_CLK_DIV_EN,
             cycles_40ns: (shift != 0).then_some(cycles_40ns),
-            dme_gating: rev.major == 3 || (rev.major == 4 && (rev.minor != 0 || rev.step != 0)),
+            dme_gating: rev.major >= 3 && (rev.major, rev.minor, rev.step) != (4, 0, 0),
         })
     }
 

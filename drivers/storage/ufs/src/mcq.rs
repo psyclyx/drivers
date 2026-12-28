@@ -37,6 +37,8 @@ use crate::ucd::UcdPool;
 use crate::wire::upiu::{self, RequestUpiu, SENSE_SIZE};
 use crate::wire::utrd::{CQE_SIZE, CqEntry, DataDirection, LIST_ALIGN, UTRD_SIZE};
 
+mod ice;
+
 /// Byte offsets (in the BAR) of one queue's register blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct McqRegs {
@@ -138,6 +140,8 @@ pub struct HwQueue<M, D> {
     cq: D,
     cq_head: u32,
     ucds: UcdPool<D>,
+    ice: Option<qcom_ice::Profile>,
+    slots: qcom_ice::keys::Slots,
     /// Data-path tags reserved, as indices from `base` (index 0, the
     /// device-management tag, is not usable here).
     tags: TagSet<u64>,
@@ -218,6 +222,8 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
             cq,
             cq_head: 0,
             ucds,
+            ice: None,
+            slots: qcom_ice::keys::Slots::external(),
             tags: TagSet::with_usable(all.usable() & !1),
             issued: 0,
             luns: [0; 64],
@@ -335,6 +341,7 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
 
     /// Stop issuing (the controller was disabled).
     pub fn set_stopped(&mut self) {
+        self.slots.reset();
         self.running = false;
     }
 
@@ -356,6 +363,22 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
         }
         let u = upiu::command(lun, tag.0, flags, cmd.data_len, cmd.cdb.as_bytes());
         self.issue_upiu(b, tag, &u, &[], dir, segments)
+    }
+
+    // The index of a reserved tag that can be issued now.
+    #[inline(always)]
+    fn submission(&self, tag: Tag) -> Result<u32, IssueError> {
+        let i = self.index(tag).ok_or(IssueError::TagOutOfRange)?;
+        if !self.tags.is_reserved(i as u8) {
+            return Err(IssueError::NotReserved);
+        }
+        if self.issued & (1 << i) != 0 {
+            return Err(IssueError::TagBusy);
+        }
+        if !self.running {
+            return Err(IssueError::NotRunning);
+        }
+        Ok(i)
     }
 
     #[inline(always)]
@@ -644,22 +667,12 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
         dir: DataDirection,
         segments: &[Segment],
     ) -> Result<(), IssueError> {
-        let i = self.index(tag).ok_or(IssueError::TagOutOfRange)?;
-        let bit = 1u64 << i;
-        if !self.tags.is_reserved(i as u8) {
-            return Err(IssueError::NotReserved);
-        }
-        if self.issued & bit != 0 {
-            return Err(IssueError::TagBusy);
-        }
-        if !self.running {
-            return Err(IssueError::NotRunning);
-        }
+        let i = self.submission(tag)?;
         let prdt = self.ucds.prepare(i, upiu, data, segments)?;
         let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
         self.push(b, &utrd)?;
         self.luns[i as usize] = upiu[2];
-        self.issued |= bit;
+        self.issued |= 1 << i;
         Ok(())
     }
 

@@ -112,6 +112,10 @@ pub mod attr {
     pub const PA_TXHSADAPTTYPE: u16 = 0x15d4;
     /// No adaptation (gears below HS-G4).
     pub const PA_NO_ADAPT: u32 = 3;
+    /// Initial adaptation (HS-G4 and faster).
+    pub const PA_INITIAL_ADAPT: u32 = 1;
+    /// `PA_TX_HSG1_SYNC_LENGTH`.
+    pub const PA_TX_HSG1_SYNC_LENGTH: u16 = 0x1552;
     /// `DME_LOCALFC0PROTECTIONTIMEOUTVAL`.
     pub const DME_LOCALFC0PROTECTIONTIMEOUTVAL: u16 = 0xD041;
     /// `DME_LOCALTC0REPLAYTIMEOUTVAL`.

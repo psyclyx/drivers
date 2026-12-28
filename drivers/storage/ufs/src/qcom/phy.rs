@@ -1,13 +1,16 @@
-//! Qualcomm QMP v3 UFS M-PHY. One independent mapping, with 0x400
-//! between TX or RX slices. Offsets and analogue trim values from
-//! `drivers/phy/qualcomm/phy-qcom-ufs-qmp-v3.h`.
+//! Qualcomm QMP UFS M-PHY. One independent mapping per PHY.
 //!
-//! The second lane shares its calibration with lane 0. The PCS
-//! multi-lane latch sits between the CDR and offset trim writes.
-//! Series B overrides only the VCO map, after both lanes.
+//! [`Generation`] picks the register layout, the calibration tables and
+//! the supplies. The reset, SERDES start and lock sequence is shared.
+//!
+//! QMP v3 has 0x400 between TX or RX slices. Offsets and analogue trim
+//! values are from `drivers/phy/qualcomm/phy-qcom-ufs-qmp-v3.h`. The
+//! second lane shares its calibration with lane 0. The PCS multi-lane
+//! latch sits between the CDR and offset trim writes. Series B overrides
+//! only the VCO map, after both lanes. QMP v4 of SM8850 is in [`canoe`].
 
 use super::{
-    Timeouts, read,
+    Gate, Timeouts, read,
     regs::{PHY_SOFT_RESET, REG_UFS_CFG1},
     update,
 };
@@ -16,6 +19,101 @@ use crate::{
     platform::{Limits, Series},
 };
 use hw::{Barrier, Fence, Hal, Mmio, Reg, wait};
+
+pub mod canoe;
+
+/// PHY generation, fixed by the SoC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Generation {
+    /// QMP v3 (`qcom,ufs-phy-qmp-v3`), through HS-G3.
+    V3,
+    /// QMP v4 of SM8850 (`qcom,ufs-phy-qmp-v4-canoe`), through HS-G5.
+    V4Canoe,
+}
+
+// Registers used outside calibration.
+struct Layout {
+    power: Reg<u32>,
+    line_cfg: Reg<u32>,
+    start: Reg<u32>,
+    ready: Reg<u32>,
+}
+
+impl Generation {
+    const fn layout(self) -> Layout {
+        match self {
+            Self::V3 => Layout {
+                power: UFS_PHY_POWER_DOWN_CONTROL,
+                line_cfg: UFS_PHY_LINECFG_DISABLE,
+                start: UFS_PHY_PHY_START,
+                ready: UFS_PHY_PCS_READY_STATUS,
+            },
+            Self::V4Canoe => Layout {
+                power: canoe::regs::UFS_PHY_POWER_DOWN_CONTROL,
+                line_cfg: canoe::regs::UFS_PHY_LINECFG_DISABLE,
+                start: canoe::regs::UFS_PHY_PHY_START,
+                ready: canoe::regs::UFS_PHY_PCS_READY_STATUS,
+            },
+        }
+    }
+
+    /// Fastest gear with a calibration table.
+    #[must_use]
+    pub const fn max_gear(self) -> u8 {
+        match self {
+            Self::V3 => 3,
+            Self::V4Canoe => 5,
+        }
+    }
+
+    /// Host revisions this PHY is paired with. The vendor driver treats
+    /// every revision from 6 on alike.
+    #[must_use]
+    pub const fn serves(self, major: u8) -> bool {
+        match self {
+            Self::V3 => matches!(major, 2..=4),
+            Self::V4Canoe => major >= 6,
+        }
+    }
+
+    /// Supplies and clocks in the order they come up, before the symbol
+    /// clocks. linux: `ufs_qcom_phy_power_on()` and
+    /// `ufs_qcom_phy_enable_ref_clk()`.
+    #[must_use]
+    pub const fn supplies(self) -> &'static [Gate] {
+        match self {
+            Self::V3 => &[
+                Gate::Analog,
+                Gate::Pll,
+                Gate::Interface,
+                Gate::ReferenceSource,
+                Gate::ReferenceParent,
+                Gate::Reference,
+                Gate::Auxiliary,
+                Gate::Pad,
+            ],
+            Self::V4Canoe => &[
+                Gate::Qref,
+                Gate::Refgen,
+                Gate::Analog,
+                Gate::Domain,
+                Gate::Pll,
+                Gate::QrefClock,
+                Gate::ReferenceSource,
+                Gate::Auxiliary,
+                Gate::Pad,
+            ],
+        }
+    }
+
+    /// The gate that makes the PHY's own power control reachable.
+    pub(super) const fn power_gate(self) -> usize {
+        match self {
+            Self::V3 => 0,
+            Self::V4Canoe => 3,
+        }
+    }
+}
 
 /// Register names for tracing and the device model.
 pub mod regs {
@@ -271,28 +369,76 @@ const PCS: &[(Reg<u32>, u8)] = &[
     (UFS_PHY_RX_MIN_HIBERN8_TIME, 0xff),
 ];
 
-/// The QMP v3 PHY and its register mapping. Supply the full block,
-/// starting at QSERDES COM, to [`QmpV3::new`].
-pub struct QmpV3<M>(M);
+/// The PHY and its register mapping. Supply the full block, starting at
+/// QSERDES COM, to [`Qmp::new`].
+pub struct Qmp<M> {
+    mmio: M,
+    generation: Generation,
+    lanes: u8,
+}
 
-impl<M: Mmio> QmpV3<M> {
+impl<M: Mmio> Qmp<M> {
     /// Acquire the mapping without changing power, clocks or reset.
-    pub const fn new(mmio: M) -> Self {
-        Self(mmio)
+    pub const fn new(mmio: M, generation: Generation, lanes: u8) -> Self {
+        Self {
+            mmio,
+            generation,
+            lanes,
+        }
+    }
+
+    /// Which tables apply.
+    pub const fn generation(&self) -> Generation {
+        self.generation
     }
 
     /// Release the mapping after power-down.
     pub fn into_inner(self) -> M {
-        self.0
+        self.mmio
     }
 
     /// Leave or enter analogue power collapse after the analogue rail
     /// comes up or before it goes away.
     pub fn power<B: Barrier + ?Sized>(&mut self, b: &B, on: bool) -> Result<()> {
-        self.0.write(UFS_PHY_POWER_DOWN_CONTROL, u32::from(on));
+        if on {
+            self.pull_down(b, false)?;
+        }
+        let r = self.generation.layout().power;
+        self.mmio.write(r, u32::from(on));
         b.fence(Fence::Full);
-        if read(&self.0, UFS_PHY_POWER_DOWN_CONTROL)? & 1 != u32::from(on) {
+        if read(&self.mmio, r)? & 1 != u32::from(on) {
             return Err(Fault::Resource.into());
+        }
+        if on { Ok(()) } else { self.pull_down(b, true) }
+    }
+
+    // linux: ufs_qcom_phy_qmp_v4_tx_pull_down_ctrl().
+    fn pull_down<B: Barrier + ?Sized>(&self, b: &B, on: bool) -> Result<()> {
+        if self.generation == Generation::V3 {
+            return Ok(());
+        }
+        let edge = canoe::regs::CLOCK_EDGE;
+        for lane in 0..usize::from(self.lanes) {
+            let r = canoe::regs::QSERDES_RX_RX_INTERFACE_MODE.at(lane, 0x800);
+            update(&self.mmio, r, edge, if on { edge } else { 0 })?;
+        }
+        b.fence(Fence::Full);
+        Ok(())
+    }
+
+    /// Apply the transmitter de-emphasis that some devices need. Repeat
+    /// after each calibration. A no-op on QMP v3.
+    /// linux: `ufs_qcom_phy_qmp_v4_tx_hs_equalizer_config()`.
+    pub fn equalize<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<()> {
+        if self.generation == Generation::V4Canoe {
+            let value = canoe::regs::DEEMPHASIS;
+            update(
+                &self.mmio,
+                canoe::regs::UFS_PHY_TX_POST_EMP_G4_G5,
+                u32::MAX,
+                value,
+            )?;
+            b.fence(Fence::Full);
         }
         Ok(())
     }
@@ -300,8 +446,8 @@ impl<M: Mmio> QmpV3<M> {
     /// Receive LineCfg during link startup.
     pub fn line_cfg<B: Barrier + ?Sized>(&mut self, b: &B, receive: bool) -> Result<()> {
         update(
-            &self.0,
-            UFS_PHY_LINECFG_DISABLE,
+            &self.mmio,
+            self.generation.layout().line_cfg,
             2,
             u32::from(!receive) << 1,
         )?;
@@ -311,22 +457,53 @@ impl<M: Mmio> QmpV3<M> {
 
     fn write(&self, table: &[(Reg<u32>, u8)], lane: usize) {
         for &(r, v) in table {
-            self.0.write(r.at(lane, 0x400), u32::from(v));
+            self.mmio.write(r.at(lane, 0x400), u32::from(v));
         }
     }
 
     fn lane(&self, index: usize) {
         self.write(LANE, index);
         if index == 1 {
-            self.0.write(UFS_PHY_MULTI_LANE_CTRL1, 2);
+            self.mmio.write(UFS_PHY_MULTI_LANE_CTRL1, 2);
         }
         self.write(TRIMS, index);
     }
 
+    // linux: ufs_qcom_phy_qmp_v3_phy_calibrate().
+    fn calibrate_v3(&self, series: Series) {
+        self.write(COMMON, 0);
+        self.lane(0);
+        self.write(PCS, 0);
+        if self.lanes == 2 {
+            self.lane(1);
+        }
+        if series == Series::B {
+            self.mmio.write(QSERDES_COM_VCO_TUNE_MAP, 0x44);
+        }
+    }
+
+    // linux: ufs_qcom_phy_qmp_v4_phy_calibrate(). It refuses gears
+    // below 4 as a calibration target. Such a device negotiates down
+    // from the HS-G4 settings.
+    fn calibrate_canoe<B: Barrier + ?Sized>(&self, b: &B, limits: Limits) {
+        self.mmio.write(canoe::regs::UFS_PHY_SW_RESET, 1);
+        b.fence(Fence::Full);
+        self.write(canoe::COMMON, 0);
+        if limits.hs_gear < 5 {
+            self.write(canoe::GEAR4, 0);
+        }
+        if self.lanes == 2 {
+            self.write(canoe::TWO_LANES, 0);
+        }
+        if limits.series == Series::B {
+            self.write(canoe::RATE_B, 0);
+        }
+        self.mmio.write(canoe::regs::UFS_PHY_SW_RESET, 0);
+    }
+
     /// Calibrate under the PHY soft reset supplied by the host block.
     /// Power and reference clocks must be on, symbol clocks still off.
-    /// linux: `ufs_qcom_phy_qmp_v3_phy_calibrate()`,
-    /// `ufs_qcom_reset_assert()`, `ufs_qcom_reset_deassert()`.
+    /// linux: `ufs_qcom_reset_assert()`, `ufs_qcom_reset_deassert()`.
     pub async fn calibrate<H: Hal + ?Sized, T: Mmio>(
         &mut self,
         h: &H,
@@ -334,24 +511,19 @@ impl<M: Mmio> QmpV3<M> {
         limits: Limits,
         t: &Timeouts,
     ) -> Result<()> {
-        limits.validate(3)?;
+        limits.validate(self.generation.max_gear())?;
         update(host, REG_UFS_CFG1, PHY_SOFT_RESET, PHY_SOFT_RESET)?;
         h.fence(Fence::Full);
         wait::delay(h, t.phy_reset).await;
-        self.write(COMMON, 0);
-        self.lane(0);
-        self.write(PCS, 0);
-        if limits.lanes == 2 {
-            self.lane(1);
-        }
-        if limits.series == Series::B {
-            self.0.write(QSERDES_COM_VCO_TUNE_MAP, 0x44);
+        match self.generation {
+            Generation::V3 => self.calibrate_v3(limits.series),
+            Generation::V4Canoe => self.calibrate_canoe(h, limits),
         }
         h.fence(Fence::Full);
         update(host, REG_UFS_CFG1, PHY_SOFT_RESET, 0)?;
         h.fence(Fence::Full);
         wait::delay(h, t.phy_reset).await;
-        update(&self.0, UFS_PHY_PHY_START, 1, 1)?;
+        update(&self.mmio, self.generation.layout().start, 1, 1)?;
         h.fence(Fence::Full);
         self.ready(h, t).await
     }
@@ -362,8 +534,8 @@ impl<M: Mmio> QmpV3<M> {
         wait::bit(
             h,
             Wait::Pcs,
-            &self.0,
-            UFS_PHY_PCS_READY_STATUS,
+            &self.mmio,
+            self.generation.layout().ready,
             hw::Field::bit(0),
             true,
             t.pcs,
