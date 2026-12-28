@@ -377,6 +377,7 @@ Each row links to a driver or family crate and its model where available.
 | Class | Crate | Role |
 |-------|-------|------|
 | bluetooth | [`pure-btfm-slim`](drivers/bluetooth/btfm-slim/) | Qualcomm WCN Bluetooth voice, A2DP and FM ports over SLIMbus + [`pure-btfm-slim-model`](drivers/bluetooth/btfm-slim/model/) |
+| bluetooth | [`pure-btfm-swr`](drivers/bluetooth/btfm-swr/) | Qualcomm WCN Bluetooth and FM audio ports over SoundWire + [`pure-btfm-swr-model`](drivers/bluetooth/btfm-swr/model/) |
 | bluetooth | [`pure-btusb`](drivers/bluetooth/btusb/) | Bluetooth USB transport over [`pure-usb`](subsys/usb/) and [`pure-bt-hci`](subsys/bt-hci/): `btusb_table`/`quirks_table` (408 rows), endpoint and SCO altsetting policy, event/ACL reassembly, CSR-clone and BCM92035 setup (`drivers/bluetooth/btusb_main.c`) + [`pure-btusb-model`](drivers/bluetooth/btusb/model/); model-only |
 | bluetooth | [`pure-hci-uart`](drivers/bluetooth/hci-uart/) | Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990 bring-up + [`pure-hci-uart-model`](drivers/bluetooth/hci-uart/model/) |
 | gnss | [`pure-exynos-gnss`](drivers/gnss/exynos-gnss/) | Samsung Kepler GNSS SPI and GPIO transport + [`pure-exynos-gnss-model`](drivers/gnss/exynos-gnss/model/) |
