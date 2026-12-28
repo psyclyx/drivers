@@ -217,7 +217,7 @@ fn a_core_that_stays_on() {
     let s = world();
     let mut cfg = config();
     cfg.features.collapse = None;
-    let mut r = cold_with(&s, cfg);
+    let mut r = cold_with(&s, &cfg);
     r.start().unwrap();
     r.interrupt();
     s.advance(us(5000));

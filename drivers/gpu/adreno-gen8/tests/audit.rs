@@ -180,8 +180,8 @@ fn futures_are_send_and_small() {
         }
     }
     /// Only `suspend` makes a `CorePower`, and it needs a device.
-    fn last_step(gpu: &mut Controller<Window<ZeroMmio>>, h: &NopHal, core: CorePower) {
-        measured(gpu.sleep(h, core));
+    fn last_step(gpu: &mut Controller<Window<ZeroMmio>>, core: CorePower) {
+        measured(gpu.sleep(&NopHal, core));
     }
     let _ = last_step;
     let h = NopHal;

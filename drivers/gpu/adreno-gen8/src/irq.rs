@@ -135,9 +135,8 @@ impl<M: Mmio> IrqHandle<M> {
     /// three run at the same time.
     #[inline]
     pub fn take_irq(&self) -> Result<Taken> {
-        let _awake = match Awake::hold(&self.gmu)? {
-            Some(awake) => awake,
-            None => return Ok(Taken::Fenced),
+        let Some(_awake) = Awake::hold(&self.gmu)? else {
+            return Ok(Taken::Fenced);
         };
         let latched = self.core.read(regs::RBBM_INT_0_STATUS);
         if latched.is_all_ones() {

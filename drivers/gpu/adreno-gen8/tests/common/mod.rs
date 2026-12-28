@@ -207,7 +207,7 @@ pub(crate) fn space(
     asid: u16,
     tag: u32,
 ) -> Table {
-    let ttbr0 = u64::from(asid) << 48 | 0x9000_0000 + u64::from(asid) * 0x1000;
+    let ttbr0 = (u64::from(asid) << 48) | (0x9000_0000 + u64::from(asid) * 0x1000);
     s.with_device(|m, _| {
         for g in globals {
             m.maps.map(ttbr0, g.va, g.pa, g.len, g.prot);
@@ -265,11 +265,11 @@ pub(crate) struct Rig<'a> {
 }
 
 /// Powered, not started.
-pub(crate) fn cold_with(s: &World, cfg: Config) -> Rig<'_> {
+pub(crate) fn cold_with<'a>(s: &'a World, cfg: &Config) -> Rig<'a> {
     let q = queue(s);
     let gmu = gmu(s);
     let kernel = space(s, q.globals(), 1, 0);
-    let gpu = Controller::new(windows(&s.mmio()), cfg, LEVEL);
+    let gpu = Controller::new(windows(&s.mmio()), *cfg, LEVEL);
     power_up(s, &gmu, kernel);
     Rig {
         s,
@@ -287,7 +287,7 @@ pub(crate) fn cold_with(s: &World, cfg: Config) -> Rig<'_> {
     }
 }
 pub(crate) fn cold(s: &World) -> Rig<'_> {
-    cold_with(s, config())
+    cold_with(s, &config())
 }
 pub(crate) fn bring_up(s: &World) -> Rig<'_> {
     let mut r = cold(s);

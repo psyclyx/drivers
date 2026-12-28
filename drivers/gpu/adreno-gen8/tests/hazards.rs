@@ -1,7 +1,7 @@
 //! Hazards of this generation, each with the symptom it would have.
 #![allow(clippy::many_single_char_names, reason = "a and b are address spaces")]
 mod common;
-use adreno_gen8::{Error, Outcome, Wait};
+use adreno_gen8::{Error, Outcome, Taken, Wait, regs};
 use adreno_gen8_model::{Injection, Stream};
 use common::*;
 use hw::time::us;
@@ -88,10 +88,17 @@ fn around_the_collapse() {
 fn an_interrupt_near_a_collapse() {
     let s = world();
     let mut r = bring_up(&s);
+    // Idle, but not yet off.
+    let a = r.space(0x10, 7);
+    r.submit(a, &[]);
+    r.settle().unwrap();
+    assert!(r.core_on());
+    r.gpu.progress().unwrap();
+    assert_eq!(r.irq.take_irq(), Ok(Taken::Nothing));
     s.advance(us(1000));
     assert!(!r.core_on());
     // Nobody may touch the core now, and nobody does.
-    assert_eq!(r.irq.take_irq(), Ok(adreno_gen8::Taken::Fenced));
+    assert_eq!(r.irq.take_irq(), Ok(Taken::Fenced));
     assert_eq!(
         r.gpu.progress(),
         Ok(adreno_gen8::fault::Progress::default())
@@ -146,4 +153,19 @@ fn a_full_queue() {
         assert_eq!(r.outcomes().len(), 8);
     }
     r.clean();
+}
+
+/// Only what was read is cleared: a cause that comes in between stays.
+#[test]
+fn an_interrupt_is_cleared_narrowly() {
+    let s = world();
+    let r = bring_up(&s);
+    let causes = regs::RbbmInt0(0).with(regs::RbbmInt0::HANG_DETECT, 1);
+    r.inject(Injection::Raise(causes.0));
+    let before = s.trace().len();
+    let taken = r.irq.take_irq().unwrap();
+    assert!(matches!(taken, Taken::Irq(i) if i.causes == causes));
+    let clear = regs::RBBM_INT_CLEAR_CMD.offset;
+    let written = sim::trace::writes(&s.trace()[before..], clear);
+    assert_eq!(written, [(sim::Width::W32, u64::from(causes.0))]);
 }

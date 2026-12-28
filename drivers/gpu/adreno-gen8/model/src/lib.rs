@@ -445,12 +445,20 @@ impl Model {
         self.regs.get(&(pipe, number)).copied().unwrap_or(0)
     }
 
+    /// An access of the host that a collapse could cut in half.
+    fn guarded_access(&mut self, n: u32) {
+        if !is_bus(n) && self.may_collapse() {
+            self.complain(Violation::Exposed(n as usize * 4));
+        }
+    }
+
     fn core_read(&mut self, now: Instant, offset: usize) -> u32 {
         let n = (offset / 4) as u32;
         if !is_bus(n) && !self.gx {
             self.complain(Violation::Unpowered(offset));
             return GARBAGE;
         }
+        self.guarded_access(n);
         let [br, bv] = &self.cp.threads;
         let bank = self.bank(n);
         let thread = if bank == 2 { bv } else { br };
@@ -499,6 +507,9 @@ impl Model {
         if !is_bus(n) && !self.gx {
             self.complain(Violation::Unpowered(offset));
             return;
+        }
+        if !guarded {
+            self.guarded_access(n);
         }
         match offset {
             o if o == regs::RBBM_INT_CLEAR_CMD.offset => self.int_status &= !value,
@@ -734,7 +745,12 @@ fn is_votes(offset: usize) -> bool {
     (0..regs::TCS_COUNT).any(|i| offset == r(regs::RSCC_TCS_DRV0_STATUS.at(i, regs::TCS_STRIDE)))
 }
 fn is_banked(chip: &Chip, n: u32) -> bool {
-    use regs::*;
+    use regs::{
+        CP_APRIV_CNTL_PIPE, CP_HW_FAULT_STATUS_MASK_PIPE, CP_IB1_BASE_LO_PIPE,
+        CP_IB2_REM_SIZE_PIPE, CP_INTERRUPT_STATUS_MASK_PIPE, CP_INTERRUPT_STATUS_PIPE,
+        CP_PROTECT_REG_PIPE, CP_PROTECT_STATUS_PIPE, CP_SQE_STAT_ADDR_PIPE, CP_SQE_STAT_DATA_PIPE,
+        GRAS_TSEFE_DBG_ECO_CNTL, VFD_CB_LP_REQ_CNT, number,
+    };
     let cp = [
         number(CP_APRIV_CNTL_PIPE)..=number(CP_PROTECT_STATUS_PIPE),
         number(CP_PROTECT_REG_PIPE)..=number(CP_HW_FAULT_STATUS_MASK_PIPE),

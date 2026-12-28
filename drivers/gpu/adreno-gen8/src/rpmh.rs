@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(bcm_vote(&BCM, Some(4), true, 0, 0), 1 << 30);
         assert_eq!(
             bcm_vote(&BCM, Some(4), false, 100, 0),
-            1 << 29 | 100 << 14 | 100
+            1 << 29 | 0x64 << 14 | 0x64
         );
         let slow = Bcm {
             unit: u32::MAX,

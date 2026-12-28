@@ -302,6 +302,20 @@ mod tests {
         assert_eq!(type4(0x50e, 1), 0x4005_0e01);
     }
 
+    /// The wait for the last fence and the first synchronisation each cover
+    /// for the other, so taking one out goes unnoticed in the model. Linux
+    /// has both.
+    #[test]
+    fn a_switch_begins_by_waiting() {
+        let w = switch_table(0x1_0000_2000, 7, 0x55, 9);
+        assert_eq!(w[..5], wait_timestamp(0x1_0000_2000, 7));
+        assert_eq!(w[5..7], [type7(CP_THREAD_CONTROL, 1), SYNC | BOTH]);
+        assert!(
+            w.windows(4)
+                .any(|w| w == [type7(CP_SMMU_TABLE_UPDATE, 3), 0x55, 0, 9])
+        );
+    }
+
     #[test]
     fn a_privileged_stream_cannot_be_encoded() {
         assert_eq!(indirect_buffer(0, u32::MAX)[3], IB_SIZE_MASK);

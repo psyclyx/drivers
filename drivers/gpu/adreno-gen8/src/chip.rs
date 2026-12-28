@@ -516,7 +516,7 @@ impl Chip {
     pub fn restore_list(&self) -> impl Iterator<Item = u32> + '_ {
         let weights = number(regs::TPL1_BICUBIC_WEIGHTS_TABLE_0);
         let fixed = self.restore.iter().copied();
-        fixed.chain(weights..weights + self.bicubic.len() as u32 + 1)
+        fixed.chain(weights..=weights + self.bicubic.len() as u32)
     }
 
     /// Banked registers restored at both, pipe by pipe.

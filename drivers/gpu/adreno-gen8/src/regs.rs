@@ -212,7 +212,7 @@ impl GfxPwrClkStatus {
     /// Do registers of the core answer? (`gen8_gmu_gx_is_on()`)
     #[must_use]
     pub const fn is_on(self) -> bool {
-        self.0 & 3 == 0
+        self.0.trailing_zeros() >= 2
     }
 }
 

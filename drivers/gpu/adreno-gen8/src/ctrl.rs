@@ -308,17 +308,18 @@ impl<M: Mmio> Controller<M> {
     /// All rungs. The caller has turned on CX and the clocks, and has
     /// started the SMMU with [`Gmu::mappings`] in the GMU's context bank and
     /// `kernel` in the streams'.
-    pub async fn start<H, D, P, const R: usize, const N: usize, const S: usize>(
+    pub async fn start<H, D, E, P, const R: usize, const N: usize, const S: usize>(
         &mut self,
         hal: &H,
         gmu: &mut Gmu<'_, D, R>,
-        queue: &mut Queue<D, N, S>,
+        queue: &mut Queue<E, N, S>,
         kernel: Table,
         platform: &mut P,
     ) -> Result<()>
     where
         H: Hal + ?Sized,
         D: DmaBuffer,
+        E: DmaBuffer,
         P: Platform,
         M: Clone,
     {

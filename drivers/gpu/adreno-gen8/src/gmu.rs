@@ -203,7 +203,7 @@ impl<'f, D: DmaBuffer, const R: usize> Gmu<'f, D, R> {
             let own = [(Tcm::Instructions, fw::ITCM), (Tcm::Data, fw::DTCM)];
             if let Some((which, range)) = own.into_iter().find(|(_, r)| r.contains(at)) {
                 let first = (va - range.va) as usize / 4;
-                for (i, w) in bytes.chunks_exact(4).enumerate() {
+                for (i, w) in bytes.as_chunks::<4>().0.iter().enumerate() {
                     tcm(
                         which,
                         first + i,

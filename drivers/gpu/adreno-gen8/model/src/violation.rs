@@ -38,6 +38,12 @@ pub enum Violation {
     ZapTooEarly,
     /// A stream got the kernel's rights.
     PrivilegedUser,
+    /// A stream ran while its on-chip memory was open to all, because the
+    /// register that guards it was lost in secure mode.
+    MemoryUnguarded,
+    /// The host used this register while nothing kept the core from
+    /// collapsing.
+    Exposed(usize),
     /// A write pointer outside the ring.
     WptrOutOfRange(u32),
     /// More work than the ring has room for.

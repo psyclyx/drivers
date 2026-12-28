@@ -225,7 +225,7 @@ impl Model {
         self.gx
             && self.cp.engine == Engine::Running
             && !self.maps.stalled
-            && self.halt_ack & 3 == 0
+            && self.halt_ack.trailing_zeros() >= 2
             && self.presence.is_present()
     }
     /// When a thread does something next.
@@ -510,7 +510,7 @@ impl Model {
                 let Some(pa) = self.reach(i, wide(1), false) else {
                     return done;
                 };
-                if (cx.read_u32_le(pa).wrapping_sub(at(3)) as i32) < 0 {
+                if (cx.read_u32_le(pa).wrapping_sub(at(3)).cast_signed()) < 0 {
                     return Step::Wait;
                 }
             }
@@ -562,6 +562,13 @@ impl Model {
         }
         if self.cp.secure {
             self.complain(Violation::StillSecure);
+        }
+        let guard = number(regs::RB_GC_GMEM_PROTECT);
+        let mut statics = self.cfg.chip.statics.iter();
+        if let Some(w) = statics.find(|w| w.offset == regs::RB_GC_GMEM_PROTECT.offset)
+            && self.peek(1, guard) != w.value
+        {
+            self.complain(Violation::MemoryUnguarded);
         }
         let t = &mut self.cp.threads[i];
         let depth = t.frames.len();

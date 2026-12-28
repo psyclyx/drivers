@@ -408,3 +408,28 @@ fn power_goes_away() {
     assert!(c.check(&all) <= 1);
     r.clean();
 }
+
+/// Start marks that make no sense convict nobody.
+#[test]
+fn start_marks_of_nonsense() {
+    let s = world();
+    let mut r = bring_up(&s);
+    let a = r.space(0x10, 7);
+    let out = r.map(a, DATA);
+    let work = r.code(a, CODE, &Stream::new().work(400_000).draw(DATA, 5));
+    let p = r.submit(a, &[work]);
+    s.advance(us(100));
+    r.gpu.abort(&s, &mut r.q).unwrap();
+    r.suspend();
+    let shared = r.q.globals().nth(1).unwrap().pa;
+    s.with_bus(|b| {
+        b.write_u32_le(shared.offset(0x80), 0xdead_beef);
+        b.write_u32_le(shared.offset(0x180), 0xdead_beef);
+    });
+    assert_eq!(r.q.settle(&s, HANG, None), Ok(None));
+    r.again(|_, _| true);
+    r.settle().unwrap();
+    assert_eq!(r.outcomes(), [(p, Outcome::Done)]);
+    assert_eq!(words(&out, 1), [5]);
+    r.clean();
+}
