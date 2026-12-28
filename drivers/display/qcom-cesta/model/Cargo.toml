@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-cesta-model"
+description = "Voter model for pure-qcom-cesta"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_cesta_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-cesta"
+
+[dependencies]
+hw.workspace = true
+interconnect.workspace = true
+rpmh.workspace = true
+sim.workspace = true
+qcom-cesta.workspace = true
+
+[lints]
+workspace = true
