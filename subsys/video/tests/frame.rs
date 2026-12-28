@@ -359,3 +359,33 @@ fn exclusive_device_view_follows_ticket_extent() {
     q.unpin(frame).unwrap();
     assert_eq!(q.device_view(frame).err(), Some(Error::Stale));
 }
+
+#[test]
+fn a_released_reference_is_queued_again_under_a_new_ticket() {
+    let mut q = queue::<1>(0x5000);
+    let h = NopHal::new();
+    let t = q
+        .client()
+        .reserve(Span::prefix(256), Tag::new(4, 5))
+        .unwrap();
+    assert_eq!(q.resubmit(&h, t), Err(Error::Ownership));
+    q.publish(&h, t).unwrap();
+    q.complete(&h, t, Span::prefix(9), Tag::new(4, 6), true)
+        .unwrap();
+    // The client still reads it.
+    assert_eq!(q.resubmit(&h, t), Err(Error::Ownership));
+    q.client().release(t).unwrap();
+    let next = q.resubmit(&h, t).unwrap();
+    assert_eq!(next.index(), t.index());
+    assert_eq!(q.state().frame(t), Err(Error::Stale));
+    let f = q.state().frame(next).unwrap();
+    assert_eq!(
+        (f.ownership, f.payload),
+        (Ownership::Device, Span::default())
+    );
+    assert_eq!(q.unpin(next), Err(Error::Ownership));
+    q.complete(&h, next, Span::prefix(1), Tag::default(), false)
+        .unwrap();
+    q.client().release(next).unwrap();
+    assert_eq!(q.state().occupied(), 0);
+}

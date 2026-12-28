@@ -148,3 +148,78 @@ fn metadata_envelope() {
         }
     }
 }
+
+/// A checked message is covered exactly by its packets.
+#[kani::proof]
+#[kani::unwind(4)]
+fn gen2_envelope() {
+    use crate::gen2::Message;
+    let mut words: [u32; 26] = kani::any();
+    words[0] = 26 * 4;
+    kani::assume(words[7] <= 3);
+    if let Ok(message) = Message::parse(&words) {
+        let mut count = 0;
+        for packet in message.packets() {
+            count += 1;
+            let _ = packet.content();
+            let _ = packet.class();
+        }
+        assert_eq!(count, words[7]);
+        assert!(count == 1 || count == 2);
+    }
+}
+
+/// Encoding a buffer loses nothing.
+#[kani::proof]
+#[kani::unwind(18)]
+fn gen2_buffer() {
+    use crate::gen2::{Buffer, Kind};
+    let mut buffer = Buffer::new(Kind::Raw, kani::any(), kani::any(), kani::any());
+    buffer = buffer.payload(kani::any(), kani::any());
+    buffer.timestamp = kani::any();
+    buffer.flags = kani::any();
+    assert_eq!(Buffer::decode(&buffer.encode()), Ok(buffer));
+    if buffer.valid() {
+        assert!(u64::from(buffer.start) + u64::from(buffer.bytes) <= u64::from(buffer.size));
+    }
+}
+
+/// The writer keeps the size and count in the header right, and a refused
+/// packet changes neither.
+#[kani::proof]
+#[kani::unwind(10)]
+fn gen2_writer() {
+    use crate::gen2::{Payload, Port, Request, Writer};
+    let mut scratch = [0u32; 26];
+    let mut w = Writer::new(&mut scratch, kani::any(), kani::any(), kani::any()).unwrap();
+    let code: u32 = kani::any();
+    let value: u32 = kani::any();
+    let request = Request::set(code, Port::Raw, Payload::Word(value));
+    assert!(w.push(request).is_ok());
+    assert!(w.words()[0] == 68 && w.words()[7] == 1);
+    assert!(w.push(request).is_ok());
+    assert!(w.words()[0] == 104 && w.words()[7] == 2);
+    assert_eq!(w.push(request), Err(Error::Space));
+    assert!(w.words()[0] == 104 && w.words()[7] == 2 && w.words().len() == 26);
+}
+
+/// The consumer index of the firmware never passes what was committed.
+#[kani::proof]
+#[kani::unwind(2)]
+fn consumer_index_stays_behind_the_commit() {
+    use crate::queue::{WORDS, advanced};
+    let [previous, current, committed]: [u32; 3] = kani::any();
+    kani::assume(previous < WORDS && current < WORDS && committed < WORDS);
+    let ahead = |to: u32| {
+        if to >= previous {
+            to - previous
+        } else {
+            to + WORDS - previous
+        }
+    };
+    let result = advanced(previous, current, committed);
+    assert_eq!(result.is_ok(), ahead(current) <= ahead(committed));
+    if let Ok(index) = result {
+        assert_eq!(index, current);
+    }
+}

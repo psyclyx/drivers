@@ -1,7 +1,8 @@
 # pure-vidc-hfi
 
 Qualcomm VIDC OX Host Firmware Interface. This allocation-free packet
-codec handles the encoder and decoder ABI used by Venus AR50 Lite.
+codec handles the encoder and decoder ABI used by Venus AR50 Lite, and the
+second generation spoken by the Iris cores (`gen2`).
 
 ## Scope and Linux references
 
@@ -13,6 +14,10 @@ Command sizes, per-domain frame order and reserved words follow
 for each domain. Queue wrap and a one-word empty slot follow
 `hfi_common.c` in `__read_queue` and `__write_queue`. The metadata codec follows
 `vidc_hfi.h` and the accompanying UAPI `msm_vidc_utils.h`.
+
+The second generation follows `hfi_command.h`, `hfi_property.h` and
+`hfi_packet.c` of the `video-driver` module, with the reply rules of
+`venus_hfi_response.c`.
 
 ## Layout and ownership
 
@@ -28,6 +33,15 @@ for each domain. Queue wrap and a one-word empty slot follow
   HDR, both ROI layouts, CVP and VPx information.
 - `ring` checks producer and consumer offsets, capacity and published
   lengths, then returns up to two copies and the next dword position.
+- `queue` keeps the shared table of three queues and moves whole entries
+  in and out of them, with the syncs, fences and index order. The codec
+  and the computer vision engine use the same table. It touches no
+  register and tells the driver when a doorbell is due.
+- `gen2` holds the second generation, a separate packet form for the
+  Iris cores. `Writer` builds a message of several packets, `Message`
+  checks every packet size before it yields one, and `Sequence` collects
+  the stream properties of a settings change. It shares only `ring` and
+  the length rules with the older packets, since the queues are equal.
 
 ## Integrating
 
@@ -52,9 +66,11 @@ a final `Content::End` when requested.
 | Commands | T3 | Literal OX packets for lifecycle, properties, resources, registrations, compressed and uncompressed inputs and destinations |
 | Replies | T3 | Status, diagnostics, image version, notifications, UBWC statistics, reference return and malformed packets |
 | Ring and metadata | T3 | Split copies, empty-slot rule, short records, padding and generated round trips |
-| Invariants | T3 | Eight Kani harnesses for lengths, indices, wrap, address bounds, metadata and decoder submissions |
+| Queues | T3 | Literal table, damaged headers, batches, oversized entries and generated traffic over the wrap against a separate firmware side |
+| Second generation | T3 | Literal messages, every payload form, malformed sizes and counts, generated sequences and arbitrary words |
+| Invariants | T3 | Twelve Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions, the firmware's consumer index and second-generation messages |
 
-Twenty-one tests include six generated properties. The Criterion target
+Thirty-nine tests include nine generated properties. The Criterion target
 covers frame commands, completions and ring wrap. No measurements were run.
 
 ## Known gaps
@@ -67,3 +83,5 @@ frame planes and the sequence properties handled by the referenced Linux
 driver. Other revisions, recovery-test commands and arbitrary multi-view
 layouts need separate handling. Wire validation alone cannot establish
 ownership, permissions or firmware compatibility.
+The second generation lists the numbers the `qcom-iris` driver uses, not
+every property of the vendor header.
