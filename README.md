@@ -311,6 +311,7 @@ Each row links to a driver or family crate and its model where available.
 | power | [`pure-fixed-regulator`](drivers/power/fixed-regulator/) | Fixed-voltage supplies with GPIO enable timing and shared votes + [`pure-fixed-regulator-model`](drivers/power/fixed-regulator/model/) |
 | power | [`pure-google-bcl`](drivers/power/google-bcl/) | Google battery current limiter and divider mitigation + [`pure-google-bcl-model`](drivers/power/google-bcl/model/) |
 | power | [`pure-google-cpm`](drivers/power/google-cpm/) | Google charge manager for negotiated wired and wireless power paths + [`pure-google-cpm-model`](drivers/power/google-cpm/model/) |
+| power | [`pure-hl7603`](drivers/power/hl7603/) | HL7603 and HL7603A bypass boost converters + [`pure-hl7603-model`](drivers/power/hl7603/model/) |
 | power | [`pure-ln8411`](drivers/power/ln8411/) | Lion Semiconductor LN8411 direct charging and reverse charge pump + [`pure-ln8411-model`](drivers/power/ln8411/model/) |
 | power | [`pure-max77779`](drivers/power/max77779/) | Maxim MAX77779 interface PMIC, GPIO, fuel gauge and charger + [`pure-max77779-model`](drivers/power/max77779/model/) |
 | power | [`pure-pm8008`](drivers/power/pm8008/) | Qualcomm PM8008 seven-channel LDO regulator + [`pure-pm8008-model`](drivers/power/pm8008/model/) |
