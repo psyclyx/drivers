@@ -6417,6 +6417,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-hw-fence"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-hw-fence-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-hw-fence-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-hw-fence",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-hwkm"
 version = "0.1.0"
 dependencies = [
