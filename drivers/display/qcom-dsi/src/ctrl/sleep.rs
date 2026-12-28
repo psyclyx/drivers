@@ -2,13 +2,14 @@
 //! linux: dsi_display.c dsi_pre_clkoff_cb, dsi_post_clkon_cb.
 use super::{ERR, STATUS_BITS};
 use crate::{
-    Controller, Error, Fault, Invalid, Phy, PhyState, PllState, Result, State,
+    Controller, Error, Fault, Invalid, PhyState, Result, State,
+    phy::Retain,
     power::{Gates, Index, Power},
     read,
     regs::{INT_CTRL, LANE_CTRL, STATUS},
     update, verify,
 };
-use hw::{Barrier, Diag, DmaBuffer, Hal, Mmio, lifecycle::enter};
+use hw::{Barrier, Diag, DmaBuffer, Hal, Mmio, Sleep, lifecycle::enter};
 
 #[derive(Clone, Copy)]
 pub(super) struct Saved {
@@ -19,9 +20,8 @@ pub(super) struct Saved {
 const STATE: Error = Error::Invalid(Invalid::State);
 
 impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
-    fn matching(&self, phy: &Phy<impl Mmio>, power: &Power<impl Mmio>) -> Result<()> {
-        if phy.cfg.count != self.cfg.link.lanes
-            || phy.cfg.pads != self.cfg.pads
+    fn matching(&self, phy: &impl Retain, power: &Power<impl Mmio>) -> Result<()> {
+        if phy.wiring() != (self.cfg.link.lanes, self.cfg.pads)
             || self.sleep.is_some_and(|saved| saved.index != power.index)
         {
             return Err(Error::Invalid(Invalid::Link));
@@ -46,14 +46,12 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     pub async fn suspend(
         &mut self,
         h: &impl Hal,
-        phy: &mut Phy<impl Mmio>,
+        phy: &mut impl Retain,
         power: &mut Power<impl Mmio>,
     ) -> Result<()> {
         self.matching(phy, power)?;
         if self.state == State::Running {
-            if phy.state() != PhyState::Enabled
-                || (!phy.cfg.external && phy.pll != PllState::Active)
-            {
+            if phy.state() != PhyState::Enabled || !phy.clocked() {
                 return Err(STATE);
             }
             self.drain(h).await?;
@@ -94,13 +92,13 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     /// to the platform. Retry on failure before dropping resources.
     pub fn collapse(
         &mut self,
-        h: &(impl Barrier + Diag),
-        phy: &mut Phy<impl Mmio>,
+        h: &(impl Sleep + Barrier + Diag),
+        phy: &mut impl Retain,
         power: &mut Power<impl Mmio>,
     ) -> Result<()> {
         self.matching(phy, power)?;
         if !matches!(self.state, State::Sleeping | State::Clamping)
-            || phy.pll != PllState::Idle
+            || !phy.unclocked()
             || power.status()?.gates != Gates::NONE
         {
             return Err(STATE);
@@ -119,11 +117,11 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     pub async fn restore(
         &mut self,
         h: &impl Hal,
-        phy: &mut Phy<impl Mmio>,
+        phy: &mut impl Retain,
         power: &mut Power<impl Mmio>,
     ) -> Result<()> {
         self.matching(phy, power)?;
-        if !phy.clamped {
+        if !phy.clamped() {
             return Err(STATE);
         }
         if self.state == State::Clamped {
@@ -150,12 +148,12 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     pub async fn resume(
         &mut self,
         h: &impl Hal,
-        phy: &mut Phy<impl Mmio>,
+        phy: &mut impl Retain,
         power: &mut Power<impl Mmio>,
     ) -> Result<()> {
         self.matching(phy, power)?;
         let saved = self.sleep.ok_or(STATE)?;
-        if phy.clamped || (!phy.cfg.external && phy.pll != PllState::Active) {
+        if phy.clamped() || !phy.clocked() {
             return Err(STATE);
         }
         if self.state == State::Sleeping {
@@ -192,7 +190,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
     pub async fn abort_sleep(
         &mut self,
         h: &impl Hal,
-        phy: &mut Phy<impl Mmio>,
+        phy: &mut impl Retain,
         power: &mut Power<impl Mmio>,
     ) -> Result<()> {
         if self.sleep.is_none() {
@@ -206,10 +204,10 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         if self.state == State::Clamping {
             self.collapse(h, phy, power)?;
         }
-        if phy.clamped {
+        if phy.clamped() {
             self.restore(h, phy, power).await?;
         }
-        phy.settle_ulps(h).await?;
+        phy.settle(h).await?;
         power.gates(h, Gates::NONE)?;
         power.mask_reset(h, false)?;
         self.sleep = None;

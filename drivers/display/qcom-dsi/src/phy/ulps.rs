@@ -1,11 +1,12 @@
 //! D-PHY v3 lane requests, retained intervals and FreezeIO.
 //! linux: dsi_phy_enable_ulps, dsi_phy_disable_ulps and dsi_phy_hw_v3_0.c.
-use super::{Phy, PhyState};
+use super::{Phy, PhyState, Retain};
 use crate::{
     Error, Invalid, PllState, Result, posted, read,
     regs::{LANE_CTRL1, LANE_CTRL2, LANE_CTRL3, LANE_STATUS0, LN_DCTRL, VREG_CTRL},
     verify,
 };
+use dsi::link::Lanes;
 use hw::{Barrier, Diag, Fence, Mmio, Sleep, lifecycle::enter};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,8 +128,34 @@ impl<M: Mmio> Phy<M> {
     pub(crate) fn pending_ulps(&self) -> bool {
         self.progress != Progress::Idle || self.delay.pending()
     }
+}
 
-    pub(crate) fn idle_off(&mut self, h: &(impl Diag + ?Sized)) -> Result<()> {
+impl<M: Mmio> Retain for Phy<M> {
+    fn wiring(&self) -> (u8, Lanes) {
+        (self.cfg.count, self.cfg.pads)
+    }
+    fn state(&self) -> PhyState {
+        self.state
+    }
+    fn clocked(&self) -> bool {
+        self.cfg.external || self.pll == PllState::Active
+    }
+    fn unclocked(&self) -> bool {
+        self.pll == PllState::Idle
+    }
+    fn clamped(&self) -> bool {
+        self.clamped
+    }
+    fn resync(&mut self) -> Result<()> {
+        Phy::resync(self)
+    }
+    async fn ulps<H: Sleep + Diag + ?Sized>(&mut self, h: &H, entering: bool) -> Result<()> {
+        Phy::ulps(self, h, entering).await
+    }
+    async fn settle<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
+        self.settle_ulps(h).await
+    }
+    fn idle_off<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         if self.state == PhyState::Clamped {
             return Ok(());
         }
@@ -138,7 +165,7 @@ impl<M: Mmio> Phy<M> {
         self.power_down(h, true)
     }
 
-    pub(crate) async fn idle_on(&mut self, h: &(impl Sleep + Diag + ?Sized)) -> Result<()> {
+    async fn idle_on<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         if !self.clamped || self.pll != PllState::Idle {
             return Err(STATE);
         }
@@ -155,7 +182,7 @@ impl<M: Mmio> Phy<M> {
         self.finish(h).await
     }
 
-    pub(crate) fn release(&mut self, h: &(impl Barrier + ?Sized)) -> Result<()> {
+    fn release<H: Barrier + ?Sized>(&mut self, h: &H) -> Result<()> {
         if !self.clamped || self.state != PhyState::Sleeping {
             return Err(STATE);
         }

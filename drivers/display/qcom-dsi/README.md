@@ -2,11 +2,22 @@
 
 ## Scope and Linux files
 
-Qualcomm 6G DSI v2.4 host, D-PHY v3 and 10 nm PLL. Register layouts
-and sequencing come from the
-[Qualcomm DSI sources](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/display/msm/dsi)
-in `dsi_ctrl_hw_cmn.c`, `dsi_ctrl_hw_2_2.c`, `dsi_ctrl.c`, `dsi_display.c`,
-`dsi_phy.c`, `dsi_phy_hw_v3_0.c` and `dsi_pll_10nm.c`.
+Qualcomm 6G DSI host with its D-PHY and PLL, in two generations.
+
+| Hardware | Selected by | Linux |
+| --- | --- | --- |
+| Host v2.4 (Holi) | `Core::V2_4`, the default | `dsi_ctrl_hw_cmn.c`, `dsi_ctrl_hw_2_2.c` |
+| Host v2.10 (SM8850) | `Core::V2_10` | the same files, `dsi_catalog.c` |
+| D-PHY v3, 10 nm PLL | `Phy` | `dsi_phy_hw_v3_0.c`, `dsi_pll_10nm.c` |
+| D-PHY v7.2, 3 nm PLL | `v7::Phy` | `dsi_phy_hw_v7_2.c`, `dsi_pll_3nm.c` |
+
+The host is one register block with a few differences by version, so v2.10 is
+a row of it. The PHYs share only their lane protocol. Each has its register
+map, its sequences and its PLL, and `phy::Retain` is what the host needs of
+either for link retention. `dsi_ctrl.c`, `dsi_display.c` and `dsi_phy.c` are
+the common callers. The first generation follows the
+[Qualcomm DSI sources](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/display/msm/dsi),
+the second `display-drivers/msm/dsi` of the OnePlus SM8850 modules.
 
 The host implements `dsi::Dsi`. Short writes and up to 60 payload
 bytes use the pattern FIFO. `with_dma` extends the embedded path to
@@ -83,6 +94,25 @@ calling `mode_set`. Update the source with the same link. Wait for
 or another change. The host blocks them while `timing_pending`.
 Stop and reinitialize the link if the frame fails to arrive.
 
+### Host v2.10 with the v7.2 PHY
+
+Set `Config::core`. The host then takes compressed command streams 48 bits at
+a time, sends ten-bit streams as RGB101010 and leaves lane routing to the PHY.
+`source_paced` is for a panel whose frames the display processor starts on its
+own tearing check. Put `set_command_window` around the command sets which the
+panel wants scheduled, for the OnePlus 15 panels line 1 and 10 lines.
+
+1. `Controller::stop`, then `v7::Phy::enable` and `reset_lanes`.
+2. `v7::Phy::lock` with the rate and format of the link. `Plan::nominal` has
+   the rates for DISP_CC, whose pixel clock generator also has to apply
+   `Pixel::ratio`.
+3. Turn on the link clocks in DISP_CC, then `v7::Phy::resync`.
+4. `Controller::start`, the panel, then `stream`.
+
+Each timing of a panel has its own lane rate and PHY timing bytes. `retime`
+takes them while the PHY is off. After `Controller::collapse` await
+`v7::Phy::settle_ulps` before the supply goes.
+
 ## Optional link retention
 
 Map the DISP_CC_MISC word as a separate window for `power::Power`.
@@ -128,19 +158,28 @@ Comparison against the compiled LineageOS PLL helpers matched the
 order and values of 10,475,419 initialization and rate writes over
 25,001 VCO targets and six spread settings. T3 proofs cover header
 layout, alignment, FIFO capacity, readback progress, video scheduling,
-feedback and divider bounds. Forty-eight tests and eight Kani harnesses.
+feedback and divider bounds. The v7.2 tests drive host, PHY and PLL with the
+link of the OnePlus 15 panel through start, a scheduled command, collapse and
+wake, with removal at each of 781 accesses, and compare the dividers with the
+tables of `dsi_pll_3nm.h`. Fifty-six tests and eleven Kani harnesses.
 `Host::with_config` and `PhyModel::new` support independent identity,
 FIFO and lane settings.
 Both models retain initial settings across injection and removal.
 Debug x86-64 Send futures measure 320 bytes for stop, 368 for flush,
 616 for transfer, 424 for PHY enable, 264 for lane reset, 448 for
 lock, 168 for unlock and 352 for ULPS. Suspend, restore, resume and
-abort_sleep measure 424, 512, 424 and 584 bytes. Criterion builds
+abort_sleep measure 424, 512, 424 and 584 bytes. With the v7.2 PHY
+enable takes 632, lock 464, unlock 160, disable 120, suspend 448, restore 720
+and resume 448 bytes. Criterion builds
 frame and packet setup. The demo is `qcom_dsi_wasm_demo`.
 
 Single-link D-PHY operation, external clock or local PLL with a
 19.2 MHz reference, exact nominal divider ratios and one DSC slice
 per packet. Split displays, C-PHY, non-embedded bulk DMA, seamless PLL
 retuning and external clock-tree programming are outside this driver.
+Of v7.2 there is no C-PHY, split link, PLL shared by two PHYs, takeover of a
+running link or change of the rate in a running frame (`dyn_refresh`). The host
+has no null packet insertion and no compressed video on the wide bus. A command
+stream that the firmware left on is stopped and set up anew.
 The model checks scheduling and shadow latches. It completes valid
 commands immediately. Electrical margins and line timing need hardware.

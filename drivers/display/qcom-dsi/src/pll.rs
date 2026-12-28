@@ -49,6 +49,26 @@ pub struct Spread {
     /// Center spread instead of down spread.
     pub center: bool,
 }
+impl Spread {
+    /// Period minus one, step and control for a feedback divider.
+    /// linux: dsi_pll_calc_ssc, the same for the 10 nm and the 3 nm PLL.
+    pub(crate) fn registers(self, fixed: u32) -> Result<(u16, u16, u8)> {
+        if self.frequency == 0 || self.ppm == 0 {
+            return Err(RATE);
+        }
+        let cycles = (REF + self.frequency / 2) / self.frequency / 2;
+        let n = cycles - cycles % 3;
+        if n == 0 || n > 65536 {
+            return Err(RATE);
+        }
+        let step =
+            (u64::from(fixed) * u64::from(self.ppm) * 3 / u64::from(n) + 500_000) / 1_000_000;
+        if !(1..=65535).contains(&step) {
+            return Err(RATE);
+        }
+        Ok(((n - 1) as u16, step as u16, 2 | u8::from(self.center)))
+    }
+}
 
 /// Requested bit and pixel clocks in Hz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,23 +245,7 @@ impl Clocks {
                         control: 0,
                     };
                     if let Some(s) = self.spread {
-                        if s.frequency == 0 || s.ppm == 0 {
-                            return Err(RATE);
-                        }
-                        let cycles = (REF + s.frequency / 2) / s.frequency / 2;
-                        let n = cycles - cycles % 3;
-                        if n == 0 || n > 65536 {
-                            return Err(RATE);
-                        }
-                        let step = (u64::from(fixed) * u64::from(s.ppm) * 3 / u64::from(n)
-                            + 500_000)
-                            / 1_000_000;
-                        if !(1..=65535).contains(&step) {
-                            return Err(RATE);
-                        }
-                        plan.period = (n - 1) as u16;
-                        plan.step = step as u16;
-                        plan.control = 2 | u8::from(s.center);
+                        (plan.period, plan.step, plan.control) = s.registers(fixed)?;
                     }
                     return Ok(plan);
                 }

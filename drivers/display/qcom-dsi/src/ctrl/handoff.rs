@@ -1,6 +1,6 @@
 //! Read-only takeover of one running video engine.
 //! linux: dsi_display_cont_splash_config, dsi_ctrl_hw_cmn_cmd_engine_en.
-use super::{CLOCKS, ERR, ERR_MASK, FORCE, FRAMES, STATUS_BITS, VIDEO_DONE, video};
+use super::{CLOCKS, Core, ERR, ERR_MASK, FORCE, FRAMES, STATUS_BITS, VIDEO_DONE, video};
 use crate::{
     Controller, Error, Fault, Invalid, Result, State, read,
     regs::{
@@ -102,7 +102,7 @@ impl<M: Mmio, B: DmaBuffer, F: Barrier> Controller<M, B, F> {
         let c = self.cfg;
         let setup = dsi::handoff::Setup::Verify(m);
         for (r, value, mask) in c.host() {
-            if !strict && r.offset == LANE_SWAP_CTRL.offset {
+            if (!strict || c.core == Core::V2_10) && r.offset == LANE_SWAP_CTRL.offset {
                 continue;
             }
             if r.offset == DMA_SCHEDULE_CTRL.offset {

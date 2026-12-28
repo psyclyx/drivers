@@ -1,6 +1,6 @@
 //! # pure-qcom-dsi
 //!
-//! Single 6G DSI v2.4 link and v3 D-PHY. The caller supplies power,
+//! Single 6G DSI v2.4 link and v3 D-PHY, or v2.10 and v7.2 ([`v7`]). The caller supplies power,
 //! byte / escape clocks, a panel's link timing and the lane map.
 //!
 //! ## Layers
@@ -62,8 +62,9 @@ pub mod power;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
+pub mod v7;
 pub mod wire;
-pub use ctrl::{Config, Controller, Irq, Revision, State, Timeouts};
+pub use ctrl::{CommandWindow, Config, Controller, Core, Irq, Revision, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use phy::{Phy, PhyConfig, PhyState, PhyTimeouts};
 pub use pll::PllState;
