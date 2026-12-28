@@ -30,6 +30,8 @@ hw::errors! {
     }
     /// Hardware limitations.
     pub enum Unsupported {
+        /// The I²C hub has neither DMA nor another protocol.
+        Hub => "operation on an I2C hub engine",
         /// The loaded protocol has no matching DMA bus adapter.
         Dma => "DMA protocol",
         /// An external GPIO cannot precede a firmware-owned bus lock.
@@ -51,6 +53,9 @@ hw::errors! {
         Arbitration => "arbitration lost",
         /// I²C line protocol violation.
         Bus => "bus protocol",
+        /// A target holds SDA or SCL low, so the engine cannot stop. Free
+        /// the target and stop again.
+        Lines => "I2C lines held low",
         /// SPI clock polarity did not latch while the target was idle.
         Polarity(u32) => "SPI polarity {:#x}",
         /// Main sequencer error.
@@ -70,7 +75,7 @@ impl i2c::FaultKind for Fault {
         match self {
             Self::Nak => i2c::ErrorKind::NoAck,
             Self::Arbitration => i2c::ErrorKind::ArbitrationLost,
-            Self::Bus => i2c::ErrorKind::Protocol,
+            Self::Bus | Self::Lines => i2c::ErrorKind::Protocol,
             Self::Command(_)
             | Self::Polarity(_)
             | Self::Dma(_)

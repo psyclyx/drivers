@@ -1,4 +1,4 @@
-//! Four simulated LPASS regions. The optional clock provider checks
+//! Five simulated LPASS regions. The optional clock provider checks
 //! resource ownership on each access and GFMUX switch. The model tracks
 //! directional clock gates, microphone and interpolator state, LUT
 //! writes, coefficient RAM and reset sequences.
@@ -12,6 +12,7 @@ use bolero::{
         RX_TOP_HPHL_COMP_WR_LSB, RX_TOP_HPHL_COMP_WR_MSB, TX_CLK_RST_CTRL_SWR_CONTROL,
         TX0_TX_PATH_CTL, TX0_TX_VOL_CTL, VA_BASE, VA_CLK_RST_CTRL_SWR_CONTROL,
         VA_TOP_CSR_CORE_ID_0, VA_TOP_CSR_DMIC_CFG, VA_TX0_TX_PATH_CTL, VA_TX0_TX_VOL_CTL,
+        WSA2_CLK_RST_CTRL_SWR_CONTROL,
     },
 };
 use hw::{Diag, Kind, Mmio, Reg, Sleep, Window};
@@ -19,6 +20,12 @@ use lpass_clock::{Clock, Mask, Provider};
 use sim::{Ctx, Device, Presence, Sim, Width, regfile::DwordRegs};
 /// Virtual location of the independent GFMUX mapping.
 pub const MUX_BASE: usize = 0x4000;
+/// Virtual location of the second speaker macro.
+pub const HAPTIC_BASE: usize = 0x5000;
+/// The second speaker macro's mapping.
+pub fn haptics<M: Mmio>(io: M) -> Window<M> {
+    Window::new(io, HAPTIC_BASE)
+}
 /// Split a simulated register region into the four mappings.
 pub fn windows<M: Mmio + Clone>(io: M) -> Windows<Window<M>> {
     Windows {
@@ -33,18 +40,33 @@ pub fn windows<M: Mmio + Clone>(io: M) -> Windows<Window<M>> {
 pub struct ModelConfig {
     /// ID bytes, also used to emulate an unknown version.
     pub id: [u8; 2],
+    /// Third ID byte, the revision.
+    pub revision: u8,
     /// Required hardware votes. Empty permits an independent provider.
     pub required: Mask,
     /// Reject a source switch unless both inputs are live.
     pub check_mux: bool,
 }
 impl ModelConfig {
+    const fn version(self) -> Version {
+        match (self.id, self.revision >> 4) {
+            ([2, _], 8) => Version::V2p8,
+            ([2, _], _) => Version::V2p1,
+            _ => Version::V2p0,
+        }
+    }
     /// Use a known chip with both hardware resources and strict mux checks.
     pub fn new(version: Version) -> Self {
         Self {
             id: match version {
                 Version::V2p0 => [1, 15],
                 Version::V2p1 => [2, 14],
+                Version::V2p8 => [2, 15],
+            },
+            revision: match version {
+                Version::V2p0 => 0,
+                Version::V2p1 => 0x10,
+                Version::V2p8 => 0x80,
             },
             required: Mask::MACRO | Mask::AUDIO,
             check_mux: true,
@@ -90,6 +112,8 @@ pub struct Model {
     pub curves: [Vec<u16>; 2],
     /// Number of reset assertions for TX, RX and VA SoundWire hosts.
     pub resets: [u32; 3],
+    /// Number of reset assertions for the haptic SoundWire host.
+    pub haptic_resets: u32,
     /// Number of all-ones responses due to missing hardware votes.
     pub unpowered: u32,
     /// Rejected mux changes with one input clock off.
@@ -100,13 +124,14 @@ impl Model {
     pub fn new(cfg: ModelConfig) -> Self {
         let mut model = Self {
             cfg,
-            presence: Presence::new(MUX_BASE + 4),
+            presence: Presence::new(HAPTIC_BASE + 0x8c),
             fault: None,
             clocks: Mask::NONE,
-            values: vec![0; MUX_BASE / 4 + 1],
+            values: vec![0; HAPTIC_BASE / 4 + 0x23],
             coefficients: [[0; 128]; 2],
             curves: [Vec::new(), Vec::new()],
             resets: [0; 3],
+            haptic_resets: 0,
             unpowered: 0,
             glitches: 0,
         };
@@ -137,6 +162,7 @@ impl Model {
         for (i, &v) in self.cfg.id.iter().enumerate() {
             self.values[VA_TOP_CSR_CORE_ID_0.at(i, 4).offset / 4] = v;
         }
+        self.values[VA_TOP_CSR_CORE_ID_0.at(2, 4).offset / 4] = self.cfg.revision;
         self.values[VA_TOP_CSR_DMIC_CFG.offset / 4] = 0x80;
         self.values[RX_CLK_RST_CTRL_FS_CNT_CONTROL.offset / 4] = 2;
         self.clocks = Mask::NONE;
@@ -169,13 +195,13 @@ impl Model {
     }
     /// Main or secondary receive path.
     pub fn playback(&self, channel: Channel, mix: bool) -> Path {
-        let i = channel as usize;
+        let (i, path) = (channel as usize, self.cfg.version().interpolator());
         let (c, v) = if mix {
             (RX_RX0_RX_PATH_MIX_CTL, RX_RX0_RX_VOL_MIX_CTL)
         } else {
             (RX_RX0_RX_PATH_CTL, RX_RX0_RX_VOL_CTL)
         };
-        self.path(c.at(i, PATH), v.at(i, PATH))
+        self.path(c.at(i, path), v.at(i, path))
     }
     /// Raw sidetone RAM.
     pub fn coefficients(&self, id: Iir) -> &[u8; 128] {
@@ -210,10 +236,22 @@ impl DwordRegs for Model {
             if self.fault == Some(Fault::Mux) {
                 return;
             }
-            if self.cfg.check_mux && !self.clocks.contains(Mask::TX | Mask::RX) {
+            let other = match self.cfg.version() {
+                Version::V2p8 => Mask::RX_TX,
+                _ => Mask::TX,
+            };
+            if self.cfg.check_mux && !self.clocks.contains(other | Mask::RX) {
                 self.glitches += 1;
                 return;
             }
+        }
+        let host = HAPTIC_BASE + WSA2_CLK_RST_CTRL_SWR_CONTROL.offset;
+        if off >= HAPTIC_BASE && !self.clocks.contains(Mask::WSA2_TX) {
+            self.unpowered += 1;
+            return;
+        }
+        if off == host && self.values[off / 4] & 2 == 0 && v & 2 != 0 {
+            self.haptic_resets += 1;
         }
         for (i, r) in [
             TX_CLK_RST_CTRL_SWR_CONTROL,

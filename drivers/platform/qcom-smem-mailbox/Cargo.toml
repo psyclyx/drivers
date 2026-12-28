@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-smem-mailbox"
+description = "Qualcomm shared-memory mailbox to the modem, with timestamped records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_smem_mailbox"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qcom-smem.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-smem-mailbox-model.workspace = true
+qcom-smp2p.workspace = true
+qcom-smp2p-model.workspace = true
+qcom-ipcc.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -4,12 +4,14 @@
 #![forbid(unsafe_code)]
 use core::time::Duration;
 use hw::{Instant, Reg, time::us};
-use qmp_usbdp::{Clocks, Orientation, Resource, regs as r};
+use qmp_usbdp::{Clocks, Layout, Orientation, Resource, regs as r};
 use sim::{Ctx, Device, Presence, Sim, Width, regfile::DwordRegs};
 
 /// Timings and initial lane owner.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelConfig {
+    /// PHY version.
+    pub layout: Layout,
     /// USB PCS start delay.
     pub usb: Duration,
     /// DP common PLL start delay.
@@ -25,6 +27,7 @@ pub struct ModelConfig {
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
+            layout: Layout::V3,
             usb: us(8),
             pll: us(200),
             dp: us(250),
@@ -67,6 +70,7 @@ pub struct QmpModel {
     irq: u32,
     clear: bool,
     fault: Option<Fault>,
+    domain: bool,
 }
 
 impl QmpModel {
@@ -74,8 +78,8 @@ impl QmpModel {
     pub fn new(cfg: ModelConfig) -> Self {
         let mut words = vec![0; r::SIZE / 4];
         words[r::DP_COM_SW_RESET.offset / 4] = 1;
-        words[r::PCS_SW_RESET.offset / 4] = 1;
-        words[r::PCS_MISC_CLAMP_ENABLE.offset / 4] = 1;
+        words[cfg.layout.sw_reset.offset / 4] = 1;
+        words[cfg.layout.clamp.offset / 4] = 1;
         if let Some(orientation) = cfg.external {
             words[r::DP_COM_POWER_DOWN_CTRL.offset / 4] = 1;
             words[r::DP_COM_SW_RESET.offset / 4] = 0;
@@ -103,7 +107,20 @@ impl QmpModel {
             irq: 0,
             clear: false,
             fault: None,
+            domain: !cfg.layout.domain,
         }
+    }
+    /// Reset the USB half to its power-on values.
+    fn reset_usb(&mut self) {
+        let end = if self.cfg.layout.domain {
+            0x2200
+        } else {
+            0x2000
+        };
+        self.usb = None;
+        self.words[0x1000 / 4..end / 4].fill(0);
+        self.words[self.cfg.layout.sw_reset.offset / 4] = 1;
+        self.words[self.cfg.layout.clamp.offset / 4] = 1;
     }
 
     /// Physical properties.
@@ -124,6 +141,7 @@ impl QmpModel {
             Resource::GlobalReset => self.reset & 1 != 0,
             Resource::UsbReset => self.reset & 2 != 0,
             Resource::DpClocks(clocks) => self.dp_clocks == Some(clocks),
+            Resource::Domain => self.domain && self.cfg.layout.domain,
             _ => self.votes.contains(&resource),
         }
     }
@@ -149,8 +167,8 @@ impl QmpModel {
     }
     /// Simulate an LFPS burst or a change of termination.
     pub fn wake(&mut self, lfps: bool) {
-        let ctrl = self.word(r::PCS_AUTONOMOUS_MODE_CTRL);
-        if self.word(r::PCS_MISC_CLAMP_ENABLE) & 1 != 0 || self.votes.len() < 2 {
+        let ctrl = self.word(self.cfg.layout.autonomous);
+        if self.word(self.cfg.layout.clamp) & 1 != 0 || self.votes.len() < 2 {
             return;
         }
         if lfps && ctrl & 2 != 0 {
@@ -169,8 +187,8 @@ impl QmpModel {
     /// partner's live DP link independently of register programming.
     pub fn resource(&mut self, res: Resource, on: bool) -> bool {
         use Resource::{
-            Aux, CfgAhb, ComAux, Core, DpClocks, GlobalReset, Pipe, PipeMux, RefClk, RefClkSrc,
-            UsbReset, Vdd,
+            Aux, CfgAhb, ComAux, Core, Domain, DpClocks, GlobalReset, Pipe, PipeMux, RefClk,
+            RefClkSrc, UsbReset, Vdd,
         };
         if self.fault == Some(Fault::Refuse(res, on)) {
             self.fault = None;
@@ -188,10 +206,7 @@ impl QmpModel {
                 let bit = if res == GlobalReset { 1 } else { 2 };
                 if on {
                     self.reset |= bit;
-                    self.usb = None;
-                    self.words[0x1000 / 4..0x2000 / 4].fill(0);
-                    self.words[r::PCS_SW_RESET.offset / 4] = 1;
-                    self.words[r::PCS_MISC_CLAMP_ENABLE.offset / 4] = 1;
+                    self.reset_usb();
                     if res == GlobalReset {
                         self.words[..0x1000 / 4].fill(0);
                         self.words[r::DP_COM_SW_RESET.offset / 4] = 1;
@@ -219,7 +234,21 @@ impl QmpModel {
                     self.violations += 1;
                 }
             }
+            Domain => {
+                // First on, last off. Rails may stay up across a suspend.
+                if !self.cfg.layout.domain
+                    || self.domain == on
+                    || self.votes.len() > 2
+                    || self.reset != 0
+                {
+                    self.violations += 1;
+                }
+                self.domain = on;
+            }
             _ => {
+                if !self.domain {
+                    self.violations += 1;
+                }
                 let order = [
                     Vdd, Core, RefClkSrc, RefClk, ComAux, Aux, CfgAhb, PipeMux, Pipe,
                 ];
@@ -240,7 +269,7 @@ impl QmpModel {
     }
 
     fn accessible(&mut self) -> bool {
-        if self.votes.len() != 9 || self.reset != 0 {
+        if self.votes.len() != 9 || self.reset != 0 || !self.domain {
             self.violations += 1;
             false
         } else {
@@ -249,9 +278,9 @@ impl QmpModel {
     }
 
     fn usb_start(&mut self, now: Instant) {
-        if self.word(r::PCS_POWER_DOWN_CONTROL) & 1 == 0
-            || self.word(r::PCS_SW_RESET) & 1 != 0
-            || self.word(r::PCS_START_CONTROL) & 3 != 3
+        if self.word(self.cfg.layout.power_down) & 1 == 0
+            || self.word(self.cfg.layout.sw_reset) & 1 != 0
+            || self.word(self.cfg.layout.start) & 3 != 3
         {
             self.usb = None;
         } else if self.word(r::DP_COM_POWER_DOWN_CTRL) & 1 != 0
@@ -327,7 +356,7 @@ impl QmpModel {
 impl DwordRegs for QmpModel {
     fn read_dword(&mut self, cx: &mut Ctx, offset: usize) -> u32 {
         let now = cx.now();
-        if offset == r::PCS_PCS_STATUS.offset {
+        if offset == self.cfg.layout.status.offset {
             return if self.usb.is_none_or(|at| now < at) || self.fault == Some(Fault::UsbStuck) {
                 0x40
             } else {
@@ -344,28 +373,33 @@ impl DwordRegs for QmpModel {
                 self.dp.is_some_and(|at| now >= at) && self.fault != Some(Fault::DpStuck),
             ) << 1;
         }
-        if offset == r::PCS_LFPS_RXTERM_IRQ_SOURCE_STATUS.offset {
+        if offset == self.cfg.layout.wake_status.offset {
             return self.irq;
         }
         self.words[offset / 4]
     }
 
     fn write_dword(&mut self, cx: &mut Ctx, offset: usize, value: u32) {
-        if self.cfg.external.is_some() && !(0x1000..0x2000).contains(&offset) {
+        let end = if self.cfg.layout.domain {
+            0x2200
+        } else {
+            0x2000
+        };
+        if self.cfg.external.is_some() && !(0x1000..end).contains(&offset) {
             self.violations += 1;
         }
         self.words[offset / 4] = value;
         let now = cx.now();
         if [
-            r::PCS_SW_RESET.offset,
-            r::PCS_START_CONTROL.offset,
-            r::PCS_POWER_DOWN_CONTROL.offset,
+            self.cfg.layout.sw_reset.offset,
+            self.cfg.layout.start.offset,
+            self.cfg.layout.power_down.offset,
         ]
         .contains(&offset)
         {
             self.usb_start(now);
         }
-        if offset == r::PCS_LFPS_RXTERM_IRQ_CLEAR.offset {
+        if offset == self.cfg.layout.wake_clear.offset {
             if value == 1 {
                 self.clear = true;
             } else if value == 0 && self.clear {

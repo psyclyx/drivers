@@ -9,7 +9,7 @@ use ipc::{
 use qmi::{
     Header, Kind, Message, ServiceResult,
     ipa::{
-        self as wire, Init, Ready,
+        self as wire, Extended, Init, Ready,
         control::{Clear, Config},
         filter, stats,
     },
@@ -20,6 +20,8 @@ use qmi::{
 pub enum Request<'a> {
     /// Send the local SRAM contract.
     Initialize(&'a Init),
+    /// Send the contract with the fields IPA 5.5 firmware reads.
+    Describe(&'a Extended),
     /// Force or release a datapath clear.
     Clear(Clear),
     /// Peripheral configuration.
@@ -41,6 +43,7 @@ impl Request<'_> {
     fn write(self, dst: &mut [u8], txn: u16) -> ServiceResult<usize> {
         match self {
             Self::Initialize(v) => v.write(dst, txn),
+            Self::Describe(v) => v.write(dst, txn),
             Self::Clear(v) => v.write(dst, txn),
             Self::Configure(v) => v.write(dst, txn),
             Self::Statistics(v) => v.write(dst, txn),
@@ -167,19 +170,23 @@ impl<T: AsMut<[u8]>, R: AsMut<[u8]>, I: AsMut<[u8]>, O: AsMut<[u8]>> Link<T, R, 
         if self.channel.pending().is_some() {
             return Err(Invalid::Busy.into());
         }
-        match request {
-            Request::Initialize(_) if self.session.remote.is_some() => {
-                return Err(Invalid::State.into());
-            }
-            Request::Initialize(_) => {}
-            _ if self.session.state != State::Ready => return Err(Invalid::State.into()),
-            _ => {}
+        let init = match request {
+            Request::Initialize(init) => Some(init),
+            Request::Describe(all) => Some(&all.init),
+            _ => None,
+        };
+        let refused = match init {
+            Some(_) => self.session.remote.is_some(),
+            None => self.session.state != State::Ready,
+        };
+        if refused {
+            return Err(Invalid::State.into());
         }
         let header = self
             .channel
             .begin(h, |dst, txn| request.write(dst, txn))
             .map_err(error)?;
-        if let Request::Initialize(init) = request {
+        if let Some(init) = init {
             self.session.loaded = self.session.fresh || init.skip == Some(true);
             enter(h, &mut self.session.state, State::Starting);
         }

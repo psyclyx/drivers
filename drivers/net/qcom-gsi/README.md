@@ -1,6 +1,7 @@
 # pure-qcom-gsi
 
-Qualcomm GSI 2.11 AP execution environment, as used with IPA 4.11.
+Qualcomm GSI AP execution environment: GSI 2.11, as used with IPA 4.11,
+and GSI 5.x, as used with IPA 5.0 to 5.5.
 The family supplies channel and event control, firmware interface setup,
 generic execution environment commands, host GPI/GCI DMA and peripheral
 WDI2 and xDCI setup.
@@ -15,6 +16,22 @@ The register definitions and Linux sequencing references are
 [xDCI requests](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c) and
 [channel control](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_client.c)
 supply the additional protocols.
+
+## Hardware generations
+
+`Version` picks one of two rows. `Controller::new` and `Queues::new` take
+GSI 2.11. `Controller::versioned` and `Queues::versioned` take either, and
+the controller refuses a group made for the other row.
+
+GSI 5.x is an extension by row, not another crate: commands, context
+states, descriptors, events, retries and the whole data path are the same.
+Every AP register above 0xc000 moved, the event ring index left the first
+channel context word, and the protocol, channel and event fields grew. It
+adds one firmware entry point and a scheduling bit for the low-latency
+data channels, `Queues::low_latency`. The layout comes from
+[gsi_reg-v5.0.c](https://github.com/torvalds/linux/blob/97d73c8251226cf27cc6656b4c542869bb8c69fa/drivers/net/ipa/reg/gsi_reg-v5.0.c)
+and the SM8850 `gsihal_reg.c` and `dump/ipa5.5/gsi_hwio.h`. This row is
+**model-only**: it has not run on a phone.
 
 ## Integration and ownership
 
@@ -89,7 +106,8 @@ and secondary holds release independently.
 | Peripheral offload | 4 geometry, flow, aliasing and WDI2 tests plus 1 DWC3 and MSM wrapper integration |
 | Wire and mapping invariants | 7 tests including 5 property tests |
 | MMIO and DMA | 1 fence and synchronization audit with removal across all 432 accesses |
-| Kani | 9 harnesses covering ring arithmetic, pointers, TREs, events, fields and peer scratch |
+| GSI 5.x | 4 model tests: register words, limits, xDCI, mixed generations, and a duplex run with removal at every access |
+| Kani | 11 harnesses covering ring arithmetic, pointers, TREs, events, fields of both generations and peer scratch |
 
 Debug x86-64 Send futures over zero MMIO, host DMA and `NopHal` occupy
 224 bytes for handoff, 488 for setup, 480 for start, 528 each for stop,
@@ -101,7 +119,9 @@ benchmark measurements.
 
 ## Limits
 
-The driver targets the AP register layout of this GSI generation.
+The driver targets the AP register layouts of GSI 2.11 and GSI 5.x. The
+host uses the first 32 channels and event rings, which covers every
+assignment of IPA 5.5. WDI2 peers attach on GSI 2.11 only.
 The simulator exercises synthetic firmware and independent register
 and descriptor consumers. It models peripheral context negotiation
 and doorbells without running external Wi-Fi or USB firmware.

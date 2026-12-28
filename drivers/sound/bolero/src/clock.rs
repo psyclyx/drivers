@@ -3,8 +3,9 @@
 //! and bolero_clk_rsc_check_and_update_va_clk, rx_macro_mclk_enable,
 //! tx_macro_mclk_enable and va_macro_tx_va_mclk_enable.
 use crate::{
-    Bank, Config, Controller, Error, Family, Fault, Invalid, Result, Root, Unsupported, Windows,
-    error::{BUSY, LINK},
+    Bank, Config, Controller, Error, Family, Fault, Invalid, Result, Root, Unsupported, Version,
+    Windows,
+    error::{BUSY, LINK, STATE},
     regs::{
         RX_CLK_RST_CTRL_FS_CNT_CONTROL, RX_CLK_RST_CTRL_MCLK_CONTROL, RX_CLK_RST_CTRL_SWR_CONTROL,
         TX_CLK_RST_CTRL_FS_CNT_CONTROL, TX_CLK_RST_CTRL_MCLK_CONTROL, TX_CLK_RST_CTRL_SWR_CONTROL,
@@ -14,6 +15,7 @@ use crate::{
 };
 use hw::{Diag, Mmio, Reg, Sleep};
 use lpass_clock::{Clocks, Mask};
+mod haptics;
 pub(crate) async fn vote<C: Clocks + ?Sized, H: Sleep + Diag + ?Sized>(
     c: &mut C,
     h: &H,
@@ -37,6 +39,7 @@ pub(crate) struct Demand {
     pub(crate) link: Option<Bank>,
     pub(crate) tx: bool,
     pub(crate) va: bool,
+    pub(crate) haptics: bool,
 }
 impl Demand {
     pub(crate) const IDLE: Self = Self {
@@ -44,9 +47,10 @@ impl Demand {
         link: None,
         tx: false,
         va: false,
+        haptics: false,
     };
     fn native(self, cfg: Config) -> bool {
-        cfg.rx_root == Root::Transmit && self.rx == Some(Family::Native)
+        cfg.rx_root != Root::Dedicated && self.rx == Some(Family::Native)
     }
     fn tx_mclk(self, cfg: Config) -> bool {
         self.tx || (self.link.is_some() && cfg.capture_bus == Bank::Tx)
@@ -54,10 +58,10 @@ impl Demand {
     pub(crate) fn clocks(self, cfg: Config) -> Mask {
         let mut cores = Mask::NONE;
         if self.rx.is_some() {
-            cores |= if self.native(cfg) || cfg.rx_root == Root::Dedicated {
+            cores |= if self.native(cfg) {
                 Mask::RX
             } else {
-                Mask::TX
+                cfg.rx_root.receive()
             };
         }
         if self.tx || self.link == Some(Bank::Tx) {
@@ -69,6 +73,9 @@ impl Demand {
             } else {
                 Mask::TX
             };
+        }
+        if self.haptics {
+            cores |= Mask::WSA2_TX;
         }
         votes(cfg, cores)
     }
@@ -85,10 +92,13 @@ impl<M: Mmio> Windows<M> {
         }
         self.bits(VA_TOP_CSR_TOP_CFG0, 2, on)
     }
-    fn tx_clock(&self, on: bool) -> Result<()> {
+    fn tx_clock(&self, on: bool, version: Version) -> Result<()> {
         if on {
+            // Codec 2.8 has no frequency selector here.
+            if version != Version::V2p8 {
+                self.bits(TX_TOP_CSR_FREQ_MCLK, 1, true)?;
+            }
             self.steps(&[
-                (TX_TOP_CSR_FREQ_MCLK, 1, 1),
                 (TX_CLK_RST_CTRL_MCLK_CONTROL, 1, 1),
                 (TX_CLK_RST_CTRL_FS_CNT_CONTROL, 1, 1),
             ])
@@ -128,13 +138,14 @@ impl<M: Mmio> Controller<M> {
         c: &mut C,
         h: &H,
     ) -> Result<()> {
-        vote(c, h, votes(self.cfg, Mask::RX | Mask::TX)).await?;
+        vote(c, h, votes(self.cfg, Mask::RX | self.cfg.rx_root.receive())).await?;
         self.io.source(true)?;
         self.io.source(false)?;
         vote(c, h, self.cfg.hardware).await
     }
     fn gate(&mut self, next: Demand) -> Result<()> {
         let cfg = self.cfg;
+        let version = self.chip.ok_or(STATE)?.version;
         let old = self.demand;
         if old == Demand::IDLE && cfg.frame_sync {
             self.io.frame(true)?;
@@ -143,7 +154,7 @@ impl<M: Mmio> Controller<M> {
         let rx = next.rx.is_some();
         let cap = next.link.is_some();
         if !old.tx_mclk(cfg) && tx {
-            self.io.tx_clock(true)?;
+            self.io.tx_clock(true, version)?;
         }
         if old.rx.is_none() && rx {
             self.io.rx_clock(true)?;
@@ -165,7 +176,12 @@ impl<M: Mmio> Controller<M> {
             self.io.rx_clock(false)?;
         }
         if old.tx_mclk(cfg) && !tx {
-            self.io.tx_clock(false)?;
+            self.io.tx_clock(false, version)?;
+        }
+        if old.haptics != next.haptics {
+            let io = self.haptics.as_ref().ok_or(LINK)?;
+            haptics::link(io, next.haptics, self.reset & 4 != 0)?;
+            self.reset &= !4;
         }
         if next == Demand::IDLE && cfg.frame_sync {
             self.io.frame(false)?;
@@ -186,7 +202,10 @@ impl<M: Mmio> Controller<M> {
         let change = old.native(cfg) != next.native(cfg);
         let desired = next.clocks(cfg);
         let mut bridge = old.clocks(cfg) | desired;
-        if change || (cfg.capture_bus == Bank::Va && old.link != next.link) {
+        if change {
+            bridge |= votes(cfg, cfg.rx_root.receive());
+        }
+        if cfg.capture_bus == Bank::Va && old.link != next.link {
             bridge |= votes(cfg, Mask::TX);
         }
         // Both inputs must be running during a GFMUX switch. Keep
@@ -202,6 +221,34 @@ impl<M: Mmio> Controller<M> {
         vote(c, h, desired).await?;
         self.demand = next;
         Ok(())
+    }
+    /// Whether the link of the haptic amplifier runs.
+    pub const fn haptic_source(&self) -> bool {
+        self.demand.haptics
+    }
+    /// Run or release the SoundWire link of the second speaker macro. Stop
+    /// its manager before the release.
+    pub async fn haptic_link<C: Clocks + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        c: &mut C,
+        h: &H,
+        on: bool,
+    ) -> Result<()> {
+        self.running()?;
+        self.check_slot(c)?;
+        if self.haptics.is_none() {
+            return Err(LINK);
+        }
+        if on == self.demand.haptics {
+            return Ok(());
+        }
+        let next = Demand {
+            haptics: on,
+            ..self.demand
+        };
+        self.begin(h);
+        let res = self.transition(c, h, next).await;
+        self.finish(h, res)
     }
     /// Clock family held for the receive SoundWire host.
     pub const fn receive_family(&self) -> Option<Family> {

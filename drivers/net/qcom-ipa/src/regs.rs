@@ -4,6 +4,7 @@
 //! local SRAM independently.
 use crate::{Error, Result};
 use hw::{Mmio, Reg};
+pub mod v5;
 /// Stride of the endpoint register group.
 pub const STRIDE: usize = 0x70;
 /// IPA aperture size needed by the AP.
@@ -193,6 +194,10 @@ hw::flags! {
         SIZE = 27, "IPA_IRQ_DRBIP_PKT_EXCEED_MAX_SIZE_EN";
         /// Data sector configuration.
         SECTOR = 28, "IPA_IRQ_DRBIP_DATA_SCTR_CFG_ERROR_EN";
+        /// Recoverable error, reported from IPA 5.5.
+        NON_FATAL = 30, "IPA_IRQ_ERROR_NON_FATAL";
+        /// Fatal error, reported from IPA 5.5 in place of the unit causes.
+        FATAL = 31, "IPA_IRQ_ERROR_FATAL";
     }
 }
 

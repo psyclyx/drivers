@@ -16,6 +16,7 @@ role = "driver"
 [dependencies]
 hw.workspace = true
 coresight.workspace = true
+scmi.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

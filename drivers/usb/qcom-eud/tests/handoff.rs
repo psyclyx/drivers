@@ -46,6 +46,36 @@ fn check_then_adopt_then_release() {
     clean(&s);
 }
 #[test]
+fn sm8850_sets_its_delays_only_where_the_vendor_does() {
+    for active in [true, false] {
+        let (s, mut c) = world(ModelConfig {
+            config: Config::SM8850,
+            active,
+            ..ModelConfig::default()
+        });
+        let route = s
+            .run_within(
+                us(100),
+                c.start(&s, &mut Monitor(&s), &mut async |_| panic!("no clock")),
+            )
+            .expect("bounded")
+            .unwrap();
+        assert_eq!(route != Route::Usb, active);
+        s.with_device(|m, _| {
+            assert!(m.enable_delay());
+            assert_eq!(m.utmi_delay(), active.then_some(0xff));
+            assert_eq!(m.calls().len(), 1);
+            assert_eq!(m.calls()[0].words()[0], 0x088e_2000);
+        });
+        clean(&s);
+    }
+    let short = Config {
+        utmi_delay: Some(27),
+        ..Config::SM8850
+    };
+    assert!(!short.valid());
+}
+#[test]
 fn inactive_routes_never_change_mask() {
     for config in [Config::DIRECT, PROTECTED] {
         let (s, mut c) = world(ModelConfig {

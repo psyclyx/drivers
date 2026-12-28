@@ -56,8 +56,19 @@ and event decoding. On a debug x86-64 build with zero MMIO the Send
 futures measure 408 bytes for start, 456 for stop, 384 each for pause
 and resume, 312 for execute and 328 for UART control.
 
+## SM8850
+
+The OnePlus 15's four instances (`qcom,gpi-dma@800000`, `@a00000`,
+`@1900000` and `@1a00000`) need no change here. In the vendor tree's
+`msm_gpi_mmio.h` the registers this driver uses keep their offsets.
+`GPI_GPII_n_CH_K_SCRATCH_0` gained an `init_config` bit, which
+`gpi_of_dma_xlate` in `msm_gpi.c` sets for the Q2SPI protocol only. The
+I²C, SPI and UART contexts are the same words as before. This rests on
+reading the source. Nothing ran on the phone.
+
 ## Known gaps
 
+Q2SPI, I3C and QSPI descriptors are not implemented.
 The interface permits one outstanding transaction per channel pair.
 Each direction uses one contiguous buffer or an immediate transmit
 payload. Firmware boot, execution environment allocation, clock votes

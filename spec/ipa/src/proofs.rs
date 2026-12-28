@@ -125,3 +125,37 @@ fn counter_offsets() {
         assert_eq!(id, 0);
     }
 }
+#[kani::proof]
+fn v5_rule_header_is_canonical() {
+    let t = if kani::any() {
+        Table::Filter(Ip::V4)
+    } else {
+        Table::Route(Ip::V6)
+    };
+    let word: u64 = kani::any();
+    if let Ok((a, close)) = rule::v5::decode(t, word) {
+        assert_eq!(rule::v5::encode(a, close, word as u16), Ok(word));
+        assert_eq!(a.priority, ((word >> 32) & 255) as u16);
+        assert_eq!(a.id, ((word >> 42) & 1023) as u16);
+        assert_eq!(close, word & (1 << 41) != 0);
+        assert_eq!(word & (1 << 40), 0);
+    }
+}
+#[kani::proof]
+#[kani::unwind(5)]
+fn v5_status_keeps_endpoints_and_tag() {
+    let src: u8 = kani::any();
+    let dst: u8 = kani::any();
+    let n: u16 = kani::any();
+    let tag: u64 = kani::any();
+    if let Ok(p) = crate::status::v5::Packet::new(src, dst, n, Some(tag)) {
+        assert!(tag < 1 << 36);
+        let common = p.common();
+        assert_eq!(common.is_ok(), src < 32 && dst < 32);
+        if let Ok(c) = common {
+            let s = Status::Packet(Opcode::Packet, c);
+            assert_eq!(s.tag(), Some((src, tag)));
+            assert_eq!(s.length(dst), n);
+        }
+    }
+}

@@ -308,7 +308,7 @@ impl DeviceInfo {
 /// queues ([`McqQueues`]).
 pub trait Transport: Queue {
     /// Verify the descriptor format before programming a list base.
-    /// The legacy list also receives the host's ICE capabilities.
+    /// The queues also receive the host's ICE capabilities.
     fn platform_config(
         &mut self,
         quirks: Quirks,
@@ -448,6 +448,19 @@ impl<M: Mmio, D: DmaBuffer> Queue for McqQueues<'_, M, D> {
 }
 
 impl<M: Mmio, D: DmaBuffer> Transport for McqQueues<'_, M, D> {
+    fn platform_config(
+        &mut self,
+        quirks: Quirks,
+        ice: Option<qcom_ice::Profile>,
+    ) -> Result<(), Error> {
+        if quirks.contains(Quirks::EXYNOS) {
+            return Err(Invalid::DescriptorMode.into());
+        }
+        for q in self.queues.iter_mut() {
+            q.install_profile(ice);
+        }
+        Ok(())
+    }
     fn utrl_addr(&self) -> Option<BusAddr> {
         None
     }
@@ -2130,9 +2143,11 @@ impl<M: Mmio, P> Controller<M, P> {
         let model_len = self
             .read_string(hal, dev, q, device.product_name, &mut model)
             .await?;
-        let quirks = P::fixups(
+        let name = &model[..model_len];
+        let quirks = self.platform.fixups(
             device.manufacturer_id,
-            dev_quirks(device.manufacturer_id, &model[..model_len]),
+            name,
+            dev_quirks(device.manufacturer_id, name),
         );
         self.dev_quirks = quirks;
         // linux: ufshcd_get_ref_clk_gating_wait(). Reserve the full

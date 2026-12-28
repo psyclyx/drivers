@@ -1,6 +1,6 @@
 //! # pure-qcom-bwmon
 //!
-//! Qualcomm BIMC bandwidth monitor v4.
+//! Qualcomm BIMC bandwidth monitors v4 and v5.
 //!
 //! ## Layers
 //!
@@ -10,6 +10,7 @@
 //!
 //! ## Who owns what
 //!
+//! Version 5 has neither global bank nor mport: use [`Controller::v5`].
 //! Supply the global and local register windows, mport, timer rate,
 //! counter unit and traffic filter. Use [`Sample::peak_bytes_per_second`]
 //! for external policy or bind a [Governor] for hardware zone feedback.
@@ -26,7 +27,7 @@
 //!
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
-//! | attach | `new` | bimc_bwmon_driver_probe |
+//! | attach | `new`, `v5` | bimc_bwmon_driver_probe |
 //! | start | `start` | start_bw_hwmon2 |
 //! | set | `configure`, `throttle` | set_hw_events, mon_set_throttle_adj |
 //! | sample | `poll`, `on_irq` | get_bytes_and_clear2, bwmon_intr_handler2 |

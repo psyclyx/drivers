@@ -14,6 +14,26 @@ Gadget clients can reserve a DBM 1.5 endpoint bridge or GSI event and
 transfer rings with mapped IPA doorbells. These facilities are optional.
 Only the device role uses them.
 
+## SM8850
+
+The OnePlus 15's `ssusb@a600000` is a row of this crate: the wrapper, its
+resources and its suspend sequence are the same. From
+`drivers/usb/dwc3/dwc3-msm-core.c`:
+
+| | Here |
+|---|---|
+| Core release | `Revision::identify` from `GSNPSID` and `VER_NUMBER`. After 1.70a a host spaces packets by one more clock and leaves USB 2 retries to the scheduler (`dwc3_otg_start_host`). After 1.90a the U2/U3 receive detection timer is held in suspend (`dwc3_msm_suspend_ssphy`) |
+| `qcom,dis-sending-cm-l1-quirk` | `Quirks::DIS_SENDING_CM_L1`: UTMI suspends by itself, so suspend skips the wait when it already has (`dwc3_msm_prepare_suspend`) |
+| `qcom,use-eusb2-phy` | `Quirks::EUSB2` sets the test-mode polarity, `wake::Utmi::Embedded` selects rising edges for the wake lines, or levels on an empty host port (`configure_usb_wakeup_interrupts`) |
+| M31 PHY | `Quirks::RESUME_OPMODE` (`is_m31eUSB2_present`) |
+| `tcsr_dyn_en_dis` | `ctrl::interface_enabled`: ask before `start`, since firmware can switch the interface off |
+| `qcom,gsi-reg-offset` | `gsi::Layout::SM8850`, three event slots |
+
+The vendor driver turns autonomous UTMI suspend off again on every resume,
+although the quirk asks for it. This driver does the same. The analog
+switch in front of D+/D- is `pure-wcd939x-usbss`: attach USB there before
+`start`. This row is model-only: it has not run on the phone.
+
 ## Layout and ownership
 
 * `regs` names wrapper and shared link registers relative to the core
@@ -127,9 +147,10 @@ descriptor ownership back.
 | Cancellation | T2 | 212 provider boundaries across both roles and retention, plus interrupted core and DBM block reset holds, failed release writes and suspended removal |
 | Offload | T2 | 7 scenarios including both directions, lost event mapping, invalid geometry, all DBM channels, interrupted endpoint resets, partial bind and busy retry |
 | Full lifecycle | T2 | 2 audits covering fences, DMA sync and surprise removal at every one of 292 accesses, including the posted power IRQ acknowledgment |
-| Future placement | T1 | 1 Send test, full suite under Miri with four property cases |
+| SM8850 row | T2 | 6 tests: release decoding, host workarounds across a role swap, suspend from both UTMI states, wake edges, the interface switch, audits and removal at every access |
+| Future placement | T1 | 1 Send test. The suite without the SM8850 row also ran under Miri with four property cases |
 
-34 integration tests. The `dwc3_msm_wasm_demo` model example runs
+40 integration tests. The `dwc3_msm_wasm_demo` model example runs
 under Wasmtime on `wasm32-wasip1`. Debug control future sizes with
 `NopHal`, `ZeroMmio` and a ready callback are 400 bytes for start, 536
 for suspend, 344 for resume and release_removed, 376 for stop and 456
@@ -138,6 +159,9 @@ mask and channel geometry. No benchmark numbers have been recorded.
 
 ## Known gaps
 
+On SM8850, firmware-managed power domains, the PHY soft reset that first
+revision repeaters need after a SuperSpeed connection, forcing Gen1 in the
+host role and the 1.70a host retry settings are not implemented.
 The second physical port and DBM 1.4 layout are outside this scope.
 The wrapper models GSI registers and counts. External IPA and BAM data
 engines, IOMMU setup and electrical PHY behaviour require separate

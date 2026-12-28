@@ -192,3 +192,17 @@ fn ppi_owner() {
         }
     }
 }
+
+/// A class write names its interrupt and no other, in both forms.
+#[kani::proof]
+fn class_values() {
+    use crate::classes::{Class, class_bits, set_value};
+    let intid: u32 = kani::any();
+    kani::assume(intid >= 32 && intid < 1020);
+    for class in [Class::Zero, Class::One, Class::Both] {
+        let v = set_value(intid, class);
+        assert!(v & 0x3fff_ffff == intid && v >> 30 != 0);
+        // The physical form says who is kept out, the virtual who is in.
+        assert!(class_bits(class) == !(v >> 30) & 0b11);
+    }
+}

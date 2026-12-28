@@ -1,9 +1,10 @@
 //! QMP v3 bounded field proofs.
-use crate::{Drive, Level, Link, Mode, Orientation, Rate, Wake, Write};
+use crate::{Drive, Layout, Level, Link, Mode, Orientation, Rate, Wake, Write};
 use core::time::Duration;
 use hw::Reg;
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn usb_program_isolated() {
     let offset: usize = kani::any();
     let entry = Write {
@@ -17,6 +18,27 @@ fn usb_program_isolated() {
         assert!(offset < 0x1a00 || offset >= 0x1c0c);
         assert!(offset != 0x1cd8 && offset != 0x1cdc);
         assert!(offset != 0x1d74);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn sm8850_program_isolated() {
+    let layout = Layout::SM8850;
+    let offset: usize = kani::any();
+    if layout.accepts(&Write::new(offset, kani::any())) {
+        assert!(offset >= 0x1000 && offset < 0x2200 && offset % 4 == 0);
+        for owned in [
+            layout.sw_reset,
+            layout.power_down,
+            layout.start,
+            layout.autonomous,
+            layout.wake_clear,
+            layout.wake_status,
+        ] {
+            assert!(offset != owned.offset);
+        }
+        assert!(offset != layout.status.offset && offset != layout.clamp.offset);
     }
 }
 

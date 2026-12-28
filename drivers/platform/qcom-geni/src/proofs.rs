@@ -38,6 +38,22 @@ fn clock_fields() {
     }
 }
 
+/// Both SM8850 tables fit the counter fields and leave time between the
+/// edges.
+#[kani::proof]
+fn sm8850_i2c_clocks() {
+    let hz: u32 = kani::any();
+    let firmware = wire::i2c_timing_sm8850(hz);
+    assert_eq!(firmware.is_some(), wire::i2c_timing(hz).is_some());
+    if let Some((clk, counters)) = firmware {
+        let (high, low, cycle) = (counters >> 20, counters >> 10 & 1023, counters & 1023);
+        assert!(high > 0 && low > high && cycle >= high + low);
+        // The counters alone run at most a tenth fast. The rise time of
+        // the lines makes up for it.
+        assert!((clk >> 4) * cycle * (hz / 100_000) >= 175);
+    }
+}
+
 #[kani::proof]
 fn holi_clocks() {
     let hz = if kani::any() {

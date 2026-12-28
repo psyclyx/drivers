@@ -295,7 +295,7 @@ impl<V, R> Host for Exynos<V, R> {
     fn reference(&self) -> Option<u32> {
         self.program_reference.then(|| self.reference.device())
     }
-    fn fixups(_: u16, q: DevQuirks) -> DevQuirks {
+    fn fixups(&self, _: u16, _: &[u8], q: DevQuirks) -> DevQuirks {
         // linux: __fixup_dev_quirks().
         q.without(DevQuirks::RECOVERY_FROM_DL_NAC_ERRORS)
     }

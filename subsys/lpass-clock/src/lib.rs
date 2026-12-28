@@ -26,7 +26,8 @@
 //! rejection with [`Manager::recover`]. Clear old claims with
 //! [`Manager::reset`] after a remote subsystem restart.
 //!
-//! linux: audio-ext-clk-up.c and bolero-clk-rsc.c.
+//! linux: audio-ext-clk-up.c, bolero-clk-rsc.c and, for the clocks of
+//! codec 2.8, lpass-cdc-clk-rsc.c and lpass-bt-swr.c.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -61,11 +62,19 @@ pub enum Clock {
     Wsa = 8,
     /// Speaker NPL.
     WsaNpl = 9,
+    /// Receive core at the transmit rate, on codec 2.8.
+    RxTx = 10,
+    /// Second speaker core at the transmit rate, on codec 2.8.
+    Wsa2Tx = 11,
+    /// Bluetooth SoundWire master clock.
+    BtSwr = 12,
+    /// Bluetooth SoundWire clock at twice the master rate.
+    BtSwr2x = 13,
 }
 
 impl Clock {
     /// Resource order for acquisition. Reverse for release.
-    pub const ORDER: [Self; 10] = [
+    pub const ORDER: [Self; 14] = [
         Self::Macro,
         Self::Audio,
         Self::Tx,
@@ -76,6 +85,10 @@ impl Clock {
         Self::VaNpl,
         Self::Wsa,
         Self::WsaNpl,
+        Self::RxTx,
+        Self::Wsa2Tx,
+        Self::BtSwr,
+        Self::BtSwr2x,
     ];
     /// Single-resource selection.
     pub const fn mask(self) -> Mask {
@@ -105,14 +118,23 @@ hw::flags! {
         WSA = 8, "WSA_CORE_CLK";
         /// Speaker NPL.
         WSA_NPL = 9, "WSA_NPL_CLK";
+        /// Receive core at the transmit rate.
+        RX_TX = 10, "RX_TX_CORE_CLK";
+        /// Second speaker core at the transmit rate.
+        WSA2_TX = 11, "WSA2_TX_CORE_CLK";
+        /// Bluetooth SoundWire master clock.
+        BT_SWR = 12, "BT_SWR_MCLK";
+        /// Bluetooth SoundWire clock at twice the master rate.
+        BT_SWR_2X = 13, "BT_SWR_MCLK_2X";
     }
 }
 
 impl Mask {
     /// The LPASS clock manager requires NPL clocks to have a matching
-    /// core clock. Neither hardware resource implies the other.
+    /// core clock, and the Bluetooth link its master clock before the
+    /// doubled one. Neither hardware resource implies the other.
     pub const fn valid(self) -> bool {
-        self.0 & !0x03ff == 0 && (self.0 & 0x02a8) & !(self.0 << 1) == 0
+        self.0 & !0x3fff == 0 && (self.0 & 0x22a8) & !(self.0 << 1) == 0
     }
     /// Resources to enable before any old resource can be released.
     pub const fn additions(self, next: Self) -> Self {

@@ -34,6 +34,12 @@ pub struct Config {
     pub check: Option<u64>,
     /// Maintain an AHB2PHY clock vote while awake.
     pub clock: bool,
+    /// Set the enable delay counter before looking at the route.
+    /// linux: eud.c msm_eud_probe, `EUD_CHIKNBIT_EN_DEL_CNTR`.
+    pub enable_delay: bool,
+    /// UTMI switch delay for an active route, at least 28. Without one
+    /// the reset value stays. linux: eud.c set_eud_utmi_switch_delay.
+    pub utmi_delay: Option<u16>,
     /// Recovery timing.
     pub timeouts: Timeouts,
 }
@@ -44,7 +50,17 @@ impl Config {
         manager: None,
         check: None,
         clock: false,
+        enable_delay: false,
+        utmi_delay: None,
         timeouts: Timeouts::LINUX,
+    };
+    /// OnePlus 15 device tree, `qcom,msm-eud@88e0000`: the mode manager is
+    /// protected, the UTMI switch delay is 0xff and no clock is listed.
+    pub const SM8850: Self = Self {
+        manager: Some(0x088e_2000),
+        enable_delay: true,
+        utmi_delay: Some(0xff),
+        ..Self::DIRECT
     };
     /// Check locations, protected aliases and timing without I/O.
     pub fn valid(self) -> bool {
@@ -54,6 +70,7 @@ impl Config {
                 .manager
                 .is_none_or(|a| a.is_multiple_of(4) && Some(a) != self.check)
             && self.check.is_none_or(|a| a.is_multiple_of(4))
+            && self.utmi_delay.is_none_or(|delay| delay >= 28)
             && self.timeouts.detach >= Timeouts::LINUX.detach
     }
 }
@@ -267,10 +284,19 @@ impl<M: Mmio> Controller<M> {
         enter(h, &mut self.state, State::Starting);
         self.vote(clock, true).await
     }
+    fn delay_enable(&self) {
+        if self.cfg.enable_delay {
+            self.mmio.write(r::EN_DEL_CNTR, 1);
+        }
+    }
     fn adopt(&mut self, h: &(impl Diag + ?Sized), enabled: bool) -> Result<Route> {
         let (state, route) = if enabled {
             let mask = self.mask();
             self.saved = Some(read(&self.mmio, mask)? & r::events());
+            if let Some(delay) = self.cfg.utmi_delay {
+                self.mmio.write(r::UTMI_DELAY_MSB, delay >> 8);
+                self.mmio.write(r::UTMI_DELAY_LSB, delay & 0xff);
+            }
             set(&self.mmio, mask, r::events(), r::events())?;
             (State::Running, Route::Firmware(Cable::HANDOFF))
         } else {
@@ -296,6 +322,7 @@ impl<M: Mmio> Controller<M> {
         if let Some(check) = self.cfg.check {
             io::write32(s, h, check, 1).await.map_err(secure_error)?;
         }
+        self.delay_enable();
         let word = if let Some(manager) = self.cfg.manager {
             load(s, h, manager).await?
         } else {
@@ -313,6 +340,7 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::Config.into());
         }
         self.begin(h, clock).await?;
+        self.delay_enable();
         let enabled = read(&self.mmio, r::CSR_EUD_EN)? & 1 != 0;
         self.adopt(h, enabled)
     }

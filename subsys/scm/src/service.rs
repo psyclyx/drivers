@@ -65,6 +65,8 @@ pub const PREPARE_ATOS: Command = Command(0x0200_0c21);
 pub const ICE_CONFIG: Command = Command(0x0200_1005);
 /// Remove an inline encryption context.
 pub const ICE_CLEAR: Command = Command(0x0200_1006);
+/// `QCOM_SCM_ES_DERIVE_RAW_SECRET`.
+pub const ICE_DERIVE_RAW_SECRET: Command = Command(0x0200_1007);
 /// Secure display register update.
 pub const HDCP: Command = Command(0x0200_1101);
 /// Set a hardware power limit.
@@ -77,6 +79,8 @@ pub const SMMU_LUT: Command = Command(0x0200_1503);
 pub const CAMERA_PROTECT: Command = Command(0x0200_1806);
 /// Protect camera PHY lanes.
 pub const CAMERA_PHY: Command = Command(0x0200_1807);
+/// Put a CPU into a class of the interrupt controller.
+pub const GIC_CPU_CLASS: Command = Command(0x0200_1d02);
 /// Reinitialize temperature controllers.
 pub const TSENS_REINIT: Command = Command(0x0000_1e05);
 /// OEM reboot.
@@ -100,6 +104,14 @@ pub const fn feature(id: u64) -> Request {
 /// Protect or release a CSI PHY lane mask.
 pub const fn camera_phy(protect: bool, mask: u64) -> Request {
     Request::new(CAMERA_PHY, [Value(protect as u64), Value(mask)])
+}
+/// Put the CPU with this MPIDR into class 0 or 1 of the GIC, which decides
+/// the shared interrupts it may take. `mpidr` is the low word, as in the
+/// device tree. A fast call without a result.
+/// linux: vendor qcom_scm_set_gic_cpuclass, gic_intr_routing.c.
+pub const fn gic_cpu_class(mpidr: u32, class: u32) -> Request {
+    Request::new(GIC_CPU_CLASS, [Value(mpidr as u64), Value(class as u64)])
+        .with_mode(crate::Mode::Fast)
 }
 /// linux: vendor __qcom_scm_config_set_ice_key uses
 /// qcom_scm_call_noretry. Keep the secure mapping live across any
@@ -130,6 +142,27 @@ pub const fn ice_config(
 pub const fn ice_clear(index: u32, engine: u32) -> Request {
     Request::new(ICE_CLEAR, [Value(index as u64), Value(engine as u64)])
         .with_mode(crate::Mode::Once)
+}
+/// Derive the software secret of a hardware-wrapped storage key, for
+/// file names and metadata. Both buffers must stay mapped for firmware
+/// until the call returns.
+/// linux: vendor `qcom_scm_derive_sw_secret()`.
+pub const fn ice_secret(
+    key: BusAddr,
+    key_bytes: u32,
+    secret: BusAddr,
+    secret_bytes: u32,
+) -> Request {
+    Request::new(
+        ICE_DERIVE_RAW_SECRET,
+        [
+            ReadWrite(key),
+            Value(key_bytes as u64),
+            ReadWrite(secret),
+            Value(secret_bytes as u64),
+        ],
+    )
+    .with_mode(crate::Mode::Once)
 }
 /// Peripheral Authentication Service identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

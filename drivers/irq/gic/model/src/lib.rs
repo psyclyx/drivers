@@ -79,6 +79,13 @@ fn itargets_at(off: usize) -> Option<usize> {
         .map(|a| a.index * 4 + a.byte)
 }
 
+/// `GICD_ICLAR<n>`: the register.
+fn iclar_at(off: usize) -> Option<usize> {
+    at(gicd::GICD, off)
+        .filter(|a| a.row == gicd::ICLAR.offset)
+        .map(|a| a.index)
+}
+
 /// `GICD_IROUTER<n>`: the INTID and whether `off` is the upper word.
 fn irouter_at(off: usize) -> Option<(usize, bool)> {
     at(gicd::GICD, off)
@@ -221,6 +228,9 @@ impl Irq {
 struct Cpu {
     private: [Irq; 32],
     // GICv3 redistributor.
+    // `GICR_CTLR.DPG1NS`, and the class firmware gave the PE.
+    not_shared: bool,
+    class: u32,
     waker_sleep: bool,
     waker_read_only: bool,
     waker_settle: Option<Instant>,
@@ -248,6 +258,8 @@ pub struct GicModel {
     rwp_until: Instant,
     spis: Vec<Irq>,
     irouter: Vec<u64>,
+    // `GICD_ICLAR<n>`, also for the virtual form.
+    iclar: [u32; 64],
     itargets: Vec<u8>,
     cpus: Vec<Cpu>,
     affinities: Vec<Affinity>,
@@ -290,6 +302,7 @@ impl GicModel {
             rwp_until: Instant::ZERO,
             spis: vec![Irq::default(); lines - 32],
             irouter: vec![0; lines - 32],
+            iclar: [0; 64],
             itargets: vec![0; lines - 32],
             cpus,
             affinities: (0..cfg.cpus)
@@ -409,6 +422,10 @@ impl GicModel {
     pub fn gicd_ctlr(&self) -> u32 {
         self.gicd_ctlr
     }
+    /// Secure firmware puts a PE in class 0 or 1.
+    pub fn set_cpu_class(&mut self, cpu: usize, class: u32) {
+        self.cpus[cpu].class = class;
+    }
     /// The routing of SPI `intid` (`GICD_IROUTER`).
     #[must_use]
     pub fn irouter(&self, intid: u32) -> u64 {
@@ -470,8 +487,11 @@ impl GicModel {
         if self.v3() {
             let r = self.irouter[spi];
             if r & (1 << 31) != 0 {
-                // 1-of-N: the lowest-numbered PE with Group 1 on.
-                (0..self.cfg.cpus).find(|&c| self.cpus[c].igrpen1) == Some(cpu)
+                // 1-of-N: the lowest-numbered PE that may take it.
+                let intid = spi + 32;
+                let out = self.iclar[intid / 16] >> (intid % 16 * 2);
+                let may = |c: &Cpu| c.igrpen1 && !c.not_shared && out >> c.class & 1 == 0;
+                self.cpus.iter().position(may) == Some(cpu)
             } else {
                 r & 0xff_00ff_ffff == self.affinities[cpu].affinity()
             }
@@ -751,6 +771,7 @@ impl GicModel {
                 let r = self.irouter[i - 32];
                 if high { (r >> 32) as u32 } else { r as u32 }
             }
+            _ if v3 && iclar_at(off).is_some() => iclar_at(off).map_or(0, |i| self.iclar[i]),
             o if o == gicd::PIDR2.offset && v3 => 0x3b,
             o if o == gicv2::PIDR2.offset && !v3 => 0x2b,
             // With ARE the SGI/PPI words live in the redistributor: RAZ/WI here.
@@ -817,6 +838,22 @@ impl GicModel {
                     _ => {}
                 }
             }
+            _ if v3 && iclar_at(off).is_some() => {
+                if let Some(i) = iclar_at(off) {
+                    self.iclar[i] = value;
+                }
+            }
+            o if o == gicd::SETCLASSR.offset && v3 => {
+                let intid = (value & 0x1fff) as usize;
+                let keep_out = match value >> 30 {
+                    1 => 0b10,
+                    2 => 0b01,
+                    _ => 0,
+                };
+                let shift = intid % 16 * 2;
+                let word = &mut self.iclar[intid / 16 % 64];
+                *word = *word & !(0b11 << shift) | keep_out << shift;
+            }
             _ if v3 && irouter_at(off).is_some() => {
                 let (i, high) = irouter_at(off).unwrap_or((0, false));
                 if i >= 32 && i < self.lines() as usize {
@@ -841,7 +878,9 @@ impl GicModel {
     fn gicr_read(&self, cpu: usize, off: usize) -> u32 {
         let c = &self.cpus[cpu];
         match off {
-            o if o == gicr::CTLR.offset => u32::from(self.rwp(c.rd_rwp_until)) << 3,
+            o if o == gicr::CTLR.offset => {
+                u32::from(self.rwp(c.rd_rwp_until)) << 3 | u32::from(c.not_shared) << 25
+            }
             o if o == gicr::IIDR.offset => self.cfg.iidr,
             o if o == gicr::TYPER.offset => {
                 let last = cpu + 1 == self.cfg.cpus;
@@ -871,6 +910,7 @@ impl GicModel {
     }
     fn gicr_write(&mut self, cpu: usize, off: usize, value: u32) {
         match off {
+            o if o == gicr::CTLR.offset => self.cpus[cpu].not_shared = value >> 25 & 1 != 0,
             o if o == gicr::WAKER.offset => {
                 let sleep = value & (1 << 1) != 0;
                 let c = &mut self.cpus[cpu];

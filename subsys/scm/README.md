@@ -28,11 +28,16 @@ more, as the vendor GPU driver does. Success is the transport status: the
 returned words are ignored there and here. See
 `__qcom_scm_kgsl_set_smmu_aperture` in Linux `qcom_scm-smc.c`.
 
+`service::gic_cpu_class` puts a CPU into class 0 or 1 of the interrupt
+controller, once for each CPU at boot. The GIC driver then limits a shared
+interrupt to a class. See `qcom_scm_set_gic_cpuclass` and
+`gic_intr_routing.c` in the SM8850 kernel. The call has not run on hardware.
+
 ## Verification
 
 [T1 tests](tests/) cover descriptors, bridge requests, register access
 and multimedia arguments. The [model](model/) supplies the service
-boundary for T2 driver tests. [Nine T3 proofs](src/proofs.rs) cover
-argument bounds, VM masks, page ordering, media windows and the aperture
-words. The aperture command has not run on hardware. The caller
+boundary for T2 driver tests. [Ten T3 proofs](src/proofs.rs) cover
+argument bounds, VM masks, page ordering, media windows, the aperture
+words and the GIC class call. The aperture command has not run on hardware. The caller
 validates firmware availability and resource ownership on hardware.

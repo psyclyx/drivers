@@ -333,6 +333,29 @@ hw::regs! {
     }
 }
 
+hw::regs! {
+    /// SM8850 USB PCS, in the same window. The tuning banks have no names
+    /// here because their values come from the device tree.
+    pub map QMP_V8 {
+        /// PCS reset.
+        V8_PCS_SW_RESET: u32 = 0x1e00, unordered;
+        /// PCS readiness.
+        V8_PCS_STATUS: PcsStatus = 0x1e14, unordered;
+        /// PCS power.
+        V8_PCS_POWER_DOWN_CONTROL: u32 = 0x1e40, unordered;
+        /// PCS start.
+        V8_PCS_START_CONTROL: u32 = 0x1e44, unordered;
+        /// Active-low clamp.
+        V8_PCS_MISC_CLAMP_ENABLE: u32 = 0x2000, unordered;
+        /// Autonomous wake selection.
+        V8_PCS_AUTONOMOUS_MODE_CTRL: u32 = 0x2108, unordered;
+        /// Wake latch.
+        V8_PCS_LFPS_RXTERM_IRQ_SOURCE_STATUS: u32 = 0x2110, unordered;
+        /// Wake acknowledgement.
+        V8_PCS_LFPS_RXTERM_IRQ_CLEAR: u32 = 0x2114, unordered;
+    }
+}
+
 hw::bitfield! {
     /// USB status.
     pub struct PcsStatus(u32) {

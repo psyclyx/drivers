@@ -5,13 +5,13 @@ mod serial;
 use hw::Reg;
 use qcom_geni::regs::{
     GENI_FORCE_DEFAULT_REG, GENI_FW_REVISION_RO, GENI_IF_FIFO_DISABLE_RO, GENI_OUTPUT_CTRL,
-    GENI_SER_M_CLK_CFG, SE_GENI_DMA_MODE_EN, SE_GENI_M_CMD_CTRL_REG, SE_GENI_M_CMD0,
-    SE_GENI_M_IRQ_CLEAR, SE_GENI_M_IRQ_EN, SE_GENI_M_IRQ_STATUS, SE_GENI_RX_FIFO,
+    GENI_SER_M_CLK_CFG, SE_GENI_CLK_SEL, SE_GENI_DMA_MODE_EN, SE_GENI_IOS, SE_GENI_M_CMD_CTRL_REG,
+    SE_GENI_M_CMD0, SE_GENI_M_IRQ_CLEAR, SE_GENI_M_IRQ_EN, SE_GENI_M_IRQ_STATUS, SE_GENI_RX_FIFO,
     SE_GENI_RX_FIFO_STATUS, SE_GENI_RX_PACKING_CFG0, SE_GENI_RX_PACKING_CFG1,
     SE_GENI_S_CMD_CTRL_REG, SE_GENI_S_CMD0, SE_GENI_S_IRQ_CLEAR, SE_GENI_S_IRQ_EN,
     SE_GENI_S_IRQ_STATUS, SE_GENI_STATUS, SE_GENI_TX_FIFO, SE_GENI_TX_PACKING_CFG0, SE_HW_PARAM_0,
-    SE_HW_PARAM_1, SE_IRQ_EN, SE_SPI_DEMUX_SEL, SE_SPI_RX_TRANS_LEN, SE_SPI_TX_TRANS_LEN,
-    SE_SPI_WORD_LEN,
+    SE_HW_PARAM_1, SE_HW_PARAM_2, SE_IRQ_EN, SE_SPI_DEMUX_SEL, SE_SPI_RX_TRANS_LEN,
+    SE_SPI_TX_TRANS_LEN, SE_SPI_WORD_LEN,
 };
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
 use std::collections::VecDeque;
@@ -25,6 +25,10 @@ pub struct ModelConfig {
     pub depth: u8,
     /// Disable the CPU FIFO interface.
     pub gsi_only: bool,
+    /// Hardware I²C sequencer, on SM8850.
+    pub hardware_i2c: bool,
+    /// An I²C hub engine: no geometry registers and no clock index.
+    pub hub: bool,
 }
 impl ModelConfig {
     /// One preloaded child.
@@ -33,6 +37,8 @@ impl ModelConfig {
             protocol,
             depth: 16,
             gsi_only: false,
+            hardware_i2c: false,
+            hub: false,
         }
     }
 }
@@ -64,6 +70,7 @@ pub struct GeniModel {
     stretching: bool,
     fault: Option<Fault>,
     stalled: bool,
+    violations: usize,
     /// Bytes which reached TXD.
     pub tx: Vec<u8>,
     /// SPI devices.
@@ -83,6 +90,7 @@ impl GeniModel {
             remaining: 0,
             stretching: false,
             stalled: false,
+            violations: 0,
             fault: None,
             tx: Vec::new(),
             spi: spi_model::TargetBus::default(),
@@ -90,10 +98,23 @@ impl GeniModel {
         };
         m.set(GENI_FW_REVISION_RO, u32::from(config.protocol) << 8 | 0x42);
         m.set(GENI_IF_FIFO_DISABLE_RO, u32::from(config.gsi_only));
-        let geometry = 32 << 24 | u32::from(config.depth) << 16;
-        m.set(SE_HW_PARAM_0, geometry);
-        m.set(SE_HW_PARAM_1, geometry);
+        if !config.hub {
+            let geometry = 32 << 24 | u32::from(config.depth) << 16;
+            m.set(SE_HW_PARAM_0, geometry);
+            m.set(SE_HW_PARAM_1, geometry);
+            m.set(SE_HW_PARAM_2, u32::from(config.hardware_i2c) << 15);
+        }
+        m.set(SE_GENI_IOS, 3);
         m
+    }
+    /// A target holds SDA low, or lets go.
+    pub fn hold_sda(&mut self, held: bool) {
+        self.set(SE_GENI_IOS, if held { 2 } else { 3 });
+    }
+    /// Commands the hardware must not receive in its state: CANCEL with
+    /// a line held, or a clock index on the hub.
+    pub const fn violations(&self) -> usize {
+        self.violations
     }
     /// Configuration at power-on.
     pub const fn config(&self) -> &ModelConfig {
@@ -275,6 +296,16 @@ impl DwordRegs for GeniModel {
     }
     fn write_dword(&mut self, cx: &mut Ctx, offset: usize, v: u32) {
         if self.dma_write(cx, offset, v) {
+            return;
+        }
+        if offset == SE_GENI_IOS.offset {
+            return;
+        }
+        let stuck = self.config.hardware_i2c || self.config.hub;
+        if (offset == SE_GENI_M_CMD_CTRL_REG.offset && stuck && self.get(SE_GENI_IOS) != 3)
+            || (offset == SE_GENI_CLK_SEL.offset && self.config.hub)
+        {
+            self.violations += 1;
             return;
         }
         self.words[offset / 4] = v;

@@ -13,8 +13,12 @@ hw::regs! {
     pub map MSM {
         /// Enable L1 suspend thresholds for hosts.
         GUCTL1: u32 = 0xc11c, unordered;
+        /// Core identification.
+        GSNPSID: u32 = 0xc120, unordered;
         /// Legacy LTSSM state.
         GDBGLTSSM: u32 = 0xc164, unordered;
+        /// Release number of the DWC USB 3.1 core.
+        VER_NUMBER: u32 = 0xc1a0, unordered;
         /// UTMI suspend controls.
         GUSB2PHYCFG: u32 = 0xc200, unordered;
         /// PIPE receive detection and suspension.
@@ -27,6 +31,10 @@ hw::regs! {
         GEVNTSIZ: u32 = 0xc418, array(31,16);
         /// Acknowledge event bytes.
         GEVNTCOUNT: u32 = 0xc41c, array(31,16), unordered;
+        /// Host transfer retry policy.
+        GUCTL3: u32 = 0xc60c, unordered;
+        /// Host inactivity timers.
+        GUCTL5: u32 = 0xc638, unordered;
         /// Physical endpoint command dwords, supplied to GSI.
         DEPCMD: u32 = 0xc80c, array(32,16);
         /// DWC USB 3.1 link clock counts on U3 exit.
@@ -71,6 +79,16 @@ hw::regs! {
         PWR_EVNT_IRQ_MASK: u32 = 0xf_885c, unordered;
         /// GSI register bank with caller-supplied layout.
         GSI: u32 = 0xf_8860, region;
+        /// Raw PHY status.
+        USB_STS: u32 = 0xf_88f8, unordered;
+    }
+}
+
+hw::regs! {
+    /// Firmware's switch for the whole USB interface, in TCSR.
+    pub map TCSR {
+        /// 0xf while the interface is enabled.
+        USB_INT_DYN_EN_DIS: u32 = 0, unordered;
     }
 }
 
@@ -118,6 +136,20 @@ pub const USB2_SUSPHY: u32 = 1 << 6;
 pub const ENBLSLPM: u32 = 1 << 8;
 /// Host threshold.
 pub const L1_SUSP_THRLD_EN_FOR_HOST: u32 = 1 << 8;
+/// Drive TEST_J and TEST_K the way eUSB2 expects.
+pub const EUSB2OPMODE: u32 = 1 << 14;
+/// One more UTMI clock between packets, in a three-bit field.
+pub const IP_GAP_ADD_ON: u32 = 1 << 21;
+/// Mask of [`IP_GAP_ADD_ON`].
+pub const IP_GAP_ADD_ON_MASK: u32 = 7 << 21;
+/// Opmode on high-speed host resume for PHYs from other vendors.
+pub const RESUME_OPMODE_HS_HOST: u32 = 1 << 10;
+/// No retry of a refused USB 2 transfer below the scheduler.
+pub const USB20_RETRY_DISABLE: u32 = 1 << 16;
+/// Hold the U2/U3 receive detection timer while suspended.
+pub const ESSINACT_RXDET_TIMER: u32 = 1 << 29;
+/// UTMI is not suspended.
+pub const UTMI_SUSPEND_N: u32 = 1 << 4;
 /// PIPE suspend request.
 pub const USB3_SUSPHY: u32 = 1 << 17;
 /// Suppress receive detection during U3.

@@ -9,6 +9,13 @@ hw::flags! {
         DIS_U3_SUSPHY = 0, "snps,dis_u3_susphy_quirk";
         /// Leave host sleep mode disabled.
         DIS_ENBLSLPM = 1, "snps,dis_enblslpm_quirk";
+        /// Let a host suspend UTMI by itself so that it sends no L1 requests.
+        DIS_SENDING_CM_L1 = 2, "qcom,dis-sending-cm-l1-quirk";
+        /// The high-speed PHY speaks eUSB2.
+        EUSB2 = 3, "qcom,use-eusb2-phy";
+        /// The high-speed PHY is an M31 one, which wants the host's resume
+        /// opmode. linux: `is_m31eUSB2_present`.
+        RESUME_OPMODE = 4, "DWC3_GUCTL1_RESUME_OPMODE_HS_HOST";
     }
 }
 
@@ -21,6 +28,36 @@ pub enum Revision {
     Usb31,
     /// DWC USB 3.1 1.70a, with short LFPS response timing.
     Usb31A170,
+    /// DWC USB 3.1 after 1.70a, up to 1.90a. A host needs a longer gap
+    /// between packets and no retries below the scheduler.
+    Usb31A180,
+    /// DWC USB 3.1 after 1.90a. As 1.80a, and receive detection while
+    /// suspended is disabled in two places.
+    Usb31A200,
+}
+impl Revision {
+    /// Decode [`r::GSNPSID`] and [`r::VER_NUMBER`], which reads as text
+    /// such as `190*`. `None` for other cores.
+    /// linux: `dwc3_core_is_valid`, `DWC31_REVISION_170A` and later.
+    #[must_use]
+    pub const fn identify(id: u32, version: u32) -> Option<Self> {
+        match id >> 16 {
+            0x5533 => Some(Self::Usb3),
+            0x3331 => Some(match version {
+                0..0x3137_302a => Self::Usb31,
+                0x3137_302a => Self::Usb31A170,
+                0x3137_302b..=0x3139_302a => Self::Usb31A180,
+                _ => Self::Usb31A200,
+            }),
+            _ => None,
+        }
+    }
+    /// A host must space packets and leave retries to the scheduler.
+    /// The vendor also does this on 1.70a, which keeps its earlier setup here.
+    #[must_use]
+    pub const fn host_retry(self) -> bool {
+        matches!(self, Self::Usb31A180 | Self::Usb31A200)
+    }
 }
 
 /// Data role. Power role is negotiated separately.

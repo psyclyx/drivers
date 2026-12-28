@@ -2,7 +2,7 @@
 //! linux: geni_i2c_gsi_xfer, geni_i2c_xfer and spi_geni_transfer_one.
 use crate::{
     Config, Controller, Detected, Error, Fault, Invalid, Protocol, Result, State, Unsupported,
-    Wait, io, wire,
+    Wait, Wrapper, io,
 };
 use core::future::Future;
 use dma::gpi::{self, Clock, Completion, Operation, Progress, Request, Transfer, Tx};
@@ -82,6 +82,9 @@ impl<'a, M: Mmio, T: Transport<M>, B: Hal + ?Sized, D: DmaBuffer> DmaController<
     pub async fn start<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         if !matches!(self.state, State::Attached | State::Stopped) {
             return Err(Invalid::State.into());
+        }
+        if self.inner.cfg.wrapper == Wrapper::Sm8850Hub {
+            return Err(Unsupported::Hub.into());
         }
         self.inner.identify(T::GSI)?;
         enter(h, &mut self.state, State::Handoff);
@@ -210,7 +213,7 @@ impl<M: Mmio, T: Transport<M>, B: Hal + ?Sized, D: DmaBuffer> i2c::I2c
                 return Err(Invalid::Length.into());
             }
         }
-        let (div, scl) = wire::i2c_timing(hz).ok_or(Error::Invalid(Invalid::Clock))?;
+        let (div, scl) = self.inner.i2c_timing(hz)?;
         let clock = Clock {
             index: self.inner.cfg.clock_index,
             divider: (div >> 4) as u16,

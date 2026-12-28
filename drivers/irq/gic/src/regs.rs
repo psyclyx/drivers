@@ -161,6 +161,8 @@ pub mod gicd {
             TYPER2: GicdTyper2 = 0x000c, unordered;
             /// `GICD_STATUSR`.
             STATUSR: u32 = 0x0010, unordered;
+            /// `GICD_SETCLASSR` of the Qualcomm virtual GIC.
+            SETCLASSR: u32 = 0x0028, unordered;
             /// `GICD_SETSPI_NSR`.
             SETSPI_NSR: u32 = 0x0040, unordered;
             /// `GICD_CLRSPI_NSR`.
@@ -209,6 +211,9 @@ pub mod gicd {
             IROUTER: Irouter = 0x6000, array(1020, 8), unordered;
             /// `GICD_IROUTER<n>E`.
             IROUTERE: Irouter = espi::IROUTER, array(1024, 8), unordered;
+            /// `GICD_ICLAR<n>` of GIC-600 and GIC-700: two bits per INTID, indexed
+            /// from 0 (SPIs only).
+            ICLAR: u32 = 0xe000, array(64, 4), unordered;
             /// `GICD_PIDR2`: the architecture revision in bits 7:4.
             PIDR2: u32 = 0xffe8, unordered;
         }
@@ -253,6 +258,8 @@ bitfield! {
         IR: [2],
         /// `GICR_CTLR_RWP`.
         RWP: [3],
+        /// `GICR_CTLR_DPG1NS`: not a target of shared Group 1 SPIs.
+        DPG1NS: [25],
     }
 }
 

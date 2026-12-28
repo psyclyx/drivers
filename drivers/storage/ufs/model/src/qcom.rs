@@ -1,5 +1,6 @@
-//! QUniPro and QMP v3 extensions of [`UfsModel`]. The host is at
-//! offset zero. Supply a second view at [`PHY`] for the M-PHY.
+//! QUniPro and QMP extensions of [`UfsModel`]. The host is at offset
+//! zero, through the SM8850 queue registers. Supply a second view at
+//! [`PHY`] for the M-PHY, whose layout follows [`ModelConfig::phy`].
 //!
 //! Lock is conditional on the reset sequence, two PLL banks, RX/TX
 //! calibration and live supplies. HCE and link startup also require
@@ -12,16 +13,29 @@ use crate::{UfsModel, off};
 use hw::{Instant, Reg, time::us};
 use qcom_ice_model as ice;
 use sim::{Ctx, Device, Presence, Sim, Width, regfile::DwordRegs};
-use ufs::qcom::{Action, Gate, Rates, Reset, phy::regs as p, regs as r};
+use ufs::qcom::{
+    Action, Gate, Rates, Reset,
+    phy::{Generation, canoe::regs as c, regs as p},
+    regs as r,
+};
 use ufs::wire::{
     desc::attr_idn,
     uic::{attr, mib, opcode},
 };
 
 /// Offset of the independent QMP mapping in the simulated aperture.
-pub const PHY: usize = crate::BAR_SIZE;
+pub const PHY: usize = 0x2_4000;
 /// Optional non-secure ICE window.
-pub const ICE: usize = PHY + 0x1000;
+pub const ICE: usize = PHY + 0x2000;
+/// `mcq_sqd` on SM8850: 0x100 bytes per queue, in four blocks.
+const SQD: usize = 0x2_1000;
+
+/// Where the standard model keeps an SM8850 queue register.
+const fn queue_register(off: usize) -> usize {
+    let rel = off - SQD;
+    let block = [0, 0x14, 0x1c, 0x24][rel % 0x100 / 0x40];
+    crate::OPR_BASE + crate::OPR_STRIDE * (rel / 0x100) + block + rel % 0x40
+}
 
 /// Descriptor metadata observed by the host. The RAM disk is plaintext.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +80,10 @@ pub struct ModelConfig {
     pub host: crate::ModelConfig,
     /// Hardware version, with major in the top nibble.
     pub revision: u32,
+    /// Attached PHY.
+    pub phy: Generation,
+    /// UFS major version recorded by the boot loader.
+    pub device: u8,
     /// Frequencies driven by the simulated clock provider.
     pub rates: Rates,
     /// Time from SERDES_START or restored analogue clocks to PCS ready.
@@ -83,6 +101,8 @@ impl Default for ModelConfig {
         Self {
             host: crate::ModelConfig::default(),
             revision: 0x3001_0002,
+            phy: Generation::V3,
+            device: 0,
             rates: Rates {
                 core: 180_000_000,
                 unipro: 150_000_000,
@@ -93,6 +113,37 @@ impl Default for ModelConfig {
             ice: None,
         }
     }
+}
+
+impl ModelConfig {
+    /// SM8850 with a UFS 4 device.
+    #[must_use]
+    pub fn sm8850() -> Self {
+        Self {
+            host: crate::ModelConfig {
+                mcq_queues: 8,
+                max_hs_gear: 5,
+                spec_version: 0x0410,
+                ..crate::ModelConfig::mcq()
+            },
+            revision: 6 << 28,
+            phy: Generation::V4Canoe,
+            device: 4,
+            rates: Rates {
+                core: 403_000_000,
+                unipro: 403_000_000,
+            },
+            ..Self::default()
+        }
+    }
+}
+
+// Registers of the PHY's control flow.
+struct Layout {
+    power: usize,
+    line_cfg: usize,
+    start: usize,
+    ready: usize,
 }
 
 /// Faults consumed by the PHY and provider, independent of UFS protocol
@@ -120,7 +171,7 @@ pub struct QcomModel {
     crypto: bool,
     cfg: ModelConfig,
     presence: Presence,
-    vendor: [u32; 16],
+    vendor: Vec<u32>,
     phy: Vec<u32>,
     gates: Vec<Gate>,
     bandwidth: bool,
@@ -156,8 +207,8 @@ impl QcomModel {
             presence: Presence::new(ICE + ice::SIZE),
             ice,
             crypto: false,
-            vendor: [0; 16],
-            phy: vec![0; 0x400],
+            vendor: vec![0; 0x2900 / 4],
+            phy: vec![0; 0x800],
             gates: Vec::new(),
             bandwidth: false,
             actions: Vec::new(),
@@ -267,8 +318,7 @@ impl QcomModel {
             Action::Gate(g, true) => {
                 if self.gates.contains(&g)
                     || (matches!(g, Gate::Rx(_) | Gate::Tx(_)) && !self.locked(now))
-                    || (g == Gate::Pll
-                        && self.phy[p::UFS_PHY_POWER_DOWN_CONTROL.offset / 4] & 1 == 0)
+                    || (g == Gate::Pll && !self.powered())
                 {
                     return Err(ufs::Fault::Resource.into());
                 }
@@ -280,7 +330,7 @@ impl QcomModel {
                 } else {
                     self.gates.push(g);
                 }
-                if g == Gate::Reference {
+                if g == self.reference() {
                     self.relock(now);
                 }
             }
@@ -293,7 +343,7 @@ impl QcomModel {
                     || (self.host.hibern8
                         && self.host.hce & 1 != 0
                         && !matches!(g, Gate::Tx(_) | Gate::Rx(_))
-                        && self.phy[p::UFS_PHY_POWER_DOWN_CONTROL.offset / 4] & 1 != 0)
+                        && self.powered())
                 {
                     return Err(ufs::Fault::Resource.into());
                 }
@@ -333,9 +383,14 @@ impl QcomModel {
         if let Some(dma) = &mut self.host.ice {
             dma.restored = false;
         }
-        self.vendor[(r::REG_UFS_HW_VERSION.offset - 0xc0) / 4] = self.cfg.revision;
+        self.vendor[r::REG_UFS_HW_VERSION.offset / 4] = self.cfg.revision;
+        self.vendor[r::REG_UFS_PARAM0.offset / 4] = self.cfg.host.max_hs_gear << 4;
+        self.vendor[r::REG_UFS_DEBUG_SPARE_CFG.offset / 4] = u32::from(self.cfg.device) << 4;
+        self.vendor[r::REG_UFS_MEM_ICE_NUM_AES_CORES.offset / 4] = 32;
+        self.vendor[r::REG_UFS_CFG0.offset / 4] = r::CFG0_LEGACY;
         self.phy.fill(0);
-        self.phy[p::UFS_PHY_LINECFG_DISABLE.offset / 4] = 2;
+        let line_cfg = self.layout().line_cfg;
+        self.phy[line_cfg / 4] = 2;
         self.calibrating = false;
         self.calibrated = false;
         self.locked_at = None;
@@ -348,7 +403,70 @@ impl QcomModel {
         self.locked_at.is_some_and(|at| at <= now) && !self.faults.contains(&Fault::Pcs)
     }
 
+    const fn layout(&self) -> Layout {
+        match self.cfg.phy {
+            Generation::V3 => Layout {
+                power: p::UFS_PHY_POWER_DOWN_CONTROL.offset,
+                line_cfg: p::UFS_PHY_LINECFG_DISABLE.offset,
+                start: p::UFS_PHY_PHY_START.offset,
+                ready: p::UFS_PHY_PCS_READY_STATUS.offset,
+            },
+            Generation::V4Canoe => Layout {
+                power: c::UFS_PHY_POWER_DOWN_CONTROL.offset,
+                line_cfg: c::UFS_PHY_LINECFG_DISABLE.offset,
+                start: c::UFS_PHY_PHY_START.offset,
+                ready: c::UFS_PHY_PCS_READY_STATUS.offset,
+            },
+        }
+    }
+
+    fn powered(&self) -> bool {
+        self.phy[self.layout().power / 4] & 1 != 0
+    }
+
+    // The clock whose return lets the PLL lock again.
+    const fn reference(&self) -> Gate {
+        match self.cfg.phy {
+            Generation::V3 => Gate::Reference,
+            Generation::V4Canoe => Gate::ReferenceSource,
+        }
+    }
+
+    fn calibrated_canoe(&self) -> bool {
+        let reg = |r: Reg<u32>| self.phy[r.offset / 4];
+        let gear = reg(c::UFS_PHY_TX_HSGEAR_CAPABILITY);
+        self.powered()
+            && reg(c::UFS_PHY_SW_RESET) == 0
+            && reg(c::QSERDES_COM_SYSCLK_EN_SEL) == 0xd9
+            && reg(c::QSERDES_COM_DEC_START_MODE0) == 0x41
+            && reg(c::QSERDES_COM_DEC_START_MODE1) == 0x4c
+            && reg(c::QSERDES_COM_LOCK_CMP1_MODE0) == 0x7f
+            && reg(c::QSERDES_COM_LOCK_CMP1_MODE1) == 0x99
+            && reg(c::QSERDES_TX_RES_CODE_LANE_OFFSET_RX) == 0x17
+            && reg(c::QSERDES_RX_RX_MODE_RATE4_SB_B6) == 0xfb
+            && reg(c::UFS_PHY_PLL_CNTL) == 0x33
+            && matches!(gear, 4 | 5)
+            && reg(c::UFS_PHY_RX_HSGEAR_CAPABILITY) == gear
+            // The clock edge override belongs to power collapse only.
+            && reg(c::QSERDES_RX_RX_INTERFACE_MODE) & c::CLOCK_EDGE == 0
+            && matches!(
+                (self.cfg.host.lanes, reg(c::UFS_PHY_MULTI_LANE_CTRL1)),
+                (1, 0xa) | (2, 2)
+            )
+    }
+
+    // The fastest gear the calibration allows.
+    fn gear_limit(&self) -> u32 {
+        match self.cfg.phy {
+            Generation::V3 => 3,
+            Generation::V4Canoe => self.phy[c::UFS_PHY_TX_HSGEAR_CAPABILITY.offset / 4],
+        }
+    }
+
     fn calibrated(&self) -> bool {
+        if self.cfg.phy == Generation::V4Canoe {
+            return self.calibrated_canoe();
+        }
         let reg = |r: Reg<u32>| self.phy[r.offset / 4];
         let common = reg(p::UFS_PHY_POWER_DOWN_CONTROL) == 1
             && reg(p::QSERDES_COM_DEC_START_MODE0) == 0x82
@@ -370,12 +488,12 @@ impl QcomModel {
     }
 
     fn host_reg(&self, r: Reg<u32>) -> u32 {
-        self.vendor[(r.offset - 0xc0) / 4]
+        self.vendor[r.offset / 4]
     }
 
     fn timers_valid(&self, rates: Rates) -> bool {
         let core = self.host.unipro(r::DME_VS_CORE_CLK_CTRL).unwrap_or(0);
-        let v4 = self.cfg.revision >> 28 == 4;
+        let v4 = self.cfg.revision >> 28 >= 4;
         let count = if v4 {
             (core >> 16) & 0xfff
         } else {
@@ -385,7 +503,7 @@ impl QcomModel {
             && core & (1 << 8) == 0
             && count == rates.unipro.div_ceil(1_000_000)
             && (!v4
-                || self.host.unipro(r::PA_VS_CORE_CLK_40NS_CYCLES).unwrap_or(0) & 0xf
+                || self.host.unipro(r::PA_VS_CORE_CLK_40NS_CYCLES).unwrap_or(0) & 0x3f
                     == match rates.unipro {
                         37_500_000 => 2,
                         201_500_000 => 8,
@@ -399,9 +517,9 @@ impl QcomModel {
         if self.locked_at.is_none()
             && self.host.hibern8
             && self.calibrated
-            && self.phy[p::UFS_PHY_PHY_START.offset / 4] & 1 != 0
-            && self.phy[p::UFS_PHY_POWER_DOWN_CONTROL.offset / 4] & 1 != 0
-            && self.gates.contains(&Gate::Reference)
+            && self.phy[self.layout().start / 4] & 1 != 0
+            && self.powered()
+            && self.gates.contains(&self.reference())
             && self.gates.contains(&Gate::Pll)
         {
             self.locked_at = Some(now + self.cfg.lock);
@@ -409,20 +527,21 @@ impl QcomModel {
     }
 
     fn phy_write(&mut self, now: Instant, offset: usize, v: u32) {
-        if offset == p::UFS_PHY_POWER_DOWN_CONTROL.offset && self.take(Fault::Power(v & 1 != 0)) {
+        let layout = self.layout();
+        if offset == layout.power && self.take(Fault::Power(v & 1 != 0)) {
             return;
         }
         self.phy[offset / 4] = v;
-        if offset == p::UFS_PHY_POWER_DOWN_CONTROL.offset {
+        if offset == layout.power {
             if v & 1 == 0 {
                 self.locked_at = None;
             } else {
                 self.relock(now);
             }
         }
-        if offset == p::UFS_PHY_PHY_START.offset && v & 1 != 0 {
+        if offset == layout.start && v & 1 != 0 {
             self.starts += 1;
-            if !self.calibrating && self.calibrated && self.gates.contains(&Gate::Reference) {
+            if !self.calibrating && self.calibrated && self.gates.contains(&self.reference()) {
                 self.locked_at = Some(now + self.cfg.lock);
             }
         }
@@ -434,7 +553,8 @@ impl QcomModel {
             if reset && !self.calibrating {
                 self.locked_at = None;
                 self.phy.fill(0);
-                self.phy[p::UFS_PHY_LINECFG_DISABLE.offset / 4] = 2;
+                let line_cfg = self.layout().line_cfg;
+                self.phy[line_cfg / 4] = 2;
             }
             if !reset && self.calibrating {
                 self.calibrated = self.calibrated();
@@ -442,7 +562,7 @@ impl QcomModel {
             self.calibrating = reset;
         }
         if offset != r::REG_UFS_HW_VERSION.offset {
-            self.vendor[(offset - 0xc0) / 4] = v;
+            self.vendor[offset / 4] = v;
         }
     }
 
@@ -494,8 +614,11 @@ impl QcomModel {
                 || self.host_reset
                 || self.device_reset
                 || !self.timers_valid(self.rates)
-                || self.phy[p::UFS_PHY_LINECFG_DISABLE.offset / 4] & 2 != 0
+                || self.phy[self.layout().line_cfg / 4] & 2 != 0
                 || self.host_reg(r::REG_UFS_CFG1) & 1 == 0
+                || (self.cfg.revision >> 28 >= 5
+                    && (self.host_reg(r::REG_UFS_CFG0) & r::CFG0_LEGACY != 0
+                        || self.host_reg(r::REG_UFS_CFG1) & r::UTP_SCSI_CHECK_DIS == 0))
                 || self.host_reg(r::REG_UFS_CFG2) & 0xff != 0xff
                 || (self.cfg.host.version > 0x110
                     && self.host.unipro(attr::PA_LOCAL_TX_LCC_ENABLE) != Some(0)))
@@ -507,17 +630,23 @@ impl QcomModel {
             && self.host.uicarg[2] & 0x11 == 0x11
             && self.host.uicarg[2] & 0x22 == 0
             && (self.host_reg(r::REG_UFS_CFG1) & (1 << 26) == 0
-                || self.host.unipro(attr::PA_TXGEAR).unwrap_or(0) > 3
-                || self.host.unipro(attr::PA_RXGEAR).unwrap_or(0) > 3)
+                || self.host.unipro(attr::PA_TXGEAR).unwrap_or(0) > self.gear_limit()
+                || self.host.unipro(attr::PA_RXGEAR).unwrap_or(0) > self.gear_limit()
+                || (self.host.unipro(attr::PA_TXGEAR).unwrap_or(0) >= 4)
+                    != (self.host.unipro(attr::PA_TXHSADAPTTYPE) == Some(attr::PA_INITIAL_ADAPT)))
         {
             self.host.inject(crate::Fault::PwrModeFail);
         }
     }
 }
 
+const ESILBA: usize = ufs::regs::REG_UFS_ESILBA.offset;
+const ESIUBA: usize = ufs::regs::REG_UFS_ESIUBA.offset;
+const CQIS: usize = r::UFS_MEM_CQIS_VS.offset;
+
 impl DwordRegs for QcomModel {
     fn read_dword(&mut self, cx: &mut Ctx, off: usize) -> u32 {
-        if off == PHY + p::UFS_PHY_PCS_READY_STATUS.offset {
+        if off == PHY + self.layout().ready {
             return u32::from(self.locked(cx.now()));
         }
         match off {
@@ -527,9 +656,19 @@ impl DwordRegs for QcomModel {
                 .map_or(u32::MAX, |m| m.mmio_read(cx, off - ICE, Width::W32) as u32),
             off::CAP if self.ice.is_some() => self.host.cap() | (1 << 28),
             off::HCE if self.crypto && self.host.hce & 1 != 0 => self.host.hce | 2,
-            0x100..=0x4fc if self.ice.is_some() => self.ice.as_ref().unwrap().host_word(off),
+            0x100..=0x2fc if self.ice.is_some() => self.ice.as_ref().unwrap().host_word(off),
+            0x300..=0x4fc if self.ice.is_some() && !self.cfg.host.mcq => {
+                self.ice.as_ref().unwrap().host_word(off)
+            }
             PHY.. => self.phy[(off - PHY) / 4],
-            0xc0..=0xfc => self.vendor[(off - 0xc0) / 4],
+            ESILBA | ESIUBA | 0xc0..=0xfc | 0x2600..0x2900 => self.vendor[off / 4],
+            CQIS => self
+                .host
+                .queues
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (i, q)| bits | (q.cqis & 1) << i),
+            SQD.. => self.host.read_dword(cx, queue_register(off)),
             _ => self.host.read_dword(cx, off),
         }
     }
@@ -543,7 +682,8 @@ impl DwordRegs for QcomModel {
                 }
             }
             PHY.. => self.phy_write(now, off - PHY, v),
-            0xc0..=0xfc => self.vendor_write(off, v),
+            ESILBA | ESIUBA | 0xc0..=0xfc | 0x2600..0x2900 => self.vendor_write(off, v),
+            SQD.. => self.host.write_dword(cx, queue_register(off), v),
             _ => {
                 if matches!(
                     off,

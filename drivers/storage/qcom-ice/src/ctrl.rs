@@ -1,7 +1,7 @@
 //! Non-secure ICE lifecycle.
 //! linux: `drivers/soc/qcom/crypto-qti-common.c`.
 
-use crate::{Error, Fault, Result, Unsupported, Wait, read, regs as r};
+use crate::{Error, Fault, Invalid, Result, Unsupported, Wait, hwkm, read, regs as r};
 use hw::time::{ms, us};
 use hw::{Barrier, Bound, Diag, Fence, Field, Hal, Mmio, Reg, lifecycle, wait};
 
@@ -26,6 +26,9 @@ pub struct Config {
     pub timeouts: Timeouts,
     /// Unmask the documented non-secure stream errors after a good BIST.
     pub interrupts: bool,
+    /// Accept hardware-wrapped keys through the key manager slave
+    /// (`qcom,ice-use-hwkm`). Raw keys are then refused by the engine.
+    pub wrapped_keys: bool,
 }
 
 impl Config {
@@ -33,6 +36,15 @@ impl Config {
     pub const LINUX: Self = Self {
         timeouts: Timeouts::LINUX,
         interrupts: true,
+        wrapped_keys: false,
+    };
+
+    /// ICE 4 with its key manager, as SM8850 storage uses it. The device
+    /// tree gives the host no ICE interrupt.
+    pub const WRAPPED: Self = Self {
+        timeouts: Timeouts::LINUX,
+        interrupts: false,
+        wrapped_keys: true,
     };
 }
 
@@ -126,6 +138,18 @@ impl<M: Mmio> Engine<M> {
     pub fn into_inner(self) -> M {
         self.mmio
     }
+    /// Slot programming with wrapped keys. Requires a started engine
+    /// configured with [`Config::wrapped_keys`].
+    pub fn wrapped_slots<F>(&self, firmware: F) -> Result<hwkm::Slots<M, F>>
+    where
+        M: Clone,
+    {
+        let version = match (self.state, self.version) {
+            (State::Ready, Some(v)) if self.config.wrapped_keys => v,
+            _ => return Err(Invalid::KeyManager.into()),
+        };
+        hwkm::Slots::new(self.mmio.clone(), firmware, hwkm::require(version)?)
+    }
     /// Clone the register handle for the interrupt context.
     pub fn irq_handle(&self) -> IrqHandle<M>
     where
@@ -188,6 +212,13 @@ impl<M: Mmio> Engine<M> {
             r::ADVANCED_ENABLE,
             r::ADVANCED_ENABLE,
         )?;
+        let generation = if self.config.wrapped_keys {
+            let g = hwkm::require(version)?;
+            hwkm::select(&self.mmio, h, g)?;
+            Some(g)
+        } else {
+            None
+        };
         let status = wait::field(
             h,
             Wait::Bist,
@@ -200,6 +231,14 @@ impl<M: Mmio> Engine<M> {
         .await?;
         if status != 0 {
             return Err(Fault::SelfTest(status).into());
+        }
+        if let Some(g) = generation {
+            hwkm::open(&self.mmio, h, g)?;
+        }
+        // Only ICE 3 documents these registers (`crypto-qti-ice-regs.h`).
+        // `ice.c`, which also drives ICE 4, never touches them.
+        if version.major > 3 && !self.config.interrupts {
+            return Ok(());
         }
         self.mask_touched = true;
         self.mask(h, !self.config.interrupts)

@@ -2,6 +2,7 @@
 //! ipa_endpoint_status_parse and __ipa_parse_frag_pkt.
 use crate::{Error, MAX_TAG, MISS, Result};
 use hw::ByteSource;
+pub mod v5;
 /// A status always occupies four doublewords.
 pub const SIZE: usize = 32;
 /// Status opcode.
@@ -346,6 +347,12 @@ impl Fragment {
         }
     }
 }
+fn status_words(src: &(impl ByteSource + ?Sized), at: usize) -> Result<[u64; 4]> {
+    if at > src.len() || src.len() - at < SIZE {
+        return Err(Error::Length);
+    }
+    Ok([0, 8, 16, 24].map(|n| src.u64_at(at + n)))
+}
 /// One typed status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -439,7 +446,13 @@ impl Format {
     }
     /// Read the next record with checked subranges.
     pub fn split(self, src: &[u8]) -> Result<(Record<'_>, &[u8])> {
-        let status = Status::read(src, 0)?;
+        self.record(Status::read(src, 0)?, src)
+    }
+    /// [`Self::split`] for the IPA 5.5 status layout.
+    pub fn split_v5(self, src: &[u8]) -> Result<(Record<'_>, &[u8])> {
+        self.record(v5::read(src, 0)?, src)
+    }
+    fn record(self, status: Status, src: &[u8]) -> Result<(Record<'_>, &[u8])> {
         let (n, total) = self.span(status)?;
         let (record, remaining) = src.split_at_checked(total).ok_or(Error::Length)?;
         let trailer = if self.trailer && n != 0 {

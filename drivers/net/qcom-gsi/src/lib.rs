@@ -1,10 +1,10 @@
 //! # pure-qcom-gsi
 //!
-//! GSI 2.11, the Generic Software Interface used by Qualcomm IPA 4.11. This family implements AP channel and event-ring ownership, command processing and the GPI and GCI DMA data paths.
+//! The Generic Software Interface used by Qualcomm IPA. [`Version`] selects GSI 2.11, with IPA 4.11, or GSI 5.x, with IPA 5.0 to 5.5. This family implements AP channel and event-ring ownership, command processing and the GPI and GCI DMA data paths.
 //!
 //! ## Layers
 //!
-//! [`regs`] gives the AP register map. [`wire`] encodes transfer descriptors and reads events. [`Controller`] manages commands and IRQs. One [`Queues`] owns each event ring and the transfer rings sharing its credits.
+//! [`regs`] gives the 2.11 AP register map and [`regs::v5`] what moved in 5.x. [`wire`] encodes transfer descriptors and reads events. [`Controller`] manages commands and IRQs. One [`Queues`] owns each event ring and the transfer rings sharing its credits.
 //!
 //! ## Who owns what
 //!
@@ -47,6 +47,7 @@ mod program;
 mod proofs;
 mod queue;
 pub mod regs;
+mod row;
 pub mod wire;
 pub use command::{FlowState, Remote, RemoteOp, RemoteReply};
 pub use config::{Channel, ChannelKind, EventRing, Prefetch};
@@ -54,4 +55,5 @@ pub use ctrl::{Config, Controller, Detected, Retries, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use irq::{Irq, IrqHandle};
 pub use queue::{Buffers, Completion, Group, Pending, QueueState, Queues, RingBuffers, Slot};
+pub use row::Version;
 pub use wire::{Code, Part};

@@ -76,7 +76,7 @@ proptest! {
             pwr_rx: mode(rx_hs), pwr_tx: mode(tx_hs),
         };
         let result = Limits { lanes, hs_gear: cap, series }.negotiate(request);
-        let valid = matches!(lanes, 1 | 2) && (1..=4).contains(&cap)
+        let valid = matches!(lanes, 1 | 2) && (1..=5).contains(&cap)
             && rx == tx && matches!(rx, 1 | 2) && gear_rx != 0 && gear_tx != 0 && rx_hs == tx_hs;
         prop_assert_eq!(result.is_ok(), valid);
         if let Ok(p) = result {
@@ -90,32 +90,32 @@ proptest! {
     #[test]
     fn silicon_revision(raw in any::<u32>()) {
         let version = Revision::decode(raw);
-        prop_assert_eq!(version.is_ok(), (0x2000_0000..0x5000_0000).contains(&raw));
+        prop_assert_eq!(version.is_ok(), raw >= 0x2000_0000);
         if let Ok(v) = version {
             prop_assert_eq!((u32::from(v.major)<<28) | (u32::from(v.minor)<<16) | u32::from(v.step), raw);
         }
     }
 
     #[test]
-    fn timers(major in 2u8..=4, minor in 0u16..=3, step in 0u16..=1, core in any::<u32>(),
-        unipro in prop_oneof![prop::sample::select(vec![37_500_000,75_000_000,100_000_000,150_000_000,201_500_000,300_000_000]), any::<u32>()],
+    fn timers(major in 2u8..=7, minor in 0u16..=3, step in 0u16..=1, core in any::<u32>(),
+        unipro in prop_oneof![prop::sample::select(vec![37_500_000,75_000_000,100_000_000,150_000_000,201_500_000,300_000_000,403_000_000]), any::<u32>()],
         old in any::<u32>()) {
         let rev = Revision {major,minor,step};
         let result = Timers::for_rates(rev, Rates{core,unipro});
         let valid = core > 0 && (matches!(unipro, 37_500_000 | 75_000_000 | 100_000_000 | 150_000_000 | 201_500_000)
-            || (major == 4 && unipro == 300_000_000));
+            || (major >= 4 && matches!(unipro, 300_000_000 | 403_000_000)));
         prop_assert_eq!(result.is_ok(), valid);
         if let Ok(t) = result {
             let v = t.core_clock(old);
-            let count = if major == 4 { (v >> 16) & 4095 } else { v & 255 };
+            let count = if major >= 4 { (v >> 16) & 4095 } else { v & 255 };
             prop_assert!(count * 1_000_000 >= unipro && count * 1_000_000 < unipro + 1_000_000);
             prop_assert_eq!(v & (1<<8), 0);
-            let gated = major == 3 || (major == 4 && (minor | step) != 0);
+            let gated = major == 3 || major > 4 || (major == 4 && (minor | step) != 0);
             prop_assert_eq!(v & 512 != 0, gated || old & 512 != 0);
-            let preserved = if major == 4 { 0xf000_fcff } else { 0xffff_fc00 };
+            let preserved = if major >= 4 { 0xf000_fcff } else { 0xffff_fc00 };
             prop_assert_eq!(v & preserved, old & preserved);
             prop_assert_eq!(t.sys1clk, (core/1_000_000).max(1));
-            prop_assert_eq!(t.cycles_40ns, (major == 4).then_some((unipro+12_500_000)/25_000_000));
+            prop_assert_eq!(t.cycles_40ns, (major >= 4).then_some((unipro+12_500_000)/25_000_000));
         }
     }
 }

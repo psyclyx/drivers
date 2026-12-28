@@ -25,6 +25,7 @@ fn exclusive(protocol: Protocol) -> Sim<GeniModel> {
             protocol: protocol.id(),
             depth: 0,
             gsi_only: true,
+            ..ModelConfig::new(protocol.id())
         }),
         DMA_BASE,
     )

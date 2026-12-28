@@ -46,6 +46,11 @@ fn descriptor_layout() {
         assert_eq!(clear.arginfo(), 2);
         assert_eq!(&clear.words()[..2], &[1, u64::from(engine)]);
     }
+    let derive = service::ice_secret(BusAddr(0x1000), 100, BusAddr(0x2000), 32);
+    assert_eq!(derive.mode, Mode::Once);
+    assert_eq!(derive.command.id(), 0x0200_1007);
+    assert_eq!(derive.arginfo(), 0x224);
+    assert_eq!(&derive.words()[..4], &[0x1000, 100, 0x2000, 32]);
     assert_eq!(
         service::available(p.start().command).words()[0],
         0x0200_0205
@@ -207,4 +212,23 @@ fn owner_mask_checks_order_and_duplicates() {
         }])
         .is_err()
     );
+}
+
+#[test]
+fn gic_classes() {
+    use scm::invoke;
+    use scm_model::{
+        endpoint::{Endpoint, Failure},
+        gic::Classes,
+    };
+    let s = sim::Sim::new(sim::FlatRegs::new(0), sim::DMA_BASE);
+    let firmware = Classes::new([0x100, 0x1_0100]);
+    let mut e = Endpoint::with_service(&s, firmware).with_mode(Mode::Fast);
+    s.run(invoke(&mut e, &s, &service::gic_cpu_class(0x1_0100, 1)))
+        .unwrap();
+    let classes: Vec<_> = e.firmware.cpus.clone().into_iter().collect();
+    assert_eq!(classes, [(0x100, 0), (0x1_0100, 1)]);
+    e.failures.push_back(Failure::Before(hw::Kind::Gone));
+    let r = s.run(invoke(&mut e, &s, &service::gic_cpu_class(0x100, 1)));
+    assert_eq!(r, Err(Error::Gone));
 }

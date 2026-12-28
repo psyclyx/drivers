@@ -2,8 +2,8 @@
 
 ## Scope and Linux files
 
-Programmed I/O and DMA for the Qualcomm QUPv3 serial engines on SM4350. The
-controller supports I²C, SPI, console and high-speed UART. See the
+Programmed I/O and DMA for the Qualcomm QUPv3 serial engines on SM4350 and
+SM8850. The controller supports I²C, SPI, console and high-speed UART. See the
 [LineageOS kernel](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10).
 
 * `include/linux/msm-geni-se.h` and `drivers/platform/msm/msm-geni-se.c`
@@ -15,6 +15,23 @@ controller supports I²C, SPI, console and high-speed UART. See the
   commands. One command spans header, payload and every FIFO refill.
 * `drivers/tty/serial/msm_geni_serial.c` supplies console FIFO packing,
   16-fold sampling, 8N1, flow control, high-speed SE DMA and wake edges.
+
+The SM8850 is a row of the same block, chosen with `Config::sm8850` or
+`Config::sm8850_hub`. Its differences come from the OnePlus 15 kernel's
+`include/linux/soc/qcom/geni-se.h`, `drivers/soc/qcom/qcom-geni-se.c` and
+`drivers/i2c/busses/i2c-msm-geni.c`:
+
+| | SM4350 | SM8850 | SM8850 I²C hub |
+| --- | --- | --- | --- |
+| FIFO depth | 6-bit field | 8-bit field | 16 words, no geometry registers |
+| I²C counters | one table | by sequencer: `geni_i2c_clk_map` for firmware, `geni_i2c_hub_clk_map` for hardware | hardware table |
+| Clock index register | yes | yes | none |
+| Transfers | FIFO, SE DMA, GPI | FIFO, SE DMA, GPI | FIFO only |
+
+`GEN_HW_FSM_I2C` in `SE_HW_PARAM_2` says which sequencer an engine has.
+A hardware sequencer cannot cancel while a target holds a line low
+(`do_pending_cancel`). `stop` then forces the default output, and returns
+`Fault::Lines` if SDA or SCL is still low. Free the bus, then retry.
 
 ## Layout and integration
 
@@ -104,6 +121,7 @@ setup and firmware locks, so they use the GPI select field directly.
 | External GPIO select | Two tests cover preflight, idle polarity and release over 90 removal points. The DMA test holds one GPIO assertion across all three fragments |
 | Serial port | Five tests include rate selection, manual flow, clock changes, cancellation, FIFO errors and removal at all 86 accesses |
 | High-speed UART | Eleven tests and two Kani harnesses cover mixed reads and writes, retained input, IRQs, CTS stalls, mapping faults, two clock interruption boundaries, wake and removal at all 253 accesses |
+| SM8850 | Five tests cover 64-word FIFOs, both timing tables, a held line, the hub and removal at every access of a stalled transfer. One Kani harness checks the counters |
 
 Debug DMA UART futures over `ZeroMmio` and `NopHal` on x86-64 are
 640 bytes for start, 688 for a line change, 632 for suspend and stop
@@ -129,4 +147,10 @@ sizes are 504 for start, 632 for stop and 1096 for SPI write.
 The caller loads firmware, votes for interconnect bandwidth and
 coordinates shared resource ownership. No ten-bit I²C,
 address-only transfers or UART formats beyond 8N1. No on-phone or T4
-verification.
+verification: the SM8850 rows are model-only.
+
+On the SM8850 there is no 3.4 MHz high-speed mode, no immediate split of
+long I²C writes into several DMA descriptors (`qcom,split-tx-dma-tre`,
+which the vendor sets for the USB switch's bus), no `do_reg68_war_for_rtl_se`
+stretch workaround, no I3C, and no QSPI or Q2SPI engine modes. Firmware
+loading stays with the caller there too.

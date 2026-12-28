@@ -13,6 +13,8 @@ use crate::{
 };
 use hw::{Diag, Mmio, Reg, Sleep, wait::delay};
 use lpass_clock::Clocks;
+mod adaptive;
+pub use adaptive::{Adaptive, Tuning};
 mod routes;
 mod settle;
 pub use settle::Progress;
@@ -115,7 +117,7 @@ impl Capture {
         Ok(())
     }
 }
-struct Regs {
+pub(crate) struct Regs {
     source: Reg<u32>,
     select: Reg<u32>,
     control: Reg<u32>,
@@ -127,7 +129,7 @@ impl Decimator {
     fn slot(self) -> usize {
         usize::from(self.index) + if self.bank == Bank::Va { 8 } else { 0 }
     }
-    fn regs(self) -> Regs {
+    pub(crate) fn regs(self) -> Regs {
         let r = |base: Reg<u32>, stride: usize| {
             let off = if self.bank == Bank::Va { VA_BASE } else { 0 };
             Reg::new(base.offset + off + usize::from(self.index) * stride)
@@ -189,6 +191,7 @@ impl Paths {
     }
 }
 impl<M: Mmio> Windows<M> {
+    /// Set a muted path up without its clock.
     fn select(&self, c: Capture) -> Result<()> {
         let r = c.path.regs();
         let (source, select) = c.input.fields()?;
@@ -197,12 +200,12 @@ impl<M: Mmio> Windows<M> {
         self.bits(r.cfg, 0x80, !matches!(c.input, Input::SoundWire(0..=3)))?;
         self.set(r.control, 0xf, rate_code(c.rate)?.0)?;
         self.set(r.cfg, 6, (c.mode as u8) << 1)?;
-        self.bits(r.control, 0x10, true)?;
-        self.bits(r.control, 0x20, true)
+        self.bits(r.control, 0x10, true)
     }
 }
 impl<M: Mmio> Controller<M> {
-    /// Active settings for a single path.
+    /// Active settings for a single path. The adaptive block of codec 2.8
+    /// replaces the ADC mode and high-pass corner that were asked for.
     pub fn recording(&self, path: Decimator) -> Option<Capture> {
         self.capture.active(path).ok().map(|a| a.settings)
     }
@@ -219,16 +222,30 @@ impl<M: Mmio> Controller<M> {
         &mut self,
         h: &H,
         version: Version,
-        c: Capture,
+        mut c: Capture,
     ) -> Result<Progress> {
-        let old = self.capture.mics(self.cfg);
+        let old = self.capture.mics(self.cfg, version);
         let mut next = old;
-        next.add(self.cfg, c);
+        next.add(self.cfg, version, c);
         self.io
             .microphones(old, next, version, self.capture.ready)?;
         self.io.select(c)?;
-        let t = self.cfg.timeouts;
+        let mut t = self.cfg.timeouts;
         let r = c.path.regs();
+        if version == Version::V2p8 && c.path.bank == Bank::Tx {
+            delay(h, adaptive::SETTLE).await;
+            self.io.adapt(c, self.adaptive)?;
+            if self.adaptive.is_some() {
+                c.mode = Mode::Standard;
+                c.corner = Corner::Hz4;
+            }
+            if c.bcs.is_some() {
+                // linux: LPASS_CDC_TX_MACRO_HS_AMIC_UNMUTE_DELAY_MS, 300 ms
+                // where the other analog microphones take 100.
+                t.analog *= 3;
+            }
+        }
+        self.io.bits(r.control, 0x20, true)?;
         if !c.input.wire() {
             self.io.bits(r.gate, 1, false)?;
             delay(h, t.gate).await;
@@ -299,18 +316,26 @@ impl<M: Mmio> Controller<M> {
             delay(h, self.cfg.timeouts.gate).await;
             self.io.set(r.gate, 3, 1)?;
         }
-        self.io
-            .steps(&[(r.control, 0x20, 0), (r.cfg, 6, 0), (r.control, 0x10, 0)])?;
+        self.io.bits(r.control, 0x20, false)?;
+        if version == Version::V2p8 {
+            self.io.bits(r.control, 0x40, true)?;
+            self.io.bits(r.control, 0x40, false)?;
+        }
+        self.io.steps(&[(r.cfg, 6, 0), (r.control, 0x10, 0)])?;
+        if version == Version::V2p8 && c.path.bank == Bank::Tx {
+            self.io.set(r.control, 0xf, 4)?;
+            self.io.bypass(c)?;
+        }
         if c.bcs.is_some() {
             self.io.bits(r.cfg, 1, false)?;
         }
         self.io.write(r.source, 0);
         self.io.set(r.select, 3, 0)?;
-        let old = self.capture.mics(self.cfg);
+        let old = self.capture.mics(self.cfg, version);
         self.capture.slots[c.path.slot()] = None;
         self.io.microphones(
             old,
-            self.capture.mics(self.cfg),
+            self.capture.mics(self.cfg, version),
             version,
             self.capture.ready,
         )

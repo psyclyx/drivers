@@ -1,7 +1,7 @@
 # pure-ufs
 
 A `no_std` UFS host controller driver for standard UFSHCI and PCI,
-Qualcomm QUniPro with a QMP v3 PHY, and Samsung Exynos GS with its
+Qualcomm QUniPro with a QMP v3 or v4 PHY, and Samsung Exynos GS with its
 embedded M-PHY. The control path covers UIC and DME, link training,
 enumeration, power modes and recovery. The request path owns the legacy
 or MCQ descriptors and doorbells. SCSI commands and sense data come
@@ -35,8 +35,9 @@ standard controller.
 | Shared platform hooks on every enable, link attempt, mode change and explicit Hibern8 transition. Symmetric link limits, clock attributes, peer activation timing and idle timer | `platform.rs`, `ctrl.rs` |
 | Exclusive dirty-LU flush, automatic BKOPS and WriteBooster retention, START STOP UNIT, runtime Sleep/Hibern8, PowerDown/link-off and cold recovery | `pm.rs` |
 | QUniPro v2–v4 revision fields, gated clocks, host and device reset, interconnect votes, reference clock control, AHIT and frequency scaling. QMP v3 calibration for series A/B with one or two lanes through HS-G3 | `qcom/` |
+| SM8850: QUniPro v6 and later, QMP v4 (canoe) calibration through HS-G5, multi-queue with per-queue interrupts, shared inline-engine cores and the vendor kernel's device fixups | `qcom/`, `qcom/phy/canoe.rs`, `qcom/shared.rs` |
 | Exynos GS vendor HCI, UniPro 1.8, PCS selector and PMA calibration. Connected and available lane validation, up to two lanes through HS-G4, explicit Hibern8, per-task nexus and both request-list revisions | `exynos/`, `tmf.rs` |
-| Encrypted descriptor submission with externally provisioned slots. Qualcomm ICE uses standard UTRD fields. Exynos KDN uses extended PRDT entries. | `list.rs`, `ucd.rs`, `exynos/fmp.rs`, [`pure-qcom-ice`](../qcom-ice/README.md) |
+| Encrypted descriptor submission with externally provisioned slots. Qualcomm ICE uses standard UTRD fields, on the legacy list and on hardware queues. Exynos KDN uses extended PRDT entries. | `list.rs`, `mcq/ice.rs`, `ucd.rs`, `exynos/fmp.rs`, [`pure-qcom-ice`](../qcom-ice/README.md) |
 | Query management including UFS 4 quad-word attributes, full-length descriptor validation and cancellation recovery | `ctrl.rs`, `queue.rs`, `mcq.rs` |
 | Well-known units, REPORT LUNS, capacity, provisioning, checked ordinary reads and writes, exact UNMAP, cache flush, device power and RPMB | `service.rs`, `service/`, [SCSI](../../../spec/scsi/README.md), [RPMB](../../../spec/rpmb/README.md) |
 | ICC selection, health, temperature, events, automatic background operations, WriteBooster, RTC and timestamp updates | `maintenance.rs`, `maintenance/`, `wire/power.rs` |
@@ -90,6 +91,9 @@ standard controller.
   `ufshcd-crypto-qti.c` and `drivers/phy/qualcomm/phy-qcom-ufs.c`,
   `phy-qcom-ufs-qmp-v3.c` and their headers. Current
   `drivers/ufs/host/ufs-qcom.c` supplies the later timer definitions.
+* SM8850 6.12 vendor kernel `drivers/ufs/host/ufs-qcom.c` and
+  `ufs-qcom.h`, `drivers/phy/qualcomm/phy-qcom-ufs.c` and
+  `phy-qcom-ufs-qmp-v4-canoe.{c,h}`.
 * GS kernel modules `drivers/ufs/ufs-exynos.c`, `ufs-exynos-gs.h`,
   `ufs-vs-regs.h`, `ufs-vs-mmio.h`, `ufs-exynos-crypto.c`,
   `zuma/ufs-cal-if.c` and `zuma/ufs-cal.h`. The embedded EVT0 and EVT1
@@ -123,7 +127,7 @@ src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), Issu
 src/quirks.rs   Quirks, Board, ufshcd_pci_tbl, DevQuirks, ufs_fixups
 src/platform.rs host sequencing, link limits, resource provider and idle timer
 src/supplies.rs UFS device supply votes, retention and recovery
-src/qcom/       clocks, resources, QMP v3 PHY, register maps and ICE integration
+src/qcom/       clocks, resources, QMP v3 and v4 PHYs, register maps and ICE integration
 src/exynos/     vendor HCI, UniPro, embedded PCS and PMA calibration, FMP descriptors
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario and property tests against pure-ufs-model through pure-sim
@@ -511,6 +515,36 @@ recover the provider then explicitly install or evict the
 Re-establish bindings before issuing encrypted I/O. The caller handles
 master and slave clocks, access policy, key lifetime and revocation.
 
+### SM8850
+
+Extended here rather than in a new crate, because host and PHY keep the
+programming model and change offsets, trims, supplies and reset order.
+`phy::Generation` holds that table. The Holi rows and tests are unchanged.
+
+1. Map the host from `ufs_mem` through `mcq_sqd` (0x2_3000 bytes) as one
+   window, the PHY (0x2000) and the ICE window as two more.
+2. `qcom::sm8850_limits(&host, 2)` reads the fastest gear of the host and
+   the boot loader's record of the device. A UFS 4 device gets HS-G5, an
+   older or unrecorded one HS-G4, both at series B.
+3. `qcom::Config::sm8850(rates, limits)` selects QMP v4, the queue
+   registers and the core division of the phone's device tree. Both
+   clocks run at 100 or 403 MHz.
+4. The provider gets `Generation::supplies()` in order, with the voltages
+   of `Gate::supply_canoe`. The host reset now spans PHY power-up, and
+   the device reset spans both.
+5. Select `RuntimePhy::CollapseKeepPad`, since the pad supply is a
+   host-side vote. The PHY power domain must retain its registers.
+6. For encryption attach an engine with
+   [`Config::WRAPPED`](../qcom-ice/README.md#wrapped-keys), and change
+   keys through `McqQueues::update_ice`. The slot table is shared, so
+   every queue must be drained for a change.
+7. Use `outstanding_queues` on the shared interrupt line, or give each
+   queue its own vector with `enable_queue_interrupts` after bring-up.
+
+The caller drains the hardware queues before clock scaling, Hibern8 and
+power-off. The legacy doorbell shows outstanding work to the driver, the
+queue registers do not.
+
 ### Exynos GS
 
 Use `exynos::Config::embedded(mclk, reference, limits, fixed_prdt)`
@@ -597,6 +631,7 @@ connects the real mailbox transport and host through independent models.
 | `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `probe::fault::Removal::after(k)` (`probe::Faulty`) for every `k` over attach, bring-up and device services including live protection probes and retention policy (713 accesses legacy, 861 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard (`sim::Sim::run_within`), never a panic |
 | Platform fields, timing, power-mode limits and KDN PRDT | T1, T3 | Fifteen properties in `tests/prop_platform.rs`, ten Kani proofs for idle fields, activation, limits, bandwidth keys, IOCC, clock fields, reset intervals, adaptation, nexus bits and PRDT encoding |
 | QUniPro and Exynos GS | T2 | 21 Qualcomm and 12 Exynos controller scenarios including retries, partial power changes, calibration faults, clock-rate rollback, malformed metadata, provider failures and slot restoration |
+| SM8850 | T1, T2 | `tests/canoe.rs`: HS-G5 on two queues, reset order, HS-G4 fallback, one lane on the legacy doorbell, core division, vectors, device fixups, scaling, power cycles, partial supplies, pairing checks, wrapped keys, `Send`, and removal at every register access with fence and sync audits. Model-only |
 | Platform DMA and removal | T2 | Five audits covering plaintext, ICE and KDN, task management, reset, shutdown, fences and cache sync. Shared removal faults cover startup, services, QMP collapse, sleep and cold resume across 1975 accesses on QUniPro with ICE and 1659 on Exynos with KDN. |
 | Service and cancellation | T2, T3 | Seventeen device service and four cancellation cases on legacy and MCQ. Kani checks command identity, RPMB region geometry, ordinary I/O authorization and staging bounds. |
 | Maintenance | T1, T2, T3 | Thirteen management cases plus the Exynos collection scenario. Kani checks boot selection, ICC units, RTC intervals, quad-word placement, idle flushing and write-group eligibility. |
@@ -605,8 +640,8 @@ connects the real mailbox transport and host through independent models.
 | Secure KDN | T1, T2, T3 | Nine integration cases over GSA, SMCCC and HSI2, including late mode replies and interrupted restores. Proofs cover the mode fields and interrupted slot replacement. |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
-There are 225 tests and 43 Kani harnesses. This includes 49 unit
-tests, 150 scenarios, nine audit tests and seventeen additional properties.
+There are 239 tests and 43 Kani harnesses. This includes 49 unit
+tests, 162 scenarios, ten audit tests and eighteen additional properties.
 The platform suites also run under Miri with four proptest cases,
 excluding the exhaustive removal sweeps. Use
 `PROPTEST_DISABLE_FAILURE_PERSISTENCE=1` and forward it and
@@ -758,9 +793,14 @@ kernel"). Points that matter:
   The transfer list's and each queue's UCD pool still has an (unused)
   entry for the reserved tag.
 * No interrupt aggregation, automatic system PM policy, HPB, early boot W-LUN (0xb0) transfers,
-  BSG passthrough or MCQ ESI. The caller owns authentication and key
+  BSG passthrough. MCQ ESI is implemented for QUniPro only. The caller owns authentication and key
   management. Advanced RPMB is unsupported. Outcomes expose exception bits for the caller.
-* The embedded integrations use the legacy doorbell. Only QUniPro has
+* SM8850 omits the shared-ICE workaround around `vdd_hba` collapse that
+  the vendor driver applies to hosts 5.0 and 6.0, the board tuning tables
+  of `ufs_qcom_parse_*`, QoS and thermal policy, and the test bus. The
+  caller sets the retention flags of the host's memories in its clock
+  controller. SM8750 (host 6 with another QMP v4 table) has no row.
+* The Exynos integration and Holi use the legacy doorbell. Only QUniPro has
   automatic Hibern8, optional QMP analogue collapse and live rate scaling.
   Runtime removal of the HCI or ICE power domain is unsupported.
   The Exynos embedded

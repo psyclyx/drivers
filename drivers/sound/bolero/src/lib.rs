@@ -1,6 +1,6 @@
 //! # pure-bolero
 //!
-//! LPASS digital codec 2.x. The receive, transmit and voice activation
+//! LPASS digital codec 2.x, from Bolero 2.0 to LPASS CDC 2.8. The receive, transmit and voice activation
 //! macros share frame clocks and microphones. Each SoundWire host can be
 //! kept alive independently while an analog codec receives control traffic.
 //!
@@ -62,7 +62,7 @@ mod playback;
 #[cfg(kani)]
 mod proofs;
 pub mod regs;
-pub use capture::{Capture, Corner, Decimator, Input, Mode, Progress};
+pub use capture::{Adaptive, Capture, Corner, Decimator, Input, Mode, Progress, Tuning};
 pub use ctrl::{
     Bank, Bcl, Config, Controller, Detected, Divider, Family, Root, State, Timeouts, Version,
     rate_code,

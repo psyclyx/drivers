@@ -9,36 +9,57 @@ use hw::{
     Diag, Mmio, Reg, Sleep,
     wait::{self, delay},
 };
-use soundwire::{Bus, Number, Status, wire::BROADCAST};
+use soundwire::{
+    Bus, Number, Status,
+    wire::{BROADCAST, CLOCK_STOP, CONTROL},
+};
 
 #[derive(Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     write: Reg<Command>,
     read: Reg<Command>,
     status: Reg<Fifo>,
     response: Reg<Response>,
+    pub(crate) irq: Reg<u32>,
+    pub(crate) clear: Reg<u32>,
+    pub(crate) enable: Reg<u32>,
 }
 impl Cpu {
-    const fn layout(self) -> Layout {
+    pub(crate) const fn layout(self) -> Layout {
         match self {
             Self::Primary => Layout {
                 write: regs::CMD_FIFO_WR_CMD,
                 read: regs::CMD_FIFO_RD_CMD,
                 status: regs::CMD_FIFO_STATUS,
                 response: regs::CMD_FIFO_RD_FIFO,
+                irq: regs::INTERRUPT_STATUS,
+                clear: regs::INTERRUPT_CLEAR,
+                enable: regs::CPU1_INTERRUPT_EN,
             },
             Self::Secondary => Layout {
                 write: regs::CPU1_CMD_FIFO_WR_CMD,
                 read: regs::CPU1_CMD_FIFO_RD_CMD,
                 status: regs::CPU1_CMD_FIFO_STATUS,
                 response: regs::CPU1_CMD_FIFO_RD_FIFO,
+                irq: regs::INTERRUPT_STATUS,
+                clear: regs::INTERRUPT_CLEAR,
+                enable: regs::CPU1_INTERRUPT_EN,
+            },
+            Self::Environment => Layout {
+                write: regs::EE1_CMD_FIFO_WR_CMD,
+                read: regs::EE1_CMD_FIFO_RD_CMD,
+                status: regs::EE1_CMD_FIFO_STATUS,
+                response: regs::EE1_CMD_FIFO_RD_FIFO,
+                irq: regs::EE1_INTERRUPT_STATUS,
+                clear: regs::EE1_INTERRUPT_CLEAR,
+                enable: regs::EE1_INTERRUPT_EN,
             },
         }
     }
     /// Completion bit for a special command.
     pub const fn done(self) -> u32 {
         match self {
-            Self::Primary => regs::SPECIAL,
+            Self::Primary | Self::Environment => regs::SPECIAL,
             Self::Secondary => regs::CPU1_SPECIAL,
         }
     }
@@ -47,6 +68,7 @@ impl Cpu {
         let read = match self {
             Self::Primary => regs::RD_OVERFLOW | regs::RD_UNDERFLOW,
             Self::Secondary => regs::CPU1_RD_OVERFLOW | regs::CPU1_RD_UNDERFLOW,
+            Self::Environment => regs::RD_OVERFLOW | regs::RD_UNDERFLOW | regs::IGNORED,
         };
         read | regs::WR_OVERFLOW | regs::CMD_ERROR
     }
@@ -63,8 +85,12 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         self.assignments.observe(device)
     }
     fn flags(&self) -> Result<u32> {
-        let irq = self.get(regs::INTERRUPT_STATUS)?;
-        let errors = irq & self.cfg.cpu.errors();
+        let irq = self.get(self.cfg.cpu.layout().irq)?;
+        let mut errors = irq & self.cfg.cpu.errors();
+        // Nobody has to answer a broadcast.
+        if self.broadcast && self.cfg.cpu == Cpu::Environment {
+            errors &= !regs::IGNORED;
+        }
         if errors != 0 {
             self.clear_irqs(errors);
             return Err(Error::Device(Fault::Fifo(errors)));
@@ -98,6 +124,23 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         })
         .await?
     }
+    /// Drop the unanswered mark of a completed broadcast. Its interrupt is
+    /// enabled, so it must not stay set.
+    fn forget_broadcast(&mut self) {
+        if self.broadcast && self.cfg.cpu == Cpu::Environment {
+            self.clear_irqs(regs::IGNORED);
+        }
+        self.broadcast = false;
+    }
+    /// Stop the clock without waiting for the completion interrupt. linux:
+    /// swrm_master_init, where interrupts are still masked.
+    pub(crate) async fn stop_clock<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
+        self.broadcast = true;
+        let cmd = command(BROADCAST, CONTROL, 15, Some(CLOCK_STOP))?;
+        self.submit(h, cmd, false).await?;
+        delay(h, self.cfg.timeouts.reset).await;
+        Ok(())
+    }
     async fn submit<H: Sleep + Diag + ?Sized>(
         &self,
         h: &H,
@@ -127,10 +170,13 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         reg: u16,
         value: u8,
     ) -> Result<()> {
+        self.broadcast = device == BROADCAST;
         self.wtag = next_tag(self.wtag);
         let cmd = command(device, reg, self.wtag, Some(value))?;
         self.submit(h, cmd, false).await?;
-        self.wait_fifo(h, Wait::Drain).await
+        self.wait_fifo(h, Wait::Drain).await?;
+        self.forget_broadcast();
+        Ok(())
     }
     pub(crate) async fn read_byte<H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -138,6 +184,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         device: Number,
         reg: u16,
     ) -> Result<u8> {
+        self.broadcast = false;
         self.rtag = next_tag(self.rtag);
         let cmd = command(device.get(), reg, self.rtag, None)?;
         self.submit(h, cmd, true).await?;
@@ -170,6 +217,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
     ) -> Result<()> {
         let done = self.cfg.cpu.done();
         self.clear_irqs(done);
+        self.broadcast = true;
         self.submit(h, command(BROADCAST, reg, 15, Some(value))?, false)
             .await?;
         if self.caps()?.version.special_delay() {
@@ -188,6 +236,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
             .await??;
         }
         self.clear_irqs(done);
+        self.forget_broadcast();
         Ok(())
     }
     fn finish_io<T>(&mut self, r: Result<T>) -> Result<T> {

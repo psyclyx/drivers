@@ -8,7 +8,10 @@ reference is `drivers/hwtracing/coresight/coresight-uetm.c` in the
 The power firmware owns the monitors. It says where their registers are,
 takes a written configuration over and starts and stops the trace.
 `Firmware` is the port to it, the vendor protocol of SCMI with the algorithm
-in `wire::ALGORITHM`. This crate has no transport for it.
+in `wire::ALGORITHM`. The trait is in [pure-scmi](../../../spec/scmi/), and
+[qcom-cpucp](../../platform/qcom-cpucp/) provides it with
+`Vendor::port(hal, Algorithm(wire::ALGORITHM))`. Its `tests/uetm.rs` runs this
+driver over that channel.
 
 ## Integration
 

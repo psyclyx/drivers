@@ -1,16 +1,17 @@
 //! # pure-qcom-tlmm
 //!
-//! Qualcomm Holi Top Level Mode Multiplexer.
+//! Qualcomm Top Level Mode Multiplexer of Holi (SM4350) and Canoe (SM8850).
 //!
 //! ## Layers
 //!
 //! [`regs`] describes the register arrays. [`pins`] selects legal mux
-//! values, wake gates and MPM sources. [`wire`] packs fields. [`ctrl`]
+//! values, wake gates and MPM or PDC sources. [`wire`] packs fields. [`ctrl`]
 //! owns shared words and returns read/ack-only interrupt handles.
 //!
 //! ## Who owns what
 //!
-//! Map the complete TLMM window at 0x00400000. Serialize all pad changes
+//! Map the complete TLMM window, 0x00400000 on Holi and 0x0f000000 on
+//! Canoe. Serialize all pad changes
 //! through one [`Controller`]. Only touch pins assigned to the caller.
 //! Power domains, PDC/MPM parent routing and GIC setup are external.
 //!
@@ -38,6 +39,7 @@
 #![forbid(unsafe_code)]
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-tlmm";
+mod canoe;
 pub mod ctrl;
 pub mod error;
 pub mod pins;
@@ -47,4 +49,4 @@ pub mod regs;
 pub mod wire;
 pub use ctrl::{Controller, IrqHandle, Mode, Pad, PadSnapshot, Settings, Snapshot};
 pub use error::{Error, Fault, Invalid, Result, Unsupported};
-pub use pins::Pin;
+pub use pins::{Pin, Soc};

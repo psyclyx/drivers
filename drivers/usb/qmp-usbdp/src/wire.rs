@@ -1,5 +1,5 @@
 //! Register words for QMP v3 power, orientation and DP link training.
-use crate::regs as r;
+use crate::{Layout, regs as r};
 use core::time::Duration;
 use hw::Reg;
 
@@ -16,13 +16,21 @@ pub struct Write {
 }
 
 impl Write {
-    /// Check the tuning banks. The USB lifecycle, wake registers and
+    /// One pair of `qcom,qmp-phy-init-seq`, which carries no delays.
+    #[must_use]
+    pub const fn new(offset: usize, value: u32) -> Self {
+        Self {
+            reg: Reg::new(offset),
+            value,
+            delay: Duration::ZERO,
+        }
+    }
+
+    /// Check the v3 tuning banks. The USB lifecycle, wake registers and
     /// common DP/USB controls remain exclusively owned by the driver.
     #[inline]
     pub const fn valid(self) -> bool {
-        let offset = self.reg.offset;
-        offset.is_multiple_of(4)
-            && matches!(offset,0x1000..0x1a00 | 0x1c0c..0x1cd8 | 0x1ce0..0x1d64 | 0x1da8..0x1dfc | 0x1e0c..0x1e18)
+        Layout::V3.accepts(&self)
     }
 }
 

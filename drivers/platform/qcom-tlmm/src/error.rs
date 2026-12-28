@@ -6,6 +6,10 @@ hw::errors! {
         Pin(u8) => "TLMM pin {}",
         /// Unsupported drive in mA.
         Drive(u8) => "drive {} mA",
+        /// Pin of another chip than the controller.
+        Soc(u8) => "GPIO {} belongs to another chip",
+        /// No serial engine with this I3C mode number.
+        Engine(u8) => "no I3C engine {}",
         /// GPIO is not an output.
         State => "GPIO is not an output",
     }
@@ -17,6 +21,8 @@ hw::errors! {
         Reserved(u8) => "reserved GPIO {}",
         /// Pin has no TLMM wake gate.
         Wake => "Pin has no TLMM wake gate",
+        /// Pad absent on this chip.
+        Pad => "Pad absent on this chip",
         /// No independent drive setting on this pad.
         Drive => "No independent drive setting on this pad",
     }

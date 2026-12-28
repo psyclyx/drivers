@@ -192,3 +192,16 @@ fn gpu_aperture() {
     kani::assume(0 < i && i < r.words().len());
     assert_eq!(r.words()[i], if i < 4 { 0xffff_ffff } else { 0 });
 }
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn gic_class() {
+    let mpidr: u32 = kani::any();
+    let class: u32 = kani::any();
+    let r = crate::service::gic_cpu_class(mpidr, class);
+    assert_eq!(r.command.id(), 0x0200_1d02);
+    assert_eq!(r.mode, crate::Mode::Fast);
+    assert_eq!(r.arginfo(), 2);
+    assert_eq!(r.words()[0], u64::from(mpidr));
+    assert_eq!(r.words()[1], u64::from(class));
+}

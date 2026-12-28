@@ -5,18 +5,25 @@ use common::{config, id, model, number, route};
 use hw::{Window, regmap::lookup, time::ms};
 use probe::{Faulty, Record, Removal, audit};
 use qcom_swr::{
-    Controller, Error, Result,
+    Controller, Cpu, Error, Result, Version,
     regs::{HCTL_WINDOW, SWRM},
 };
 use qcom_swr_model::{GATE, Model, ModelConfig};
 use sim::{DMA_BASE, Sim};
 use soundwire::{Bus, Protocol, Timing};
 
-fn run(removal: &Removal) -> (Sim<Model>, Result<()>) {
-    let s = Sim::new(model(ModelConfig::default()), DMA_BASE);
+fn run(cpu: Cpu, removal: &Removal) -> (Sim<Model>, Result<()>) {
+    let mut cfg = config();
+    let mut hardware = ModelConfig::default();
+    if cpu == Cpu::Environment {
+        cfg.cpu = cpu;
+        hardware.cpu = cpu;
+        hardware.revision = Version::V2p0 as u32;
+    }
+    let s = Sim::new(model(hardware), DMA_BASE);
     let m = Faulty::new(s.mmio(), removal);
     let mut c =
-        Controller::<_, 2>::new(Window::new(&m, 0), Some(Window::new(&m, GATE)), config()).unwrap();
+        Controller::<_, 2>::new(Window::new(&m, 0), Some(Window::new(&m, GATE)), cfg).unwrap();
     let result = s
         .run_within(ms(100), async {
             c.start(&s).await?;
@@ -57,10 +64,9 @@ fn run(removal: &Removal) -> (Sim<Model>, Result<()>) {
         .expect("hung");
     (s, result)
 }
-#[test]
-fn audit_and_removal() {
+fn sweep(cpu: Cpu) {
     let plan = Removal::after(u64::MAX);
-    let (s, result) = run(&plan);
+    let (s, result) = run(cpu, &plan);
     result.unwrap();
     let mut main = Vec::new();
     let mut gate = Vec::new();
@@ -85,9 +91,17 @@ fn audit_and_removal() {
     println!("{} accesses", plan.accesses());
     for k in 0..=plan.accesses() {
         let removal = Removal::after(k);
-        match run(&removal).1 {
+        match run(cpu, &removal).1 {
             Ok(()) => assert_eq!(removal.lost_reads(), 0, "k={k}"),
             Err(e) => assert_eq!(e, Error::Gone, "k={k}"),
         }
     }
+}
+#[test]
+fn audit_and_removal() {
+    sweep(Cpu::Primary);
+}
+#[test]
+fn second_generation_audit_and_removal() {
+    sweep(Cpu::Environment);
 }

@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-llcc-model"
+description = "Device model for pure-qcom-llcc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_llcc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-llcc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-llcc.workspace = true
+
+[lints]
+workspace = true

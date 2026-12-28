@@ -515,7 +515,7 @@ fn phy_mode_limits() {
         assert!(q.lane_rx <= u32::from(l.lanes) && q.lane_rx <= 2);
         assert_eq!(q.gear_rx, q.gear_tx);
         assert!(q.gear_rx > 0 && q.gear_rx <= p.gear_rx && q.gear_tx <= p.gear_tx);
-        assert!(q.gear_rx <= 4);
+        assert!(q.gear_rx <= 5);
         if q.any_fast() {
             assert_eq!(q.hs_rate, l.series as u32);
             assert!(q.gear_rx <= u32::from(l.hs_gear));
@@ -536,7 +536,7 @@ fn qunipro_clock_fields() {
         unipro: kani::any(),
     };
     let Ok(rev) = Revision::decode(raw) else {
-        assert!(raw < 0x2000_0000 || raw >= 0x5000_0000);
+        assert!(raw < 0x2000_0000);
         return;
     };
     assert_eq!(u32::from(rev.major), raw >> 28);
@@ -544,7 +544,7 @@ fn qunipro_clock_fields() {
     assert_eq!(rev.step, raw as u16);
     if let Ok(t) = Timers::for_rates(rev, rates) {
         let updated = t.core_clock(old);
-        let counter = if rev.major == 4 {
+        let counter = if rev.major >= 4 {
             updated >> 16 & 4095
         } else {
             updated & 255
@@ -553,7 +553,7 @@ fn qunipro_clock_fields() {
         assert_eq!(updated & 256, 0);
         assert_eq!(updated & !(t.mask | 512), old & !(t.mask | 512));
         assert_eq!(updated & 512 != 0, t.dme_gating || old & 512 != 0);
-        assert_eq!(t.cycles_40ns.is_some(), rev.major == 4);
+        assert_eq!(t.cycles_40ns.is_some(), rev.major >= 4);
         assert!(t.sys1clk >= 1);
     }
 }

@@ -1,7 +1,7 @@
 //! Local SRAM geometry. All partition offsets are relative to
 //! MEM_BADDR, all immediate command offsets include it.
 //! linux: ipa_mem_config, ipa_mem_valid_one and ipa_table_mem_valid.
-use crate::{Fault, Invalid, Result, regs::Flavor};
+use crate::{Fault, Invalid, Result, regs::Flavor, regs::v5};
 use hw::{Mmio, Reg};
 use ipa::{Ip, Table};
 /// Little-endian guard preceding a partition.
@@ -245,6 +245,8 @@ pub struct Detected {
     pub tx: u32,
     /// Endpoint mask away from IPA.
     pub rx: u32,
+    /// Endpoints 32 and up away from IPA, only on IPA 5.x.
+    pub rx_high: u32,
     /// Reserved bytes at start of SRAM.
     pub base: u16,
     /// Accessible local memory after reservation.
@@ -262,9 +264,31 @@ impl Detected {
         let tx = f.get(Flavor::TX);
         let rx = f.get(Flavor::RX);
         let start = f.get(Flavor::BASE);
-        if tx == 0 || rx == 0 || tx > start || start + rx > 32 {
+        if start + rx > 32 {
             return None;
         }
+        Self::resolve(revision, [tx, rx, start], shared, mapped)
+    }
+    /// [`Self::decode`] for the eight-bit counts of IPA 5.5.
+    pub const fn decode_v5(revision: u32, flavor: u32, shared: u32, mapped: u32) -> Option<Self> {
+        if revision == 0 || revision == u32::MAX {
+            return None;
+        }
+        let f = v5::Flavor(flavor);
+        let tx = f.get(v5::Flavor::TX);
+        let rx = f.get(v5::Flavor::RX);
+        let start = f.get(v5::Flavor::BASE);
+        if start >= 32 || start + rx > v5::PIPES as u32 {
+            return None;
+        }
+        Self::resolve(revision, [tx, rx, start], shared, mapped)
+    }
+    const fn resolve(revision: u32, pipes: [u32; 3], shared: u32, mapped: u32) -> Option<Self> {
+        let [tx, rx, start] = pipes;
+        if tx == 0 || rx == 0 || tx > start {
+            return None;
+        }
+        let receive = ((1u64 << rx) - 1) << start;
         let base = (shared >> 16) * 8;
         let available = (shared & 0xffff) * 8;
         if base >= 65536 || base >= mapped || available == 0 {
@@ -279,13 +303,17 @@ impl Detected {
         Some(Self {
             revision,
             tx: (1 << tx) - 1,
-            rx: ((1 << rx) - 1) << start,
+            rx: receive as u32,
+            rx_high: (receive >> 32) as u32,
             base: base as u16,
             bytes,
         })
     }
     /// Hardware permits use of this pipe in the given direction.
     pub const fn supports(self, id: u8, transmit: bool) -> bool {
-        id < 32 && (if transmit { self.tx } else { self.rx }) & (1 << id) != 0
+        if id >= 32 {
+            return id < 64 && !transmit && self.rx_high & (1 << (id - 32)) != 0;
+        }
+        (if transmit { self.tx } else { self.rx }) & (1 << id) != 0
     }
 }

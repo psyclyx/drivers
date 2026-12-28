@@ -53,7 +53,7 @@ impl Limits {
     ///
     /// linux: `ufs_qcom_get_pwr_dev_param()`, `exynos_ufs_init_pmc_req()`.
     pub fn negotiate(self, requested: PaLayerAttr) -> Result<PaLayerAttr> {
-        self.validate(4)?;
+        self.validate(5)?;
         let rx = requested.lane_rx;
         let tx = requested.lane_tx;
         if rx != tx || !(1..=attr::UFS_MAX_LANES).contains(&rx) {
@@ -113,9 +113,10 @@ impl IdleTimer {
 /// Static part of a platform attachment. Implemented by this crate.
 pub trait Host: Sealed + Sized {
     /// Device-specific additions and exclusions, resolved once per
-    /// identification before the error handler can see them.
+    /// identification before the error handler can see them. `model` is
+    /// the product name.
     #[must_use]
-    fn fixups(_manufacturer: u16, quirks: DevQuirks) -> DevQuirks {
+    fn fixups(&self, _manufacturer: u16, _model: &[u8], quirks: DevQuirks) -> DevQuirks {
         quirks
     }
     /// Physical link limits, if any.

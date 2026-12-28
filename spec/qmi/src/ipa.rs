@@ -8,7 +8,7 @@ pub mod control;
 pub mod filter;
 pub mod init;
 pub mod stats;
-pub use init::{Bounds, Init, Ready, Registration, Span};
+pub use init::{Bounds, Counters, Extended, Init, Ready, Registration, Span};
 /// Service number shared by AP and modem.
 pub const SERVICE: u32 = 0x31;
 /// QMI service major version.

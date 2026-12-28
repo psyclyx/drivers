@@ -16,6 +16,8 @@ hw::errors! {
     pub enum Invalid {
         /// Unaligned or out-of-window register in the USB program.
         Register(usize) => "invalid USB tuning register {:#x}",
+        /// The built-in tables are for another PHY version.
+        Program => "v3 tuning on another PHY version",
         /// Required PHY state is absent.
         State => "wrong QMP PHY state",
         /// Lane count invalid or does not fit the route.
@@ -27,6 +29,8 @@ hw::errors! {
     pub enum Unsupported {
         /// Joining another owner would disrupt the active DP mux.
         Route => "external DP mode or orientation mismatch",
+        /// No DP tables for this PHY version.
+        Dp => "DP on this PHY version",
     }
     /// Device and platform failures.
     pub enum Fault {

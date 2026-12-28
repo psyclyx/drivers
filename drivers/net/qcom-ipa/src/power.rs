@@ -4,10 +4,8 @@
 use crate::{
     Controller, Invalid, Result, State,
     error::engine,
-    regs::{
-        Causes, IPA_IRQ_EN, IPA_IRQ_STTS, IRQ_SUSPEND_EN, IRQ_SUSPEND_INFO, STATE_TX_WRAPPER,
-        Wrapper, read,
-    },
+    regs::{Causes, STATE_TX_WRAPPER, Wrapper, read},
+    row::Version,
 };
 use hw::{DmaBuffer, Hal, Mmio, lifecycle::enter, wait::delay};
 use qcom_gsi::{Controller as Gsi, Group, QueueState};
@@ -20,11 +18,13 @@ use plan::Plan;
 pub enum Wake {
     /// An event ring still has work or a receiver lacks posted storage.
     Queue(u8),
-    /// Open aggregates, one bit per IPA endpoint.
+    /// Open aggregates, one bit per IPA endpoint. Zero when only endpoints
+    /// from 32 up are open, which [`Controller::active_wide`] reports.
     Aggregate(u32),
     /// Coalescing engine has open frames.
     Coalescing(u8),
-    /// Endpoint wake requests, including acknowledged notifications.
+    /// Endpoint wake requests, including acknowledged notifications. Zero
+    /// when only endpoints from 32 up asked. [`Controller::waking`] has all.
     Endpoint(u32),
     /// Another enabled interrupt is pending.
     Interrupt(Causes),
@@ -42,38 +42,54 @@ pub(crate) struct Progress {
 }
 
 impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
-    fn armed(&self, mask: u32) -> Result<()> {
-        if read(&self.m, IRQ_SUSPEND_EN)? & mask != mask
-            || read(&self.m, IPA_IRQ_EN)? & Causes::SUSPEND.0 == 0
+    /// Endpoints requesting wake, including acknowledged notifications.
+    pub fn waking(&self) -> Result<u64> {
+        self.hardware()?;
+        let row = self.row();
+        let n = &self.notifications;
+        Ok(row.bitmap(&self.m, row.IRQ_SUSPEND_INFO)?
+            | u64::from(n.suspended)
+            | u64::from(n.suspended_high) << 32)
+    }
+    fn armed(&self, mask: u64) -> Result<()> {
+        let row = self.row();
+        if row.bitmap(&self.m, row.IRQ_SUSPEND_EN)? & mask != mask
+            || read(&self.m, row.IPA_IRQ_EN)? & Causes::SUSPEND.0 == 0
         {
             return Err(Invalid::Wake.into());
         }
         Ok(())
     }
     fn frames(&self, plan: &Plan) -> Result<Option<Wake>> {
-        if plan.coalescing {
+        // IPA 5.5 publishes no open-frame count. Its frames are force closed
+        // before the first stop instead, see `suspend`.
+        if plan.coalescing != 0 && self.version == Version::V4_11 {
             let open = Wrapper(read(&self.m, STATE_TX_WRAPPER)?).get(Wrapper::OPEN);
             if open != 0 {
                 return Ok(Some(Wake::Coalescing(open as u8)));
             }
         }
-        let aggregates = self.active()? & plan.consumers;
-        Ok((aggregates != 0).then_some(Wake::Aggregate(aggregates)))
+        let aggregates = self.active_wide()? & plan.consumers;
+        Ok((aggregates != 0).then_some(Wake::Aggregate(aggregates as u32)))
     }
     fn wake(&self, plan: &Plan) -> Result<Option<Wake>> {
         if let Some(block) = self.frames(plan)? {
             return Ok(Some(block));
         }
-        let pending = read(&self.m, IRQ_SUSPEND_INFO)? | self.notifications.suspended;
+        let pending = self.waking()?;
         if pending != 0 {
-            return Ok(Some(Wake::Endpoint(pending)));
+            return Ok(Some(Wake::Endpoint(pending as u32)));
         }
-        let status = read(&self.m, IPA_IRQ_STTS)? & read(&self.m, IPA_IRQ_EN)?;
+        let status =
+            read(&self.m, self.row().IPA_IRQ_STTS)? & read(&self.m, self.row().IPA_IRQ_EN)?;
         if status != 0 {
             return Ok(Some(Wake::Interrupt(Causes(status))));
         }
         let n = &self.notifications;
-        Ok((n.dropped != 0 || n.event.is_some() || n.ring).then_some(Wake::Notification))
+        Ok(
+            (n.dropped | n.dropped_high != 0 || n.event.is_some() || n.ring)
+                .then_some(Wake::Notification),
+        )
     }
 
     /// Final wake check in the caller's interrupt and clock handoff
@@ -125,6 +141,13 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
                         return Ok(Some(Wake::Queue(group.event().id)));
                     }
                 }
+                if self.version == Version::V5_5 && plan.coalescing != 0 {
+                    // linux: ipa3_force_close_coal in the downstream driver.
+                    self.close_wide(h, plan.coalescing).await?;
+                    if !groups[0].quiet().map_err(engine)? {
+                        return Ok(Some(Wake::Queue(groups[0].event().id)));
+                    }
+                }
                 self.power = Progress {
                     plan,
                     ..Progress::default()
@@ -158,7 +181,7 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
                 if let Some(reason) = self.frames(&plan)? {
                     return Ok(Some(reason));
                 }
-                if plan.coalescing {
+                if plan.coalescing != 0 {
                     delay(h, self.config.timeouts.retention).await;
                 }
                 if let Some(reason) = self.wake(&plan)? {

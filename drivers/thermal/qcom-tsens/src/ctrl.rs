@@ -1,13 +1,13 @@
 //! Firmware handoff and thermal monitoring.
 use crate::{
-    Error, Fault, Invalid, Result, Sample, Trips, Unsupported, Wait, Zero,
+    Error, Fault, Invalid, Peak, Result, Sample, Trips, Unsupported, Version, Wait, Zero,
     regs::{
-        TSENS_CTRL, TSENS_EN, TSENS_TM_0C_INT_STATUS, TSENS_TM_0C_THRESHOLDS,
+        TSENS_CTRL, TSENS_EN, TSENS_HW_VER, TSENS_TM_0C_INT_STATUS, TSENS_TM_0C_THRESHOLDS,
         TSENS_TM_CRITICAL_CYCLE_MONITOR, TSENS_TM_CRITICAL_INT_EN, TSENS_TM_CRITICAL_INT_MASK,
-        TSENS_TM_CRITICAL_WD_BARK, TSENS_TM_INT_EN, TSENS_TM_LOWER_INT_EN,
-        TSENS_TM_SN_CRITICAL_THRESHOLD, TSENS_TM_SN_STATUS, TSENS_TM_SN_UPPER_LOWER_THRESHOLD,
-        TSENS_TM_TRDY, TSENS_TM_UPPER_INT_EN, TSENS_TM_UPPER_LOWER_INT_CLEAR,
-        TSENS_TM_UPPER_LOWER_INT_MASK,
+        TSENS_TM_CRITICAL_WD_BARK, TSENS_TM_INT_EN, TSENS_TM_LOWER_INT_EN, TSENS_TM_PERSIST_MAX,
+        TSENS_TM_PERSIST_MIN, TSENS_TM_SN_CRITICAL_THRESHOLD, TSENS_TM_SN_STATUS,
+        TSENS_TM_SN_UPPER_LOWER_THRESHOLD, TSENS_TM_TRDY, TSENS_TM_UPPER_INT_EN,
+        TSENS_TM_UPPER_LOWER_INT_CLEAR, TSENS_TM_UPPER_LOWER_INT_MASK,
     },
     regs::{bitmap, checked, pulse, read},
     wire::{decode, pair},
@@ -46,6 +46,9 @@ pub struct Config {
     pub cycle: bool,
     /// Report watchdog bark.
     pub watchdog: bool,
+    /// Wait for the first conversion round before a sample. Only the
+    /// driver of the 2.6 blocks knows that bit.
+    pub first_round: bool,
     /// Escalation threshold.
     pub watchdog_limit: u32,
     /// Conversion and recovery deadlines.
@@ -58,8 +61,16 @@ impl Config {
         zero: false,
         cycle: false,
         watchdog: true,
+        first_round: true,
         watchdog_limit: 100,
         timeouts: Timeouts::LINUX,
+    };
+    /// linux: `data_tsens_v2`, `qcom,tsens-v2`: the seven blocks of the
+    /// SM8850 (Canoe). Samples rely on their valid bit alone. The phone
+    /// does not wire the freezing monitor.
+    pub const V2: Self = Self {
+        first_round: false,
+        ..Self::V26
     };
 }
 /// Controller lifecycle.
@@ -268,7 +279,39 @@ impl<M: Mmio> Controller<M> {
     /// timeout so the group owner can perform firmware recovery.
     pub async fn sample<H: Sleep + Diag + ?Sized>(&self, h: &H, id: u8) -> Result<Sample> {
         let i = self.sensor(id)?;
+        if !self.cfg.first_round {
+            return Sample::read(|| read(&self.tm, TSENS_TM_SN_STATUS.at(i, 4)));
+        }
         sample(h, &self.tm, i, self.cfg.timeouts.first).await
+    }
+    /// Version of the block.
+    pub fn version(&self) -> Result<Version> {
+        read(&self.srot, TSENS_HW_VER).map(Version::from_bits)
+    }
+    /// Lowest and highest temperature that the block kept.
+    pub fn peaks(&self) -> Result<[Option<Peak>; 2]> {
+        self.active()?;
+        if !self.version()?.has_peaks() {
+            return Err(Unsupported::Peaks.into());
+        }
+        let peak = |r| read(&self.tm, r).map(Peak::from_bits);
+        Ok([peak(TSENS_TM_PERSIST_MIN)?, peak(TSENS_TM_PERSIST_MAX)?])
+    }
+    /// Write trips, masks and enables again after a suspend that cut the
+    /// power. IRQ handles from before are stale. linux: vendor
+    /// `tsens_reinit()`, which does not restore the trips.
+    pub fn resume<H: Barrier + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
+        self.active()?;
+        self.invalidate_irqs();
+        if self.discover()? != self.sensors {
+            enter(h, &mut self.state, State::Failed);
+            return Err(Fault::Layout.into());
+        }
+        let r = self.restore(h);
+        if r.is_err() {
+            enter(h, &mut self.state, State::Failed);
+        }
+        r
     }
     /// Current zero-crossing state and firmware set points.
     pub fn zero(&self) -> Result<Zero> {
@@ -440,6 +483,17 @@ impl<M: Mmio> Reader<M> {
             return Err(Error::Invalid(Invalid::Sensor(id)));
         }
         sample(h, &self.tm, usize::from(id), first).await
+    }
+}
+
+impl<M: Mmio> Reader<M> {
+    /// As [`Controller::sample`] with [`Config::V2`]: no wait for the first
+    /// round.
+    pub fn sample_now(&self, id: u8) -> Result<Sample> {
+        if id >= 16 || self.sensors & (1 << id) == 0 {
+            return Err(Error::Invalid(Invalid::Sensor(id)));
+        }
+        Sample::read(|| read(&self.tm, TSENS_TM_SN_STATUS.at(usize::from(id), 4)))
     }
 }
 

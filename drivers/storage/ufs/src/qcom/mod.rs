@@ -1,4 +1,4 @@
-//! Qualcomm UFSHCI / QUniPro with a QMP v3 M-PHY.
+//! Qualcomm UFSHCI / QUniPro with a QMP M-PHY.
 //!
 //! Use [`Controller::new_qcom`] after supplying the host clocks and
 //! rails. It reads the IP revision and standard capabilities. The
@@ -9,10 +9,16 @@
 //!
 //! linux: `drivers/scsi/ufs/ufs-qcom.c` in the Qualcomm kernel,
 //! `drivers/ufs/host/ufs-qcom.c` for current timer field definitions,
-//! and `drivers/phy/qualcomm/phy-qcom-ufs{,-qmp-v3}.c`.
+//! and `drivers/phy/qualcomm/phy-qcom-ufs{,-qmp-v3}.c`. SM8850 follows
+//! the same files and `phy-qcom-ufs-qmp-v4-canoe.c` in its 6.12 vendor
+//! kernel.
+//!
+//! On SM8850 the host mapping `M` covers `ufs_mem` through `mcq_sqd`,
+//! 0x2_3000 bytes, so that one window reaches the vendor and queue
+//! registers. `mcq_vs` lies inside it at 0x2_0000.
 
 use crate::platform::{Host, IdleTimer, Limits, Platform, Sealed, read, update};
-use crate::quirks::ufs_vendor;
+use crate::quirks::{MAX_SUPP_MAC, McqOpr, ufs_vendor};
 use crate::regs::{self as hci, Cap};
 use crate::wire::{
     desc::ref_clk,
@@ -29,9 +35,32 @@ pub mod clock;
 pub mod phy;
 pub mod regs;
 pub mod resources;
+mod shared;
 pub use clock::{Rates, Revision, Timers};
 use qcom_ice as ice;
 pub use resources::{Action, Gate, Reset, Resources};
+pub use shared::{Floor, SharedIce, split};
+
+/// `ufs_qcom_op_runtime_config()`: four 0x40-byte blocks per queue in
+/// `mcq_sqd`, at its distance from `ufs_mem` in the SM8850 device tree.
+const SM8850_QUEUES: McqOpr = McqOpr::Fixed {
+    sqd: 0x2_1000,
+    sqis: 0x2_1040,
+    cqd: 0x2_1080,
+    cqis: 0x2_10c0,
+    stride: 0x100,
+};
+
+/// `KLU*` parts in `ufs_qcom_dev_fixups[]` that need de-emphasis.
+const DEEMPHASIS: [&[u8]; 7] = [
+    b"KLUEG4RHHD-B0G1",
+    b"KLUFG8RHHD-B0G1",
+    b"KLUGGARHHD-B0G1",
+    b"KLUEG4RHHF-F0G1",
+    b"KLUFG8RHHF-F0G1",
+    b"KLUFG4NHHB-F0G1",
+    b"KLUGG8NHHB-F0G1",
+];
 
 /// How an explicit [crate::pm::Target::Sleep] treats the QMP v3 PHY.
 /// Automatic Hibern8 and rate changes never withdraw PHY supplies.
@@ -96,8 +125,12 @@ impl Timeouts {
 /// The physical resources and limits are supplied by the embedder.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// Common UFSHCI policy. This integration uses the legacy doorbell.
+    /// Common UFSHCI policy. QMP v3 hosts use the legacy doorbell.
     pub host: crate::Config,
+    /// The attached PHY.
+    pub phy: phy::Generation,
+    /// Division of the inline engine, on revision 5 and later.
+    pub shared_ice: Option<SharedIce>,
     /// Actual input rates at attachment.
     pub rates: Rates,
     /// External device clock in Hz, if the host programs bRefClkFreq.
@@ -123,6 +156,8 @@ impl Config {
         host.use_mcq = false;
         Self {
             host,
+            phy: phy::Generation::V3,
+            shared_ice: None,
             rates,
             reference_hz: None,
             limits,
@@ -131,6 +166,49 @@ impl Config {
             timeouts: Timeouts::LINUX,
         }
     }
+
+    /// SM8850 with QMP v4 and multi-queue. Take `limits` from
+    /// [`sm8850_limits`]. The device tree lists 100 and 403 MHz for both
+    /// clocks.
+    pub const fn sm8850(rates: Rates, limits: Limits) -> Self {
+        let mut c = Self::qmp_v3(rates, limits);
+        c.phy = phy::Generation::V4Canoe;
+        c.shared_ice = Some(SharedIce::SM8850);
+        c.host.use_mcq = true;
+        c.host.board.mcq = SM8850_QUEUES;
+        c.host.board.mac = Some(MAX_SUPP_MAC);
+        c
+    }
+}
+
+/// The gear and series that both the controller and the soldered device
+/// reach, before the link exists. The boot loader leaves the device's
+/// specification version in a scratch register: a UFS 4 device gets the
+/// HS-G5 calibration, anything older or unrecorded HS-G4.
+///
+/// linux: `ufs_qcom_setup_max_hs_gear()`, `ufs_qcom_parse_limits()`.
+pub fn sm8850_limits<M: Mmio>(host: &M, lanes: u8) -> Result<Limits> {
+    let revision = Revision::decode(read(host, regs::REG_UFS_HW_VERSION)?)?;
+    if !phy::Generation::V4Canoe.serves(revision.major) {
+        return Err(Invalid::PhyPairing(revision.major).into());
+    }
+    let max = (read(host, regs::REG_UFS_PARAM0)? >> 4 & 7) as u8;
+    let device = read(host, regs::REG_UFS_DEBUG_SPARE_CFG)? >> 4 & 0xf;
+    let limits = Limits {
+        lanes,
+        hs_gear: max.min(if device >= 4 { 5 } else { 4 }),
+        series: crate::platform::Series::B,
+    };
+    limits.validate(phy::Generation::V4Canoe.max_gear())?;
+    Ok(limits)
+}
+
+/// Completion queues with new entries, one bit per queue. For the shared
+/// interrupt line. Queues with their own vector do not need it.
+/// linux: `ufs_qcom_get_outstanding_cqs()`.
+#[inline]
+pub fn outstanding_queues<M: Mmio>(host: &M) -> Result<u32> {
+    read(host, regs::UFS_MEM_CQIS_VS)
 }
 
 // An interrupted provider action is reversible. A dropped UIC timer
@@ -144,7 +222,8 @@ enum RateState {
 
 /// Controller-owned PHY, power sequence and timing state.
 pub struct Qcom<P, R> {
-    phy: phy::QmpV3<P>,
+    phy: phy::Qmp<P>,
+    shared_ice: Option<SharedIce>,
     ice: Option<(ice::Engine<P>, ice::Profile)>,
     resources: crate::platform::Effects<Action, R>,
     live: usize,
@@ -209,7 +288,7 @@ impl<P: Mmio, R> Qcom<P, R> {
 }
 
 impl<M: Mmio> Controller<M> {
-    /// Attach to a QUniPro host (v2, v3 or v4) wired to QMP v3.
+    /// Attach to a QUniPro host wired to the QMP PHY in `cfg`.
     /// Host registers and the complete PHY block are separate mappings.
     /// No external resource is acquired before [`Controller::enable`].
     pub fn new_qcom<P: Mmio, R: Resources<Action>>(
@@ -225,17 +304,23 @@ impl<M: Mmio> Controller<M> {
         {
             return Err(Invalid::DescriptorMode.into());
         }
-        cfg.limits.validate(3)?;
+        cfg.limits.validate(cfg.phy.max_gear())?;
+        if let Some(shared) = &cfg.shared_ice {
+            shared.validate()?;
+        }
         let reference = cfg
             .reference_hz
             .map(|hz| ref_clk::from_hz(u64::from(hz)).ok_or(Invalid::Clock(hz)))
             .transpose()?;
         let raw = read(&mmio, regs::REG_UFS_HW_VERSION)?;
         let revision = Revision::decode(raw)?;
+        if !cfg.phy.serves(revision.major) {
+            return Err(crate::Unsupported::Revision(raw).into());
+        }
         let timers = Timers::for_rates(revision, cfg.rates)?;
         let mut host = cfg.host;
         host.lanes_per_direction = cfg.limits.lanes;
-        host.use_mcq = false;
+        host.use_mcq &= cfg.phy == phy::Generation::V4Canoe;
         // linux: ufs_qcom_advertise_quirks(), ufs_qcom_get_ufs_hci_version().
         let version = if revision.major == 2 {
             host.quirks = host.quirks.with(Quirks::BROKEN_UFS_HCI_VERSION);
@@ -247,7 +332,8 @@ impl<M: Mmio> Controller<M> {
             host.quirks = host.quirks.with(Quirks::BROKEN_AUTO_HIBERN8);
         }
         let platform = Qcom {
-            phy: phy::QmpV3::new(phy),
+            phy: phy::Qmp::new(phy, cfg.phy, cfg.limits.lanes),
+            shared_ice: cfg.shared_ice.filter(|_| revision.major >= 5),
             ice: None,
             resources: crate::platform::Effects::new(resources),
             live: 0,
@@ -305,10 +391,21 @@ pub(crate) fn ice_error(error: ice::Error) -> Error {
 }
 
 impl<P, R> Sealed for Qcom<P, R> {}
-impl<P, R> Host for Qcom<P, R> {
+impl<P: Mmio, R> Host for Qcom<P, R> {
     // linux: ufs_qcom_dev_fixups[].
-    fn fixups(manufacturer: u16, q: DevQuirks) -> DevQuirks {
+    fn fixups(&self, manufacturer: u16, model: &[u8], q: DevQuirks) -> DevQuirks {
         match manufacturer {
+            // The older vendor kernels have no rows for these.
+            ufs_vendor::SAMSUNG if self.phy.generation() != phy::Generation::V3 => {
+                let q = q
+                    .with(DevQuirks::PA_HIBER8TIME)
+                    .with(DevQuirks::PA_TX_HSG1_SYNC_LENGTH);
+                if DEEMPHASIS.iter().any(|m| model.starts_with(m)) {
+                    q.with(DevQuirks::PA_TX_DEEMPHASIS_TUNING)
+                } else {
+                    q
+                }
+            }
             ufs_vendor::WDC => q.with(DevQuirks::HOST_PA_TACTIVATE),
             ufs_vendor::SKHYNIX | ufs_vendor::MICRON => q.with(DevQuirks::DELAY_BEFORE_LPM),
             _ => q,
@@ -333,17 +430,22 @@ impl<P: Mmio, R: Resources<Action>> Qcom<P, R> {
     async fn start_phy<H: Hal + ?Sized, M: Mmio>(&mut self, h: &H, m: &M) -> Result<()> {
         // linux: ufs_qcom_power_up_sequence(), ufs_qcom_hce_enable_notify().
         // A retry can reach here with the previous lane clocks still live.
-        if self.live > resources::BASE {
-            self.gates(h, resources::BASE).await?;
+        let base = self.base();
+        if self.live > base {
+            self.gates(h, base).await?;
         }
         self.reset(h).await?;
-        self.gates(h, resources::BASE).await?;
+        self.gates(h, base).await?;
         self.phy
             .calibrate(h, m, self.limits, &self.timeouts)
             .await?;
         update(m, regs::REG_UFS_CFG1, regs::QUNIPRO_SEL, regs::QUNIPRO_SEL)?;
+        // linux: ufs_qcom_select_unipro_mode().
+        if self.revision.major >= 5 {
+            update(m, regs::REG_UFS_CFG0, regs::CFG0_LEGACY, 0)?;
+        }
         h.fence(Fence::Full);
-        self.gates(h, resources::BASE + 2 * usize::from(self.limits.lanes))
+        self.gates(h, base + 2 * usize::from(self.limits.lanes))
             .await?;
         if let Some((engine, _)) = &mut self.ice {
             engine.start(h).await.map_err(ice_error)?;
@@ -372,6 +474,9 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> Platform<H> for Qcom<P, R> 
     }
 
     async fn enabled<M: Mmio>(c: &mut Controller<M, Self>, h: &H) -> Result<()> {
+        if let Some(shared) = c.platform.shared_ice {
+            shared.program(c.mmio(), h)?;
+        }
         if let Some(profile) = c.platform.ice_profile() {
             c.platform
                 .resources
@@ -401,11 +506,22 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> Platform<H> for Qcom<P, R> 
         c.platform.rate_state = RateState::Stable;
         let all = regs::REG_UFS_CFG2_CGC_EN_ALL;
         update(c.mmio(), regs::REG_UFS_CFG2, all, all)?;
+        if c.platform.revision.major >= 5 {
+            let unused = regs::UNUSED_UNIPRO_CLK_GATED;
+            update(c.mmio(), regs::UFS_AH8_CFG, unused, unused)?;
+        }
         h.fence(Fence::Full);
         if c.platform.revision.major >= 3 {
             c.dme_modify(h, regs::DL_VS_CLK_CFG, 0x3ff, 0x3ff).await?;
             c.dme_modify(h, regs::PA_VS_CLK_CFG_REG, 0x1ff, 0x1ff)
                 .await?;
+        }
+        // The controller otherwise rejects query requests over an unset
+        // encryption configuration. linux: ufs_qcom_link_startup_notify().
+        if c.platform.revision.major >= 5 {
+            let check = regs::UTP_SCSI_CHECK_DIS;
+            update(c.mmio(), regs::REG_UFS_CFG1, check, check)?;
+            h.fence(Fence::Full);
         }
         if c.version() > hci::ufshci_version(1, 1) {
             c.dme_set(h, attr::PA_LOCAL_TX_LCC_ENABLE, 0).await?;
@@ -459,6 +575,11 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> Platform<H> for Qcom<P, R> 
             )
             .await?;
         }
+        // linux: ufs_qcom_override_pa_tx_hsg1_sync_len().
+        if c.dev_quirks().contains(DevQuirks::PA_TX_HSG1_SYNC_LENGTH) {
+            c.dme_peer_set(h, attr::PA_TX_HSG1_SYNC_LENGTH, 0x4a)
+                .await?;
+        }
         Ok(())
     }
 
@@ -467,13 +588,19 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> Platform<H> for Qcom<P, R> 
         h: &H,
         mode: PaLayerAttr,
     ) -> Result<()> {
-        // linux: ufs_qcom_pwr_change_notify(). QMP v3 stops at HS-G3.
+        // linux: ufs_qcom_pwr_change_notify().
         if !c.pwr_info().any_fast() && mode.any_fast() {
             c.device_clock(h, true).await?;
         }
-        let result = c
-            .dme_set(h, attr::PA_TXHSADAPTTYPE, attr::PA_NO_ADAPT)
-            .await;
+        if c.dev_quirks().contains(DevQuirks::PA_TX_DEEMPHASIS_TUNING) {
+            c.platform.phy.equalize(h)?;
+        }
+        let adapt = if mode.any_fast() && mode.gear_tx >= 4 {
+            attr::PA_INITIAL_ADAPT
+        } else {
+            attr::PA_NO_ADAPT
+        };
+        let result = c.dme_set(h, attr::PA_TXHSADAPTTYPE, adapt).await;
         // Older UniPro implementations predate the adaptation attribute.
         if matches!(
             result,
@@ -499,7 +626,7 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> Platform<H> for Qcom<P, R> 
             Err(Invalid::ResourcePending.into())
         } else if p.rate_state != RateState::Stable
             || p.vote_parked
-            || p.live != resources::BASE + 2 * lanes
+            || p.live != p.base() + 2 * lanes
         {
             Err(Invalid::LinkState.into())
         } else {
@@ -552,9 +679,45 @@ impl<M: Mmio, P: Mmio, R: Resources<Action>> Controller<M, Qcom<P, R>> {
         self.dme_set(h, regs::DME_VS_CORE_CLK_CTRL, t.core_clock(old))
             .await?;
         if let Some(value) = t.cycles_40ns {
-            self.dme_modify(h, regs::PA_VS_CORE_CLK_40NS_CYCLES, 0xf, value)
-                .await?;
+            self.dme_modify(
+                h,
+                regs::PA_VS_CORE_CLK_40NS_CYCLES,
+                regs::PA_VS_CORE_CLK_40NS_CYCLES_MASK,
+                value,
+            )
+            .await?;
         }
+        Ok(())
+    }
+
+    /// Give each completion queue its own message-signalled interrupt.
+    /// The controller writes the queue number to `doorbell`, which the
+    /// caller got from its interrupt controller. Call after every
+    /// multi-queue bring-up, since a host reset clears it.
+    ///
+    /// linux: `ufshcd_mcq_config_esi()`, `ufs_qcom_config_esi()`,
+    /// `ufshcd_mcq_enable_esi()`.
+    pub fn enable_queue_interrupts<H: Hal + ?Sized>(
+        &mut self,
+        h: &H,
+        doorbell: hw::BusAddr,
+    ) -> Result<()> {
+        if !self.use_mcq() {
+            return Err(crate::Unsupported::Mcq.into());
+        }
+        if self.state() != crate::State::Operational {
+            return Err(Invalid::LinkState.into());
+        }
+        let m = self.mmio();
+        m.write(hci::REG_UFS_ESILBA, doorbell.0 as u32);
+        m.write(hci::REG_UFS_ESIUBA, (doorbell.0 >> 32) as u32);
+        if self.platform.revision.major == 6 {
+            let vectors = (regs::MAX_ESI_VEC - 1) << regs::ESI_VEC_MASK.trailing_zeros();
+            update(m, regs::REG_UFS_CFG3, regs::ESI_VEC_MASK, vectors)?;
+        }
+        let enable = hci::ESI_ENABLE;
+        update(m, hci::REG_UFS_MEM_CFG, enable, enable)?;
+        h.fence(Fence::Full);
         Ok(())
     }
 
@@ -743,11 +906,12 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> crate::pm::Embedded<H> for 
             return Err(Invalid::LinkState.into());
         }
         let policy = c.platform.runtime_phy;
+        let base = c.platform.base();
         if parked {
             // A previous attempt may already have withdrawn part of
             // the PHY prefix. Do not re-enable it to park the lanes.
-            if c.platform.live > resources::BASE {
-                c.platform.gates(h, resources::BASE).await?;
+            if c.platform.live > base {
+                c.platform.gates(h, base).await?;
             }
             c.device_clock(h, false).await?;
             if policy != RuntimePhy::Retain {
@@ -763,8 +927,8 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> crate::pm::Embedded<H> for 
         } else {
             let mode = *c.pwr_info();
             <Self as crate::pm::Embedded<H>>::access(c).await?;
-            if policy != RuntimePhy::Retain && c.platform.live <= resources::BASE {
-                c.platform.gates(h, resources::BASE).await?;
+            if policy != RuntimePhy::Retain && c.platform.live <= base {
+                c.platform.gates(h, base).await?;
                 c.platform.phy.ready(h, &c.platform.timeouts).await?;
             }
             if mode.any_fast() {
@@ -776,7 +940,7 @@ impl<P: Mmio, R: Resources<Action>, H: Hal + ?Sized> crate::pm::Embedded<H> for 
                 }
             }
             let lanes = usize::from(c.platform.limits.lanes);
-            c.platform.gates(h, resources::BASE + 2 * lanes).await
+            c.platform.gates(h, base + 2 * lanes).await
         }
     }
 

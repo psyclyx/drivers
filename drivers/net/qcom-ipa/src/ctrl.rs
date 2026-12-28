@@ -4,12 +4,8 @@
 use crate::{
     Area, Config, Delay, Detected, Fault, Invalid, Owner, Result, Unsupported, Wait, endpoint,
     irq::Notifications,
-    regs::{
-        AGGR_FORCE_CLOSE, ENDP_FILTER_ROUTER_HSH_CFG, ENDP_INIT_CTRL, ENDP_INIT_CTRL_SCND,
-        ENDP_INIT_HDR_METADATA, FLAVOR_0, HOLB_DROP_IRQ_EN, IDLE_INDICATION_CFG, IPA_IRQ_EN,
-        IPA_VERSION, IRQ_SUSPEND_EN, ROUTE, SHARED_MEM_SIZE, STATE_AGGR_ACTIVE, STRIDE,
-    },
-    regs::{Defaults, read},
+    regs::{Defaults, ENDP_FILTER_ROUTER_HSH_CFG, STRIDE, read, v5},
+    row::{Row, Version},
     uc::Control,
 };
 use hw::{Diag, Mmio, Sleep, lifecycle::enter, wait::Paced};
@@ -93,11 +89,17 @@ pub struct Controller<'a, M, S> {
     pub(crate) control: Control,
     pub(crate) notifications: Notifications,
     pub(crate) power: crate::power::Progress,
+    pub(crate) version: Version,
 }
 impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
     /// Check caller input. No register access.
     pub fn new(mmio: M, sram: S, config: Config<'a>) -> Result<Self> {
-        config.validate()?;
+        Self::versioned(mmio, sram, config, Version::V4_11)
+    }
+    /// [`Self::new`] for another register generation. Use the GSI controller
+    /// and queues of [`Version::gsi`] with it. No register access.
+    pub fn versioned(mmio: M, sram: S, config: Config<'a>, version: Version) -> Result<Self> {
+        config.validate_for(version)?;
         Ok(Self {
             m: mmio,
             sram,
@@ -108,11 +110,19 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
             control: Control::default(),
             notifications: Notifications::default(),
             power: crate::power::Progress::default(),
+            version,
         })
     }
     /// Current lifecycle stage.
     pub const fn state(&self) -> State {
         self.state
+    }
+    /// Register generation.
+    pub const fn version(&self) -> Version {
+        self.version
+    }
+    pub(crate) const fn row(&self) -> &'static Row {
+        self.version.row()
     }
     /// Original platform and timing inputs.
     pub const fn config(&self) -> &Config<'a> {
@@ -131,7 +141,7 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
     }
     pub(crate) fn alive(&self) -> Result<()> {
         let d = self.hardware()?;
-        let current = read(&self.m, IPA_VERSION)?;
+        let current = read(&self.m, self.row().IPA_VERSION)?;
         if current != d.revision {
             return Err(Fault::Revision(current).into());
         }
@@ -162,19 +172,31 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         if !matches!(self.state, State::New | State::Lost) {
             return Err(Invalid::State.into());
         }
-        let revision = read(&self.m, IPA_VERSION)?;
-        let d = Detected::decode(
+        let row = self.row();
+        let revision = read(&self.m, row.IPA_VERSION)?;
+        let decode = match self.version {
+            Version::V4_11 => Detected::decode,
+            Version::V5_5 => Detected::decode_v5,
+        };
+        let d = decode(
             revision,
-            read(&self.m, FLAVOR_0)?,
-            read(&self.m, SHARED_MEM_SIZE)?,
+            read(&self.m, row.FLAVOR_0)?,
+            read(&self.m, row.SHARED_MEM_SIZE)?,
             self.config.layout.mapped,
         )
         .ok_or(Unsupported::Flavor)?;
         self.config.check(d)?;
         self.detected = Some(d);
         enter(h, &mut self.state, State::Configuring);
-        self.config.fabric.program(&self.m)?;
+        self.config.fabric.program(&self.m, self.version)?;
         self.config.layout.guards(&self.sram, d, true)?;
+        if self.version == Version::V5_5
+            && let Some(p) = self.config.layout.find(Area::Events)
+        {
+            // Tells the microcontroller that its event ring is initialized.
+            let at = usize::from(d.base) + usize::from(p.offset);
+            self.sram.write(hw::Reg::new(at), crate::v5::EVENTS);
+        }
         self.interrupts(0, 0)?;
         let count = self.config.layout.routes()?;
         let mask = self.config.filtered();
@@ -203,6 +225,22 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         {
             return Err(Invalid::Table.into());
         }
+        if self.version == Version::V5_5 {
+            // Each selector has its own register, so nothing is preserved.
+            for (bits, reg) in [
+                (filter, v5::ENDP_FILTER_CACHE_CFG),
+                (route, v5::ENDP_ROUTER_CACHE_CFG),
+            ] {
+                if let Some(bits) = bits {
+                    if bits.0 >= 128 {
+                        return Err(Invalid::Table.into());
+                    }
+                    self.m
+                        .write(self.row().endpoint(reg, id), u32::from(bits.0));
+                }
+            }
+            return Ok(());
+        }
         let reg = ENDP_FILTER_ROUTER_HSH_CFG.at(id as usize, STRIDE);
         let mut word = read(&self.m, reg)?;
         for (bits, shift) in [(filter, 0), (route, 16)] {
@@ -219,6 +257,9 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
     /// Program AP endpoints after the GSI owner has acquired firmware.
     /// This operation leaves all remote endpoints untouched.
     pub fn handoff<G: Mmio>(&mut self, h: &impl Diag, g: &gsi::Controller<G>) -> Result<()> {
+        if g.version() != self.version.gsi() {
+            return Err(Unsupported::Gsi.into());
+        }
         if self.state != State::Configured || g.state() != gsi::State::Running {
             return Err(Invalid::State.into());
         }
@@ -234,7 +275,7 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         self.alive()?;
         for p in self.config.pipes {
             if let Owner::Ap(c) = p.owner {
-                c.program(&self.m, p.id)?;
+                c.program(&self.m, p.id, self.version)?;
             }
         }
         self.alive()?;
@@ -243,15 +284,26 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
     }
     /// Enable or withdraw the default exception and fragment route.
     fn route(&self, destination: u8) {
-        self.m.write(
-            ROUTE,
-            Defaults(0)
-                .with(Defaults::EXCEPTION, u32::from(destination))
-                .with(Defaults::TABLE, 1)
-                .with(Defaults::FRAGMENT, u32::from(destination))
-                .with(Defaults::RETAIN, 1)
-                .0,
-        );
+        let id = u32::from(destination);
+        let word = match self.version {
+            Version::V4_11 => {
+                Defaults(0)
+                    .with(Defaults::EXCEPTION, id)
+                    .with(Defaults::TABLE, 1)
+                    .with(Defaults::FRAGMENT, id)
+                    .with(Defaults::RETAIN, 1)
+                    .0
+            }
+            Version::V5_5 => {
+                v5::Defaults(0)
+                    .with(v5::Defaults::EXCEPTION, id)
+                    .with(v5::Defaults::TABLE, 1)
+                    .with(v5::Defaults::FRAGMENT, id)
+                    .with(v5::Defaults::RETAIN, 1)
+                    .0
+            }
+        };
+        self.m.write(self.row().ROUTE, word);
     }
     /// Publish the default route after posting at least one LAN receive buffer.
     pub fn start<D: hw::DmaBuffer, G: Mmio, const N: usize>(
@@ -280,28 +332,38 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         enter(h, &mut self.state, State::Running);
         Ok(())
     }
-    /// Current receive aggregation bitmap.
+    /// Current receive aggregation bitmap of endpoints 0 to 31.
     pub fn active(&self) -> Result<u32> {
+        Ok(self.active_wide()? as u32)
+    }
+    /// Current receive aggregation bitmap of every endpoint.
+    pub fn active_wide(&self) -> Result<u64> {
         self.hardware()?;
-        read(&self.m, STATE_AGGR_ACTIVE)
+        let row = self.row();
+        row.bitmap(&self.m, row.STATE_AGGR_ACTIVE)
     }
     /// End selected aggregates and wait for the hardware to release them.
     pub async fn close<H: Sleep + Diag>(&self, h: &H, consumers: u32) -> Result<()> {
-        if consumers & !self.config.consumers(false) != 0 {
+        self.close_wide(h, u64::from(consumers)).await
+    }
+    /// [`Self::close`] for every endpoint, including those from 32 up.
+    pub async fn close_wide<H: Sleep + Diag>(&self, h: &H, consumers: u64) -> Result<()> {
+        if consumers & !self.config.consumers_wide(false) != 0 {
             return Err(Invalid::Direction.into());
         }
-        let active = consumers & self.active()?;
+        let active = consumers & self.active_wide()?;
         if active == 0 {
             return Ok(());
         }
-        self.m.write(AGGR_FORCE_CLOSE, active);
+        let row = self.row();
+        row.set(&self.m, row.AGGR_FORCE_CLOSE, active);
         let mut wait = Paced::start(h, Wait::Aggregate, self.config.timeouts.aggregate);
         loop {
-            let mask = self.active()? & consumers;
+            let mask = self.active_wide()? & consumers;
             if mask == 0 {
                 return wait.ready(Ok(()));
             }
-            wait.not_yet(mask).await?;
+            wait.not_yet(mask as u32 | (mask >> 32) as u32).await?;
         }
     }
     /// Change head-of-line blocking on one consumer. Zero means immediate drop.
@@ -310,7 +372,7 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
             return Err(Invalid::Direction.into());
         }
         self.alive()?;
-        endpoint::holb(&self.m, id, timeout)?;
+        endpoint::holb(&self.m, self.row(), id, timeout)?;
         self.alive()
     }
     /// Hold or release an IPA producer using endpoint delay. The secondary
@@ -325,10 +387,11 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         }
         self.alive()?;
         let m = &self.m;
+        let row = self.row();
         if !hold && self.config.delay == Delay::Flow {
-            m.write(ENDP_INIT_CTRL_SCND.at(id as usize, STRIDE), 0);
+            m.write(row.endpoint(row.ENDP_INIT_CTRL_SCND, id), 0);
         }
-        let reg = ENDP_INIT_CTRL.at(id as usize, STRIDE);
+        let reg = row.endpoint(row.ENDP_INIT_CTRL, id);
         let value = u32::from(hold) << 1;
         if p.bridged() {
             endpoint::program(m, reg, 2, value)?;
@@ -343,7 +406,8 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         if !p.transmit() || p.bridged() {
             return Err(Invalid::Direction.into());
         }
-        Ok(ENDP_INIT_HDR_METADATA.at(id as usize, STRIDE).offset as u16)
+        let row = self.row();
+        Ok(row.endpoint(row.ENDP_INIT_HDR_METADATA, id).offset as u16)
     }
     /// Update metadata after pausing the corresponding source.
     pub fn metadata(&self, id: u8, value: u32) -> Result<()> {
@@ -363,7 +427,7 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         }
         enter(h, &mut self.state, State::Quiescing);
         self.route(0);
-        self.close(h, self.config.consumers(true)).await?;
+        self.close_wide(h, self.config.consumers_wide(true)).await?;
         self.alive()?;
         enter(h, &mut self.state, State::Quiesced);
         Ok(())
@@ -384,10 +448,11 @@ impl<'a, M: Mmio, S: Mmio> Controller<'a, M, S> {
         if self.control.pending() || self.drain.is_some() {
             return Err(Invalid::Busy.into());
         }
-        self.m.write(IPA_IRQ_EN, 0);
-        self.m.write(IRQ_SUSPEND_EN, 0);
-        self.m.write(HOLB_DROP_IRQ_EN, 0);
-        self.m.write(IDLE_INDICATION_CFG, 1 << 16);
+        let row = self.row();
+        self.m.write(row.IPA_IRQ_EN, 0);
+        row.set(&self.m, row.IRQ_SUSPEND_EN, 0);
+        row.set(&self.m, row.HOLB_DROP_IRQ_EN, 0);
+        self.m.write(row.IDLE_INDICATION_CFG, 1 << 16);
         self.check_guards()?;
         self.detected = None;
         enter(h, &mut self.state, State::Stopped);

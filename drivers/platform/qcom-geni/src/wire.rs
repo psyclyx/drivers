@@ -19,14 +19,29 @@ pub(crate) const fn encode_clock(div: u32) -> Option<u32> {
 }
 
 /// `geni_i2c_clk_map` for 19.2 MHz. Returns main clock and SCL counters.
+/// Later kernels keep this table as `geni_i2c_hub_clk_map` for engines
+/// whose I²C sequencer is hardware rather than firmware.
 pub const fn i2c_timing(hz: u32) -> Option<(u32, u32)> {
-    let (d, high, low, cycle) = match hz {
+    Some(encode_i2c(match hz {
         100_000 => (7, 10, 11, 26),
         400_000 => (2, 7, 10, 24),
         1_000_000 => (1, 3, 9, 18),
         _ => return None,
-    };
-    Some((d << 4 | 1, high << 20 | low << 10 | cycle))
+    }))
+}
+
+/// `geni_i2c_clk_map` of the SM8850 kernel, for firmware sequencers.
+pub const fn i2c_timing_sm8850(hz: u32) -> Option<(u32, u32)> {
+    Some(encode_i2c(match hz {
+        100_000 => (7, 10, 11, 26),
+        400_000 => (2, 5, 11, 22),
+        1_000_000 => (1, 2, 8, 18),
+        _ => return None,
+    }))
+}
+
+const fn encode_i2c((d, high, low, cycle): (u32, u32, u32, u32)) -> (u32, u32) {
+    (d << 4 | 1, high << 20 | low << 10 | cycle)
 }
 
 /// `se_get_packing_config(8,4,msb_first)` for a little-endian FIFO.

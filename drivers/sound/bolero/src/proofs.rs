@@ -1,7 +1,7 @@
 //! Clock, channel mapping and numerical invariants.
 use crate::{
-    Bank, Config, Detected, Divider, Family, Input, Root, Timeouts, clock::Demand, dma_input,
-    impedance_gain, rate_code,
+    Bank, Config, Detected, Divider, Family, Input, Root, Timeouts, Version, clock::Demand,
+    dma_input, impedance_gain, rate_code,
 };
 use lpass_clock::Mask;
 #[kani::proof]
@@ -12,6 +12,21 @@ fn identity() {
     assert_eq!(r.is_ok(), matches!((low, high), (1, 15) | (2, 14)));
     if let Ok(id) = r {
         assert!(id.tx <= 8 && id.va <= 4);
+    }
+}
+/// The revision byte only ever adds 2.8, and never changes an older chip.
+#[kani::proof]
+fn revisions() {
+    let ids: [u8; 3] = kani::any();
+    let r = Detected::identify(ids);
+    if ids[2] >> 4 != 8 {
+        assert_eq!(r, Detected::decode(ids[0], ids[1]));
+    }
+    if let Ok(id) = r {
+        assert!(id.tx <= 8 && id.va <= 4);
+        if id.version == Version::V2p8 {
+            assert!(ids[0] == 2 && ids[1] & 0xe == 0xe);
+        }
     }
 }
 #[kani::proof]
@@ -83,6 +98,7 @@ fn migration() {
         },
         tx: kani::any(),
         va: kani::any(),
+        haptics: kani::any(),
     };
     let cfg = Config {
         hardware: Mask::AUDIO,
@@ -100,6 +116,7 @@ fn migration() {
     let m = d.clocks(cfg);
     assert!(m.valid() && m.contains(Mask::AUDIO));
     assert!(!m.contains(Mask::TX | Mask::VA));
+    assert_eq!(m.contains(Mask::WSA2_TX), d.haptics);
     assert_eq!(m.contains(Mask::RX), d.rx == Some(Family::Native));
     assert_eq!(
         m.contains(Mask::TX),

@@ -33,6 +33,7 @@ where the Arm generic timer's interrupt is really delivered.
 | Distributor: `gic_validate_dist_version`, `GICD_TYPER`/`TYPER2` with the HIP06/07 and Cavium 38539 fix-ups, `gic_dist_init` (+ `gic_dist_config` and the ESPI set-up), RWP waits, the RK3399 `GICD_CTLR.DS` workaround, enable/disable/`gic_mask_irq`, `gic_set_type` with the read-back check, priorities, `gic_set_affinity` (mask, `IROUTER`, unmask), pending/active state | `dist.rs` |
 | Redistributor: `gic_iterate_rdists` + `__gic_populate_rdist` (stride, `VLPIS` frames, `Last`, single-redistributor regions), `gic_enable_redist` both ways (MSM8996 skips it), `gic_cpu_init`'s Group 1 and `gic_cpu_config`, per-SGI/PPI/EPPI operations, PPI misconfiguration as a warning | `rdist.rs` |
 | CPU interface: `gic_enable_sre`, `gic_has_group0`, `gic_cpu_sys_reg_init` (PMR, `BPR1`, EOI mode, active priorities Group 0 first, `IGRPEN1`, RSS), acknowledge with `gic_complete_ack`, EOI in both modes, `gic_deactivate_unhandled`, the GIC-700 2941627 decision, `gic_ipi_send_mask` with its barrier, `gic_cpu_pm_notifier`'s Group 1 off | `cpuif.rs` |
+| Classes of CPUs for shared (1-of-N) SPIs on GIC-600, GIC-700 and the Qualcomm virtual GIC, and `GICR_CTLR.DPG1NS` for a CPU that leaves. A revision of the distributor this crate drives, so it is here | `classes.rs` |
 | GICv2: `gic_get_cpumask`, `gic_dist_init`, `gic_cpu_init`/`gic_cpu_if_up` (APR clear on an Arm GICv2, bypass bits kept, `EOImodeNS`), `gic_handle_irq`'s acknowledge with the SGI source kept for EOI, `gic_set_affinity` with EMEV2's `rmw_writeb`, `gic_ipi_send_mask` and the uniprocessor self-IPI, `gic_cpu_if_down` | `v2.rs` |
 
 ### Linux files covered
@@ -40,6 +41,7 @@ where the Arm generic timer's interrupt is really delivered.
 * `drivers/irqchip/irq-gic-v3.c`: `gic_prio_init`, `gic_get_pribits`, `gic_has_group0`, `__get_intid_range`, `gic_irq_in_rdist`, `gic_do_wait_for_rwp`, `gic_enable_redist`, `convert_offset_index`, `gic_peek_irq`, `gic_poke_irq`, `gic_mask_irq`, `gic_unmask_irq`, `gic_irq_set/get_irqchip_state`, `gic_irq_set_prio`, `gic_eoi_irq`, `gic_eoimode1_eoi_irq`, `gic_arm64_erratum_2941627_needed`, `gic_set_type`, `gic_cpu_to_affinity`, `gic_deactivate_unhandled`, `gic_complete_ack`, `gic_irqnr_is_special`, `__gic_handle_irq`, `gic_dist_init`, `gic_iterate_rdists`, `__gic_populate_rdist`, `gic_cpu_sys_reg_enable`, `gic_cpu_sys_reg_init`, `gic_cpu_init`, `gic_compute_target_list`, `gic_send_sgi`, `gic_ipi_send_mask`, `gic_set_affinity`, `gic_cpu_pm_notifier`, `gic_irq_domain_translate` (OF case), `gic_quirks[]` and the `gic_enable_quirk_*` hooks, `gic_init_bases` (order, `supports_deactivate_key`), `gic_validate_dist_version`.
 * `drivers/irqchip/irq-gic.c`: `gic_poke_irq`/`gic_peek_irq`, `gic_mask/unmask_irq`, `gic_eoi_irq`, `gic_eoimode1_eoi_irq`, `gic_set_type`, `gic_handle_irq`, `gic_get_cpumask`, `gic_check_gicv2`, `gic_cpu_if_up`, `gic_dist_init`, `gic_cpu_init`, `gic_cpu_if_down`, `rmw_writeb`, `gic_set_affinity`, `gic_ipi_send_mask`, `gic_quirks[]`; `gic_irqs` from `gic_init_bases`.
 * `drivers/irqchip/irq-gic-common.c`: `gic_enable_quirks`, `gic_enable_of_quirks`, `gic_configure_irq`, `gic_dist_config`, `gic_cpu_config`.
+* `drivers/soc/qcom/gic_intr_routing.c` of the SM8850 kernel: `gic_quirks[]`, `gic_do_class_update_physical`, `gic_do_class_update_virtual`, the `DPG1NS` part of `trace_gic_v3_set_affinity`.
 * `include/linux/irqchip/arm-gic-v3.h`, `arm-gic.h`, `arm-gic-common.h`, `arm-gic-v3-prio.h` for every name, bit and constant.
 
 ## Layout and ownership
@@ -54,6 +56,7 @@ src/ctrl.rs       Config (for_iidr, for_regs, for_gicv2), Timeouts::LINUX, RwpPe
 src/banks.rs      the per-interrupt bank operations GICD, GICR SGI_base and the GICv2 distributor share
 src/dist.rs       Distributor<M: Mmio>
 src/rdist.rs      find, Redistributor<M: Mmio>
+src/classes.rs    Class: which CPUs take a shared SPI
 src/cpuif.rs      CpuInterface<C: CpuIf>
 src/v2.rs         v2::Distributor<M>, v2::CpuInterface<M>, v2::Ack
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
@@ -156,7 +159,7 @@ the maps' `array(count, stride)` rows; its behaviour is written independently.
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `GICD`, `GICR` and `GICV2_DIST` over GICv3 bring-up and a GICv2 SGI sent after a DMA write (the `SOFTINT` fence); surprise removal (`probe::Faulty` + `GoneAfter`) at every access of GICv3 bring-up on PE 1 (the redistributor walk steps a frame) and of GICv2 bring-up, plus a proptest over a GIC with 1020 SPIs: always `Error::Gone` (never a timeout, "no redistributor", a refused trigger or an all-ones `GICD_TYPER` taken for 1020 SPIs), `Ok` only when nothing but trailing writes was lost |
 | Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 7 harnesses, 0 failures. 68 driver tests
+`scripts/kani.sh -p pure-gic`: 8 harnesses, 0 failures. 72 driver tests
 (unit, scenario/fault, audit, property and `Send`) plus 5 in the model. Miri runs the
 unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
@@ -214,7 +217,11 @@ lines without acknowledging them. The last word excludes reserved INTIDs.
 
 * The model decodes the per-interrupt bank ranges (`0x080..=0x3ff`, ...)
   with hex range patterns; its single registers come from the `regs` maps.
-* No ITS, LPIs, GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
+* The class of a CPU is set by secure firmware. The caller asks for it with
+  `scm::service::gic_cpu_class` over [qcom-scm](../../security/qcom-scm/);
+  `tests/classes.rs` runs both together. Which affinity masks become
+  shared is policy of the caller.
+* LPIs and the ITS are in `pure-gic-its`. No GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
   more); no pseudo-NMIs (`gic_irq_nmi_setup`, priority masking with
   `GICV3_PRIO_NMI`), though `Priorities` carries `dist_prio_nmi`.
 * NVIDIA T241-FABRIC-4: the quirk is matched but the per-chip alias frames

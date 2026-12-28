@@ -132,6 +132,22 @@ and cannot log; the slot's owner applies the returned `Irq` with
    `gate_bus` and `resume_bus` assume a retained domain. Call
    `remove_host` before unmapping a live device.
 
+### SM8850 SD slot
+
+`msm::Config::sm8850_sd` is the OnePlus 15's `sdhci@8804000`. It is a row
+of this host because the controller is still SDCC v5. What differs:
+
+| | Here |
+|---|---|
+| Trim | `DllConfig::SM8850_SD` from `qcom,dll-hsr-list`. Only the low half of the first word is a setting, merged into the hardware's value (`msm_init_cm_dll`) |
+| Revision `0x71` and later | the low byte of `DLL_CONFIG_3` follows the source clock with a step at 150 MHz, after `DLL_USR_CTL` is put back to its reset value (`msm::band`) |
+| Feedback clock | `external_feedback` selects the clock returned by the board's level shifter (`qcom,external-fb-clk`, `sdhci_enable_ext_fb_clk`) |
+| Ceiling | 202 MHz, four data lines, UHS-I on a switchable rail. No eMMC, command queue or inline engine in this slot |
+
+The list's `DLL_CONFIG_2` word is zero and the vendor driver never writes
+it, so neither does this one. The row is model-only: it has not run on the
+phone, and the core's revision is only known once it is read there.
+
 ### SDCC runtime clocks
 
 Drain ADMA and any queue before gating. `gate_bus` stops SDCLK and
@@ -353,8 +369,8 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `card::io::rw_shape`, `card::ops` pure parts | T3 | proptest vs a model; Kani `rw_shape_properties` |
 | `quirks` | T1 | table lookups, class and subdevice rows, revision fixups, the vendor-interface abort (unit tests) |
 | `regs` (`hw::regs!` map) | T1 | unit test: names, the `RESPONSE` array, `unordered` interrupt registers |
-| `msm` arithmetic and `wire::cqhci` | T3 | all 65,536 phase masks against an independent reference, seven property and exhaustive tests in `prop_msm`, Kani `sdcc_byte_rate`, `msm_phase`, `msm_dll`, `sdhci_supply`, `cqhci_layout` and `cqhci_task` |
-| `msm`, `cqhci` and advanced card modes | T2 | 21 SDCC scenarios, two clock and bandwidth integrations, one mapped queue run, 6 rate and retuning scenarios, 4 SDCC audits and 18 CQHCI tests, including DMA round trips and removal sweeps. `sdhci_msm_wasm_demo` runs under wasmtime |
+| `msm` arithmetic and `wire::cqhci` | T3 | all 65,536 phase masks against an independent reference, eight property and exhaustive tests in `prop_msm`, Kani `sdcc_byte_rate`, `msm_phase`, `msm_dll`, `sdhci_supply`, `cqhci_layout` and `cqhci_task` |
+| `msm`, `cqhci` and advanced card modes | T2 | 22 SDCC scenarios, two clock and bandwidth integrations, one mapped queue run, 6 rate and retuning scenarios, 4 SDCC audits and 18 CQHCI tests, including DMA round trips and removal sweeps. `sdhci_msm_wasm_demo` runs under wasmtime |
 | `msm::supplies` and PWRCTL | T2/T3 | 16 supply tests cover rail order, CMD11, settling, rollback, cancellation and retry. Kani checks I/O versus OCR selection and both acknowledgement domains. |
 | `card::pm` | T2/T3 | Ten tests in `power.rs`, including cancellation, media change, lost retention, R1 DAT0 polling and both HS400 modes. Kani checks CMD5 arguments and sleep timeout rounding. |
 | `card::erase`, `card::partition` and retuning | T2/T3 | 11 erase and 7 partition tests including failed restoration and cancellation. Seven Kani proofs cover range, timing, command fields and clock transitions |
@@ -495,6 +511,10 @@ complete polled integration.
   loss requires reinitialization. Older split-bank
   SDCC layouts, 1.2 V pads, autonomous retuning, the 12-byte CQ transfer
   quirk and secure key management are outside its scope.
+* SM8850: a level shifter without an external feedback clock caps the card
+  at 37.5 MHz in the vendor driver. That limit is not implemented, since
+  the phone has the feedback clock. Registers lost when the CX rail
+  collapses need `add_host` again.
 * No SDIO, SDUC operation, UHS-II, partition provisioning, boot writes,
   RPMB authentication keys, advanced RPMB or autonomous task scheduling. CQHCI currently supports SDCC eMMC only.
 * PIO data transfers are the caller's; the request state machine is DMA

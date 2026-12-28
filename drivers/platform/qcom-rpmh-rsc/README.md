@@ -42,7 +42,7 @@ Where it differs from Linux:
 |---|---|---|
 | TCS groups, slots | T1, T3 | three Kani proofs |
 | Votes, sleep and wake | T1 | property test against a map, with and without own active TCSes |
-| Request flow, channels, fast path, faults | T2 | twelve model tests |
+| Request flow, channels, fast path, faults | T2 | thirteen model tests, one of them with the memory votes of `rpmh::dcvs` |
 | Ordering, removal | T2 | audit and removal at every access for both RSCs |
 
 The model rejects a trigger on a busy TCS, two requests for one resource

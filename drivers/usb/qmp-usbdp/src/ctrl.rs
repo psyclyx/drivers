@@ -1,7 +1,7 @@
 //! Common power and reset domain, USB PCS and LFPS/receiver wake.
 use crate::{
-    Clocks, Error, Fault, Invalid, Link, Mode, Result, Route, Unsupported, Wait, Wake, Write,
-    regs as r, tuning,
+    Clocks, Error, Fault, Invalid, Layout, Link, Mode, Result, Route, Unsupported, Wait, Wake,
+    Write, regs as r, tuning,
 };
 use core::time::Duration;
 use hw::{
@@ -42,6 +42,9 @@ pub enum Resource {
     UsbReset,
     /// Set and enable or release both DP output clocks.
     DpClocks(Clocks),
+    /// The PHY's own power domain, for layouts that have one. First on,
+    /// last off, and released during suspend.
+    Domain,
 }
 
 impl Resource {
@@ -59,6 +62,7 @@ impl Resource {
             Self::GlobalReset => 9,
             Self::UsbReset => 10,
             Self::DpClocks(_) => 11,
+            Self::Domain => 12,
         }
     }
 }
@@ -118,6 +122,8 @@ impl Timeouts {
 /// USB analogue programming and deadlines.
 #[derive(Debug, Clone, Copy)]
 pub struct Config<'a> {
+    /// PHY version.
+    pub layout: Layout,
     /// Prevalidated program.
     pub program: UsbProgram<'a>,
     /// Hardware bounds.
@@ -126,6 +132,7 @@ pub struct Config<'a> {
 impl<'a> Config<'a> {
     /// Generic v3 PHY register tables and timing.
     pub const V3: Self = Self {
+        layout: Layout::V3,
         program: UsbProgram::V3(&[]),
         timeouts: Timeouts {
             power_up: us(10),
@@ -135,8 +142,17 @@ impl<'a> Config<'a> {
     /// An externally supplied program and the vendor timing.
     pub const fn new(program: &'a [Write]) -> Self {
         Self {
+            layout: Layout::V3,
             program: UsbProgram::Custom(program),
             timeouts: Timeouts::LINUX,
+        }
+    }
+    /// The SM8850's PHY, USB only. `program` is `qcom,qmp-phy-init-seq`
+    /// from the device tree, built with [`Write::new`].
+    pub const fn sm8850(program: &'a [Write]) -> Self {
+        Self {
+            layout: Layout::SM8850,
+            ..Self::new(program)
         }
     }
 }
@@ -172,6 +188,8 @@ pub struct Irq(pub u32);
 #[derive(Clone)]
 pub struct IrqHandle<M> {
     mmio: M,
+    status: Reg<u32>,
+    clear: Reg<u32>,
 }
 
 impl<M: Mmio> IrqHandle<M> {
@@ -179,11 +197,11 @@ impl<M: Mmio> IrqHandle<M> {
     /// the two writes flushes the first edge without a HAL in the IRQ path.
     #[inline]
     pub fn take_irq(&self) -> Result<Irq> {
-        let raw = read(&self.mmio, r::PCS_LFPS_RXTERM_IRQ_SOURCE_STATUS)?;
+        let raw = read(&self.mmio, self.status)?;
         if raw != 0 {
-            self.mmio.write(r::PCS_LFPS_RXTERM_IRQ_CLEAR, 1);
-            read(&self.mmio, r::PCS_LFPS_RXTERM_IRQ_SOURCE_STATUS)?;
-            self.mmio.write(r::PCS_LFPS_RXTERM_IRQ_CLEAR, 0);
+            self.mmio.write(self.clear, 1);
+            read(&self.mmio, self.status)?;
+            self.mmio.write(self.clear, 0);
         }
         Ok(Irq(raw))
     }
@@ -233,8 +251,11 @@ impl<'a, M: Mmio> Controller<'a, M> {
     /// control, PCS reset, power, start or wake registers.
     pub fn new(mmio: M, cfg: Config<'a>) -> Result<Self> {
         let (UsbProgram::V3(entries) | UsbProgram::Custom(entries)) = cfg.program;
+        if matches!(cfg.program, UsbProgram::V3(_)) && !cfg.layout.dp {
+            return Err(Invalid::Program.into());
+        }
         for entry in entries {
-            if !entry.valid() {
+            if !cfg.layout.accepts(entry) {
                 return Err(Invalid::Register(entry.reg.offset).into());
             }
         }
@@ -271,6 +292,8 @@ impl<'a, M: Mmio> Controller<'a, M> {
     {
         IrqHandle {
             mmio: self.mmio.clone(),
+            status: self.cfg.layout.wake_status,
+            clear: self.cfg.layout.wake_clear,
         }
     }
 
@@ -280,7 +303,7 @@ impl<'a, M: Mmio> Controller<'a, M> {
         if self.state != State::Running || !self.route.is_some_and(|r| r.mode.usb()) {
             return Err(Invalid::State.into());
         }
-        let word = self.mmio.read(r::PCS_PCS_STATUS);
+        let word = self.mmio.read(self.cfg.layout.status);
         if word.raw() == u32::MAX {
             return Err(Error::Gone);
         }
@@ -305,11 +328,18 @@ impl<'a, M: Mmio> Controller<'a, M> {
         set: &mut impl AsyncFnMut(Resource, bool) -> bool,
         target: usize,
     ) -> Result<()> {
+        let domain = self.cfg.layout.domain;
+        if domain && target == ON {
+            vote(&mut self.votes, set, Resource::Domain, true).await?;
+        }
         for &resource in &RESOURCES[..target] {
             vote(&mut self.votes, set, resource, true).await?;
         }
         for &resource in RESOURCES[target..].iter().rev() {
             vote(&mut self.votes, set, resource, false).await?;
+        }
+        if domain && target != ON {
+            vote(&mut self.votes, set, Resource::Domain, false).await?;
         }
         Ok(())
     }
@@ -350,9 +380,13 @@ impl<'a, M: Mmio> Controller<'a, M> {
         } else {
             m.write(r::DP_COM_POWER_DOWN_CTRL, 1);
             if route.mode.usb() {
-                m.write(r::PCS_POWER_DOWN_CONTROL, 1);
+                m.write(self.cfg.layout.power_down, 1);
             }
             h.fence(Fence::Full);
+            if self.cfg.layout.pulse {
+                m.write(r::DP_COM_SW_RESET, 1);
+                m.write(r::DP_COM_SW_RESET, 0);
+            }
             m.write(
                 r::DP_COM_RESET_OVRD_CTRL,
                 r::SW_DPPHY_RESET
@@ -369,7 +403,7 @@ impl<'a, M: Mmio> Controller<'a, M> {
             h.fence(Fence::Full);
         }
         if route.mode.usb() {
-            m.write(r::PCS_POWER_DOWN_CONTROL, 1);
+            m.write(self.cfg.layout.power_down, 1);
         }
         h.fence(Fence::Full);
         Ok(())
@@ -403,7 +437,7 @@ impl<'a, M: Mmio> Controller<'a, M> {
             h,
             Wait::Usb,
             &self.mmio,
-            r::PCS_PCS_STATUS,
+            self.cfg.layout.status,
             r::PcsStatus::PHYSTATUS,
             false,
             self.cfg.timeouts.usb,
@@ -424,6 +458,9 @@ impl<'a, M: Mmio> Controller<'a, M> {
         if !matches!(self.state, State::Attached | State::Stopped) {
             return Err(Invalid::State.into());
         }
+        if route.mode.dp_lanes() != 0 && !self.cfg.layout.dp {
+            return Err(Unsupported::Dp.into());
+        }
         self.route = Some(route);
         enter(h, &mut self.state, State::Reset);
         let result = async {
@@ -439,8 +476,8 @@ impl<'a, M: Mmio> Controller<'a, M> {
                 self.mmio.write(r::DP_COM_SW_RESET, 0);
             }
             if route.mode.usb() {
-                self.mmio.write(r::PCS_SW_RESET, 0);
-                self.mmio.write(r::PCS_START_CONTROL, 3);
+                self.mmio.write(self.cfg.layout.sw_reset, 0);
+                self.mmio.write(self.cfg.layout.start, 3);
                 h.fence(Fence::Full);
                 self.wait_usb(h).await?;
             }
@@ -462,9 +499,9 @@ impl<'a, M: Mmio> Controller<'a, M> {
 
     /// linux: `msm_ssusb_qmp_clr_lfps_rxterm_int`.
     fn clear_wake(&self, h: &(impl Barrier + ?Sized)) {
-        self.mmio.write(r::PCS_LFPS_RXTERM_IRQ_CLEAR, 1);
+        self.mmio.write(self.cfg.layout.wake_clear, 1);
         h.fence(Fence::DmaWrite);
-        self.mmio.write(r::PCS_LFPS_RXTERM_IRQ_CLEAR, 0);
+        self.mmio.write(self.cfg.layout.wake_clear, 0);
     }
 
     /// linux: `msm_ssusb_qmp_enable_autonomous`. Preserve unrelated bits
@@ -474,18 +511,18 @@ impl<'a, M: Mmio> Controller<'a, M> {
         if on {
             self.clear_wake(h);
         } else {
-            m.write(r::PCS_MISC_CLAMP_ENABLE, 1);
+            m.write(self.cfg.layout.clamp, 1);
         }
-        let old = read(m, r::PCS_AUTONOMOUS_MODE_CTRL)?;
+        let old = read(m, self.cfg.layout.autonomous)?;
         let next = if on { wake } else { Wake::HostIdle }.autonomous(old);
-        m.write(r::PCS_AUTONOMOUS_MODE_CTRL, next);
+        m.write(self.cfg.layout.autonomous, next);
         if on {
-            m.write(r::PCS_MISC_CLAMP_ENABLE, 0);
+            m.write(self.cfg.layout.clamp, 0);
         } else {
             self.clear_wake(h);
         }
-        self.check(r::PCS_AUTONOMOUS_MODE_CTRL, 0x13, next & 0x13)?;
-        self.check(r::PCS_MISC_CLAMP_ENABLE, 1, u32::from(!on))
+        self.check(self.cfg.layout.autonomous, 0x13, next & 0x13)?;
+        self.check(self.cfg.layout.clamp, 1, u32::from(!on))
     }
 
     /// Connected bus suspend or an idle host. Use `stop` for a
@@ -503,8 +540,8 @@ impl<'a, M: Mmio> Controller<'a, M> {
         enter(h, &mut self.state, State::Configured);
         let result = async {
             if wake == Wake::HostIdle {
-                self.mmio.write(r::PCS_POWER_DOWN_CONTROL, 0);
-                self.check(r::PCS_POWER_DOWN_CONTROL, 1, 0)?;
+                self.mmio.write(self.cfg.layout.power_down, 0);
+                self.check(self.cfg.layout.power_down, 1, 0)?;
             } else {
                 self.autonomous(h, wake, true)?;
             }
@@ -542,10 +579,10 @@ impl<'a, M: Mmio> Controller<'a, M> {
         let result = async {
             self.power(set, ON).await?;
             let irq = if wake == Wake::HostIdle {
-                self.mmio.write(r::PCS_POWER_DOWN_CONTROL, 1);
+                self.mmio.write(self.cfg.layout.power_down, 1);
                 Irq(0)
             } else {
-                let raw = read(&self.mmio, r::PCS_LFPS_RXTERM_IRQ_SOURCE_STATUS)?;
+                let raw = read(&self.mmio, self.cfg.layout.wake_status)?;
                 self.autonomous(h, wake, false)?;
                 Irq(raw)
             };
@@ -580,16 +617,16 @@ impl<'a, M: Mmio> Controller<'a, M> {
             self.power(set, ON).await?;
             self.disable_dp(set).await?;
             if route.mode.usb() {
-                self.mmio.write(r::PCS_AUTONOMOUS_MODE_CTRL, 0);
-                self.mmio.write(r::PCS_MISC_CLAMP_ENABLE, 1);
+                self.mmio.write(self.cfg.layout.autonomous, 0);
+                self.mmio.write(self.cfg.layout.clamp, 1);
                 self.clear_wake(h);
                 if route.mode == Mode::UsbCombo {
                     // linux: msm_ssphy_qmp_set_suspend, cable disconnect.
                     self.mmio.write(r::DP_COM_PHY_MODE_CTRL, r::USB3_MODE);
                 }
-                self.mmio.write(r::PCS_SW_RESET, 1);
-                self.mmio.write(r::PCS_START_CONTROL, 0);
-                self.mmio.write(r::PCS_POWER_DOWN_CONTROL, 0);
+                self.mmio.write(self.cfg.layout.sw_reset, 1);
+                self.mmio.write(self.cfg.layout.start, 0);
+                self.mmio.write(self.cfg.layout.power_down, 0);
             }
             if route.mode != Mode::ExternalDp {
                 self.mmio.write(r::DP_COM_SW_RESET, 1);

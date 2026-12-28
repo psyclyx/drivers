@@ -95,6 +95,7 @@ pub const DEVICE: &str = "gic";
 extern crate std;
 
 mod banks;
+pub mod classes;
 pub mod cpuif;
 pub mod ctrl;
 pub mod dist;
@@ -110,6 +111,7 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
+pub use classes::{Class, ClassRegs};
 pub use cpuif::CpuInterface;
 pub use ctrl::{Config, RwpPending, Timeouts};
 pub use dist::Distributor;

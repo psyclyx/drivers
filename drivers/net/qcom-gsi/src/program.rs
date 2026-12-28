@@ -2,22 +2,18 @@
 //! linux: gsi_configure_bck_prs_matrix, gsi_configure_ieps,
 //! gsi_channel_setup_one, gsi_channel_program and gsi_evt_ring_program.
 use crate::{
-    Controller, EventRing, Fault, Group, Invalid, QueueState as State, Queues, Result,
+    Controller, EventRing, Fault, Group, Invalid, QueueState as State, Queues, Result, Version,
     command::{Op, Target},
     regs::{
-        CH_C_CNTXT_0, CH_C_CNTXT_1, CH_C_CNTXT_2, CH_C_CNTXT_3, CH_C_QOS, CH_C_SCRATCH_0,
-        CH_C_SCRATCH_1, CH_C_SCRATCH_2, CH_C_SCRATCH_3, CH_DOORBELL_1, EV_CH_DOORBELL_0,
-        EV_CH_DOORBELL_1, EV_CH_E_CNTXT_0, EV_CH_E_CNTXT_1, EV_CH_E_CNTXT_2, EV_CH_E_CNTXT_3,
-        EV_CH_E_CNTXT_8, EV_CH_E_CNTXT_9, EV_CH_E_CNTXT_10, EV_CH_E_CNTXT_11, EV_CH_E_CNTXT_12,
-        EV_CH_E_CNTXT_13, GSI_PERIPH_BASE_ADDR_LSB, GSI_PERIPH_BASE_ADDR_MSB, GSI_STATUS,
-        IC_BCK_PRS_LSB, IC_BCK_PRS_MSB, IRAM_PTR_CH_CMD, IRAM_PTR_CH_DB, IRAM_PTR_CH_DIS_COMP,
-        IRAM_PTR_CH_EMPTY, IRAM_PTR_EE_GENERIC_CMD, IRAM_PTR_EV_DB, IRAM_PTR_EVENT_GEN_COMP,
-        IRAM_PTR_INT_MOD_STOPPED, IRAM_PTR_MSI_DB, IRAM_PTR_NEW_RE, IRAM_PTR_PERIPH_IF_TLV_IN_0,
-        IRAM_PTR_PERIPH_IF_TLV_IN_1, IRAM_PTR_PERIPH_IF_TLV_IN_2, IRAM_PTR_READ_ENG_COMP,
-        IRAM_PTR_TIMER_EXPIRED, IRAM_PTR_TLV_CH_NOT_FULL, IRAM_PTR_UC_GP_INT,
-        IRAM_PTR_WRITE_ENG_COMP,
+        ChannelContext, GSI_PERIPH_BASE_ADDR_LSB, GSI_PERIPH_BASE_ADDR_MSB, IC_BCK_PRS_LSB,
+        IC_BCK_PRS_MSB, IRAM_PTR_CH_CMD, IRAM_PTR_CH_DB, IRAM_PTR_CH_DIS_COMP, IRAM_PTR_CH_EMPTY,
+        IRAM_PTR_EE_GENERIC_CMD, IRAM_PTR_EV_DB, IRAM_PTR_EVENT_GEN_COMP, IRAM_PTR_INT_MOD_STOPPED,
+        IRAM_PTR_MSI_DB, IRAM_PTR_NEW_RE, IRAM_PTR_PERIPH_IF_TLV_IN_0, IRAM_PTR_PERIPH_IF_TLV_IN_1,
+        IRAM_PTR_PERIPH_IF_TLV_IN_2, IRAM_PTR_READ_ENG_COMP, IRAM_PTR_TIMER_EXPIRED,
+        IRAM_PTR_TLV_CH_NOT_FULL, IRAM_PTR_UC_GP_INT, IRAM_PTR_WRITE_ENG_COMP,
     },
-    regs::{EventContext, read},
+    regs::{EventContext, read, v5::LOW_LATENCY},
+    row::Row,
 };
 use hw::{Barrier, DmaBuffer, Fence, Hal, Mmio, Segment, lifecycle::enter, wait::delay};
 
@@ -70,59 +66,60 @@ pub(crate) fn prepare(m: &impl Mmio, peripheral: u32) {
 
 pub(crate) struct EventImage {
     pub(crate) config: EventRing,
-    pub(crate) context: u32,
+    pub(crate) context: EventContext,
     pub(crate) region: Segment,
     pub(crate) vector: u32,
     pub(crate) msi: u64,
     pub(crate) update: u64,
 }
 impl EventImage {
-    pub(crate) fn write(&self, m: &impl Mmio) {
+    pub(crate) fn write(&self, m: &impl Mmio, row: &Row) {
         let id = self.config.id as usize;
         let base = self.region.addr.0;
         for (reg, value) in [
-            (EV_CH_E_CNTXT_0, self.context),
-            (EV_CH_E_CNTXT_1, self.region.len),
-            (EV_CH_E_CNTXT_2, base as u32),
-            (EV_CH_E_CNTXT_3, (base >> 32) as u32),
-            (EV_CH_E_CNTXT_8, self.config.moderation()),
-            (EV_CH_E_CNTXT_9, self.vector),
-            (EV_CH_E_CNTXT_10, self.msi as u32),
-            (EV_CH_E_CNTXT_11, (self.msi >> 32) as u32),
-            (EV_CH_E_CNTXT_12, self.update as u32),
-            (EV_CH_E_CNTXT_13, (self.update >> 32) as u32),
+            (row.ev, row.version.event(self.context)),
+            (row.ev.at(1, 4), self.region.len),
+            (row.ev.at(2, 4), base as u32),
+            (row.ev.at(3, 4), (base >> 32) as u32),
+            (row.ev.at(8, 4), self.config.moderation()),
+            (row.ev.at(9, 4), self.vector),
+            (row.ev.at(10, 4), self.msi as u32),
+            (row.ev.at(11, 4), (self.msi >> 32) as u32),
+            (row.ev.at(12, 4), self.update as u32),
+            (row.ev.at(13, 4), (self.update >> 32) as u32),
         ] {
             m.write(reg.at(id, 128), value);
         }
     }
-    pub(crate) fn prime(&self, m: &impl Mmio, b: &impl Barrier, addr: u64) {
+    pub(crate) fn prime(&self, m: &impl Mmio, row: &Row, b: &impl Barrier, addr: u64) {
         let id = self.config.id as usize;
-        m.write(EV_CH_DOORBELL_1.at(id, 8), (addr >> 32) as u32);
+        m.write(row.ev_db.at(1, 4).at(id, 8), (addr >> 32) as u32);
         b.fence(Fence::DmaWrite);
-        m.write(EV_CH_DOORBELL_0.at(id, 8), addr as u32);
+        m.write(row.ev_db.at(id, 8), addr as u32);
     }
 }
 pub(crate) struct ChannelImage {
     pub(crate) id: u8,
-    pub(crate) context: u32,
+    pub(crate) context: ChannelContext,
     pub(crate) region: Segment,
     pub(crate) qos: u32,
     pub(crate) scratch: [u32; 4],
 }
 impl ChannelImage {
-    pub(crate) fn write(self, m: &impl Mmio) {
+    pub(crate) fn write(self, m: &impl Mmio, row: &Row) {
         let id = self.id as usize;
         let base = self.region.addr.0;
+        let [context, length] = row.version.channel(self.context, self.region.len);
         for (reg, value) in [
-            (CH_C_CNTXT_0, self.context),
-            (CH_C_CNTXT_1, self.region.len),
-            (CH_C_CNTXT_2, base as u32),
-            (CH_C_CNTXT_3, (base >> 32) as u32),
-            (CH_C_QOS, self.qos),
-            (CH_C_SCRATCH_0, self.scratch[0]),
-            (CH_C_SCRATCH_1, self.scratch[1]),
-            (CH_C_SCRATCH_2, self.scratch[2]),
-            (CH_C_SCRATCH_3, self.scratch[3]),
+            (row.ch, context),
+            (row.ch.at(1, 4), length),
+            (row.ch.at(2, 4), base as u32),
+            (row.ch.at(3, 4), (base >> 32) as u32),
+            (row.ch_qos, self.qos),
+            (row.ch_scratch, self.scratch[0]),
+            (row.ch_scratch.at(1, 4), self.scratch[1]),
+            (row.ch_scratch.at(2, 4), self.scratch[2]),
+            (row.ch_scratch.at(3, 4), self.scratch[3]),
         ] {
             m.write(reg.at(id, 128), value);
         }
@@ -137,8 +134,10 @@ pub(crate) trait Resource {
         0
     }
     fn state(&mut self) -> &mut State;
-    fn initialize(&mut self, m: &impl Mmio, b: &impl Barrier);
-    fn program(&mut self, m: &impl Mmio, id: u8) -> Result<()>;
+    /// The register generation this resource can be programmed into.
+    fn supports(&self, version: Version) -> bool;
+    fn initialize(&mut self, m: &impl Mmio, row: &Row, b: &impl Barrier);
+    fn program(&mut self, m: &impl Mmio, row: &Row, id: u8) -> Result<()>;
     fn high(&self, id: u8) -> u32;
     fn needs_reap(&self) -> bool;
 }
@@ -160,7 +159,10 @@ impl<M: Mmio, D: DmaBuffer> Resource for Group<'_, '_, M, D> {
     fn needs_reap(&self) -> bool {
         self.outstanding != 0
     }
-    fn initialize(&mut self, m: &impl Mmio, b: &impl Barrier) {
+    fn supports(&self, version: Version) -> bool {
+        self.row.version == version
+    }
+    fn initialize(&mut self, m: &impl Mmio, row: &Row, b: &impl Barrier) {
         *self.cursor = 0;
         self.events.zero(0, self.events.len());
         self.events.sync_for_device(0, self.events.len());
@@ -176,17 +178,16 @@ impl<M: Mmio, D: DmaBuffer> Resource for Group<'_, '_, M, D> {
             context: EventContext(0)
                 .with(EventContext::PROTOCOL, 2)
                 .with(EventContext::SIZE, 16)
-                .with(EventContext::INTERRUPT, 1)
-                .0,
+                .with(EventContext::INTERRUPT, 1),
             region: Segment::new(addr, self.events.len() as u32),
             vector: 0,
             msi: 0,
             update,
         };
-        image.write(m);
-        image.prime(m, b, addr.0 + u64::from(image.region.len) - 16);
+        image.write(m, row);
+        image.prime(m, row, b, addr.0 + u64::from(image.region.len) - 16);
     }
-    fn program(&mut self, m: &impl Mmio, id: u8) -> Result<()> {
+    fn program(&mut self, m: &impl Mmio, row: &Row, id: u8) -> Result<()> {
         let c = self
             .channels
             .iter_mut()
@@ -198,16 +199,17 @@ impl<M: Mmio, D: DmaBuffer> Resource for Group<'_, '_, M, D> {
         let mut scratch = [u32::from(channel.nlo), 0, 0, 0];
         if channel.outstanding {
             scratch[2] = u32::from(channel.tlvs) << 20;
-            scratch[3] = (m.read(CH_C_SCRATCH_3.at(id as usize, 128)) & 0xffff) | (32 << 16);
+            scratch[3] =
+                (m.read(row.ch_scratch.at(3, 4).at(id as usize, 128)) & 0xffff) | (32 << 16);
         }
         ChannelImage {
             id,
-            context: channel.context(self.event.id)?,
+            context: ChannelContext(channel.context(self.event.id)?),
             region: Segment::new(c.ring.bus_addr(), c.ring.len_bytes() as u32),
-            qos: channel.qos(),
+            qos: channel.qos() | if c.urgent { LOW_LATENCY } else { 0 },
             scratch,
         }
-        .write(m);
+        .write(m, row);
         Ok(())
     }
     fn high(&self, id: u8) -> u32 {
@@ -227,18 +229,21 @@ impl<M: Mmio> Controller<M> {
         let mask = g.channels();
         let id = g.event().id;
         let caps = self.detected().ok_or(Invalid::State)?;
-        if mask == 0 || mask >> caps.channels != 0 || id >= caps.events {
+        if !g.supports(self.row.version) {
+            return Err(Invalid::Protocol.into());
+        }
+        if mask == 0 || u64::from(mask) >> caps.channels.min(32) != 0 || id >= caps.events {
             return Err(Invalid::Index.into());
         }
         if self.active.is_some()
             || mask & self.channels != 0
             || self.events & (1 << id) != 0
-            || Target::Event(id).state(&self.m)? != 0
+            || Target::Event(id).state(&self.m, self.row)? != 0
         {
             return Err(Invalid::Busy.into());
         }
         for ch in ids(mask) {
-            if Target::Channel(ch).state(&self.m)? != 0 {
+            if Target::Channel(ch).state(&self.m, self.row)? != 0 {
                 return Err(Invalid::Busy.into());
             }
         }
@@ -265,7 +270,7 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
     async fn allocate(&mut self, h: &impl Hal, target: Target) -> Result<()> {
-        match target.state(&self.m)? {
+        match target.state(&self.m, self.row)? {
             0 => self.local(h, target, Op::Allocate).await,
             1 => Ok(()),
             s => Err(Fault::State(s).into()),
@@ -280,12 +285,12 @@ impl<M: Mmio> Controller<M> {
         }
         self.allocate(h, Target::Event(g.event().id)).await?;
         self.clear_ready(g.event().id);
-        g.initialize(&self.m, h);
+        g.initialize(&self.m, self.row, h);
         for id in ids(g.channels()) {
             self.allocate(h, Target::Channel(id)).await?;
-            g.program(&self.m, id)?;
+            g.program(&self.m, self.row, id)?;
         }
-        read(&self.m, GSI_STATUS)?;
+        read(&self.m, self.row.status)?;
         enter(h, g.state(), State::Ready);
         Ok(())
     }
@@ -303,14 +308,15 @@ impl<M: Mmio> Controller<M> {
         let first = g.priority();
         for id in ids(first).chain(ids(g.channels() & !first)) {
             let target = Target::Channel(id);
-            match target.state(&self.m)? {
+            match target.state(&self.m, self.row)? {
                 1 | 3 => self.local(h, target, Op::Start).await?,
                 2 | 5 => {}
                 s => return Err(Fault::State(s).into()),
             }
-            self.m.write(CH_DOORBELL_1.at(id as usize, 8), g.high(id));
+            self.m
+                .write(self.row.ch_db.at(1, 4).at(id as usize, 8), g.high(id));
         }
-        read(&self.m, GSI_STATUS)?;
+        read(&self.m, self.row.status)?;
         enter(h, g.state(), State::Running);
         Ok(())
     }
@@ -318,14 +324,14 @@ impl<M: Mmio> Controller<M> {
         let target = Target::Channel(id);
         let mut retries = self.config.retries.stop;
         loop {
-            match target.state(&self.m)? {
+            match target.state(&self.m, self.row)? {
                 0 | 1 | 3 | 15 => return Ok(()),
                 2 | 4 | 5 => {}
                 s => return Err(Fault::State(s).into()),
             }
             self.local(h, target, if db { Op::DoorbellStop } else { Op::Stop })
                 .await?;
-            if target.state(&self.m)? != 4 {
+            if target.state(&self.m, self.row)? != 4 {
                 return Ok(());
             }
             if retries == 0 {
@@ -352,7 +358,7 @@ impl<M: Mmio> Controller<M> {
         let first = g.priority();
         for id in ids(first).chain(ids(g.channels() & !first).rev()) {
             self.stop_one(h, id, db).await?;
-            let state = Target::Channel(id).state(&self.m)?;
+            let state = Target::Channel(id).state(&self.m, self.row)?;
             if !matches!(state, 1 | 3) {
                 return Err(Fault::State(state).into());
             }
@@ -389,7 +395,7 @@ impl<M: Mmio> Controller<M> {
         for id in ids(first).chain(ids(g.channels() & !first).rev()) {
             let target = Target::Channel(id);
             self.stop_one(h, id, false).await?;
-            match target.state(&self.m)? {
+            match target.state(&self.m, self.row)? {
                 0 if free => continue,
                 1 => {}
                 3 | 15 => self.local(h, target, Op::Reset).await?,
@@ -400,7 +406,7 @@ impl<M: Mmio> Controller<M> {
             }
         }
         let target = Target::Event(ev);
-        match target.state(&self.m)? {
+        match target.state(&self.m, self.row)? {
             0 if free => {}
             1 | 15 => {
                 self.local(h, target, Op::Reset).await?;
@@ -413,16 +419,16 @@ impl<M: Mmio> Controller<M> {
         h.fence(Fence::DmaRead);
         self.clear_ready(ev);
         if free {
-            read(&self.m, GSI_STATUS)?;
+            read(&self.m, self.row.status)?;
             self.events &= !(1 << ev);
             self.channels &= !g.channels();
             enter(h, g.state(), State::Released);
         } else {
-            g.initialize(&self.m, h);
+            g.initialize(&self.m, self.row, h);
             for id in ids(g.channels()) {
-                g.program(&self.m, id)?;
+                g.program(&self.m, self.row, id)?;
             }
-            read(&self.m, GSI_STATUS)?;
+            read(&self.m, self.row.status)?;
             enter(h, g.state(), State::Ready);
         }
         Ok(())

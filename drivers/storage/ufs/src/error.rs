@@ -72,6 +72,10 @@ hw::errors! {
     }
     /// Arguments the driver rejected.
     pub enum Invalid {
+        /// Shared inline engine division out of range.
+        SharedIce => "invalid shared ICE division",
+        /// The link training configuration names another controller.
+        PhyPairing(u8) => "QMP PHY does not serve host revision {}",
         /// Inconsistent rail assignment, voltage range or standby load.
         Supplies => "invalid UFS device supply profile",
         /// Restore the interrupted platform resource before another request.

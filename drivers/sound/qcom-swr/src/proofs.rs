@@ -54,7 +54,7 @@ fn bit_rate_selection() {
     }
 }
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(9)]
 fn detect_limits() {
     let p = Params(kani::any());
     let cfg = Config::new(Clock::Mhz9p6, Cpu::Primary);

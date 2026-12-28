@@ -1,24 +1,30 @@
 //! linux: msm-geni-se.c, geni_se_init, geni_se_select_fifo_mode and se_config_packing.
 use crate::{
-    Error, Invalid, Result, Unsupported, Wait,
+    Error, Fault, Invalid, Result, Unsupported, Wait,
     regs::{
         GENI_CGC_CTRL, GENI_FORCE_DEFAULT_REG, GENI_FW_REVISION_RO, GENI_IF_FIFO_DISABLE_RO,
         GENI_OUTPUT_CTRL, GENI_SER_M_CLK_CFG, GENI_SER_S_CLK_CFG, SE_DMA_GENERAL_CFG,
         SE_DMA_RX_IRQ_CLR, SE_DMA_TX_IRQ_CLR, SE_GENI_BYTE_GRAN, SE_GENI_CLK_SEL,
-        SE_GENI_DMA_MODE_EN, SE_GENI_M_CMD_CTRL_REG, SE_GENI_M_IRQ_CLEAR, SE_GENI_M_IRQ_EN,
-        SE_GENI_RX_PACKING_CFG0, SE_GENI_RX_PACKING_CFG1, SE_GENI_RX_RFR_WATERMARK_REG,
-        SE_GENI_RX_WATERMARK_REG, SE_GENI_S_CMD_CTRL_REG, SE_GENI_S_CMD0, SE_GENI_S_IRQ_CLEAR,
-        SE_GENI_S_IRQ_EN, SE_GENI_STATUS, SE_GENI_TX_PACKING_CFG0, SE_GENI_TX_PACKING_CFG1,
-        SE_GENI_TX_WATERMARK_REG, SE_GSI_EVENT_EN, SE_HW_PARAM_0, SE_HW_PARAM_1,
-        SE_I2C_SCL_COUNTERS, SE_IRQ_EN, SE_SPI_DELAY_COUNTERS, SE_SPI_DEMUX_OUTPUT_INV,
-        SE_SPI_LOOPBACK, SE_SPI_PRE_POST_CMD_DLY, SE_SPI_TRANS_CFG, SE_SPI_WORD_LEN,
-        SE_UART_RX_PARITY_CFG, SE_UART_RX_STALE_CNT, SE_UART_RX_TRANS_CFG, SE_UART_RX_WORD_LEN,
-        SE_UART_TX_PARITY_CFG, SE_UART_TX_STOP_BIT_LEN, SE_UART_TX_TRANS_CFG, SE_UART_TX_WORD_LEN,
+        SE_GENI_DMA_MODE_EN, SE_GENI_IOS, SE_GENI_M_CMD_CTRL_REG, SE_GENI_M_IRQ_CLEAR,
+        SE_GENI_M_IRQ_EN, SE_GENI_RX_PACKING_CFG0, SE_GENI_RX_PACKING_CFG1,
+        SE_GENI_RX_RFR_WATERMARK_REG, SE_GENI_RX_WATERMARK_REG, SE_GENI_S_CMD_CTRL_REG,
+        SE_GENI_S_CMD0, SE_GENI_S_IRQ_CLEAR, SE_GENI_S_IRQ_EN, SE_GENI_STATUS,
+        SE_GENI_TX_PACKING_CFG0, SE_GENI_TX_PACKING_CFG1, SE_GENI_TX_WATERMARK_REG,
+        SE_GSI_EVENT_EN, SE_HW_PARAM_0, SE_HW_PARAM_1, SE_HW_PARAM_2, SE_I2C_SCL_COUNTERS,
+        SE_IRQ_EN, SE_SPI_DELAY_COUNTERS, SE_SPI_DEMUX_OUTPUT_INV, SE_SPI_LOOPBACK,
+        SE_SPI_PRE_POST_CMD_DLY, SE_SPI_TRANS_CFG, SE_SPI_WORD_LEN, SE_UART_RX_PARITY_CFG,
+        SE_UART_RX_STALE_CNT, SE_UART_RX_TRANS_CFG, SE_UART_RX_WORD_LEN, SE_UART_TX_PARITY_CFG,
+        SE_UART_TX_STOP_BIT_LEN, SE_UART_TX_TRANS_CFG, SE_UART_TX_WORD_LEN,
     },
     wire,
 };
 use core::time::Duration;
 use hw::{Bound, Diag, Field, Mmio, Reg, Sleep, lifecycle::enter, wait};
+
+/// `GEN_HW_FSM_I2C` in SE_HW_PARAM_2.
+const GEN_HW_FSM_I2C: u32 = 1 << 15;
+/// linux: geni_i2c_prepare, "i2c hub depth is fixed to 16".
+const HUB_DEPTH: u8 = 16;
 
 /// Line settings for the firmware loaded by the boot chain.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -71,11 +77,35 @@ impl Timeouts {
     };
 }
 
+/// The wrapper around the serial engine.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Wrapper {
+    /// SM4350, FIFOs below 64 words.
+    Holi,
+    /// SM8850, wrapper 3.10 or later: FIFOs through 255 words, and an
+    /// I²C sequencer in firmware or hardware.
+    Sm8850,
+    /// The I²C hub of SM8850 (`qcom,i2c-hub`). PIO only, with a FIFO of
+    /// sixteen words, no geometry registers and a fixed source clock.
+    Sm8850Hub,
+}
+impl Wrapper {
+    // linux: geni_se_get_{tx,rx}_fifo_depth.
+    const fn depth_mask(self) -> u32 {
+        match self {
+            Self::Holi => 63,
+            Self::Sm8850 | Self::Sm8850Hub => 255,
+        }
+    }
+}
+
 /// Clock source and expected engine type from the platform.
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
     /// Expected SE firmware.
     pub protocol: Protocol,
+    /// The wrapper's revision.
+    pub wrapper: Wrapper,
     /// Actual selected input rate.
     pub source_hz: u32,
     /// Parent's DFS index.
@@ -88,15 +118,33 @@ impl Config {
     pub const fn holi(protocol: Protocol, source_hz: u32) -> Self {
         Self {
             protocol,
+            wrapper: Wrapper::Holi,
             source_hz,
             clock_index: 0,
             timeouts: Timeouts::LINUX,
         }
     }
 
+    /// SM8850 QUPv3, source clock programmed by the caller.
+    pub const fn sm8850(protocol: Protocol, source_hz: u32) -> Self {
+        let mut c = Self::holi(protocol, source_hz);
+        c.wrapper = Wrapper::Sm8850;
+        c
+    }
+
+    /// An SM8850 I²C hub engine. The caller also votes for its core clock.
+    pub const fn sm8850_hub(hz: u32) -> Self {
+        let mut c = Self::holi(Protocol::I2c { hz }, 19_200_000);
+        c.wrapper = Wrapper::Sm8850Hub;
+        c
+    }
+
     fn validate(self) -> Result<()> {
         if self.source_hz == 0 || self.clock_index > 7 {
             return Err(Error::Invalid(Invalid::Clock));
+        }
+        if self.wrapper == Wrapper::Sm8850Hub && !matches!(self.protocol, Protocol::I2c { .. }) {
+            return Err(Unsupported::Hub.into());
         }
         match self.protocol {
             Protocol::I2c { hz }
@@ -126,6 +174,9 @@ pub struct Detected {
     pub tx_depth: u8,
     /// Number of 32-bit RX entries.
     pub rx_depth: u8,
+    /// The I²C sequencer is hardware, not firmware (`GEN_HW_FSM_I2C`).
+    /// It must not be cancelled while a target holds a line low.
+    pub hardware_i2c: bool,
 }
 
 /// Sequencer lifecycle.
@@ -178,6 +229,7 @@ impl<M: Mmio> Controller<M> {
                 revision: 0,
                 tx_depth: 0,
                 rx_depth: 0,
+                hardware_i2c: false,
             },
             state: State::Attached,
         })
@@ -191,21 +243,39 @@ impl<M: Mmio> Controller<M> {
             return Err(Error::Unsupported(Unsupported::Firmware(id)));
         }
         let disabled = read(regs, GENI_IF_FIFO_DISABLE_RO)? & 1 != 0;
+        // linux: geni_i2c_prepare.
+        let i2c = matches!(cfg.protocol, Protocol::I2c { .. });
+        let hardware_i2c = match cfg.wrapper {
+            Wrapper::Holi => false,
+            Wrapper::Sm8850 => i2c && read(regs, SE_HW_PARAM_2)? & GEN_HW_FSM_I2C != 0,
+            Wrapper::Sm8850Hub => true,
+        };
         if gsi {
             self.det = Detected {
                 revision: fw as u8,
                 tx_depth: 0,
                 rx_depth: 0,
+                hardware_i2c,
             };
             return Ok(());
         }
         if disabled {
             return Err(Error::Unsupported(Unsupported::Gsi));
         }
+        if cfg.wrapper == Wrapper::Sm8850Hub {
+            self.det = Detected {
+                revision: fw as u8,
+                tx_depth: HUB_DEPTH,
+                rx_depth: HUB_DEPTH,
+                hardware_i2c,
+            };
+            return Ok(());
+        }
         let tx = read(regs, SE_HW_PARAM_0)?;
         let rx = read(regs, SE_HW_PARAM_1)?;
-        let tx_depth = ((tx >> 16) & 63) as u8;
-        let rx_depth = ((rx >> 16) & 63) as u8;
+        let mask = cfg.wrapper.depth_mask();
+        let tx_depth = ((tx >> 16) & mask) as u8;
+        let rx_depth = ((rx >> 16) & mask) as u8;
         if tx >> 24 & 63 != 32 || tx_depth < 2 || rx_depth < 2 {
             return Err(Error::Unsupported(Unsupported::Geometry));
         }
@@ -213,8 +283,31 @@ impl<M: Mmio> Controller<M> {
             revision: fw as u8,
             tx_depth,
             rx_depth,
+            hardware_i2c,
         };
         Ok(())
+    }
+    // The clock and SCL counters for this sequencer.
+    pub(crate) fn i2c_timing(&self, hz: u32) -> Result<(u32, u32)> {
+        let timing = if self.cfg.wrapper == Wrapper::Sm8850 && !self.det.hardware_i2c {
+            wire::i2c_timing_sm8850(hz)
+        } else {
+            wire::i2c_timing(hz)
+        };
+        timing.ok_or(Error::Invalid(Invalid::Clock))
+    }
+    // linux: do_pending_cancel. A hardware I²C sequencer waits for both
+    // lines before it accepts CANCEL.
+    pub(crate) fn release_lines(&self) -> Result<()> {
+        if !self.det.hardware_i2c || read(&self.regs, SE_GENI_IOS)? & 3 == 3 {
+            return Ok(());
+        }
+        self.regs.write(GENI_FORCE_DEFAULT_REG, 1);
+        if read(&self.regs, SE_GENI_IOS)? & 3 == 3 {
+            Ok(())
+        } else {
+            Err(Fault::Lines.into())
+        }
     }
     /// Current lifecycle.
     pub const fn state(&self) -> State {
@@ -234,6 +327,7 @@ impl<M: Mmio> Controller<M> {
         if read(&self.regs, SE_GENI_STATUS)? & (1 << bit) == 0 {
             return Ok(());
         }
+        self.release_lines()?;
         let bound = self.cfg.timeouts.cancel;
         self.regs.write(ctrl, 4);
         let active = Field::<u32>::bit(bit);
@@ -326,7 +420,9 @@ impl<M: Mmio> Controller<M> {
         m.write(SE_GENI_RX_RFR_WATERMARK_REG, depth - spare);
         m.write(SE_GENI_M_IRQ_EN, 0x7f00_7e3f);
         m.write(SE_GENI_S_IRQ_EN, 0x0f00_7e3f);
-        m.write(SE_GENI_CLK_SEL, self.cfg.clock_index.into());
+        if self.cfg.wrapper != Wrapper::Sm8850Hub {
+            m.write(SE_GENI_CLK_SEL, self.cfg.clock_index.into());
+        }
         m.write(SE_GENI_TX_PACKING_CFG0, tx[0]);
         m.write(SE_GENI_TX_PACKING_CFG1, tx[1]);
         m.write(SE_GENI_RX_PACKING_CFG0, rx[0]);
@@ -334,7 +430,7 @@ impl<M: Mmio> Controller<M> {
         m.write(SE_GENI_BYTE_GRAN, 0);
         match self.cfg.protocol {
             Protocol::I2c { hz } => {
-                let (clk, scl) = wire::i2c_timing(hz).ok_or(Error::Invalid(Invalid::Clock))?;
+                let (clk, scl) = self.i2c_timing(hz)?;
                 m.write(GENI_SER_M_CLK_CFG, clk);
                 m.write(SE_I2C_SCL_COUNTERS, scl);
             }
