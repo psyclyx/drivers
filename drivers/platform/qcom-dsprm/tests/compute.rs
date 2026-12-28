@@ -399,3 +399,50 @@ fn stale_limit_ack_is_never_sent_to_replacement_boot() {
     assert_eq!(s.run(c.finish(&mut old, &s, &mut host)), Err(Error::Gone));
     c.reset(&s, &mut host).unwrap();
 }
+/// The setting of the SM8850, which its device tree leaves off.
+#[test]
+fn ending_processes_needs_version_three() {
+    let s = world();
+    let mut host = Host::default();
+    let profile = Profile {
+        kill: Some(false),
+        ..Profile::EMPTY
+    };
+    let mut c = Controller::new(Config::LINUX, profile).unwrap();
+    let mut start = |version, c: &mut Controller<'_>| {
+        let mut p = Model::new(ModelConfig {
+            version: Some(version),
+            ..ModelConfig::default()
+        });
+        s.run_within(ms(2), c.start(&mut p, &s, &mut host))
+            .unwrap()
+            .unwrap();
+        p
+    };
+    let old = start(2, &mut c);
+    assert_eq!(old.received, Vec::<Vec<u8>>::new());
+    assert_eq!(
+        c.begin(Command::Kill(true)),
+        Err(Error::Unsupported(Unsupported::Kill))
+    );
+    let mut host2 = Host::default();
+    c.reset(&s, &mut host2).unwrap();
+    let mut p = start(5, &mut c);
+    assert_eq!(p.kill, Some(false));
+    p.inject(Peer::Reject(7));
+    let r = s
+        .run_within(
+            ms(2),
+            c.execute(&mut p, &s, &mut host2, Command::Kill(true)),
+        )
+        .unwrap();
+    assert_eq!(r, Err(Error::Device(Fault::Kill(7))));
+    assert_eq!((c.profile().kill, p.kill), (Some(false), Some(false)));
+    s.run_within(
+        ms(2),
+        c.execute(&mut p, &s, &mut host2, Command::Kill(true)),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((c.profile().kill, p.kill), (Some(true), Some(true)));
+}

@@ -1,10 +1,28 @@
-//! CDM registers and FIFO bank strides from `cam_cdm_hw_reg_2_1.h`.
+//! CDM registers and FIFO bank strides from `cam_cdm_hw_reg_2_1.h` and
+//! `cam_cdm_hw_reg_2_2.h`.
 use crate::Fifo;
 use hw::Reg;
 /// Version reported by CDM 2.1.
 pub const V21: u32 = 0x2001_0000;
+/// Version reported by CDM 2.2, the real-time dispatchers of SM8850.
+/// `cam_cdm_hw_reg_2_2.h` has the bank layout of 2.1 and adds
+/// [`CORE_STATUS`].
+pub const V22: u32 = 0x2002_0000;
+/// `pause_core_done_mask` of [`CORE_STATUS`].
+pub const PAUSED: u32 = 1 << 1;
+/// Whether the driver knows this revision.
+#[must_use]
+pub const fn known(version: u32) -> bool {
+    matches!(version & 0xffff_0000, V21 | V22)
+}
+/// Whether the revision reports a completed pause, Linux
+/// `CAM_CDM_CAP_PAUSE_CORE`.
+#[must_use]
+pub const fn reports_pause(version: u32) -> bool {
+    version & 0xffff_0000 == V22
+}
 hw::regs! {
-    /// Command dispatcher 2.1.
+    /// Command dispatcher 2.1 and 2.2.
     pub map CDM {
         /// Dispatcher revision.
         HW_VERSION: u32 = 0x000, unordered;
@@ -18,6 +36,8 @@ hw::regs! {
         CORE_EN: u32 = 0x01c, unordered;
         /// Fetch control.
         FE_CFG: u32 = 0x020, unordered;
+        /// Pause acknowledgment, 2.2 only.
+        CORE_STATUS: u32 = 0x028, unordered;
         /// One bit per context with a pending unmasked interrupt.
         IRQ_CONTEXT_STATUS: u32 = 0x02c, unordered;
         /// Enabled interrupt bits.

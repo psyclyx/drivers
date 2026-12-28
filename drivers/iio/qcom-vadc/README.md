@@ -2,8 +2,8 @@
 
 ## Scope and layout
 
-SPMI ADC5 including the charger variant, ADC7 and TM5/TM7 threshold
-monitors. Source paths refer to the
+SPMI ADC5 including the charger variant, ADC7, TM5/TM7 threshold
+monitors, and the ADC5 Gen3 and Gen4 mailbox. Source paths refer to the
 [LineageOS SM4350 drivers](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers).
 
 | Layer | File | Coverage |
@@ -12,6 +12,7 @@ monitors. Source paths refer to the
 | `scale` | `iio/adc/qcom-vadc-common.{c,h}` | Voltage, signed current, die, charger, PMIC5 and PMIC7 SMB, SMB1398 TEMP and current feedback, NTC curves and raw trip thresholds |
 | `ntc` | `iio/adc/qcom-vadc-common.c`, `thermal/qcom/adc-tm-common.c` | NTCG104EF104 and Alium transfers, Oplus variants, inverse thresholds and temperature events |
 | `monitor` | `thermal/qcom/adc-tm{5,7}.c` | Shared and per-slot intervals, threshold programming, TM7 handshake, sample hold and IRQ service |
+| `mailbox` | `iio/adc/qcom-spmi-adc5-gen3.c` of the SM8850 vendor kernel | ADC5 Gen3 and Gen4 conversions and threshold slots through SDAM pages |
 
 The caller supplies channel assignments, divider ratios, sensor types
 and hardware slots. TM5 timers are shared. Use TM7 for remote slave
@@ -75,9 +76,33 @@ the captured sample. Out-of-table thresholds return an error. The
 Linux timer selectors are 1 for TM5 and 2 for TM7. IIO-only providers
 use `Thermometer` directly and need no comparator bank.
 
+## ADC5 Gen3 and Gen4
+
+On these the PMIC firmware owns the converters. `Mailbox` writes requests
+into shared memory pages of the primary PMIC and rings a doorbell. It is a
+module here and not a crate of its own because the codes, dividers and
+sensor curves are those of ADC7, and drivers do not depend on each other.
+
+Give `Mailbox::new` the pages in device tree order. A channel ID is the
+virtual channel of the device tree: input, slave and, on Gen4, bus. Slot 0
+is for `read`. Slots 1 to 8N-1 take periodic measurements with `arm` or
+`arm_thermal`. Call `take_irq` with the page whose interrupt fired. A
+crossed slot stays armed, so give it a new window. Slots stopped by a
+converter fault are requested again.
+
+A read that failed or was dropped is collected by the next one, so its
+sample is never returned for another channel. In the worst case that costs
+the 500 ms conversion deadline. Poll reads with the page interrupt masked.
+Linux also completes them from the interrupt.
+
+Gen4 ratios have 16 bits: use `ntc::Scale::Gen4` or `Gen4Linux`. Gen3 uses
+the `Tm7` scales. `Temperature::{Die, DieLite, Charger7}` cover the other
+sensors of the OnePlus 15. This part is model-only: it has not run on the
+phone.
+
 ## Verification
 
-34 tests and ten Kani harnesses. T1 and T3 exercise acquisition fields,
+47 tests and twelve Kani harnesses. T1 and T3 exercise acquisition fields,
 range checks, scaling, negative currents, interpolation and inverse
 conversions. T2 uses `pure-qcom-vadc-model` to check local and remote
 conversions, stalled requests, faults, comparator ownership and cleanup
@@ -97,9 +122,15 @@ An external comparison with the above C routines
 matched 458,752 conversions and 672,020 threshold codes, including
 every in-range integer trip on the downstream scales.
 
+The [mailbox tests](tests/mailbox.rs) drop a read after each of its eleven
+transfers and an interrupt service after each of its six, and remove the
+device at 106 accesses through the v8 arbiter. Futures over that adapter
+measure 984 bytes for arm and 912 for the service.
+
 ## Known gaps
 
-Hardware calibration only. No software PBS calibration, ADC5 Gen3,
+Hardware calibration only. No Gen3 battery and USB current transfers, no
+Gen4 10 kΩ battery inputs. No software PBS calibration,
 PMIC5 Lite, revision-2 scale, userspace buffered sampling or thermal
 policy. No T4
 measurements.

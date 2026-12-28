@@ -157,7 +157,7 @@ fn failed_pattern_recovery() {
 #[test]
 fn rejects_invalid_config_and_signals() {
     let mut cfg = CONFIG;
-    cfg.lut = Some(PAGES[1]);
+    cfg.lut = Some(qcom_lpg::Memory::Lut(PAGES[1]));
     assert!(matches!(
         Controller::new(cfg),
         Err(Error::Invalid(Invalid::Config))
@@ -185,6 +185,8 @@ fn rejects_invalid_config_and_signals() {
 proptest! {
 #[test]
 fn closest_period(ns in 1..=400_000_000_000u64,kind in any::<u8>(),level in 0..=100u8){
+// Subtype 12 has its own clocks, see closest_clock in sm8850.rs.
+prop_assume!(kind!=12);
 let clock=Clock::nearest(ns).unwrap();
 let mut best=(u64::MAX,9u8);
 for size in [6u8,9]{

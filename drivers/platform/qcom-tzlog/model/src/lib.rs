@@ -3,7 +3,7 @@
 use hw::BusAddr;
 use qcom_tzlog::{
     Config, Features, Source,
-    features::{EXPORT, PROTECTION, REGISTER},
+    features::{EXPORT, PROTECTION, REGISTER, STATUS},
     shared::ENVELOPE,
 };
 use scm::{Reply, Request};
@@ -203,6 +203,10 @@ pub fn reply(fw: Features, cx: &mut Ctx, r: &Request) -> Option<Reply> {
             assert_eq!(r.arginfo(), 0);
             Some(Reply([u64::from(fw.sealed), 0, 0]))
         }
+        STATUS => {
+            assert_eq!(r.arginfo(), 0);
+            Some(Reply([if fw.sealed { 1 } else { 2 }, 0, 0]))
+        }
         REGISTER => {
             assert_eq!(r.arginfo(), 0x22);
             assert_eq!(a[1] as usize, fw.application_bytes());
@@ -220,7 +224,12 @@ pub fn reply(fw: Features, cx: &mut Ctx, r: &Request) -> Option<Reply> {
             Some(Reply::default())
         }
         EXPORT => {
-            assert_eq!(r.arginfo(), 0x23);
+            if fw.selective() {
+                assert_eq!(r.arginfo(), 0x24);
+                assert!(a[3] <= 1);
+            } else {
+                assert_eq!(r.arginfo(), 0x23);
+            }
             assert!(fw.sealed && a[2] <= 1);
             let base = BusAddr(a[0]);
             assert!(a[1] >= ENVELOPE as u64 + 4);

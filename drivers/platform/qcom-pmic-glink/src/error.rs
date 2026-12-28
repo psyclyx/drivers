@@ -26,6 +26,8 @@ hw::errors! {
         Exit=>"UFCS exit",
         /// Message that matches no request or service.
         Unexpected=>"Unexpected PMIC GLINK message",
+        /// Late reply to an earlier request.
+        Late=>"late PMIC GLINK reply",
         /// Fast charge shutdown step.
         Shutdown=>"Fast charge shutdown",
     }
@@ -37,6 +39,8 @@ hw::errors! {
         State=>"PMIC GLINK is not ready",
         /// Impossible electrical limits.
         Limits=>"invalid charging limits",
+        /// Not the voltage of one cell. It can be a pack voltage.
+        CellVoltage(u32)=>"{} uV is not a cell voltage",
         /// Setpoint above the configured limits.
         Setpoint{mv:u32,ma:u32}=>"setpoint {mv} mV {ma} mA is outside the limits",
         /// Setpoint not offered by the adapter.
@@ -61,6 +65,10 @@ hw::errors! {
         Transport(hw::Kind)=>"PMIC GLINK transport {:?}",
         /// Response with the wrong length or fields.
         Response=>"malformed PMIC GLINK response",
+        /// An earlier reply to the same request is still owed, so a new
+        /// one could not be told from it. Retry later or restart the
+        /// channel.
+        Unsynchronised=>"an earlier PMIC GLINK reply is still owed",
         /// Nonzero firmware result.
         Status(u32)=>"PMIC GLINK firmware status {:#x}",
         /// Written value did not read back.

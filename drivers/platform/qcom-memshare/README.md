@@ -24,6 +24,19 @@ worker can use `wait_request`, `answer` and `flush` separately. Reserve
 `wire::MAX_REQUEST` receive bytes to support full address arrays.
 Backpressure retains the encoded response and the requesting peer.
 
+## SM8850
+
+`Client::shared` keeps the host in the owner list while the modem has the
+memory, for `qcom,shared` clients (IDs 5 to 8). The `shared` method of
+the controller lends that memory to the GLINK endpoint that receives into
+it. `offer` sets the size of a client with `qcom,dynamic-size-feature`.
+All seven clients of the board belong to the modem, VM 15. GPS and FTM have no
+memory, so use a zero capacity. The board has no guard pages. The QMI
+service did not change. References are the
+[memory server](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850)
+in `drivers/soc/qcom/memshare` and `drivers/rpmsg/qcom_glink_memshare.c`
+of the SM8850 kernel.
+
 ## Allocation and restart
 
 Each client receives one contiguous region. The server caps the
@@ -61,7 +74,7 @@ service withdrawal on a surviving edge uses `disconnect` for that peer.
 | --- | --- | --- |
 | Bounded allocation | Region lending and peer restart | Padding and region isolation |
 
-22 tests cover packed messages, sender and extent validation,
+24 tests cover shared clients, offered sizes, packed messages, sender and extent validation,
 allocation failure, preallocation, zeroing, guards, retries, forced
 disconnect, interrupted ownership changes and restart reconciliation.
 Removal tests cover six datagram attempts, six secure conduit accesses

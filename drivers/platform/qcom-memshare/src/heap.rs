@@ -98,6 +98,8 @@ pub struct Client<A, D> {
     pub(crate) profile: Profile<A>,
     pub(crate) lease: Option<Lease<D>>,
     pub(crate) sequence: Option<u32>,
+    pub(crate) shared: bool,
+    pub(crate) offer: Option<u32>,
 }
 impl<A: Copy, D> Client<A, D> {
     /// Configure one empty client.
@@ -106,7 +108,17 @@ impl<A: Copy, D> Client<A, D> {
             profile,
             lease: None,
             sequence: None,
+            shared: false,
+            offer: None,
         }
+    }
+    /// Keep host access to the memory while the remote VM has it, for a
+    /// client that exchanges data through it. See
+    /// [`crate::Controller::shared`].
+    #[must_use]
+    pub const fn shared(mut self) -> Self {
+        self.shared = true;
+        self
     }
     /// Current authorization and size limit.
     pub const fn profile(&self) -> Profile<A> {

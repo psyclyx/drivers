@@ -39,6 +39,7 @@ members = [
   "spec/protobuf",
   "spec/qca-fw",
   "spec/rpmh-stats",
+  "spec/cmd-db",
   "spec/jpeg",
   "spec/mdt",
   "spec/fastrpc",
@@ -103,6 +104,8 @@ members = [
   "subsys/thermal",
   "subsys/rpm",
   "subsys/rpm/model",
+  "subsys/rpmh",
+  "subsys/rpmh/model",
   "subsys/clock",
   "subsys/clock/model",
   "subsys/lwis",
@@ -206,6 +209,8 @@ members = [
   "drivers/input/i8042/model",
   "drivers/input/i2c-hid",
   "drivers/input/i2c-hid/model",
+  "drivers/input/qcom-hv-haptics",
+  "drivers/input/qcom-hv-haptics/model",
   "drivers/serial/uart8250",
   "drivers/serial/uart8250/model",
   "drivers/serial/pl011",
@@ -325,10 +330,14 @@ members = [
   "drivers/storage/qcom-ice/model",
   "drivers/platform/qcom-ipcc",
   "drivers/platform/qcom-ipcc/model",
+  "drivers/platform/qcom-ipclite",
+  "drivers/platform/qcom-ipclite/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
   "drivers/platform/qcom-smp2p/model",
+  "drivers/platform/qcom-spcom",
+  "drivers/platform/qcom-spcom/model",
   "drivers/sound/aoc-audio",
   "drivers/sound/aoc-audio/model",
   "drivers/platform/qcom-glink",
@@ -341,6 +350,8 @@ members = [
   "drivers/sound/qcom-uaudio/model",
   "drivers/usb/eusb-repeater",
   "drivers/usb/eusb-repeater/model",
+  "drivers/usb/qcom-eusb2-repeater",
+  "drivers/usb/qcom-eusb2-repeater/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
   "drivers/usb/exynos-usbdrd",
@@ -385,12 +396,18 @@ members = [
   "drivers/i2c/i2c-acpm/model",
   "drivers/media/qcom-csiphy",
   "drivers/media/qcom-csiphy/model",
+  "drivers/media/qcom-icp",
+  "drivers/media/qcom-icp/model",
+  "drivers/media/qcom-jpeg",
+  "drivers/media/qcom-jpeg/model",
   "drivers/pci/exynos-pcie",
   "drivers/pci/exynos-pcie/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
   "drivers/media/qcom-csid/model",
+  "drivers/media/qcom-csid1080",
+  "drivers/media/qcom-csid1080/model",
   "drivers/thermal/gs-tmu",
   "drivers/thermal/gs-tmu/model",
   "drivers/media/qcom-ppi",
@@ -417,22 +434,38 @@ members = [
   "drivers/power/ra9530/model",
   "drivers/media/qcom-tfe",
   "drivers/media/qcom-tfe/model",
+  "drivers/media/qcom-tfe1080",
+  "drivers/media/qcom-tfe1080/model",
   "drivers/input/google-tbn",
   "drivers/input/google-tbn/model",
   "drivers/platform/qcom-rpm",
   "drivers/platform/qcom-rpm/model",
+  "drivers/platform/qcom-rpmh-rsc",
+  "drivers/platform/qcom-rpmh-rsc/model",
+  "drivers/platform/qcom-crm",
+  "drivers/platform/qcom-crm/model",
+  "drivers/platform/qcom-aoss",
+  "drivers/platform/qcom-aoss/model",
+  "drivers/platform/qcom-rpmh-stats",
+  "drivers/platform/qcom-rpmh-stats/model",
   "drivers/platform/aoc-channel",
   "drivers/platform/aoc-channel/model",
   "drivers/media/qcom-cpas",
   "drivers/media/qcom-cpas/model",
   "drivers/clock/qcom-rpmcc",
   "drivers/clock/qcom-rpmcc/model",
+  "drivers/clock/qcom-rpmhcc",
+  "drivers/clock/qcom-rpmhcc/model",
   "drivers/power/qcom-rpm-regulator",
   "drivers/power/qcom-rpm-regulator/model",
+  "drivers/power/qcom-rpmh-regulator",
+  "drivers/power/qcom-rpmh-regulator/model",
   "drivers/media/qcom-ope",
   "drivers/media/qcom-ope/model",
   "drivers/interconnect/qcom-icc",
   "drivers/interconnect/qcom-icc/model",
+  "drivers/interconnect/qcom-icc-rpmh",
+  "drivers/interconnect/qcom-icc-rpmh/model",
   "drivers/sensors/google-usf",
   "drivers/sensors/google-usf/model",
   "drivers/power/qcom-gdsc",
@@ -466,10 +499,14 @@ members = [
   "drivers/wireless/ath10k/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
+  "drivers/power/qcom-pmic-telemetry",
+  "drivers/power/qcom-pmic-telemetry/model",
   "drivers/iommu/smmu-v2",
   "drivers/iommu/smmu-v2/model",
   "drivers/gpu/adreno",
   "drivers/gpu/adreno/model",
+  "drivers/gpu/adreno-gen8",
+  "drivers/gpu/adreno-gen8/model",
   "drivers/sensors/oplus-sensors",
   "drivers/sensors/oplus-sensors/model",
   "drivers/input/qbt",
@@ -482,6 +519,8 @@ members = [
   "drivers/media/exynos-smfc/model",
   "drivers/iommu/gs-s2mpu",
   "drivers/iommu/gs-s2mpu/model",
+  "drivers/iommu/qcom-smmu-proxy",
+  "drivers/iommu/qcom-smmu-proxy/model",
   "drivers/platform/qcom-pas",
   "drivers/platform/qcom-pas/model",
   "drivers/dma/qcom-gpi",
@@ -534,6 +573,8 @@ members = [
   "drivers/media/google-bigwave/model",
   "drivers/irq/qcom-mpm",
   "drivers/irq/qcom-mpm/model",
+  "drivers/irq/qcom-pdc",
+  "drivers/irq/qcom-pdc/model",
   "drivers/bluetooth/btfm-slim",
   "drivers/bluetooth/btfm-slim/model",
   "drivers/bluetooth/btfm-swr",
@@ -546,6 +587,8 @@ members = [
   "drivers/misc/qcom-qfprom/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
+  "drivers/security/qcom-tme",
+  "drivers/security/qcom-tme/model",
   "drivers/net/qcom-gsi",
   "drivers/net/qcom-gsi/model",
   "drivers/security/qcom-hwkm",
@@ -554,6 +597,8 @@ members = [
   "drivers/uwb/qm35/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
+  "drivers/media/tof8806",
+  "drivers/media/tof8806/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
   "drivers/nfc/sn-nci",
@@ -701,6 +746,8 @@ members = [
   "drivers/trace/coresight-tpda/model",
   "drivers/trace/coresight-tpdm",
   "drivers/trace/coresight-tpdm/model",
+  "drivers/trace/coresight-uetm",
+  "drivers/trace/coresight-uetm/model",
   "drivers/trace/qcom-qdss",
   "drivers/trace/qcom-qdss/model",
   "drivers/trace/coresight-tgu",
@@ -814,6 +861,7 @@ binary64 = { package = "pure-binary64", path = "spec/binary64" }
 protobuf = { package = "pure-protobuf", path = "spec/protobuf" }
 qca-fw = { package = "pure-qca-fw", path = "spec/qca-fw" }
 rpmh-stats = { package = "pure-rpmh-stats", path = "spec/rpmh-stats" }
+cmd-db = { package = "pure-cmd-db", path = "spec/cmd-db" }
 jpeg = { package = "pure-jpeg", path = "spec/jpeg" }
 mdt = { package = "pure-mdt", path = "spec/mdt" }
 fastrpc = { package = "pure-fastrpc", path = "spec/fastrpc" }
@@ -878,6 +926,8 @@ lpass-clock-model = { package = "pure-lpass-clock-model", path = "subsys/lpass-c
 thermal = { package = "pure-thermal", path = "subsys/thermal" }
 rpm = { package = "pure-rpm", path = "subsys/rpm" }
 rpm-model = { package = "pure-rpm-model", path = "subsys/rpm/model" }
+rpmh = { package = "pure-rpmh", path = "subsys/rpmh" }
+rpmh-model = { package = "pure-rpmh-model", path = "subsys/rpmh/model" }
 clock = { package = "pure-clock", path = "subsys/clock" }
 clock-model = { package = "pure-clock-model", path = "subsys/clock/model" }
 lwis = { package = "pure-lwis", path = "subsys/lwis" }
@@ -1095,14 +1145,20 @@ dwc3-msm = { package = "pure-dwc3-msm", path = "drivers/usb/dwc3-msm" }
 dwc3-msm-model = { package = "pure-dwc3-msm-model", path = "drivers/usb/dwc3-msm/model" }
 cs40l26 = { package = "pure-cs40l26", path = "drivers/input/cs40l26" }
 cs40l26-model = { package = "pure-cs40l26-model", path = "drivers/input/cs40l26/model" }
+qcom-hv-haptics = { package = "pure-qcom-hv-haptics", path = "drivers/input/qcom-hv-haptics" }
+qcom-hv-haptics-model = { package = "pure-qcom-hv-haptics-model", path = "drivers/input/qcom-hv-haptics/model" }
 qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
+qcom-ipclite = { package = "pure-qcom-ipclite", path = "drivers/platform/qcom-ipclite" }
+qcom-ipclite-model = { package = "pure-qcom-ipclite-model", path = "drivers/platform/qcom-ipclite/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
 qcom-smp2p-model = { package = "pure-qcom-smp2p-model", path = "drivers/platform/qcom-smp2p/model" }
+qcom-spcom = { package = "pure-qcom-spcom", path = "drivers/platform/qcom-spcom" }
+qcom-spcom-model = { package = "pure-qcom-spcom-model", path = "drivers/platform/qcom-spcom/model" }
 aoc-audio = { package = "pure-aoc-audio", path = "drivers/sound/aoc-audio" }
 aoc-audio-model = { package = "pure-aoc-audio-model", path = "drivers/sound/aoc-audio/model" }
 qcom-glink = { package = "pure-qcom-glink", path = "drivers/platform/qcom-glink" }
@@ -1115,6 +1171,8 @@ qcom-uaudio = { package = "pure-qcom-uaudio", path = "drivers/sound/qcom-uaudio"
 qcom-uaudio-model = { package = "pure-qcom-uaudio-model", path = "drivers/sound/qcom-uaudio/model" }
 eusb-repeater = { package = "pure-eusb-repeater", path = "drivers/usb/eusb-repeater" }
 eusb-repeater-model = { package = "pure-eusb-repeater-model", path = "drivers/usb/eusb-repeater/model" }
+qcom-eusb2-repeater = { package = "pure-qcom-eusb2-repeater", path = "drivers/usb/qcom-eusb2-repeater" }
+qcom-eusb2-repeater-model = { package = "pure-qcom-eusb2-repeater-model", path = "drivers/usb/qcom-eusb2-repeater/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
 exynos-usbdrd = { package = "pure-exynos-usbdrd", path = "drivers/usb/exynos-usbdrd" }
@@ -1159,12 +1217,18 @@ i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
 i2c-acpm-model = { package = "pure-i2c-acpm-model", path = "drivers/i2c/i2c-acpm/model" }
 qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy" }
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
+qcom-icp = { package = "pure-qcom-icp", path = "drivers/media/qcom-icp" }
+qcom-icp-model = { package = "pure-qcom-icp-model", path = "drivers/media/qcom-icp/model" }
+qcom-jpeg = { package = "pure-qcom-jpeg", path = "drivers/media/qcom-jpeg" }
+qcom-jpeg-model = { package = "pure-qcom-jpeg-model", path = "drivers/media/qcom-jpeg/model" }
 exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
 exynos-pcie-model = { package = "pure-exynos-pcie-model", path = "drivers/pci/exynos-pcie/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
 qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
+qcom-csid1080 = { package = "pure-qcom-csid1080", path = "drivers/media/qcom-csid1080" }
+qcom-csid1080-model = { package = "pure-qcom-csid1080-model", path = "drivers/media/qcom-csid1080/model" }
 gs-tmu = { package = "pure-gs-tmu", path = "drivers/thermal/gs-tmu" }
 gs-tmu-model = { package = "pure-gs-tmu-model", path = "drivers/thermal/gs-tmu/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
@@ -1191,22 +1255,38 @@ ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-tfe = { package = "pure-qcom-tfe", path = "drivers/media/qcom-tfe" }
 qcom-tfe-model = { package = "pure-qcom-tfe-model", path = "drivers/media/qcom-tfe/model" }
+qcom-tfe1080 = { package = "pure-qcom-tfe1080", path = "drivers/media/qcom-tfe1080" }
+qcom-tfe1080-model = { package = "pure-qcom-tfe1080-model", path = "drivers/media/qcom-tfe1080/model" }
 google-tbn = { package = "pure-google-tbn", path = "drivers/input/google-tbn" }
 google-tbn-model = { package = "pure-google-tbn-model", path = "drivers/input/google-tbn/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
+qcom-rpmh-rsc = { package = "pure-qcom-rpmh-rsc", path = "drivers/platform/qcom-rpmh-rsc" }
+qcom-rpmh-rsc-model = { package = "pure-qcom-rpmh-rsc-model", path = "drivers/platform/qcom-rpmh-rsc/model" }
+qcom-crm = { package = "pure-qcom-crm", path = "drivers/platform/qcom-crm" }
+qcom-crm-model = { package = "pure-qcom-crm-model", path = "drivers/platform/qcom-crm/model" }
+qcom-aoss = { package = "pure-qcom-aoss", path = "drivers/platform/qcom-aoss" }
+qcom-aoss-model = { package = "pure-qcom-aoss-model", path = "drivers/platform/qcom-aoss/model" }
+qcom-rpmh-stats = { package = "pure-qcom-rpmh-stats", path = "drivers/platform/qcom-rpmh-stats" }
+qcom-rpmh-stats-model = { package = "pure-qcom-rpmh-stats-model", path = "drivers/platform/qcom-rpmh-stats/model" }
 aoc-channel = { package = "pure-aoc-channel", path = "drivers/platform/aoc-channel" }
 aoc-channel-model = { package = "pure-aoc-channel-model", path = "drivers/platform/aoc-channel/model" }
 qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
 qcom-cpas-model = { package = "pure-qcom-cpas-model", path = "drivers/media/qcom-cpas/model" }
 qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
 qcom-rpmcc-model = { package = "pure-qcom-rpmcc-model", path = "drivers/clock/qcom-rpmcc/model" }
+qcom-rpmhcc = { package = "pure-qcom-rpmhcc", path = "drivers/clock/qcom-rpmhcc" }
+qcom-rpmhcc-model = { package = "pure-qcom-rpmhcc-model", path = "drivers/clock/qcom-rpmhcc/model" }
 qcom-rpm-regulator = { package = "pure-qcom-rpm-regulator", path = "drivers/power/qcom-rpm-regulator" }
 qcom-rpm-regulator-model = { package = "pure-qcom-rpm-regulator-model", path = "drivers/power/qcom-rpm-regulator/model" }
+qcom-rpmh-regulator = { package = "pure-qcom-rpmh-regulator", path = "drivers/power/qcom-rpmh-regulator" }
+qcom-rpmh-regulator-model = { package = "pure-qcom-rpmh-regulator-model", path = "drivers/power/qcom-rpmh-regulator/model" }
 qcom-ope = { package = "pure-qcom-ope", path = "drivers/media/qcom-ope" }
 qcom-ope-model = { package = "pure-qcom-ope-model", path = "drivers/media/qcom-ope/model" }
 qcom-icc = { package = "pure-qcom-icc", path = "drivers/interconnect/qcom-icc" }
 qcom-icc-model = { package = "pure-qcom-icc-model", path = "drivers/interconnect/qcom-icc/model" }
+qcom-icc-rpmh = { package = "pure-qcom-icc-rpmh", path = "drivers/interconnect/qcom-icc-rpmh" }
+qcom-icc-rpmh-model = { package = "pure-qcom-icc-rpmh-model", path = "drivers/interconnect/qcom-icc-rpmh/model" }
 google-usf = { package = "pure-google-usf", path = "drivers/sensors/google-usf" }
 google-usf-model = { package = "pure-google-usf-model", path = "drivers/sensors/google-usf/model" }
 qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
@@ -1239,10 +1319,14 @@ ath10k = { package = "pure-ath10k", path = "drivers/wireless/ath10k" }
 ath10k-model = { package = "pure-ath10k-model", path = "drivers/wireless/ath10k/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
+qcom-pmic-telemetry = { package = "pure-qcom-pmic-telemetry", path = "drivers/power/qcom-pmic-telemetry" }
+qcom-pmic-telemetry-model = { package = "pure-qcom-pmic-telemetry-model", path = "drivers/power/qcom-pmic-telemetry/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
 adreno = { package = "pure-adreno", path = "drivers/gpu/adreno" }
 adreno-model = { package = "pure-adreno-model", path = "drivers/gpu/adreno/model" }
+adreno-gen8 = { package = "pure-adreno-gen8", path = "drivers/gpu/adreno-gen8" }
+adreno-gen8-model = { package = "pure-adreno-gen8-model", path = "drivers/gpu/adreno-gen8/model" }
 oplus-sensors = { package = "pure-oplus-sensors", path = "drivers/sensors/oplus-sensors" }
 oplus-sensors-model = { package = "pure-oplus-sensors-model", path = "drivers/sensors/oplus-sensors/model" }
 qbt = { package = "pure-qbt", path = "drivers/input/qbt" }
@@ -1255,6 +1339,8 @@ exynos-smfc = { package = "pure-exynos-smfc", path = "drivers/media/exynos-smfc"
 exynos-smfc-model = { package = "pure-exynos-smfc-model", path = "drivers/media/exynos-smfc/model" }
 gs-s2mpu = { package = "pure-gs-s2mpu", path = "drivers/iommu/gs-s2mpu" }
 gs-s2mpu-model = { package = "pure-gs-s2mpu-model", path = "drivers/iommu/gs-s2mpu/model" }
+qcom-smmu-proxy = { package = "pure-qcom-smmu-proxy", path = "drivers/iommu/qcom-smmu-proxy" }
+qcom-smmu-proxy-model = { package = "pure-qcom-smmu-proxy-model", path = "drivers/iommu/qcom-smmu-proxy/model" }
 qcom-pas = { package = "pure-qcom-pas", path = "drivers/platform/qcom-pas" }
 qcom-pas-model = { package = "pure-qcom-pas-model", path = "drivers/platform/qcom-pas/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
@@ -1307,6 +1393,8 @@ google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google
 google-bigwave-model = { package = "pure-google-bigwave-model", path = "drivers/media/google-bigwave/model" }
 qcom-mpm = { package = "pure-qcom-mpm", path = "drivers/irq/qcom-mpm" }
 qcom-mpm-model = { package = "pure-qcom-mpm-model", path = "drivers/irq/qcom-mpm/model" }
+qcom-pdc = { package = "pure-qcom-pdc", path = "drivers/irq/qcom-pdc" }
+qcom-pdc-model = { package = "pure-qcom-pdc-model", path = "drivers/irq/qcom-pdc/model" }
 btfm-slim = { package = "pure-btfm-slim", path = "drivers/bluetooth/btfm-slim" }
 btfm-slim-model = { package = "pure-btfm-slim-model", path = "drivers/bluetooth/btfm-slim/model" }
 btfm-swr = { package = "pure-btfm-swr", path = "drivers/bluetooth/btfm-swr" }
@@ -1319,6 +1407,8 @@ qcom-qfprom = { package = "pure-qcom-qfprom", path = "drivers/misc/qcom-qfprom" 
 qcom-qfprom-model = { package = "pure-qcom-qfprom-model", path = "drivers/misc/qcom-qfprom/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
+qcom-tme = { package = "pure-qcom-tme", path = "drivers/security/qcom-tme" }
+qcom-tme-model = { package = "pure-qcom-tme-model", path = "drivers/security/qcom-tme/model" }
 qcom-gsi = { package = "pure-qcom-gsi", path = "drivers/net/qcom-gsi" }
 qcom-gsi-model = { package = "pure-qcom-gsi-model", path = "drivers/net/qcom-gsi/model" }
 qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }
@@ -1327,6 +1417,8 @@ qm35 = { package = "pure-qm35", path = "drivers/uwb/qm35" }
 qm35-model = { package = "pure-qm35-model", path = "drivers/uwb/qm35/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
+tof8806 = { package = "pure-tof8806", path = "drivers/media/tof8806" }
+tof8806-model = { package = "pure-tof8806-model", path = "drivers/media/tof8806/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
 sn-nci = { package = "pure-sn-nci", path = "drivers/nfc/sn-nci" }
@@ -1474,6 +1566,8 @@ coresight-tpda = { package = "pure-coresight-tpda", path = "drivers/trace/coresi
 coresight-tpda-model = { package = "pure-coresight-tpda-model", path = "drivers/trace/coresight-tpda/model" }
 coresight-tpdm = { package = "pure-coresight-tpdm", path = "drivers/trace/coresight-tpdm" }
 coresight-tpdm-model = { package = "pure-coresight-tpdm-model", path = "drivers/trace/coresight-tpdm/model" }
+coresight-uetm = { package = "pure-coresight-uetm", path = "drivers/trace/coresight-uetm" }
+coresight-uetm-model = { package = "pure-coresight-uetm-model", path = "drivers/trace/coresight-uetm/model" }
 qcom-qdss = { package = "pure-qcom-qdss", path = "drivers/trace/qcom-qdss" }
 qcom-qdss-model = { package = "pure-qcom-qdss-model", path = "drivers/trace/qcom-qdss/model" }
 coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresight-tgu" }

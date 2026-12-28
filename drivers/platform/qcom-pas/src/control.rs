@@ -102,6 +102,7 @@ pub struct Controller<'a, D> {
     confirmed: u8,
     initialized: bool,
     force: bool,
+    pinged: bool,
 }
 
 impl<'a, D: DmaBuffer> Controller<'a, D> {
@@ -122,6 +123,7 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
             confirmed: 0,
             initialized: false,
             force: false,
+            pinged: false,
         })
     }
     /// Lifecycle, including partially completed boot and shutdown.
@@ -157,7 +159,7 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
             None
         }
     }
-    fn idle(&self) -> bool {
+    pub(crate) fn idle(&self) -> bool {
         matches!(self.state, State::Attached | State::Stopped)
     }
     /// Recover the supplied physical memory after confirmed shutdown.
@@ -249,7 +251,7 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         }
         Ok(())
     }
-    async fn vote<P: Power + ?Sized, H: Hal + ?Sized>(
+    pub(crate) async fn vote<P: Power + ?Sized, H: Hal + ?Sized>(
         &mut self,
         p: &mut P,
         h: &H,
@@ -437,6 +439,36 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         if !self.idle() {
             return Err(STATE);
         }
+        let r = self.attempt(ports, h, plan).await;
+        if r.is_err()
+            && !self.idle()
+            && self.uncertain.is_none()
+            && let Err(cleanup) = self.release(ports, h).await
+        {
+            enter(h, &mut self.state, State::Failed);
+            return Err(if cleanup == Error::Gone {
+                cleanup
+            } else {
+                Error::Device(Fault::Cleanup(cleanup.kind()))
+            });
+        }
+        r
+    }
+    /// Boot without cleaning up after a failure.
+    pub(crate) async fn attempt<
+        S: Scm + ?Sized,
+        P: Power + ?Sized,
+        L: Sideband + ?Sized,
+        H: Hal + ?Sized,
+    >(
+        &mut self,
+        ports: &mut Ports<'_, S, P, L>,
+        h: &H,
+        plan: Plan<'_, '_>,
+    ) -> Result<()> {
+        if !self.idle() {
+            return Err(STATE);
+        }
         let (region, md) = self.memory.validate(plan, self.cfg)?;
         if self
             .record
@@ -454,21 +486,96 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
             }
             Err(error) => {
                 self.fail(h, error);
-                if self.uncertain.is_none()
-                    && let Err(cleanup) = self.release(ports, h).await
-                {
-                    enter(h, &mut self.state, State::Failed);
-                    return Err(if cleanup == Error::Gone {
-                        cleanup
-                    } else {
-                        Error::Device(Fault::Cleanup(cleanup.kind()))
-                    });
-                }
                 Err(error)
             }
         }
     }
-    fn fail<H: Diag + ?Sized>(&mut self, h: &H, error: Error) {
+    /// Take over an image that the bootloader started in memory this
+    /// controller holds. Waits for readiness, then for an answer to a ping
+    /// if the configuration asks for one. Signals the processor raised
+    /// before must be delivered as edges, see
+    /// `qcom_smp2p::Controller::retrigger`. Votes stay with the processor.
+    /// After a failure use [`Controller::shutdown`], then boot normally.
+    /// linux: adsp_attach, read_early_boot_register, ping_subsystem
+    pub async fn attach<S: ?Sized, P: ?Sized, L: Sideband + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        ports: &mut Ports<'_, S, P, L>,
+        h: &H,
+    ) -> Result<()> {
+        self.adopt(h)?;
+        enter(h, &mut self.state, State::Starting);
+        let r = self.greet(ports.sideband, h).await;
+        match r {
+            Ok(()) => enter(h, &mut self.state, State::Running),
+            Err(e) => self.fail(h, e),
+        }
+        r
+    }
+    /// Count an image as started. Who owns its memory is only known if
+    /// no VM was meant to have it.
+    pub(crate) fn adopt<H: Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
+        if self.state != State::Attached || self.cfg.vm.is_some() || self.record.is_some() {
+            return Err(STATE);
+        }
+        self.initialized = true;
+        enter(h, &mut self.state, State::Running);
+        Ok(())
+    }
+    async fn greet<L: Sideband + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        link: &mut L,
+        h: &H,
+    ) -> Result<()> {
+        if self.cfg.ready {
+            self.expect(
+                link,
+                h,
+                Signals::READY,
+                Wait::Ready,
+                self.cfg.timeouts.ready,
+            )
+            .await?;
+        }
+        let Some(bound) = self.cfg.pong else {
+            return Ok(());
+        };
+        self.latched = self.latched.without(Signals::PONG);
+        self.pinged = true;
+        link.ping(h, true)
+            .ok_or(Error::Unsupported(crate::Unsupported::Ping))?
+            .map_err(error::signals)?;
+        let r = self.expect(link, h, Signals::PONG, Wait::Pong, bound).await;
+        self.hush(link, h)?;
+        r
+    }
+    async fn expect<L: Sideband + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        link: &mut L,
+        h: &H,
+        signal: Signals,
+        what: Wait,
+        bound: hw::Bound,
+    ) -> Result<()> {
+        let mut wait = Paced::start(h, what, bound);
+        loop {
+            self.observe(link, h).await?;
+            if self.latched.contains(signal) {
+                wait.ready(());
+                return Ok(());
+            }
+            wait.not_yet(self.latched.0).await?;
+        }
+    }
+    fn hush<L: Sideband + ?Sized, H: Hal + ?Sized>(&mut self, link: &mut L, h: &H) -> Result<()> {
+        if self.pinged {
+            if let Some(r) = link.ping(h, false) {
+                r.map_err(error::signals)?;
+            }
+            self.pinged = false;
+        }
+        Ok(())
+    }
+    pub(crate) fn fail<H: Diag + ?Sized>(&mut self, h: &H, error: Error) {
         let state = if matches!(error, Error::Device(Fault::Fatal | Fault::Watchdog)) {
             State::Crashed
         } else {
@@ -533,7 +640,22 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         ports: &mut Ports<'_, S, P, L>,
         h: &H,
     ) -> Result<()> {
+        self.quiesce(ports, h).await?;
+        self.settle(ports.power, h).await
+    }
+    /// The part of a shutdown that needs the votes.
+    pub(crate) async fn quiesce<
+        S: Scm + ?Sized,
+        P: Power + ?Sized,
+        L: Sideband + ?Sized,
+        H: Hal + ?Sized,
+    >(
+        &mut self,
+        ports: &mut Ports<'_, S, P, L>,
+        h: &H,
+    ) -> Result<()> {
         enter(h, &mut self.state, State::Stopping);
+        self.hush(ports.sideband, h)?;
         if self.force {
             ports
                 .sideband
@@ -544,21 +666,55 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         if self.initialized {
             self.vote(ports.power, h, Vote::Proxy, true).await?;
             self.vote(ports.power, h, Vote::Secure, true).await?;
-            self.call(
-                ports.secure,
-                h,
-                Operation::Shutdown,
-                self.cfg.pas.shutdown(),
-            )
-            .await?;
+            self.power_down(ports.secure, h).await?;
         }
         if self.owners != HOST {
             self.vote(ports.power, h, Vote::Secure, true).await?;
             self.assign(ports.secure, h, Operation::Reclaim).await?;
         }
         self.memory.release(h);
+        Ok(())
+    }
+    /// The modem encrypts its memory first and refuses until it is done.
+    /// The refusal is either the result of the call or its status, which a
+    /// transport reports as a device error.
+    /// linux: adsp_shutdown_poll_decrypt
+    async fn power_down<S: Scm + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        s: &mut S,
+        h: &H,
+    ) -> Result<()> {
+        const EINVAL: i32 = -22;
+        let request = self.cfg.pas.shutdown();
+        let mut wait = self
+            .cfg
+            .decrypt
+            .map(|bound| Paced::start(h, Wait::Decrypt, bound));
+        loop {
+            let r = self.call(s, h, Operation::Shutdown, request).await;
+            let refused = match r {
+                Err(Error::Device(Fault::Service(code))) => code as i32 == EINVAL,
+                Err(Error::Device(Fault::Transport(hw::Kind::Device))) => true,
+                _ => false,
+            };
+            match &mut wait {
+                Some(wait) if refused => {
+                    if wait.not_yet_unread().await.is_err() {
+                        return r;
+                    }
+                    self.uncertain = None;
+                }
+                _ => return r,
+            }
+        }
+    }
+    pub(crate) async fn settle<P: Power + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        p: &mut P,
+        h: &H,
+    ) -> Result<()> {
         for v in [Vote::Secure, Vote::Active, Vote::Proxy] {
-            self.vote(ports.power, h, v, false).await?;
+            self.vote(p, h, v, false).await?;
         }
         enter(h, &mut self.state, State::Stopped);
         Ok(())
@@ -583,16 +739,24 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         if self.idle() {
             return Ok(Outcome::Stopped);
         }
-        let outcome = if self.state == State::Running && mode == Stop::Graceful && self.cfg.stop {
-            enter(h, &mut self.state, State::Stopping);
-            self.request_stop(ports.sideband, h).await
-        } else {
-            Ok(Outcome::Stopped)
-        };
+        let outcome = self.halt(ports.sideband, h, mode).await;
         if let Err(e) = self.release(ports, h).await {
             self.fail(h, e);
             return Err(e);
         }
         outcome
+    }
+    pub(crate) async fn halt<L: Sideband + ?Sized, H: Hal + ?Sized>(
+        &mut self,
+        link: &mut L,
+        h: &H,
+        mode: Stop,
+    ) -> Result<Outcome> {
+        if self.state == State::Running && mode == Stop::Graceful && self.cfg.stop {
+            enter(h, &mut self.state, State::Stopping);
+            self.request_stop(link, h).await
+        } else {
+            Ok(Outcome::Stopped)
+        }
     }
 }

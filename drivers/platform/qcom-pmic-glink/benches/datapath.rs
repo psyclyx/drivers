@@ -3,7 +3,9 @@
 use core::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hw::NopHal;
-use qcom_pmic_glink::{Controller, MAX_MESSAGE, Protection, Role, Telemetry, Timeouts};
+use qcom_pmic_glink::{
+    CellVoltage, Controller, MAX_MESSAGE, Protection, Role, Telemetry, Timeouts,
+};
 use qcom_pmic_glink_model::Model;
 fn bench(criterion: &mut Criterion) {
     let h = NopHal::new();
@@ -18,13 +20,13 @@ fn bench(criterion: &mut Criterion) {
         });
     });
     let p = Protection {
-        max_uv: 4_500_000,
+        max_cell: CellVoltage::cell(4_500_000).unwrap(),
         max_ua: 9_000_000,
         min_temperature: 0,
         max_temperature: 4500,
     };
     let t = Telemetry {
-        uv: 4_000_000,
+        cell_uv: 4_000_000,
         ua: 5_000_000,
         temperature: 2500,
     };

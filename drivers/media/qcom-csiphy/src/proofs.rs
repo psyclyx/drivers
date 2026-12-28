@@ -119,3 +119,50 @@ fn secure_mask_fits_its_own_phy_byte() {
         }
     }
 }
+
+/// Every rate lands in the first covering row, for every board.
+#[kani::proof]
+#[kani::unwind(15)]
+fn v24_rate_rows_are_total_and_ordered() {
+    use crate::v24::{Board, Tuning, wire::MAX_TRIO_RATE};
+    let rate: u64 = kani::any();
+    let board = match kani::any::<u8>() {
+        0 => Board::Reference,
+        1 => Board::InfinitiMain,
+        _ => Board::InfinitiTele,
+    };
+    let row = Tuning::for_rate(board, rate);
+    assert_eq!(row.is_ok(), rate > 0 && rate <= MAX_TRIO_RATE);
+    if let Ok(t) = row {
+        assert_eq!(t.pulse == 0, rate > 3_876_000_000);
+        assert_eq!(t.boost != 0, rate > 7_980_000_000);
+    }
+}
+
+/// Two D-PHY sensors never share a bank, and every word stays in its bank.
+#[kani::proof]
+#[kani::unwind(6)]
+fn v24_split_lanes_are_disjoint() {
+    use crate::v24::{Board, Config, Source, regs};
+    let source = |order: &[u8]| Source {
+        input: Input {
+            lanes: Lanes::new(Phy::Dphy, order).unwrap(),
+            data_rate: 1,
+            settle: kani::any::<u8>().into(),
+        },
+        skew: kani::any(),
+    };
+    let cfg = Config {
+        second: Some(source(&[2])),
+        ..Config::new(Board::Reference, source(&[0, 1]))
+    };
+    let p = cfg.plan().unwrap();
+    assert_eq!(p.lanes(1).unwrap() & p.lanes(2).unwrap(), 0);
+    assert_eq!(p.lanes(3).unwrap(), 0xd5);
+    assert_eq!(p.release(), 0);
+    let bank: usize = kani::any();
+    let offset: usize = kani::any();
+    kani::assume(bank < 8 && offset < regs::BANK && offset % 4 == 0);
+    let word = regs::lane(bank, offset).offset;
+    assert!(word < 0x1000 && word / regs::BANK == bank);
+}

@@ -8,12 +8,19 @@ hw::errors! {
         Range => "Invalid ADC range cell",
         /// Current outside comparator range.
         Current(u32) => "invalid current {} mA",
-        /// Current trips are not ordered.
-        Order => "Current trips are not ordered",
+        /// Voltage trip outside the comparator range.
+        Voltage(u32) => "invalid voltage trip {} mV",
+        /// Current trips or table rows are not ordered.
+        Order => "Trips are not ordered",
         /// Capacity or depletion outside the percentage range.
         Percent(u8) => "invalid percentage {}",
         /// Invalid level bitmap.
         Irq => "Invalid level bitmap",
+    }
+    /// Unsupported hardware.
+    pub enum Unsupported {
+        /// Digital revision before 5 on the revision 5 monitor.
+        Revision(u8) => "BCL revision {}",
     }
     /// Device faults.
     pub enum Fault {

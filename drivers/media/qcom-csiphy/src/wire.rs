@@ -104,6 +104,14 @@ impl Input {
     #[inline]
     pub fn enable(self, split: bool) -> Result<u8> {
         self.validate()?;
+        self.lane_bits(split)
+    }
+
+    /// Enable bits without the revision's rate limit.
+    pub(crate) fn lane_bits(self, split: bool) -> Result<u8> {
+        if self.lanes.phy() == Phy::Dphy && self.settle > 255 {
+            return Err(Invalid::Settle(u64::from(self.settle)).into());
+        }
         let mask = self.lanes.mask();
         let mut enable = match (self.lanes.phy(), split) {
             (Phy::Cphy, false) => 0,

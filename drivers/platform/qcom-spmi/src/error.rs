@@ -9,18 +9,18 @@ hw::errors! {
     pub enum Invalid {
         /// Adapter is stopped or busy.
         State => "Adapter is stopped or busy",
-        /// Execution environment or channel count.
-        Config => "Execution environment or channel count",
+        /// Execution environment, bus, channel count or missing table window.
+        Config => "Execution environment, bus or channel count",
         /// Invalid length or page overflow.
         Transfer => "Invalid length or page overflow",
-        /// Insufficient space for the enabled peripheral pages.
-        Capacity => "Insufficient IRQ page capacity",
+        /// More channels or enabled peripheral pages than the caller sized for.
+        Capacity => "Insufficient channel or IRQ page capacity",
         /// Invalid SPMI interrupt bit.
         Irq => "Invalid SPMI interrupt bit",
     }
     /// Unsupported hardware.
     pub enum Unsupported {
-        /// Arbiter other than v5.
+        /// Arbiter before v5.
         Version(u32) => "unsupported PMIC arbiter {:#x}",
         /// Unmapped peripheral.
         Peripheral(u16) => "unmapped PPID {:#x}",

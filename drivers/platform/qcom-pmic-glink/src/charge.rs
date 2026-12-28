@@ -1,7 +1,8 @@
 //! Checked controls of the ordinary buck charger behind the firmware.
 //! `oplus_hal_adsp.c`, SoCCP property path.
 use crate::{
-    Error, Fault, Invalid, Property, Protection, Result, Telemetry, Trip, VoocStatus, Wait,
+    Error, Fault, Invalid, MAX_CELL_UV, Property, Protection, Result, Telemetry, Trip, VoocStatus,
+    Wait,
     events::{code, exact},
     link::{Client, Role},
     wire::{Frame, HEADER, Header, op, owner, word},
@@ -35,8 +36,8 @@ pub struct Snapshot {
     pub temperature: i32,
     /// Battery current in uA, signed.
     pub ua: i32,
-    /// Battery voltage in uV.
-    pub uv: u32,
+    /// Highest cell voltage in uV.
+    pub cell_uv: u32,
     /// State of charge in 0.01 percent.
     pub soc: u32,
     /// Remaining capacity.
@@ -47,8 +48,8 @@ pub struct Snapshot {
     pub cycles: u32,
     /// State of health in percent.
     pub health: u32,
-    /// Lowest cell voltage, in the unit of the gauge.
-    pub min_cell: u32,
+    /// Lowest cell voltage in mV.
+    pub min_cell_mv: u32,
 }
 /// Words in the snapshot and PPS buffers.
 const WORDS: usize = 128;
@@ -58,7 +59,7 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
     /// The buffered [`Self::snapshot`] can be older.
     pub async fn telemetry<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<Telemetry> {
         Ok(Telemetry {
-            uv: self.get(h, Property::VOLTAGE).await?,
+            cell_uv: self.get(h, Property::VOLTAGE).await?,
             ua: self.get(h, Property::CURRENT).await?.cast_signed(),
             temperature: self.get(h, Property::TEMPERATURE).await?.cast_signed(),
         })
@@ -90,13 +91,13 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
         Ok(Snapshot {
             temperature: w(0)?.cast_signed(),
             ua: w(1)?.cast_signed(),
-            uv: w(2)?,
+            cell_uv: w(2)?,
             soc: w(3)?,
             remaining: w(4)?,
             full: w(6)?,
             cycles: w(7)?,
             health: w(8)?,
-            min_cell: w(13)?,
+            min_cell_mv: w(13)?,
         })
     }
     /// Prepare ship mode. The battery disconnects after the next power-off.
@@ -136,6 +137,7 @@ impl Charger {
             || limits.charge_ua == 0
             || limits.min_float_mv == 0
             || limits.min_float_mv > limits.max_float_mv
+            || limits.max_float_mv > MAX_CELL_UV / 1000
             || limits.cells == 0
             || cells.is_none()
         {
@@ -207,8 +209,11 @@ impl Charger {
         h: &H,
         suspend: bool,
     ) -> Result<()> {
-        let v = if suspend { 0 } else { u32::MAX };
-        c.put(h, Property::USB_LIMIT, v).await
+        if suspend {
+            c.put_off(h, Property::USB_LIMIT, 0).await
+        } else {
+            c.put(h, Property::USB_LIMIT, u32::MAX).await
+        }
     }
     /// Stop battery charging, or allow it after a check of the battery.
     pub async fn enable<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(
@@ -219,8 +224,10 @@ impl Charger {
     ) -> Result<()> {
         if on {
             self.supervise(c, h).await?;
+            c.put(h, Property::CHARGING, 1).await
+        } else {
+            c.put_off(h, Property::CHARGING, 0).await
         }
-        c.put(h, Property::CHARGING, u32::from(on)).await
     }
     /// Let the firmware run VOOC, or stop it.
     pub async fn vooc<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(
@@ -231,8 +238,10 @@ impl Charger {
     ) -> Result<()> {
         if on {
             self.supervise(c, h).await?;
+            c.put(h, Property::VOOC_ENABLE, 1).await
+        } else {
+            c.put_off(h, Property::VOOC_ENABLE, 0).await
         }
-        c.put(h, Property::VOOC_ENABLE, u32::from(on)).await
     }
     /// Disable VOOC and charging and suspend the input. All three writes
     /// are attempted, and any failure is [`Fault::Unconfirmed`].
@@ -247,7 +256,7 @@ impl Charger {
             (Property::CHARGING, 0),
             (Property::USB_LIMIT, 0),
         ] {
-            match c.put(h, p, v).await {
+            match c.put_off(h, p, v).await {
                 Err(Error::Gone) => return Err(Error::Gone),
                 Err(_) => result = Err(Fault::Unconfirmed.into()),
                 Ok(()) => (),

@@ -1,9 +1,12 @@
-//! Five separate v5 resources. linux: drivers/spmi/spmi-pmic-arb.c.
+//! Register windows of arbiters v5, v7 and v8.
+//! linux: drivers/spmi/spmi-pmic-arb.c.
 hw::regs! {
     /// Core window.
     pub map CORE {
         /// Hardware version.
         PMIC_ARB_VERSION: u32 = 0x000, unordered;
+        /// Channels of each bus, in bus order (v7, v8).
+        PMIC_ARB_FEATURES: u32 = 0x004, array(4, 4), unordered;
         /// Peripheral to channel table.
         APID_MAP: u32 = 0x900, array(512, 4), unordered;
     }
@@ -20,6 +23,35 @@ hw::regs! {
     pub map INTR {
         /// Access status bitmap.
         OWNER_ACC_STATUS: u32 = 0x000, array(16, 4), unordered;
+    }
+}
+hw::regs! {
+    /// Core window from v7 on.
+    pub map CORE_V7 {
+        /// Peripheral to channel table of all buses (v7).
+        APID_MAP_V7: u32 = 0x2000, array(1024, 4), unordered;
+    }
+}
+hw::regs! {
+    /// chnl_map window (v8), shared by all buses.
+    pub map CHNL_MAP {
+        /// Peripheral to channel table of all buses.
+        APID_MAP_V8: u32 = 0x000, array(8192, 4), unordered;
+    }
+}
+hw::regs! {
+    /// Write owners of one bus: chnl_owner (v8) or cnfg (v7), counted from
+    /// the first channel of the bus.
+    pub map CHNL_OWNER {
+        /// Write owner.
+        OWNER: u32 = 0x000, array(8192, 4), unordered;
+    }
+}
+hw::regs! {
+    /// Interrupt window from v7 on, 4 KiB per EE.
+    pub map INTR_V7 {
+        /// Access status bitmap, counted from the bus's first group.
+        OWNER_ACC_STATUS_V7: u32 = 0x000, array(256, 4), unordered;
     }
 }
 hw::regs! {

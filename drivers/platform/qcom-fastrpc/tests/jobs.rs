@@ -5,8 +5,8 @@ use fastrpc::{Context, NOTIFY, Reply, service};
 use hw::time::{ms, us};
 use proptest::prelude::*;
 use qcom_fastrpc::{
-    Config, Domain, Error, Event, Fault, Input, Invalid, Lease, Method, Operation, Output, Phase,
-    Space, State, Value, Wait,
+    Attributes, Config, Create, Domain, Error, Event, Fault, Input, Invalid, Lease, Method,
+    Operation, Output, Phase, Process, Protocol, Space, State, Value, Wait,
 };
 use qcom_fastrpc_model::{Fault as Peer, ModelConfig, Port, ReplyMode};
 
@@ -441,4 +441,95 @@ proptest! {
  close(s,c);
  });
  }
+}
+/// The dsp-kernel protocol of the SM8850.
+#[test]
+fn modern_signals_and_process_states() {
+    setup(
+        Config {
+            protocol: Protocol::Modern,
+            ..config()
+        },
+        ModelConfig {
+            space: Space::Wide(13),
+            ..ModelConfig::default()
+        },
+        5 * 1024 * 1024,
+        |s, c| {
+            let port = &mut Port(s);
+            // Only a user process has signals.
+            assert_eq!(
+                c.try_signal(port, s, 0, 1),
+                Err(Error::Invalid(Invalid::Argument))
+            );
+            let create = Create {
+                name: b"synthetic\0",
+                image: Input::Copy(b"image"),
+                heap: 2,
+                attributes: Attributes::CRC,
+                signature: 3,
+            };
+            run(s, c, 0, Operation::Create(create));
+            s.with_device(|m, _| {
+                let r = &m.history[0];
+                assert_eq!((r.method(), r.inputs.len()), (7, 4));
+                assert_eq!(r.message.payload.address() >> 56, 13);
+            });
+            assert_eq!(c.try_signal(port, s, 0, 1023), Ok(true));
+            for (session, n) in [(0, 1024), (1, 0)] {
+                assert_eq!(
+                    c.try_signal(port, s, session, n),
+                    Err(Error::Invalid(Invalid::Argument))
+                );
+            }
+            assert!(c.try_signal(port, s, 2, 0).is_err());
+            s.with_device(|m, _| {
+                assert_eq!(m.signals, [(91, 1023)]);
+                m.queue.push_back(fastrpc::signal(91, 5).to_vec());
+                // One the host has not.
+                m.queue.push_back(fastrpc::signal(7, 5000).to_vec());
+                for kind in [4u8, 9] {
+                    let mut raw = vec![0; 24];
+                    raw[..8].copy_from_slice(&NOTIFY.to_le_bytes());
+                    raw[8] = kind;
+                    raw[12] = 91;
+                    raw[16] = 3;
+                    m.queue.push_back(raw);
+                }
+            });
+            for event in [
+                Event::Signal(91, 5),
+                Event::Signal(7, 5000),
+                Event::Process(91, Process::Exception),
+                Event::Notification(9),
+                Event::Idle,
+            ] {
+                assert_eq!(c.poll(port, s), Ok(event));
+            }
+            assert_eq!(wait_echo(s, c), *b"still here");
+            close(s, c);
+        },
+    );
+}
+fn wait_echo(s: &common::Host, c: &mut common::Client<'_, '_>) -> [u8; 10] {
+    let t = echo(c, 0, b"still here");
+    wait(s, c, t);
+    let mut out = [0; 10];
+    c.output(t, 0, &mut out).unwrap();
+    c.retire(t).unwrap();
+    out
+}
+#[test]
+fn older_protocols_have_no_signals() {
+    test(|s, c| {
+        assert!(matches!(
+            c.try_signal(&mut Port(s), s, 0, 1),
+            Err(Error::Unsupported(_))
+        ));
+        s.with_device(|m, _| m.queue.push_back(vec![0; 8]));
+        assert_eq!(
+            c.poll(&mut Port(s), s),
+            Err(Error::Device(Fault::Wire(fastrpc::Error::Length)))
+        );
+    });
 }

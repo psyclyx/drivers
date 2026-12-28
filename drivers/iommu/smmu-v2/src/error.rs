@@ -16,6 +16,8 @@ hw::errors! {
         Ecats => "ECATS completion",
         /// Local halt before implementation defined writes.
         Halted => "local halt",
+        /// Write access to the auxiliary control registers.
+        Unlock => "auxiliary control unlock",
     }
     /// Request errors.
     pub enum Invalid {
@@ -68,6 +70,8 @@ hw::errors! {
         Format => "Changing the firmware stream format would alter live mappings",
         /// Implementation defined write outside its register pages.
         Setup => "Implementation defined write outside its register pages",
+        /// Translation buffer that must not be halted.
+        Halt => "Translation buffer that must not be halted",
     }
     /// Device faults.
     pub enum Fault {

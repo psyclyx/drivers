@@ -49,6 +49,9 @@ pub struct Config {
     pub pair: u8,
     /// Command mechanism.
     pub port: Port,
+    /// The core selects pipe keys through a table, as
+    /// `qcom,use-key-index` says. Requests here use its first slot.
+    pub key_index: bool,
     /// Permit use of the separately authorized hardware key aperture.
     pub hardware_key: bool,
     /// Wait policy.
@@ -56,11 +59,17 @@ pub struct Config {
 }
 
 impl Config {
+    /// The kernel's pair on the SM8850.
+    pub const SM8850: Self = Self {
+        key_index: true,
+        ..Self::bam(2, 0x01de_0000)
+    };
     /// Default policy for an assigned command-capable pair.
     pub const fn bam(pair: u8, base: u32) -> Self {
         Self {
             pair,
             port: Port::Bam { base },
+            key_index: false,
             hardware_key: false,
             timeouts: Timeouts::LINUX,
         }
@@ -86,6 +95,19 @@ impl Detected {
     /// QCE 5.3.0 returns the CCM status on the following transaction.
     pub const fn delayed_mac(self) -> bool {
         self.version == 0x0503_0000
+    }
+    /// The core gates its own clocks. linux: qce_enable_clock_gating.
+    pub const fn auto_shutdown(self) -> bool {
+        self.version >> 16 >= 0x0509
+    }
+    /// Bits of a register address that a command element carries.
+    /// linux: _probe_ce_engine, bam_phy_reg_mask.
+    pub const fn command_mask(self) -> u32 {
+        if self.version >> 24 > 5 {
+            0x0003_ffff
+        } else {
+            0x00ff_ffff
+        }
     }
 }
 /// Controller lifecycle.
@@ -271,14 +293,22 @@ impl<M: Mmio, E: Engine, D: DmaBuffer> Controller<M, E, D> {
             return Err(Invalid::State.into());
         }
         let version = read(&self.m, r::CRYPTO_VERSION_REG)?;
-        if version >> 24 != 5 || version >> 16 & 255 < 3 {
+        if !matches!(version >> 16, 0x0503..=0x06ff) {
             return Err(Unsupported::Revision(version).into());
         }
         let engines = Engines(read(&self.m, r::CRYPTO_ENGINES_AVAIL)?);
+        let id = Detected { version, engines };
+        if let Port::Bam { base } = self.cfg.port
+            && (base & id.command_mask()) + 0x1ffff > id.command_mask()
+        {
+            return Err(Invalid::Address.into());
+        }
         self.idle(h).await?;
         enter(h, &mut self.state, State::Starting);
         self.engine.start(h).await.map_err(bus)?;
-        let id = Detected { version, engines };
+        if id.auto_shutdown() {
+            self.m.write(r::CRYPTO_PWR_CTRL, r::CRYPTO_AUTO_SHUTDOWN_EN);
+        }
         self.detected = Some(id);
         enter(h, &mut self.state, State::Running);
         Ok(id)
@@ -308,7 +338,7 @@ impl<M: Mmio, E: Engine, D: DmaBuffer> Controller<M, E, D> {
             return Err(Invalid::Capacity.into());
         }
         read(&self.m, r::CRYPTO_VERSION_REG)?;
-        if let Err(e) = transfer::build(&mut self.d, &self.cfg, job, req, scratch) {
+        if let Err(e) = transfer::build(&mut self.d, &self.cfg, id, job, req, scratch) {
             self.scrub(req.layout.workspace);
             return Err(e);
         }

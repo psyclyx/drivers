@@ -21,7 +21,23 @@ cover both a queued command and an accepted command. An unpublished
 enable can be discarded. Confirm a stop after an uncertain publication
 before trying another enable. Reset is for confirmed remote resets.
 
-Twelve tests include T1 packing and session properties, T2 failed
+## SM8850
+
+The service can also hand a trace router with its buffer to the modem
+(`assign_router`) and set the trace IDs of a source (`assign_ids`). Both
+need the output off. The node `tmc-modem` (`qcom,coresight-secure-etr`) uses the
+first with router 1. The host gives the buffer to the modem (VM 15, read
+and write) through the secure monitor, assigns the router, sets the
+trace ID bits with [qcom-qdss](../qcom-qdss/) and starts the source. To
+read the buffer it takes the router back first and then the
+memory. The normal driver of that router must be idle meanwhile. The references are `coresight-tmc-sec.c`
+and `coresight-qmi.c` in `drivers/hwtracing/coresight` of the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+Reading the byte counter of the modem's router is left out.
+
+## Checks
+
+Fourteen tests include T1 packing and session properties, T2 failed
 enable and disable, malformed and duplicate replies, cancellation,
 retirement and 66 removal boundaries on a modeled QRTR, GLINK, SMEM
 and IPCC path. Three T3 Kani proofs check discovery and transition

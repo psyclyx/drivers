@@ -1,0 +1,25 @@
+[package]
+name = "pure-tof8806-model"
+description = "Device model for pure-tof8806"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tof8806_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-tof8806"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+tof8806.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

@@ -7,6 +7,7 @@ use qcom_bcl::{
         BCL_IBAT_HIGH, BCL_IBAT_READ, BCL_IBAT_TOO_HIGH, BCL_IRQ_STATUS, BCL_MONITOR_EN,
         BCL_VBAT_ADC_LOW, BCL_VBAT_COMP_TLOW, BCL_VBAT_CONV_REQ, BCL_VBAT_READ, MONITOR,
     },
+    v5::Chip,
 };
 use spmi::{Data, Peripheral};
 use spmi_model::{Interrupts, Ram, Target, TargetBus};
@@ -95,6 +96,18 @@ impl Model {
         self.regs.0[BCL_IRQ_STATUS as usize] = levels & 7;
         self.sample_lines();
     }
+    /// Set a register from the hardware side.
+    pub fn set(&mut self, offset: u8, value: u8) {
+        self.regs.0[usize::from(offset)] = value;
+    }
+    /// Finish a conversion with two-byte results.
+    pub fn words(&mut self, current: i16, voltage: u16, levels: u8) {
+        let [c0, c1] = current.to_le_bytes();
+        let [v0, v1] = voltage.to_le_bytes();
+        self.conversion(c0.cast_signed(), v0, levels);
+        self.set(BCL_IBAT_READ + 1, c1);
+        self.set(BCL_VBAT_READ + 1, v1);
+    }
     fn sample_lines(&mut self) {
         let active = if self.reg(BCL_MONITOR_EN) & MONITOR != 0 {
             self.reg(BCL_IRQ_STATUS)
@@ -135,6 +148,24 @@ impl Target for Model {
         self.sample_lines();
         Ok(())
     }
+}
+/// A revision 5 page with a wide current ADC, a voltage ADC and firmware
+/// trips.
+pub fn v5(chip: Chip) -> Model {
+    let mut m = Model::default();
+    for (offset, value) in [
+        (0, 1),
+        (1, 5),
+        (0x0e, if chip == Chip::PMIH010X { 5 } else { 1 }),
+        (0x47, 40),
+        (0x4d, 90),
+    ] {
+        m.set(offset, value);
+    }
+    for (offset, value) in (0xa2..).zip([1, 2, 3, 4, 5, 6, 0xfe, 0xff, 9, 10, 11]) {
+        m.set(offset, value);
+    }
+    m
 }
 /// One BCL page on an ideal adapter.
 pub fn bus() -> TargetBus {

@@ -1,6 +1,7 @@
 //! # pure-qcom-csiphy
 //!
-//! Qualcomm CSI PHY v1.2.5 camera receiver. Supports both differential
+//! Qualcomm CSI PHY v1.2.5 and v2.4.0 camera receiver. The root is the
+//! older revision, [`v24`] the one of SM8850. Supports both differential
 //! D-PHY lanes and C-PHY trios, including split links of the same type.
 //!
 //! ## Layers
@@ -58,6 +59,7 @@ mod lanes;
 mod proofs;
 pub mod regs;
 pub mod secure;
+pub mod v24;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};

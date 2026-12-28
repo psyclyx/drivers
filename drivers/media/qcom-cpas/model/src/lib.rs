@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod v1080;
+
 use core::time::Duration;
 use hw::{Instant, Reg, time::us};
 use qcom_cpas::regs as r;

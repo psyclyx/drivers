@@ -2,6 +2,7 @@
 //! banks and build packed RAW images for downstream decoder tests.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+pub mod v14;
 use csi2::{Bayer, DataType, PacketId, Phy, Raw};
 use hw::Reg;
 use qcom_tpg::regs as r;

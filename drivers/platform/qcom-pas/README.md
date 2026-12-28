@@ -55,6 +55,32 @@ and [MDT loading](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tre
    shutdown. An orderly stop requests a force-stop acknowledgment and
    reports timeout separately from secure shutdown failure.
 
+## SM8850
+
+`Subsystem` has the constants of the five processors: PAS IDs, SMEM items, signal
+masks, minidump entries and the load state message for the always-on
+processor. `config` and `tree` turn one into the settings of its images.
+The references are `qcom_q6v5_pas.c` and `qcom_spss.c` in
+`drivers/remoteproc` of the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+
+- **ADSP, CDSP, modem, SoCCP:** their device tree is a second image with a PAS ID of
+  its own. `Paired` starts it first and stops it last.
+- **Modem:** its shutdown is refused while it still decrypts, so it is
+  repeated for up to 20 s. Give its two extra regions to VM 15 around the
+  boot with `scm::memory::assign`.
+- **SoCCP:** the bootloader starts it. `Paired::attach` takes it over if it is ready
+  and answers a ping. Boot it only after a crash.
+- **SPSS:** it has no SMP2P. `Spss` reads its signals from registers and
+  implements `Sideband`. Call `spss::share_rest` once before the first
+  boot, for the memory behind its image.
+  [qcom-spcom](../qcom-spcom/) talks to it.
+
+After a crash release the hardware lock of the dead host with
+`qcom_smem::Controller::bust`. The wake and sleep requests to the SoCCP are
+in [qcom-smp2p](../qcom-smp2p/). The board names no lines for them, so nothing here uses them. `qcom,extra-size` of
+the SPSS is not used.
+
 ## PIL relocation records
 
 If firmware uses the shared PIL IMEM table, map its dedicated word-aligned
@@ -91,17 +117,18 @@ keep memory pinned pending platform recovery. Recover buffers only with
 | --- | --- | --- |
 | Range and signal invariants | T3 | Eight Kani harnesses, arbitrary edge masks and interconnect group selection and shared supply and clock maxima |
 | Image, power and ownership sequencing | T2 | Monitor model checks metadata and payload bytes, BSS, ownership lists, cancellation, rejection and late completion |
+| [SM8850](tests/canoe.rs) | T2 | Twelve tests on paired images with every failure and cancellation, modem refusals, attach, secure processor signals and shared carveout, with audit and removal |
 | PIL and SCM bandwidth | T2 | Shared votes, cancellation, partial releases, firmware lifecycle and real Qualcomm ICC and RPM clock providers |
 | [PIL power over RPM](tests/rpm.rs) | T2 | Two railway LDOs and a shared clock, including all 24 cancellation boundaries around RPM messages |
 | Secure transport and SMP2P | T2 | Real SCM adapter plus SMEM and IPCC, ordering audits and surprise removal at 18 and 38 accesses |
 | IMEM image metadata | T2 | Byte differential, lost writes, interrupted publication, late shutdown and removal at all 40 accesses |
 
-All 41 tests passed natively and under Miri with four randomized
+All 53 tests passed natively and under Miri with four randomized
 cases per property. The WASI demo exercises boot and
 shutdown over a synthetic monitor. Debug x86-64 Send futures with
-HostDma, NopHal and scripted providers occupy 1000 bytes for boot, 240
-for polling, 480 for shutdown, 160 for support discovery and 224 for an
-interconnect vote. The
+HostDma, NopHal and scripted providers occupy 1248 bytes for boot, 240
+for polling, 744 for shutdown, 160 for support discovery and 224 for an
+interconnect vote. Paired images take 2192 bytes for boot, 408 to attach and 976 for shutdown. The
 signal-decoding benchmark compiled without timing measurements.
 
 Image lookup, secure keys and validation, the interconnect topology,

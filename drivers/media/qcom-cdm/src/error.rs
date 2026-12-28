@@ -2,6 +2,9 @@
 hw::errors! {
     /// Owner-polled waits.
     pub enum Wait{
+        /// Pause acknowledgment of a 2.2 core. Never returned: the reset
+        /// goes on without it.
+        Pause=>"CDM pause",
         /// Reset acknowledgment from all four contexts.
         Reset=>"CDM reset",
         /// Retirement of an inline completion tag.
@@ -38,7 +41,7 @@ hw::errors! {
     }
     /// Hardware restrictions.
     pub enum Unsupported{
-        /// Expected a 2.1 hardware revision.
+        /// Expected a 2.1 or 2.2 hardware revision.
         Version(u32)=>"unsupported CDM version {:#x}",
         /// The controller owns the inline IRQ byte.
         Inline=>"client CDM interrupt",

@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-vadc"
-description = "Qualcomm SPMI ADC5 and ADC7 voltage, temperature and threshold monitoring"
+description = "Qualcomm SPMI ADC5, ADC7 and ADC5 Gen3/Gen4 voltage, temperature and threshold monitoring"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

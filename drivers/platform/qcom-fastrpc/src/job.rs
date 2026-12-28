@@ -1,6 +1,6 @@
 //! Context lifetime, protected by a monotonically increasing sequence.
 use crate::{Domain, Error, Fault, Mapping, Result};
-use fastrpc::{Context, Invocation, Layout};
+use fastrpc::{Context, Invocation, Layout, Process};
 /// Stable job identity for the lifetime of one controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket {
@@ -83,6 +83,11 @@ pub enum Event {
     Stale(Context),
     /// Reserved domain notification.
     Notification(i32),
+    /// The DSP reports a new state of a user process, by client identifier.
+    Process(u32, Process),
+    /// The DSP side of a user process raised a signal, by client identifier
+    /// and number. Neither has to exist.
+    Signal(u32, u32),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Work {

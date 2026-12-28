@@ -4,28 +4,66 @@ use crate::{
     error::bus,
     regs::{
         EN_OUT_BIT, EN_RAMP_GEN_MASK, HI_LO_IDX_MASK, LPG_LUT_COUNT_MAX, LUT_VALUE_MSB_MASK,
-        PWM_CLK_FREQ_SEL_MASK, PWM_EN_GLITCH_REMOVAL_MASK, PWM_FREQ_EXPONENT_MASK,
-        PWM_FREQ_PREDIV_MASK, PWM_SRC_SELECT_MASK, PWM_VALUE_MSB_MASK, PWM_VALUE_SYNC,
+        PWM_EN_GLITCH_REMOVAL_MASK, PWM_FREQ_EXPONENT_MASK, PWM_FREQ_PREDIV_MASK,
+        PWM_SRC_SELECT_MASK, PWM_VALUE_MSB_HI_RES_MASK, PWM_VALUE_MSB_MASK, PWM_VALUE_SYNC,
         REG_ENABLE_CONTROL, REG_HI_INDEX, REG_LO_INDEX, REG_LUT_1_LSB, REG_LUT_RAMP_CONTROL,
         REG_PATTERN_CONFIG, REG_PAUSE_HI_MULTIPLIER, REG_PAUSE_LO_MULTIPLIER, REG_PERPH_SUBTYPE,
         REG_PWM_FREQ_PREDIV_CLK, REG_PWM_SIZE_CLK, REG_PWM_SYNC, REG_PWM_TYPE_CONFIG,
         REG_PWM_VALUE_LSB, REG_PWM_VALUE_MSB, REG_RAMP_STEP_DURATION_LSB,
-        REG_RAMP_STEP_DURATION_MSB, SUBTYPE_PWM,
+        REG_RAMP_STEP_DURATION_MSB, SDAM_CHANNEL, SDAM_CHANNEL_STRIDE, SDAM_CHANNELS, SDAM_CONFIG,
+        SDAM_COUNTER, SDAM_EN, SDAM_END, SDAM_LUT_COUNT_MAX, SDAM_PAUSE_HI, SDAM_PAUSE_LO,
+        SDAM_SEQ_EN, SDAM_START, SDAM_STEP, SDAM_TABLE, SDAM_TABLE_INDEX, SDAM_TRIG_CLR,
+        SDAM_TRIG_SET, SUBTYPE_HI_RES, SUBTYPE_PWM,
     },
+    wire::{FIRMWARE_PERIOD_NS, level},
 };
 use hw::{Diag, Sleep, lifecycle::enter};
 use pwm::{Pattern, Pwm, Signal};
 use spmi::{Peripheral, Spmi};
+/// Where the bank keeps its patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    /// LUT peripheral page with a ramp generator per channel.
+    Lut(Peripheral),
+    /// Two SDAM pages read by the PMIC firmware. Only the first three
+    /// channels have settings there. linux: lpg_init_sdam.
+    Sdam {
+        /// Channel settings, `lpg_chan_sdam`.
+        channels: Peripheral,
+        /// Entries, `lut_sdam`.
+        table: Peripheral,
+    },
+}
+impl Memory {
+    const fn entries(self) -> u8 {
+        match self {
+            Self::Lut(_) => LPG_LUT_COUNT_MAX,
+            Self::Sdam { .. } => SDAM_LUT_COUNT_MAX,
+        }
+    }
+    const fn pages(self) -> [Peripheral; 2] {
+        match self {
+            Self::Lut(p) => [p, p],
+            Self::Sdam { channels, table } => [channels, table],
+        }
+    }
+    fn code(self, clock: Clock, percent: u8) -> Result<u16> {
+        match self {
+            Self::Lut(_) => clock.entry(percent),
+            Self::Sdam { .. } => level(percent).map(u16::from),
+        }
+    }
+}
 /// One hardware bank with channels in physical order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config<const N: usize> {
     /// Individual channel pages.
     pub pages: [Peripheral; N],
-    /// Shared hardware LUT page.
-    pub lut: Option<Peripheral>,
+    /// Shared pattern table.
+    pub lut: Option<Memory>,
     /// First entry for each ramp.
     pub origin: [u8; N],
-    /// Group of channels to synchronize on pattern start.
+    /// Group of channels to synchronize on pattern start. Zero with SDAM.
     pub synchronized: u8,
 }
 
@@ -78,7 +116,7 @@ pub struct Controller<const N: usize> {
     state: State,
     detected: Option<Detected<N>>,
     outputs: [Option<Output>; N],
-    lut: [u16; LPG_LUT_COUNT_MAX as usize],
+    lut: [u16; SDAM_LUT_COUNT_MAX as usize],
 }
 impl<const N: usize> Controller<N> {
     /// Check page uniqueness, LUT assignments and ramp group.
@@ -86,10 +124,16 @@ impl<const N: usize> Controller<N> {
         if N == 0 || N > 8 || u16::from(cfg.synchronized) >= (1u16 << N) {
             return Err(Invalid::Config.into());
         }
+        let entries = cfg.lut.map_or(LPG_LUT_COUNT_MAX, Memory::entries);
+        if let Some(Memory::Sdam { channels, table }) = cfg.lut
+            && (channels == table || cfg.synchronized != 0)
+        {
+            return Err(Invalid::Config.into());
+        }
         for (i, &p) in cfg.pages.iter().enumerate() {
             if cfg.pages[..i].contains(&p)
-                || Some(p) == cfg.lut
-                || cfg.origin[i] >= LPG_LUT_COUNT_MAX
+                || cfg.lut.is_some_and(|m| m.pages().contains(&p))
+                || cfg.origin[i] >= entries
             {
                 return Err(Invalid::Config.into());
             }
@@ -99,7 +143,7 @@ impl<const N: usize> Controller<N> {
             state: State::New,
             detected: None,
             outputs: [None; N],
-            lut: [u16::MAX; LPG_LUT_COUNT_MAX as usize],
+            lut: [u16::MAX; SDAM_LUT_COUNT_MAX as usize],
         })
     }
     /// Lifecycle of the shared bank.
@@ -136,13 +180,33 @@ impl<const N: usize> Controller<N> {
         }
         self.detected = Some(d);
         enter(h, &mut self.state, State::Changing);
-        for p in self.cfg.pages {
-            gate(b, h, p).await?;
-        }
+        self.quiet(b, h).await?;
         self.lut.fill(u16::MAX);
         self.outputs.fill(None);
         enter(h, &mut self.state, State::Idle);
         Ok(d)
+    }
+    /// Stop the pattern firmware and gate every channel.
+    async fn quiet(
+        &self,
+        b: &mut (impl Spmi + ?Sized),
+        h: &(impl Sleep + Diag + ?Sized),
+    ) -> Result<()> {
+        if let Some(Memory::Sdam { channels, .. }) = self.cfg.lut {
+            for i in 0..SDAM_CHANNELS.min(N as u8) {
+                set(b, h, channels, sdam(i, SDAM_EN), 0xff, 0).await?;
+            }
+            firmware(b, h, channels, false).await?;
+        }
+        for p in self.cfg.pages {
+            gate(b, h, p).await?;
+        }
+        Ok(())
+    }
+    /// Another channel than `i` runs a pattern.
+    fn peer(&self, i: usize) -> Option<Ramp> {
+        let mut others = self.outputs.iter().enumerate().filter(|&(j, _)| j != i);
+        others.find_map(|(_, out)| out.and_then(|o| o.ramp))
     }
     fn plan(&self, i: usize, signal: Signal<'_>) -> Result<Option<Output>> {
         if !matches!(self.state, State::Active | State::Idle) {
@@ -151,10 +215,11 @@ impl<const N: usize> Controller<N> {
         if i >= N {
             return Err(Invalid::Channel(i as u8).into());
         }
+        let subtype = self.detected.ok_or(Invalid::State)?.subtypes[i];
         let output = match signal {
             Signal::Off => return Ok(None),
             Signal::Fixed(p) => {
-                let clock = Clock::nearest(p.period_ns)?;
+                let clock = Clock::nearest_for(subtype, p.period_ns)?;
                 Output {
                     clock,
                     duty: clock.duty(p)?,
@@ -162,18 +227,33 @@ impl<const N: usize> Controller<N> {
                 }
             }
             Signal::Modulated { period_ns, pattern } => {
-                if self.cfg.lut.is_none()
-                    || self.detected.ok_or(Invalid::State)?.subtypes[i] == SUBTYPE_PWM
-                {
-                    return Err(Unsupported::Pattern.into());
-                }
-                let ramp = Ramp::new(self.cfg.origin[i], pattern)?;
-                let clock = Clock::nearest(period_ns)?;
+                let origin = self.cfg.origin[i];
+                let memory = self.cfg.lut.ok_or(Unsupported::Pattern)?;
+                let ramp = match memory {
+                    Memory::Lut(_) if matches!(subtype, SUBTYPE_PWM | SUBTYPE_HI_RES) => {
+                        return Err(Unsupported::Pattern.into());
+                    }
+                    Memory::Lut(_) => Ramp::new(origin, pattern)?,
+                    Memory::Sdam { .. } if i >= usize::from(SDAM_CHANNELS) => {
+                        return Err(Unsupported::Pattern.into());
+                    }
+                    Memory::Sdam { .. } if period_ns != FIRMWARE_PERIOD_NS => {
+                        return Err(Unsupported::Firmware.into());
+                    }
+                    Memory::Sdam { .. } => {
+                        let ramp = Ramp::firmware(origin, pattern)?;
+                        if self.peer(i).is_some_and(|r| r.pace() != ramp.pace()) {
+                            return Err(Invalid::Pace.into());
+                        }
+                        ramp
+                    }
+                };
+                let clock = Clock::nearest_for(subtype, period_ns)?;
                 for (index, &percent) in (ramp.low..=ramp.high).zip(pattern.percent) {
                     let live = self.outputs.iter().enumerate().any(|(j, out)| {
                         j != i && out.and_then(|o| o.ramp).is_some_and(|r| r.contains(index))
                     });
-                    if live && clock.entry(percent)? != self.lut[usize::from(index)] {
+                    if live && memory.code(clock, percent)? != self.lut[usize::from(index)] {
                         return Err(Invalid::Conflict(index).into());
                     }
                 }
@@ -211,19 +291,27 @@ impl<const N: usize> Controller<N> {
         let live = old.zip(output).is_some_and(|(previous, next)| {
             previous.clock == next.clock && previous.ramp.is_none() && next.ramp.is_none()
         });
+        if old.is_some_and(|o| o.ramp.is_some())
+            && let Some(Memory::Sdam { channels, .. }) = self.cfg.lut
+        {
+            set(b, h, channels, sdam(channel, SDAM_EN), 0xff, 0).await?;
+            if self.peer(i).is_none() {
+                firmware(b, h, channels, false).await?;
+            }
+        }
         if old.is_some() && !live {
             gate(b, h, page).await?;
         }
         if let Some(out) = output {
+            let subtype = self.detected.ok_or(Invalid::State)?.subtypes[i];
             if !live {
-                let subtype = self.detected.ok_or(Invalid::State)?.subtypes[i];
                 let [size, div] = out.clock.encode(subtype);
                 set(
                     b,
                     h,
                     page,
                     REG_PWM_SIZE_CLK,
-                    Clock::size_mask(subtype) | PWM_CLK_FREQ_SEL_MASK,
+                    Clock::size_mask(subtype) | Clock::source_mask(subtype),
                     size,
                 )
                 .await?;
@@ -239,10 +327,19 @@ impl<const N: usize> Controller<N> {
             }
             if let (Some(ramp), Signal::Modulated { pattern, .. }) = (out.ramp, signal) {
                 self.write_table(b, h, out.clock, ramp, pattern).await?;
-                write_ramp(b, h, page, ramp).await?;
+                if let Some(Memory::Sdam { channels, .. }) = self.cfg.lut {
+                    write_firmware(b, h, channels, channel, ramp).await?;
+                } else {
+                    write_ramp(b, h, page, ramp).await?;
+                }
             } else {
                 let [lo, hi] = out.duty.to_le_bytes();
-                set(b, h, page, REG_PWM_VALUE_MSB, PWM_VALUE_MSB_MASK, hi).await?;
+                let mask = if subtype == SUBTYPE_HI_RES {
+                    PWM_VALUE_MSB_HI_RES_MASK
+                } else {
+                    PWM_VALUE_MSB_MASK
+                };
+                set(b, h, page, REG_PWM_VALUE_MSB, mask, hi).await?;
                 set(b, h, page, REG_PWM_VALUE_LSB, 0xff, lo).await?;
                 page.write(b, h, REG_PWM_SYNC, &[PWM_VALUE_SYNC])
                     .await
@@ -297,15 +394,22 @@ impl<const N: usize> Controller<N> {
         ramp: Ramp,
         pattern: Pattern<'_>,
     ) -> Result<()> {
-        let page = self.cfg.lut.ok_or(Unsupported::Pattern)?;
+        let memory = self.cfg.lut.ok_or(Unsupported::Pattern)?;
         for (index, &percent) in (ramp.low..=ramp.high).zip(pattern.percent) {
-            let value = clock.entry(percent)?;
+            let value = memory.code(clock, percent)?;
             let entry = &mut self.lut[usize::from(index)];
             if *entry != value {
-                let offset = REG_LUT_1_LSB + 2 * index;
                 let [lo, hi] = value.to_le_bytes();
-                set(b, h, page, offset, 0xff, lo).await?;
-                set(b, h, page, offset + 1, LUT_VALUE_MSB_MASK, hi).await?;
+                match memory {
+                    Memory::Lut(page) => {
+                        let offset = REG_LUT_1_LSB + 2 * index;
+                        set(b, h, page, offset, 0xff, lo).await?;
+                        set(b, h, page, offset + 1, LUT_VALUE_MSB_MASK, hi).await?;
+                    }
+                    Memory::Sdam { table, .. } => {
+                        set(b, h, table, SDAM_TABLE + index, 0xff, lo).await?;
+                    }
+                }
                 *entry = value;
             }
         }
@@ -319,24 +423,30 @@ impl<const N: usize> Controller<N> {
         h: &(impl Sleep + Diag + ?Sized),
         i: usize,
     ) -> Result<()> {
+        let page = match self.cfg.lut.ok_or(Unsupported::Pattern)? {
+            Memory::Lut(page) => page,
+            Memory::Sdam { channels, .. } => {
+                if self.peer(i).is_none() {
+                    firmware(b, h, channels, true).await?;
+                }
+                return Ok(());
+            }
+        };
         let mut mask = 1 << i;
         let group = self.cfg.synchronized;
         if mask & group != 0 {
-            for (j, page) in self.cfg.pages.iter().copied().enumerate() {
+            for (j, peer) in self.cfg.pages.iter().copied().enumerate() {
                 if i != j
                     && group & (1 << j) != 0
                     && self.outputs[j].is_some_and(|o| o.ramp.is_some())
                 {
-                    set(b, h, page, REG_ENABLE_CONTROL, EN_OUT_BIT, 0).await?;
-                    set(b, h, page, REG_ENABLE_CONTROL, EN_OUT_BIT, EN_OUT_BIT).await?;
+                    set(b, h, peer, REG_ENABLE_CONTROL, EN_OUT_BIT, 0).await?;
+                    set(b, h, peer, REG_ENABLE_CONTROL, EN_OUT_BIT, EN_OUT_BIT).await?;
                     mask |= 1 << j;
                 }
             }
         }
-        self.cfg
-            .lut
-            .ok_or(Unsupported::Pattern)?
-            .write(b, h, REG_LUT_RAMP_CONTROL, &[mask])
+        page.write(b, h, REG_LUT_RAMP_CONTROL, &[mask])
             .await
             .map_err(bus)
     }
@@ -348,9 +458,7 @@ impl<const N: usize> Controller<N> {
     ) -> Result<()> {
         if self.detected.is_some() {
             enter(h, &mut self.state, State::Changing);
-            for page in self.cfg.pages {
-                gate(b, h, page).await?;
-            }
+            self.quiet(b, h).await?;
             self.outputs.fill(None);
             self.detected = None;
         }
@@ -369,6 +477,44 @@ impl<B: Spmi + ?Sized, const N: usize> Pwm<B> for Controller<N> {
     ) -> Result<()> {
         Self::apply(self, b, h, channel, signal).await
     }
+}
+const fn sdam(channel: u8, register: u8) -> u8 {
+    SDAM_CHANNEL + SDAM_CHANNEL_STRIDE * channel + register
+}
+/// Start or stop the pattern firmware.
+/// linux: lpg_set_pbs_trigger, lpg_clear_pbs_trigger.
+async fn firmware(
+    b: &mut (impl Spmi + ?Sized),
+    h: &(impl Sleep + Diag + ?Sized),
+    page: Peripheral,
+    on: bool,
+) -> Result<()> {
+    set(b, h, page, SDAM_SEQ_EN, 0xff, u8::from(on)).await?;
+    let trigger = if on { SDAM_TRIG_SET } else { SDAM_TRIG_CLR };
+    page.write(b, h, trigger, &[1]).await.map_err(bus)
+}
+/// Settings of one channel, its enable last because the firmware may
+/// already run for a peer. linux: lpg_sdam_apply_lut_control.
+async fn write_firmware(
+    b: &mut (impl Spmi + ?Sized),
+    h: &(impl Sleep + Diag + ?Sized),
+    page: Peripheral,
+    channel: u8,
+    ramp: Ramp,
+) -> Result<()> {
+    for (offset, value) in [
+        (sdam(channel, SDAM_COUNTER), 0),
+        (sdam(channel, SDAM_CONFIG), ramp.control),
+        (sdam(channel, SDAM_END), SDAM_TABLE_INDEX + ramp.high),
+        (sdam(channel, SDAM_START), SDAM_TABLE_INDEX + ramp.low),
+        (SDAM_STEP, ramp.pace()),
+        (sdam(channel, SDAM_PAUSE_HI), ramp.pause_high),
+        (sdam(channel, SDAM_PAUSE_LO), ramp.pause_low),
+        (sdam(channel, SDAM_EN), 1),
+    ] {
+        set(b, h, page, offset, 0xff, value).await?;
+    }
+    Ok(())
 }
 async fn gate(
     b: &mut (impl Spmi + ?Sized),

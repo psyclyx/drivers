@@ -1,10 +1,10 @@
 //! Wire invariants.
 use crate::{Class, Context, Domain, Layout, MAX_SEQUENCE, Page, Protocol, Scalars, Space};
 fn protocol() -> Protocol {
-    if kani::any() {
-        Protocol::Downstream
-    } else {
-        Protocol::Mainline
+    match kani::any::<u8>() {
+        0 => Protocol::Downstream,
+        1 => Protocol::Modern,
+        _ => Protocol::Mainline,
     }
 }
 #[kani::proof]
@@ -100,5 +100,15 @@ fn bank() {
         assert!(addr + size <= 1u64 << 32);
         assert_eq!(p.address() >> 32, u64::from(n));
         assert_eq!(space.untag(p), Ok(addr));
+    }
+}
+#[kani::proof]
+fn wide_bank() {
+    let n: u8 = kani::any();
+    let (addr, size): (u64, u64) = (kani::any(), kani::any());
+    if let Ok(p) = Space::Wide(n).region(addr, size) {
+        assert_eq!(p.address() >> 56, u64::from(n));
+        assert_eq!((p.end() - 1) >> 56, u64::from(n));
+        assert_eq!(Space::Wide(n).untag(p), Ok(addr));
     }
 }

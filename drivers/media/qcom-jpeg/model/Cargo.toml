@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-jpeg-model"
+description = "Device model for pure-qcom-jpeg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_jpeg_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-jpeg"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-jpeg.workspace = true
+
+[lints]
+workspace = true

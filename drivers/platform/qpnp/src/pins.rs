@@ -27,6 +27,41 @@ impl Bank {
         Peripheral::new(self.first.sid(), page)
     }
 }
+/// PMICs with GPIOs on SM8850 phones. linux: pmic_gpio_of_match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pmic {
+    /// PMK8850, eight pins from page 0xb8.
+    Pmk8850,
+    /// PMH0101, 18 pins.
+    Pmh0101,
+    /// PMH0104, eight pins.
+    Pmh0104,
+    /// PMH0110, 14 pins.
+    Pmh0110,
+    /// PMIH0102 and PMIH0104, 18 pins.
+    Pmih010x,
+    /// PMD8021 and PMD8028, four pins.
+    Pmd802x,
+    /// PMR735D, two pins.
+    Pmr735d,
+}
+impl Pmic {
+    /// GPIO bank of this PMIC at the slave address `sid`.
+    pub const fn gpios(self, sid: u8) -> Option<Bank> {
+        let (page, count) = match self {
+            Self::Pmk8850 => (0xb8, 8),
+            Self::Pmh0101 | Self::Pmih010x => (0x88, 18),
+            Self::Pmh0110 => (0x88, 14),
+            Self::Pmh0104 => (0x88, 8),
+            Self::Pmd802x => (0x88, 4),
+            Self::Pmr735d => (0x88, 2),
+        };
+        match Peripheral::new(sid, page) {
+            Some(first) => Some(Bank { first, count }),
+            None => None,
+        }
+    }
+}
 /// GPIO direction and initial output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -84,7 +119,9 @@ impl Pin {
             [0x10, sub @ (1 | 5)] => (4, sub == 1, false),
             [0x10, sub @ (9 | 13)] => (8, sub == 9, false),
             [0x10, 0x10] => (1, true, true),
-            [0x10, 0x11] => (2, true, true),
+            // LV_VIN2 and MV_VIN3 also come in a clock-capable version.
+            [0x10, 0x11 | 0x12 | 0x14] => (2, true, true),
+            [0x10, 0x13 | 0x15] => (3, true, true),
             _ => return Err(Error::Unsupported(Unsupported::Page(id[1]))),
         };
         Ok(Self {

@@ -55,6 +55,15 @@ pub enum Fault {
     Short(u32),
     /// Fail the next transport access.
     Transport(Kind),
+    /// Execute the next access of this property at once, but hold the reply
+    /// until [`Model::release`].
+    LateReply(Property),
+    /// Hold the next write of this property and execute it on
+    /// [`Model::release`].
+    LateWrite(Property),
+    /// Hold the reply to the next access of this property and send it in
+    /// front of the next reply about the same property.
+    Overtake(Property),
     /// Never report a UFCS handshake. Permanent.
     NoHandshake,
 }
@@ -74,6 +83,11 @@ pub struct Firmware {
     pub altmode: Vec<[u32; 2]>,
     /// Log category and level.
     pub log_level: Option<(u64, u32)>,
+    /// Property reads in order.
+    pub reads: Vec<Property>,
+    held: Vec<Vec<u8>>,
+    queued: Vec<Vec<u8>>,
+    overtaken: Option<(Property, Vec<Vec<u8>>)>,
 }
 impl Firmware {
     /// Healthy battery at 25 degrees with USB attached.
@@ -88,6 +102,10 @@ impl Firmware {
             writes: Vec::new(),
             altmode: Vec::new(),
             log_level: None,
+            reads: Vec::new(),
+            held: Vec::new(),
+            queued: Vec::new(),
+            overtaken: None,
         };
         f.set(Property::VOLTAGE, 4_000_000);
         f.set(Property::CURRENT, 1_000_000);
@@ -185,20 +203,53 @@ impl Firmware {
         }
         Vec::new()
     }
-    fn property(&mut self, h: Header, body: &[u8]) -> Vec<Vec<u8>> {
+    fn property(&mut self, head: Header, body: &[u8]) -> Vec<Vec<u8>> {
         let (Some(id), Some(v)) = (word(body, 1), word(body, 2)) else {
             return Vec::new();
         };
-        let (set, write) = match h.opcode {
-            0x30 | 0x31 => (Set::Battery, h.opcode & 1 != 0),
-            0x32 | 0x33 => (Set::Usb, h.opcode & 1 != 0),
-            0x34 | 0x35 => (Set::Wireless, h.opcode & 1 != 0),
+        let (set, write) = match head.opcode {
+            0x30 | 0x31 => (Set::Battery, head.opcode & 1 != 0),
+            0x32 | 0x33 => (Set::Usb, head.opcode & 1 != 0),
+            0x34 | 0x35 => (Set::Wireless, head.opcode & 1 != 0),
             n => (Set::Oplus, n == 0x300),
         };
         let p = Property { set, id };
         if self.hit(Fault::Silent(p)) {
             return Vec::new();
         }
+        if write && self.hit(Fault::LateWrite(p)) {
+            self.queued
+                .push(Frame::<24>::words(head, &[0, id, v]).bytes().to_vec());
+            return Vec::new();
+        }
+        let late = self.hit(Fault::LateReply(p));
+        let overtake = self.hit(Fault::Overtake(p));
+        let earlier = match self.overtaken.take() {
+            Some((q, held)) if q == p => held,
+            other => {
+                self.overtaken = other;
+                Vec::new()
+            }
+        };
+        if !write {
+            self.reads.push(p);
+        }
+        let out: Vec<_> = earlier
+            .into_iter()
+            .chain(self.reply(head, p, write, v))
+            .collect();
+        if late {
+            self.held.extend(out);
+            return Vec::new();
+        }
+        if overtake {
+            self.overtaken = Some((p, out));
+            return Vec::new();
+        }
+        out
+    }
+    fn reply(&mut self, h: Header, p: Property, write: bool, v: u32) -> Vec<Vec<u8>> {
+        let id = p.id;
         let failed = self.faults.iter().find_map(|f| match f {
             Fault::Status(q, code) if *q == p => Some(*code),
             _ => None,
@@ -349,6 +400,15 @@ impl Model {
     /// Queue a raw message for the host.
     pub fn post(&mut self, bytes: Vec<u8>) {
         self.incoming.push_back(bytes);
+    }
+    /// Deliver held replies, then execute held writes and answer them.
+    pub fn release(&mut self) {
+        let held = core::mem::take(&mut self.firmware.held);
+        self.incoming.extend(held);
+        for m in core::mem::take(&mut self.firmware.queued) {
+            let out = self.firmware.handle(&m);
+            self.incoming.extend(out);
+        }
     }
     /// Queue a battery manager notification.
     pub fn notify(&mut self, n: u8) {

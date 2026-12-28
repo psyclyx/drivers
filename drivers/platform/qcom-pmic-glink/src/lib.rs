@@ -26,8 +26,10 @@
 //!
 //! ## Concurrency contract
 //!
-//! One owner serializes the controller. A dropped request future is
-//! harmless for reads. A dropped [`Session`] future leaves the phase
+//! One owner serializes the controller. A dropped or timed-out
+//! request leaves a reply owed. The same request then fails with
+//! [`Fault::Unsynchronised`] until that reply arrives or the channel gets a
+//! new generation, because a late value cannot be told from a new one. A dropped [`Session`] future leaves the phase
 //! [`Phase::Unknown`], and only [`Session::end`] is accepted then. Run
 //! [`Session::check`] from a timer that cannot be starved: the firmware
 //! keeps the last setpoint while the host sleeps.
@@ -61,6 +63,7 @@ pub mod error;
 pub mod events;
 mod fast;
 mod link;
+mod pending;
 #[cfg(kani)]
 mod proofs;
 pub mod props;
@@ -73,6 +76,6 @@ pub use events::{AltNotice, Notifications, VoocEvent, VoocStatus};
 pub use fast::{FastLimits, OFFERS, Offer, Output, Phase, Protocol, Session};
 pub use link::{Client, Controller, PORTS, Role, State, Step, Timeouts};
 pub use props::{Property, Set};
-pub use protect::{Protection, Telemetry, Trip};
+pub use protect::{CellVoltage, MAX_CELL_UV, Protection, Telemetry, Trip};
 pub use services::{AdcChannel, Conversion};
 pub use wire::{MAX_LOG_MESSAGE, MAX_MESSAGE};

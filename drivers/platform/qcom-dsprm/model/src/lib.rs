@@ -77,6 +77,8 @@ pub struct Model {
     pub limit_ack: Option<Corner>,
     /// Enabled VTCM partition table bytes.
     pub partition: Option<Vec<u8>>,
+    /// May end processes.
+    pub kill: Option<bool>,
     /// Inhibited low-power entry.
     pub voted: bool,
     /// Attempted transport accesses.
@@ -105,6 +107,7 @@ impl Model {
             camera: false,
             limit_ack: None,
             partition: None,
+            kill: None,
             voted: false,
             accesses: 0,
             config,
@@ -204,6 +207,24 @@ impl Model {
         }
         Ok(None)
     }
+    fn extended(&mut self, raw: &[u8], status: u16) -> Result<Option<Message>, Kind> {
+        if raw.u32_at(8) != 16 {
+            return self.table(raw, status);
+        }
+        let on = raw.u32_at(12);
+        if raw.u32_at(0) != wire::EXTENDED as u32
+            || raw.u32_at(4) != 2
+            || on > 1
+            || raw[16..].iter().any(|b| *b != 0)
+            || self.config.version.is_none_or(|v| v < 3)
+        {
+            return Err(Kind::Invalid);
+        }
+        if status == 0 {
+            self.kill = Some(on == 1);
+        }
+        Ok(Some(Message::Kill(u32::from(status))))
+    }
     fn table(&mut self, raw: &[u8], status: u16) -> Result<Option<Message>, Kind> {
         if raw.len() != wire::EXTENDED
             || raw.u32_at(0) != wire::EXTENDED as u32
@@ -263,7 +284,7 @@ impl Model {
         let response = match self.config.service {
             Service::Compute => {
                 let msg = if raw.len() == wire::EXTENDED {
-                    self.table(raw, code)?
+                    self.extended(raw, code)?
                 } else {
                     self.command(raw)?
                 };
@@ -317,6 +338,7 @@ pub fn inbound(msg: Message) -> [u8; wire::RX] {
     let mut frame = [0; wire::RX];
     let (feature, value): (u32, u32) = match msg {
         Message::L3(khz) => (1, khz),
+        Message::Kill(status) => (17, status),
         Message::Latency(q) => {
             let flag = match q {
                 Latency::Enable(end) => {

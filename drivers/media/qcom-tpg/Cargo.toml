@@ -1,6 +1,6 @@
 [package]
 name = "pure-qcom-tpg"
-description = "Qualcomm CSI-2 test pattern generator 1.0.1"
+description = "Qualcomm CSI-2 test pattern generator 1.0.1 and 1.0.4"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -2,7 +2,8 @@
 use probe::{Faulty, Removal, audit};
 use qcom_scm_model::fixture::{exercise, kind, sweep};
 use qcom_tzlog::{
-    Controller, Cursor, Error, Features, Ownership, Shared, Target, ctrl::HEADER, shared::ENVELOPE,
+    Controller, Cursor, Error, Features, Ownership, Shared, Target, Unsupported, ctrl::HEADER,
+    shared::ENVELOPE,
 };
 use qcom_tzlog_model::{Model, ModelConfig, SIZE, reply};
 use sim::{DMA_BASE, Sim};
@@ -46,16 +47,26 @@ fn audit_and_removal() {
 }
 #[test]
 fn monitor_conduit() {
-    for (sealed, wide) in [(false, false), (false, true), (true, true)] {
+    for (sealed, minor) in [(false, 0), (false, 2), (true, 2), (true, 4), (false, 4)] {
         let total = sweep(&async |s, plan| {
             exercise(s, plan, async |fw| {
                 let cfg = Features {
                     sealed,
-                    diag: if wide { (9 << 22) | (2 << 12) } else { 0 },
+                    diag: if minor == 0 {
+                        0
+                    } else {
+                        (9 << 22) | (minor << 12)
+                    },
                     ..ModelConfig::default().features
                 };
                 s.with_device(|m, _| m.respond_with(move |cx, r| reply(cfg, cx, r)));
-                let found = Features::query(fw, s).await.map_err(kind)?;
+                // The SM8850 has the newer query and the choice of extent.
+                let found = if minor == 4 {
+                    Features::query_status(fw, s).await
+                } else {
+                    Features::query(fw, s).await
+                }
+                .map_err(kind)?;
                 assert_eq!(found, cfg);
                 let size = found.application_bytes();
                 let area = s.alloc(size, 4096);
@@ -65,6 +76,12 @@ fn monitor_conduit() {
                 if sealed {
                     let mut export = Shared::new(s.alloc(size + 4096, 4096), found).ok().unwrap();
                     for src in [Target::Monitor, Target::Applications] {
+                        let all = export.export_all(fw, s, src).await;
+                        if minor == 4 {
+                            assert_eq!(all.map_err(kind)?, ENVELOPE + 4);
+                        } else {
+                            assert_eq!(all, Err(Unsupported::Extent.into()));
+                        }
                         let n = export.export(fw, s, src).await.map_err(kind)?;
                         assert_eq!(n, ENVELOPE + 4);
                         let mut opaque = [0; ENVELOPE + 4];
@@ -86,6 +103,6 @@ fn monitor_conduit() {
             })
             .await
         });
-        println!("sealed={sealed} wide={wide} {total} monitor accesses");
+        println!("sealed={sealed} minor={minor} {total} monitor accesses");
     }
 }

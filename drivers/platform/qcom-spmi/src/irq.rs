@@ -4,7 +4,7 @@ use crate::{
     ctrl::read,
     regs::qpnp,
     regs::{ACC_ENABLE, IRQ_CLEAR, IRQ_STATUS, OWNER_ACC_STATUS},
-    wire,
+    wire::{self, Layout},
 };
 use gpio::Trigger;
 use hw::{Diag, Mmio, Sleep};
@@ -38,7 +38,7 @@ impl Irq {
         self.src
     }
 }
-impl<M: Mmio> Controller<M> {
+impl<M: Mmio, const C: usize> Controller<M, C> {
     // Serialize topology changes with the parent interrupt. A registration
     // left in this state by a failed operation blocks teardown and cannot
     // be published, even if the final enable actually reached the PMIC.
@@ -87,10 +87,7 @@ impl<M: Mmio> Controller<M> {
         if old != requested {
             return Err(Error::Device(Fault::IrqConfig));
         }
-        let m = self
-            .regs
-            .chnls
-            .window(wire::offset(apid, self.cfg.ee, false));
+        let m = self.pic_window(apid);
         m.write(IRQ_CLEAR, u32::from(mask));
         m.write(ACC_ENABLE, 1);
         if read(&m, ACC_ENABLE)? & 1 == 0 {
@@ -110,10 +107,7 @@ impl<M: Mmio> Controller<M> {
     pub async fn disable(&mut self, h: &(impl Sleep + Diag + ?Sized), src: Source) -> Result<()> {
         let (apid, mask) = self.begin(src)?;
         self.mask_line(h, src.page, mask).await?;
-        self.regs
-            .chnls
-            .window(wire::offset(apid, self.cfg.ee, false))
-            .write(IRQ_CLEAR, mask.into());
+        self.pic_window(apid).write(IRQ_CLEAR, mask.into());
         src.page.write(self, h, qpnp::LATCHED_CLR, &[mask]).await?;
         self.reserved[usize::from(apid)] &= !mask;
         Ok(())
@@ -147,7 +141,7 @@ impl<M: Mmio> Controller<M> {
     {
         let apid = self.check_irq(src)?;
         let mut one = Pic::empty(self);
-        one.push(apid, src.page, src.mask()?)?;
+        one.push(self.base + apid, src.page, src.mask()?)?;
         Ok(IrqHandle(one))
     }
     /// Snapshot all enabled sources for the parent handler. Choose `N`
@@ -159,17 +153,14 @@ impl<M: Mmio> Controller<M> {
     {
         self.ready()?;
         let mut pic = Pic::empty(self);
-        for (i, entry) in self.routes[..usize::from(self.cfg.channels)]
-            .iter()
-            .enumerate()
-        {
+        for (i, entry) in self.routes[..usize::from(self.count)].iter().enumerate() {
             let mask = self.reserved[i];
             if mask != self.armed[i] {
                 return Err(Error::Invalid(Invalid::State));
             }
             if mask != 0 {
                 let page = entry.ok_or(Error::Invalid(Invalid::State))?.page;
-                pic.push(i as u16, page, mask)?;
+                pic.push(self.base + i as u16, page, mask)?;
             }
         }
         Ok(pic)
@@ -200,12 +191,14 @@ pub struct Pic<M, const N: usize> {
     chnls: M,
     intr: M,
     ee: u8,
+    layout: Layout,
+    base: u16,
     generation: u64,
     routes: [Option<Route>; N],
     len: usize,
 }
 impl<M: Mmio, const N: usize> Pic<M, N> {
-    fn empty(c: &Controller<M>) -> Self
+    fn empty<const C: usize>(c: &Controller<M, C>) -> Self
     where
         M: Clone,
     {
@@ -213,6 +206,8 @@ impl<M: Mmio, const N: usize> Pic<M, N> {
             chnls: c.regs.chnls.clone(),
             intr: c.regs.intr.clone(),
             ee: c.cfg.ee,
+            layout: c.layout,
+            base: c.base,
             generation: c.generation,
             routes: [None; N],
             len: 0,
@@ -227,6 +222,10 @@ impl<M: Mmio, const N: usize> Pic<M, N> {
         self.len += 1;
         Ok(())
     }
+    #[inline]
+    fn window(&self, apid: u16) -> hw::Window<&M> {
+        self.chnls.window(self.layout.offset(apid, self.ee, false))
+    }
     /// Number of peripheral pages in this registration.
     #[must_use]
     pub const fn pages(&self) -> usize {
@@ -240,23 +239,25 @@ impl<M: Mmio, const N: usize> Pic<M, N> {
     /// a partial batch. linux: pmic_arb_chained_irq, periph_interrupt.
     #[inline]
     pub fn take_irq(&self) -> Result<Batch<N>> {
-        let mut status = [0u32; wire::CHANNELS / 32];
-        let mut prev = status.len();
+        let mut listed = [false; N];
+        let mut group = None;
         let mut reported = false;
         let routes = || self.routes[..self.len].iter().flatten();
-        for r in routes() {
-            let (index, select) = wire::summary(r.apid);
-            if index != prev {
+        for (r, listed) in routes().zip(&mut listed) {
+            let (index, select) = wire::bus_summary(r.apid, self.base);
+            let status = match group {
+                Some((i, status)) if i == index => status,
                 // All 32 bits are valid here. ACC_ENABLE and IRQ_STATUS
                 // have reserved bits and disambiguate surprise removal.
-                status[index] = self.intr.read(
+                _ => self.intr.read(
                     OWNER_ACC_STATUS
                         .at(index, 4)
-                        .at(usize::from(self.ee), 65536),
-                );
-                prev = index;
-            }
-            reported |= status[index] & select != 0;
+                        .at(usize::from(self.ee), self.layout.summary_ee),
+                ),
+            };
+            group = Some((index, status));
+            *listed = status & select != 0;
+            reported |= *listed;
         }
         let mut batch = Batch {
             pages: [None; N],
@@ -264,12 +265,11 @@ impl<M: Mmio, const N: usize> Pic<M, N> {
             generation: self.generation,
         };
         let mut used = 0;
-        for r in routes() {
-            let (index, select) = wire::summary(r.apid);
-            if reported && status[index] & select == 0 {
+        for (r, listed) in routes().zip(listed) {
+            if reported && !listed {
                 continue;
             }
-            let m = self.chnls.window(wire::offset(r.apid, self.ee, false));
+            let m = self.window(r.apid);
             if read(&m, ACC_ENABLE)? & 1 == 0 {
                 continue;
             }
@@ -280,8 +280,7 @@ impl<M: Mmio, const N: usize> Pic<M, N> {
             }
         }
         for r in batch.pages[..used].iter().flatten() {
-            let m = self.chnls.window(wire::offset(r.apid, self.ee, false));
-            m.write(IRQ_CLEAR, u32::from(r.mask));
+            self.window(r.apid).write(IRQ_CLEAR, u32::from(r.mask));
         }
         Ok(batch)
     }

@@ -40,7 +40,7 @@ pub const PAGES: [Peripheral; 7] = [PON, KEY, RTC, ALARM, MOTOR, THERMAL, SDAM];
 pub struct ModelConfig {
     /// Peripheral address in the fixture.
     pub addr: Peripheral,
-    /// Thermal page subtype, 8 for Gen1 or 9 for Gen2.
+    /// Thermal page subtype, 8 for Gen1, 9 for Gen2 or 0xc0 for Lite.
     pub thermal_type: u8,
     /// Digital major and minor revision.
     pub thermal_rev: u16,
@@ -133,7 +133,7 @@ impl Page {
         self.refresh_pin();
     }
     fn refresh_pin(&mut self) {
-        let modern = matches!(self.reg(5), 0x10 | 0x11);
+        let modern = matches!(self.reg(5), 0x10..=0x15);
         let mode = self.reg(0x40);
         let (dir, code, invert) = if modern {
             let output = self.reg(0x44);
@@ -176,6 +176,11 @@ impl Page {
     pub fn thermal_state(&mut self, code: u8) -> bool {
         if self.cfg.addr != THERMAL {
             return false;
+        }
+        if self.reg(5) == 0xc0 && code <= 1 {
+            // The Lite alarm only reports its interrupt level.
+            self.set(0x10, code);
+            return true;
         }
         let bits = match self.reg(5) {
             8 if code <= 3 => code,

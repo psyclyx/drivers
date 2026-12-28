@@ -3,9 +3,9 @@ use crate::{
     Fault, Features, Invalid, Result, Unsupported, Usb,
     error::access,
     regs::{
-        AO_QDSSTIMEVAL0, AO_QDSSTIMEVAL1, AO_TIMESTAMPCTRL, BAM, CSR_BYTECNTVAL, CSR_QDSSTIMEVAL0,
-        CSR_QDSSTIMEVAL1, CSR_STMEXTHWCTRL, CSR_TIMESTAMPCTRL, CSR_USBBAMCTRL, CSR_USBFLSHCTRL,
-        FLUSH, PERIOD,
+        AO_QDSSTIMEVAL0, AO_QDSSTIMEVAL1, AO_TIMESTAMPCTRL, BAM, CSR_ATID, CSR_BYTECNTVAL,
+        CSR_QDSSTIMEVAL0, CSR_QDSSTIMEVAL1, CSR_STMEXTHWCTRL, CSR_TIMESTAMPCTRL, CSR_USBBAMCTRL,
+        CSR_USBFLSHCTRL, FLUSH, PERIOD,
     },
     stream, wire,
 };
@@ -44,6 +44,7 @@ struct Routes {
     event: [Option<u32>; 4],
     counter: Option<u32>,
     usb: Option<Usb>,
+    ids: [u32; 8],
 }
 
 /// One platform CSR aperture.
@@ -116,6 +117,11 @@ impl<M: Mmio> Controller<M> {
                     self.events(h, bank as u8, v)?;
                 }
             }
+            for (i, bits) in routes.ids.into_iter().enumerate() {
+                if bits != 0 {
+                    self.admit_bits(h, i, bits, true)?;
+                }
+            }
             if let Some(n) = routes.counter {
                 self.counter(h, u64::from(n) * 8)?;
             }
@@ -170,6 +176,46 @@ impl<M: Mmio> Controller<M> {
             data(m, reg, value)?;
             r.event[i] = Some(value);
             Ok(())
+        })
+    }
+    /// Let a router accept a trace ID, or stop accepting it. Admit an ID
+    /// before its source starts and withdraw it once that has stopped and
+    /// drained. Stop withdraws the rest. Only for a main CSR whose routers
+    /// name an offset for this. linux: coresight_csr_set_etr_atid.
+    pub fn admit(
+        &mut self,
+        h: &(impl Barrier + Diag + ?Sized),
+        router: wire::Router,
+        id: coresight::TraceId,
+        on: bool,
+    ) -> Result<()> {
+        if self.state != State::Running {
+            return Err(Invalid::State.into());
+        }
+        if self.features.contains(Features::AO) {
+            return Err(Unsupported::Function.into());
+        }
+        let (word, bit) = router.bit(id);
+        self.admit_bits(h, word, bit, on)
+    }
+    fn admit_bits(
+        &mut self,
+        h: &(impl Barrier + Diag + ?Sized),
+        word: usize,
+        bits: u32,
+        on: bool,
+    ) -> Result<()> {
+        self.program(h, |m, r, _, _| {
+            let reg = CSR_ATID.at(word, 4);
+            let old = m.read(reg);
+            if on {
+                r.ids[word] |= bits;
+                data(m, reg, old | bits)
+            } else {
+                data(m, reg, old & !bits)?;
+                r.ids[word] &= !bits;
+                Ok(())
+            }
         })
     }
     /// Arm software USB delivery with sources idle and the ETR running.
@@ -296,6 +342,7 @@ impl<M: Mmio> Controller<M> {
     fn quiesce(&mut self, h: &(impl Barrier + Diag + ?Sized)) -> Result<()> {
         if self.touched_usb
             || self.routes.counter.is_some()
+            || self.routes.ids != [0; 8]
             || self.previous.iter().any(Option::is_some)
         {
             self.program(h, |m, r, old, touched| {
@@ -304,6 +351,12 @@ impl<M: Mmio> Controller<M> {
                 }
                 if r.counter.is_some() {
                     data(m, CSR_BYTECNTVAL, 0)?;
+                }
+                for (i, bits) in r.ids.iter().enumerate() {
+                    if *bits != 0 {
+                        let reg = CSR_ATID.at(i, 4);
+                        data(m, reg, m.read(reg) & !bits)?;
+                    }
                 }
                 for (i, v) in old.iter().enumerate() {
                     if let Some(value) = v {

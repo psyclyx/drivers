@@ -232,6 +232,7 @@ impl<F: FnMut(Reg<u32>, u32)> List<F> {
 // The same stream is used for CPU programming and BAM descriptors.
 pub(crate) fn program(
     pair: u8,
+    key_index: bool,
     op: Operation<'_>,
     layout: Layout,
     put: impl FnMut(Reg<u32>, u32),
@@ -242,6 +243,10 @@ pub(crate) fn program(
         r::CRYPTO_CONFIG_REG,
         wire::config(pair, false).ok_or(crate::Invalid::Pipe(pair))?,
     );
+    if key_index {
+        // Another pair can leave its slot behind.
+        list.write(r::CRYPTO_KM_KEY_INDEX, 0);
+    }
     list.write(r::CRYPTO_SEG_SIZE_REG, layout.total);
     let hardware = match op {
         Operation::Cipher(c) => {

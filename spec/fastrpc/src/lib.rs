@@ -23,7 +23,10 @@ pub mod service;
 pub use memory::{
     ALIGN, Argument, COUNTERS, CRCS, Descriptor, Layout, Offsets, PAGE, Page, RELEASES, Space,
 };
-pub use message::{Context, EXTENDED, HEADER, Invocation, LEGACY, NOTIFY, Reply, Signal};
+pub use message::{
+    Context, EXTENDED, HEADER, Incoming, Invocation, LEGACY, NOTIFY, Process, Reply, SIGNAL,
+    SIGNALS, Signal, signal,
+};
 /// FastRPC GLINK service name.
 pub const CHANNEL: &[u8] = b"fastrpcglink-apps-dsp";
 /// FastRPC SMD service name.
@@ -60,20 +63,24 @@ pub enum Protocol {
     Downstream,
     /// Linux misc fastrpc, eight-bit context index.
     Mainline,
+    /// Qualcomm dsp-kernel module of the SM8850. Contexts and metadata of
+    /// `Downstream`, service calls close to `Mainline`, process states and
+    /// signals.
+    Modern,
 }
 
 impl Protocol {
     /// Number of slots encodable in the context index.
     pub const fn slots(self) -> u16 {
         match self {
-            Self::Downstream => 1024,
+            Self::Downstream | Self::Modern => 1024,
             Self::Mainline => 256,
         }
     }
     /// Value placed in shared memory to complete a polled call.
     pub const fn poll_word(self) -> u32 {
         match self {
-            Self::Downstream => 0xabbc_cdde,
+            Self::Downstream | Self::Modern => 0xabbc_cdde,
             Self::Mainline => 0x000d_ecaf,
         }
     }

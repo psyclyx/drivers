@@ -1,6 +1,6 @@
 //! Process-group method numbers, lengths and utility payloads.
 use fastrpc::{
-    Page, Protocol, Scalars,
+    Error, Page, Protocol, Scalars,
     service::{Attributes, Call, Create, Input, Mapping, Mode, Pages, Request, initial_bytes},
 };
 const DOWN: Protocol = Protocol::Downstream;
@@ -171,4 +171,31 @@ fn allocation_bounds() {
     for n in [0, 256] {
         assert!(Call::new(DOWN, 7, Request::Capabilities(n)).is_err());
     }
+}
+#[test]
+fn modern_process_calls() {
+    const NEW: Protocol = Protocol::Modern;
+    const MIB: u32 = 1 << 20;
+    let none = Attributes::NONE;
+    assert_eq!(initial_bytes(NEW, 0, none), Ok(5 * MIB));
+    assert_eq!(initial_bytes(NEW, 5 * MIB, none), Ok(20 * MIB));
+    assert!(initial_bytes(NEW, 5 * MIB + 1, none).is_err());
+    let trusted = Attributes::UNSIGNED | Attributes::SYSTEM_UNSIGNED;
+    assert!(initial_bytes(NEW, 0, trusted).is_ok());
+    assert!(initial_bytes(DOWN, 0, trusted).is_err());
+    assert!(initial_bytes(MAIN, 0, trusted).is_err());
+    let create = Create {
+        name: 5,
+        image: 100,
+        heap: Page::new(4096, u64::from(5 * MIB)).unwrap(),
+        attributes: trusted,
+        signature: 7,
+    };
+    let call = Call::new(NEW, 2, Request::Create(create)).unwrap();
+    assert_eq!(call.scalars().0, 0x0704_0000);
+    // The process releases itself, the root process does the rest.
+    assert_eq!(call.client(), 0);
+    let release = Call::new(NEW, 2, Request::Release).unwrap();
+    assert_eq!((release.client(), release.scalars().0), (2, 0x0101_0000));
+    assert_eq!(Call::new(NEW, 2, Request::ReleaseHeap), Err(Error::Service));
 }

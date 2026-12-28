@@ -1,0 +1,26 @@
+[package]
+name = "pure-qcom-crm-model"
+description = "Resource manager model for pure-qcom-crm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_crm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-crm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-crm.workspace = true
+
+[dev-dependencies]
+rpmh.workspace = true
+
+[lints]
+workspace = true

@@ -10,6 +10,11 @@ calls for 64-bit hosts. Linux sources include
 | --- | --- | --- | --- |
 | Downstream | 10-bit slot, asynchronous job bit, 48-bit sequence | 40 bytes per argument plus releases, CRCs, poll word and 12 performance fields | Original or v2 reply, early response and poll word |
 | Mainline | 8-bit slot and 48-bit sequence | Same prefix through poll word | Original response or optional polling |
+| Modern | As downstream | As downstream | As downstream, plus process states and signals |
+
+`Modern` is the `dsp-kernel` module of the SM8850. Process creation takes
+four arguments and images up to 5 MiB, protected heaps are gone, and
+`Incoming` also decodes process states and the 8-byte signals.
 
 `Scalars` encodes method, attribute and four argument counts.
 `Invocation` and `Reply` operate on complete RPMsg packets. Use
@@ -20,6 +25,7 @@ Version two scheduling and early indications can arrive before completion.
 `Layout` computes byte offsets for the three argument tables.
 `Page` checks aligned nonempty ranges and representable exclusive ends.
 `Space::Bank` requires the complete IOVA extent to fit below 4 GiB.
+`Space::Wide` has the bank from bit 56 up, for `qcom,dsp-iova-format`.
 `Descriptor` represents the physical record, page list and argument
 union. Keep private copies of all lengths and extents. Never dereference a
 peer-controlled alias. The 4 KiB page and 128-byte inline alignment
@@ -32,8 +38,8 @@ The host authorizes process flags, binds memory and supplies name and
 image bytes. The codec operates entirely on integers and byte slices.
 It performs no assignments, allocation or I/O.
 
-15 native and Miri tests cover exact messages, truncated inputs, page
+18 native and Miri tests cover exact messages, truncated inputs, page
 boundaries, untrusted replies, metadata offsets and service payloads.
-Seven Kani harnesses cover scalar packing, argument bounds, context
+Eight Kani harnesses cover scalar packing, argument bounds, context
 identity, stale responses, page containment and bank tagging. These
 checks use synthetic inputs without a running remote DSP.

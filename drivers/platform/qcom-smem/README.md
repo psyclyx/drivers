@@ -21,6 +21,11 @@ metadata, while clients are responsible for payload ownership, barriers
 and cache maintenance. No lock is held across an await. Stop clients
 before resetting SMEM and rediscover their items after restart.
 
+A processor that crashes while it holds the mutex keeps it. After its
+shutdown, `bust` with its host number takes the mutex away from it and from
+nobody else. Up to 30 hosts have partitions, as on the SM8850, where the
+SoCCP is number 19 and the DCP number 22. That use is model-only.
+
 ## Linux references
 
 LineageOS OnePlus SM4350 revision
@@ -29,6 +34,8 @@ LineageOS OnePlus SM4350 revision
 - `drivers/soc/qcom/smem.c` for SBL versions, partition discovery,
   global and private allocation, item lookup and free space.
 - `drivers/hwspinlock/qcom_hwspinlock.c` for the TCSR owner protocol.
+- `qcom_smem_bust_hwspin_lock_by_host` and `SMEM_HOST_COUNT` in `smem.c` of
+  the OnePlus SM8850 kernel.
 
 ## Verification
 

@@ -17,6 +17,8 @@ hw::flags! {
         SHUTDOWN_ACK = 5, "shutdown-ack";
         /// Remote disabled memory dumps.
         DUMP_DISABLED = 6, "ramdump-disable";
+        /// Answer to a ping.
+        PONG = 7, "pong";
     }
 }
 
@@ -37,6 +39,8 @@ pub struct Lines {
     pub shutdown_ack: u32,
     /// Dump disabled inputs.
     pub dump_disabled: u32,
+    /// Ping answer inputs.
+    pub pong: u32,
 }
 
 impl Lines {
@@ -52,6 +56,7 @@ impl Lines {
             (self.stop_ack, Signals::STOP_ACK),
             (self.shutdown_ack, Signals::SHUTDOWN_ACK),
             (self.dump_disabled, Signals::DUMP_DISABLED),
+            (self.pong, Signals::PONG),
         ] {
             if pins & mask != 0 {
                 out |= signal;
@@ -68,6 +73,7 @@ impl Lines {
             | self.stop_ack
             | self.shutdown_ack
             | self.dump_disabled
+            | self.pong
     }
 }
 /// Per-subsystem sideband. A receiver returns each observed edge once.
@@ -84,6 +90,10 @@ pub trait Sideband {
     /// Apply a masked write of the caller-configured force-stop output.
     fn force_stop<H: Barrier + ?Sized>(&mut self, h: &H, asserted: bool)
     -> Result<(), Self::Error>;
+    /// Set the ping output. None without one.
+    fn ping<H: Barrier + ?Sized>(&mut self, _: &H, _: bool) -> Option<Result<(), Self::Error>> {
+        None
+    }
 }
 /// Software latch for IRQs collected by an outer dispatcher. No direct
 /// force-stop output is available in this configuration.
@@ -107,6 +117,7 @@ pub struct Smp2p<T> {
     port: T,
     inputs: Lines,
     output: u32,
+    ping: u32,
     local: Signals,
 }
 impl<T> Smp2p<T> {
@@ -117,8 +128,14 @@ impl<T> Smp2p<T> {
             port,
             inputs,
             output,
+            ping: 0,
             local: Signals::NONE,
         }
+    }
+    /// Name the ping output in the same entry.
+    pub const fn with_ping(mut self, output: u32) -> Self {
+        self.ping = output;
+        self
     }
     /// Latch independent physical IRQs such as the watchdog.
     pub fn latch(&mut self, signals: Signals) {
@@ -146,5 +163,13 @@ impl<T: ipc::Signals> Sideband for Smp2p<T> {
             .update(h, self.output, if on { self.output } else { 0 })
             .map_err(|e| e.bus_kind())?;
         Ok(())
+    }
+    fn ping<H: Barrier + ?Sized>(&mut self, h: &H, on: bool) -> Option<Result<(), Self::Error>> {
+        (self.ping != 0).then(|| {
+            self.port
+                .update(h, self.ping, if on { self.ping } else { 0 })
+                .map(|_| ())
+                .map_err(|e| e.bus_kind())
+        })
     }
 }

@@ -193,3 +193,36 @@ impl Plan<'_> {
         Ok(layout)
     }
 }
+
+/// FORMAT_VERSION_1.
+pub const SPR_VERSION: u32 = 1;
+/// Record ID of the system register list of the first of eight CPUs.
+pub const SPR_CPU0: u32 = 0x1f0;
+
+/// Fill the record of one CPU with the system registers firmware saves for
+/// it. Firmware defines the numbers, zero ends the list. Returns the byte
+/// offset of the results, two words each. A rejected list leaves the record
+/// intact. linux: reset_sprs_dump_table, spr_config_store
+pub fn special(d: &mut impl DmaBuffer, registers: &[u32]) -> Result<u32> {
+    if registers.contains(&0) {
+        return Err(Invalid::Command.into());
+    }
+    let count = u32::try_from(registers.len()).map_err(|_| Invalid::Size)?;
+    let output = add(mul(count, 4)?, (FIRST + 2) * 4)?;
+    let end = add(output, mul(count, 8)?)?;
+    if d.len() <= end as usize || !d.len().is_multiple_of(4) {
+        return Err(Invalid::Capacity.into());
+    }
+    d.zero(0, output as usize);
+    d.write_u32_le(0, MAGIC);
+    d.write_u32_le(4, SPR_VERSION);
+    d.write_u32_le(8, FIRST + 1);
+    d.write_u32_le(12, output);
+    for (i, r) in registers.iter().enumerate() {
+        d.write_u32_le((FIRST as usize + 1 + i) * 4, *r);
+    }
+    for at in (output as usize..d.len()).step_by(4) {
+        d.write_u32_le(at, 0xdede_dede);
+    }
+    Ok(output)
+}

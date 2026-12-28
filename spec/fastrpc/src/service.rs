@@ -32,23 +32,37 @@ hw::flags! {
         SYSTEM = 5, "FASTRPC_MODE_SYSTEM_PROCESS";
         /// Privileged process.
         PRIVILEGED = 6, "FASTRPC_MODE_PRIVILEGED";
+        /// Unsigned process of a trusted caller, for [`Protocol::Modern`].
+        SYSTEM_UNSIGNED = 17, "FASTRPC_MODE_SYSTEM_UNSIGNED_PD";
     }
 }
 
 impl Attributes {
     /// Check all wire bits. The host must also authorize every requested attribute.
     pub const fn valid(self) -> bool {
-        self.0 & !0x7f == 0
+        self.0 & !0x2_007f == 0
+    }
+    /// As [`valid`](Self::valid), for one wire profile.
+    pub const fn supported(self, protocol: Protocol) -> bool {
+        self.valid()
+            && (matches!(protocol, Protocol::Modern) || !self.contains(Self::SYSTEM_UNSIGNED))
     }
 }
+/// Process image limit of [`Protocol::Modern`]. linux: `INIT_FILELEN_MAX`
+pub const MODERN_IMAGE_LIMIT: u32 = 5 * 1024 * 1024;
 const MIB: u32 = 1024 * 1024;
 /// Linux allocation size for the initial user process heap.
 pub fn initial_bytes(protocol: Protocol, image_bytes: u32, attrs: Attributes) -> Result<u32> {
-    if image_bytes > IMAGE_LIMIT || !attrs.valid() {
+    let limit = match protocol {
+        Protocol::Modern => MODERN_IMAGE_LIMIT,
+        _ => IMAGE_LIMIT,
+    };
+    if image_bytes > limit || !attrs.supported(protocol) {
         return Err(Error::Field);
     }
     let base = match protocol {
         Protocol::Mainline => 2,
+        Protocol::Modern => 5,
         Protocol::Downstream if attrs.contains(Attributes::UNSIGNED) => 5,
         Protocol::Downstream => 3,
     };
@@ -207,6 +221,8 @@ impl Call {
         let utilities = matches!(request, Request::Capabilities(_) | Request::CpuInfo(_));
         let handle = if utilities { UTILITIES } else { PROCESS };
         let (method, count, len, output) = match request {
+            // Gone from the method list.
+            Request::ReleaseHeap if protocol == Protocol::Modern => return Err(Error::Service),
             Request::Attach | Request::Release | Request::ReleaseHeap => {
                 words(&mut first, &[client]);
                 if request == Request::ReleaseHeap {
@@ -238,7 +254,7 @@ impl Call {
                 match (create.attributes.is_empty(), protocol) {
                     (true, _) => (6, 4, 24, 0),
                     (false, Protocol::Downstream) => (7, 6, 24, 0),
-                    (false, Protocol::Mainline) => (7, 4, 24, 0),
+                    (false, Protocol::Mainline | Protocol::Modern) => (7, 4, 24, 0),
                 }
             }
             Request::Static { name, heap } => {
@@ -309,7 +325,7 @@ impl Call {
             }
         };
         let scalars = Scalars::new(0, method, count, u8::from(output != 0), 0, 0)?;
-        let sender = if protocol == Protocol::Downstream && request == Request::Release {
+        let sender = if protocol != Protocol::Mainline && request == Request::Release {
             client
         } else {
             0

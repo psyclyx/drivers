@@ -136,6 +136,15 @@ impl Core {
             violations: 0,
         }
     }
+    /// Position of the aperture in the addresses of command elements.
+    fn window(&self) -> u32 {
+        self.cfg.base
+            & if self.cfg.version >> 24 > 5 {
+                0x0003_ffff
+            } else {
+                0x00ff_ffff
+            }
+    }
     fn value(&self, o: usize) -> u32 {
         if o == r::CRYPTO_VERSION_REG.offset {
             self.cfg.version
@@ -154,6 +163,11 @@ impl Core {
     }
     fn set(&mut self, o: usize, value: u32) -> bool {
         if hw::regmap::lookup(r::QCE, o).is_none() || !o.is_multiple_of(4) {
+            return false;
+        }
+        if o == r::CRYPTO_PWR_CTRL.offset && self.cfg.version >> 16 < 0x0509
+            || o == r::CRYPTO_KM_KEY_INDEX.offset && self.cfg.version >> 24 < 6
+        {
             return false;
         }
         if o == r::CRYPTO_STATUS_REG.offset {
@@ -175,7 +189,7 @@ impl Core {
             });
             // The configuration persists across the status workaround.
             self.registers
-                .retain(|&k, _| k == r::CRYPTO_CONFIG_REG.offset);
+                .retain(|&k, _| k == r::CRYPTO_CONFIG_REG.offset || k == r::CRYPTO_PWR_CTRL.offset);
         } else {
             self.registers.insert(o, value);
         }
@@ -265,11 +279,11 @@ impl Core {
 }
 impl Target for Core {
     fn read(&mut self, _: &mut Ctx, addr: u32) -> Option<u32> {
-        let offset = addr.checked_sub(self.cfg.base & 0x00ff_ffff)? as usize;
+        let offset = addr.checked_sub(self.window())? as usize;
         hw::regmap::lookup(r::QCE, offset).map(|_| self.value(offset))
     }
     fn write(&mut self, _: &mut Ctx, addr: u32, v: u32, mask: u32) -> bool {
-        let Some(o) = addr.checked_sub(self.cfg.base & 0x00ff_ffff) else {
+        let Some(o) = addr.checked_sub(self.window()) else {
             return false;
         };
         self.set(o as usize, self.value(o as usize) & !mask | v & mask)

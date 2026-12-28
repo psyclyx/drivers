@@ -183,3 +183,28 @@ fn switched_asids_never_meet_a_static_one() {
         }
     }
 }
+
+#[kani::proof]
+fn qtb_requests_stay_in_their_fields() {
+    use crate::Query;
+    let write: bool = kani::any();
+    let q = Query {
+        sid: kani::any(),
+        iova: kani::any(),
+        access: if write {
+            iommu::Access::Write
+        } else {
+            iommu::Access::Read
+        },
+        privileged: kani::any(),
+        instruction: kani::any(),
+    };
+    let [stream, kind, iova] = q.fields();
+    // Neither a secure stream nor another access domain or snoop mode.
+    assert_eq!(stream, u64::from(q.sid & 1023));
+    assert_eq!(kind & 7 == 1, write);
+    assert_eq!(kind & !(1 << 13 | 1 << 12 | 1), 1 << 3 | 4 << 8);
+    assert_eq!(kind & 1 << 13 != 0, q.privileged);
+    assert_eq!(kind & 1 << 12 != 0, q.instruction);
+    assert_eq!(iova, q.iova);
+}

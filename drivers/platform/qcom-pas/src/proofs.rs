@@ -47,6 +47,7 @@ fn decode_rising_irqs() {
         stop_ack: kani::any(),
         shutdown_ack: kani::any(),
         dump_disabled: kani::any(),
+        pong: kani::any(),
     };
     let pins: u32 = kani::any();
     let signals = lines.decode(pins);
@@ -73,4 +74,5 @@ fn decode_rising_irqs() {
         signals.contains(Signals::DUMP_DISABLED),
         pins & lines.dump_disabled != 0
     );
+    assert_eq!(signals.contains(Signals::PONG), pins & lines.pong != 0);
 }

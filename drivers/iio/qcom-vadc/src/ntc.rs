@@ -4,7 +4,7 @@
 //! adc_tm_scale_therm_voltage_100k{,_adc7}, therm_fwd_scale{,_adc7}.
 use crate::{
     Calibration, Channel, Fault, Generation, Invalid, Irq, Monitor, Result, Window,
-    scale::{Curve, Divider, Temperature, ratio_code, resistance},
+    scale::{Curve, Divider, RATIO, RATIO16, Temperature, ratio_code_of, resistance_of},
 };
 use hw::{Diag, Sleep};
 use spmi::Spmi;
@@ -52,6 +52,10 @@ pub enum Scale {
     /// Downstream ADC7 IIO and TM7 thermal ABI, 1024 units per degree.
     /// Use this for thresholds and readings expressed on that scale.
     Tm7Linux,
+    /// ADC5 Gen4 resistance with physical millidegrees Celsius.
+    Gen4,
+    /// The same on the downstream scale of [`Scale::Tm7Linux`].
+    Gen4Linux,
 }
 impl Scale {
     /// Transfer for a single conversion on the corresponding ADC.
@@ -60,23 +64,31 @@ impl Scale {
             Self::Tm5 => Temperature::Thermistor(points::ADC5),
             Self::Tm7 => Temperature::Ratio(points::ADC7, PULLUP),
             Self::Tm7Linux => Temperature::Ratio(points::ADC7_LINUX, PULLUP),
+            Self::Gen4 => Temperature::Ratio16(points::ADC7, PULLUP),
+            Self::Gen4Linux => Temperature::Ratio16(points::ADC7_LINUX, PULLUP),
         }
     }
     fn curve(self) -> Curve<'static> {
         match self {
             Self::Tm5 => points::TM5,
-            Self::Tm7 => points::ADC7,
-            Self::Tm7Linux => points::ADC7_LINUX,
+            Self::Tm7 | Self::Gen4 => points::ADC7,
+            Self::Tm7Linux | Self::Gen4Linux => points::ADC7_LINUX,
+        }
+    }
+    const fn full(self) -> u16 {
+        match self {
+            Self::Gen4 | Self::Gen4Linux => RATIO16,
+            _ => RATIO,
         }
     }
     /// Convert a latched comparator sample, retaining TM5 precision.
     pub fn temperature(self, code: u16) -> Result<i32> {
-        if code > 0x7fff {
+        if code > 0x7fff && self.full() == RATIO {
             return Err(Fault::Data.into());
         }
         let value = match self {
             Self::Tm5 => Divider::UNITY.voltage(code)?.cast_unsigned(),
-            Self::Tm7 | Self::Tm7Linux => resistance(code, PULLUP)?,
+            _ => resistance_of(code, PULLUP, self.full())?,
         };
         Ok(self.curve().temperature(value))
     }
@@ -84,7 +96,7 @@ impl Scale {
         let value = self.curve().threshold(temp).map_err(|_| Invalid::Window)?;
         let code = match self {
             Self::Tm5 => Divider::UNITY.code(value)?,
-            Self::Tm7 | Self::Tm7Linux => ratio_code(value, PULLUP)?,
+            _ => ratio_code_of(value, PULLUP, self.full())?,
         };
         // The inverse rounds toward the cold knot, then the ADC floors
         // the code. Check the quantized sample in the requested direction.
@@ -140,10 +152,16 @@ impl Trips {
     /// Map the bounds to the opposite voltage comparators. Reject trips
     /// beyond the table or a window which collapses after quantization.
     pub fn window(self) -> Result<Window> {
+        let window = self.resolve()?;
+        window.encode()?;
+        Ok(window)
+    }
+    /// The same without the limits of the TM5 and TM7 registers.
+    pub(crate) fn resolve(self) -> Result<Window> {
         if matches!((self.cold,self.hot),(Some(cold),Some(hot)) if cold>=hot) {
             return Err(Invalid::Window.into());
         }
-        let window = Window {
+        Ok(Window {
             low: self
                 .hot
                 .map(|t| self.scale.threshold(t, true))
@@ -153,9 +171,7 @@ impl Trips {
                 .map(|t| self.scale.threshold(t, false))
                 .transpose()?,
             interval: self.interval,
-        };
-        window.encode()?;
-        Ok(window)
+        })
     }
 }
 impl Monitor {

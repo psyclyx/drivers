@@ -31,11 +31,42 @@ pub enum Trip {
     /// A setpoint or path write failed.
     Command,
 }
-/// Battery reading. The firmware reports the pack as its gauge sees it.
+/// Highest voltage a caller may allow for one cell. The vendor uses the same
+/// 5 V to divide a pack voltage, `BATT_VOL_MAX_MV`. A charge
+/// limit for two or more cells in series is above it, so it cannot pass for
+/// a cell limit.
+pub const MAX_CELL_UV: u32 = 5_000_000;
+/// Voltage limit of one cell. The firmware reports the highest cell, not the
+/// pack: `oplus_chg_pps.c` and `oplus_chg_ufcs.c` multiply the reading by the
+/// cell count to get the pack, and `oplus_chg_comm.c` compares it directly
+/// with float voltages near 4.5 V.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CellVoltage(u32);
+impl CellVoltage {
+    /// Limit per cell in uV.
+    pub const fn cell(uv: u32) -> Result<Self> {
+        if uv == 0 || uv > MAX_CELL_UV {
+            return Err(Error::Invalid(Invalid::CellVoltage(uv)));
+        }
+        Ok(Self(uv))
+    }
+    /// Limit of a pack in uV with its cells in series.
+    pub const fn pack(uv: u32, cells: u32) -> Result<Self> {
+        match uv.checked_div(cells) {
+            Some(cell) => Self::cell(cell),
+            None => Err(Error::Invalid(Invalid::Limits)),
+        }
+    }
+    /// Limit per cell in uV.
+    pub const fn uv(self) -> u32 {
+        self.0
+    }
+}
+/// Battery reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Telemetry {
-    /// Voltage in uV.
-    pub uv: u32,
+    /// Highest cell voltage in uV.
+    pub cell_uv: u32,
     /// Current in uA. The sign convention belongs to the firmware.
     pub ua: i32,
     /// Temperature in 0.01 degrees Celsius.
@@ -45,8 +76,8 @@ pub struct Telemetry {
 /// charge curve that still applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Protection {
-    /// Highest battery voltage in uV, in the gauge's own terms.
-    pub max_uv: u32,
+    /// Highest cell voltage.
+    pub max_cell: CellVoltage,
     /// Highest battery current magnitude in uA.
     pub max_ua: u32,
     /// Coldest allowed battery in 0.01 degrees Celsius.
@@ -64,17 +95,17 @@ impl Protection {
         let window = NO_SENSOR < self.min_temperature
             && self.min_temperature < self.max_temperature
             && self.max_temperature < HOTTEST;
-        if self.max_uv == 0 || self.max_ua == 0 || !window {
+        if self.max_ua == 0 || !window {
             return Err(Error::Invalid(Invalid::Limits));
         }
         Ok(self)
     }
     /// Compare a reading with the limits.
     pub const fn check(&self, t: Telemetry) -> core::result::Result<(), Trip> {
-        if t.uv == 0 || t.temperature <= NO_SENSOR || t.temperature >= HOTTEST {
+        if t.cell_uv == 0 || t.temperature <= NO_SENSOR || t.temperature >= HOTTEST {
             return Err(Trip::Telemetry);
         }
-        if t.uv > self.max_uv {
+        if t.cell_uv > self.max_cell.uv() {
             return Err(Trip::BatteryVoltage);
         }
         if t.ua.unsigned_abs() > self.max_ua {

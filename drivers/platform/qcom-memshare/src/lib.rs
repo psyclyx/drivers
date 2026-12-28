@@ -141,7 +141,8 @@ impl Config {
 pub enum Owner {
     /// Memory accessible by the host.
     Host,
-    /// Memory assigned to the configured VM.
+    /// Memory assigned to the configured VM, and to the host as well for a
+    /// shared client.
     Remote,
 }
 

@@ -335,6 +335,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-adreno-gen8"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-adreno-gen8-model",
+ "pure-gpu",
+ "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-adreno-gen8-model"
+version = "0.1.0"
+dependencies = [
+ "pure-adreno-gen8",
+ "pure-hw",
+ "pure-iommu",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-adreno-model"
 version = "0.1.0"
 dependencies = [
@@ -1267,6 +1291,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-cmd-db"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-coresight"
 version = "0.1.0"
 dependencies = [
@@ -1546,6 +1578,29 @@ dependencies = [
  "pure-arm-sysreg-model",
  "pure-coresight-etm-model",
  "pure-coresight-trbe",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-coresight-uetm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-coresight",
+ "pure-coresight-uetm-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-coresight-uetm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-coresight",
+ "pure-coresight-uetm",
  "pure-hw",
  "pure-sim",
 ]
@@ -5752,6 +5807,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-aoss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-aoss-model",
+ "pure-qcom-ipcc",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-aoss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-hw",
+ "pure-qcom-aoss",
+ "pure-qcom-ipcc",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-apr"
 version = "0.1.0"
 dependencies = [
@@ -6053,6 +6135,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-crm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-crm-model",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-crm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-crm",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-csid"
 version = "0.1.0"
 dependencies = [
@@ -6076,6 +6181,29 @@ dependencies = [
  "pure-csi2",
  "pure-hw",
  "pure-qcom-csid",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-csid1080"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-csid1080-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-csid1080-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-csid1080",
  "pure-sim",
 ]
 
@@ -6267,6 +6395,33 @@ dependencies = [
  "pure-qcom-eud",
  "pure-scm",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-eusb2-repeater"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-eusb2-repeater-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-eusb2-repeater-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-eusb2-repeater",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
 ]
 
 [[package]]
@@ -6476,6 +6631,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-hv-haptics"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-hv-haptics-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-soundwire",
+ "pure-soundwire-model",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-hv-haptics-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-hv-haptics",
+ "pure-sim",
+ "pure-soundwire-model",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-hwkm"
 version = "0.1.0"
 dependencies = [
@@ -6563,6 +6748,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-icc-rpmh"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-probe",
+ "pure-qcom-icc-rpmh-model",
+ "pure-qcom-rpmh-rsc-model",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icc-rpmh-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-qcom-icc-rpmh",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ice"
 version = "0.1.0"
 dependencies = [
@@ -6625,6 +6840,27 @@ dependencies = [
  "pure-qcom-icnss",
  "pure-qmi",
  "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-icp-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-icp",
  "pure-sim",
 ]
 
@@ -6707,6 +6943,47 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-qcom-ipcc",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ipclite"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-ipclite-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ipclite-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-ipclite",
+]
+
+[[package]]
+name = "pure-qcom-jpeg"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cdm",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-jpeg-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-jpeg-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-jpeg",
  "pure-sim",
 ]
 
@@ -7035,6 +7312,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pdc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-pdc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pdc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-pdc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-pdphy"
 version = "0.1.0"
 dependencies = [
@@ -7123,6 +7421,33 @@ dependencies = [
  "pure-qcom-pmic-glink",
  "pure-sim",
  "pure-ucsi-model",
+]
+
+[[package]]
+name = "pure-qcom-pmic-telemetry"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-pmic-telemetry-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-pmic-telemetry-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-pmic-telemetry",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
 ]
 
 [[package]]
@@ -7623,6 +7948,115 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-rpmh-regulator"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-qcom-rpmh-regulator-model",
+ "pure-qcom-rpmh-rsc-model",
+ "pure-regulator",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-regulator-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-qcom-rpmh-regulator",
+ "pure-regulator",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-rsc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rpmh-rsc-model",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-rsc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rpmh-rsc",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-stats"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rpmh-stats-model",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmh-stats-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-rpmh-stats",
+ "pure-rpmh",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmhcc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-qcom-rpmh-rsc-model",
+ "pure-qcom-rpmhcc-model",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpmhcc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-qcom-rpmhcc",
+ "pure-rpmh",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-scm"
 version = "0.1.0"
 dependencies = [
@@ -7886,6 +8320,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-smmu-proxy"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-smmu-proxy-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-smmu-proxy-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-smmu-proxy",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-smp2p"
 version = "0.1.0"
 dependencies = [
@@ -7917,6 +8374,31 @@ dependencies = [
  "pure-qcom-smem",
  "pure-qcom-smem-model",
  "pure-qcom-smp2p",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-spcom"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-spcom-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-spcom-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-spcom",
  "pure-sim",
 ]
 
@@ -8055,6 +8537,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-tfe1080"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cdm",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-tfe1080-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tfe1080-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-tfe1080",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-tlmm"
 version = "0.1.0"
 dependencies = [
@@ -8074,6 +8580,29 @@ dependencies = [
  "pure-gpio",
  "pure-hw",
  "pure-qcom-tlmm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tme"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-ipcc",
+ "pure-qcom-tme-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-tme-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-ipcc",
+ "pure-qcom-tme",
  "pure-sim",
 ]
 
@@ -8735,6 +9264,25 @@ name = "pure-rpmb-model"
 version = "0.1.0"
 dependencies = [
  "pure-rpmb",
+]
+
+[[package]]
+name = "pure-rpmh"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-rpmh-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rpmh-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cmd-db",
+ "pure-hw",
+ "pure-rpmh",
 ]
 
 [[package]]
@@ -9762,6 +10310,34 @@ dependencies = [
  "pure-hw",
  "pure-sim",
  "pure-thunderbolt",
+]
+
+[[package]]
+name = "pure-tof8806"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-sim",
+ "pure-tof8806-model",
+]
+
+[[package]]
+name = "pure-tof8806-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+ "pure-tof8806",
 ]
 
 [[package]]

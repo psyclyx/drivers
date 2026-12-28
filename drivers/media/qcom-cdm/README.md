@@ -1,6 +1,6 @@
 # pure-qcom-cdm
 
-Four-context Qualcomm camera command dispatcher v2.1.
+Four-context Qualcomm camera command dispatcher v2.1 and v2.2.
 
 ## Scope and Linux files covered
 
@@ -9,6 +9,13 @@ pending counts, tags and interrupt bits. `cam_cdm_hw_core.c` supplies
 core pause and reset, IRQ masks, FIFO setup, list publication,
 arbitration and completion. `cam_cdm_soc.c` supplies default depths.
 Instruction formats live in `pure-cdm`.
+
+`cam_cdm_hw_reg_2_2.h` is the same register file with a pause
+acknowledgment at 0x28 (`CAM_CDM_CAP_PAUSE_CORE`). The driver selects it
+from the version register. The five real-time dispatchers of SM8850 use
+this revision with `depths = [64, 0, 0, 0]` and, being
+`single-context-cdm`, no implicit wait. A core that never acknowledges a
+pause is reset anyway, as `cam_hw_cdm_pause_core` only warns.
 
 ## Layout and ownership
 
@@ -65,12 +72,12 @@ upload reads into AHB faults with the requested address captured.
 | Component | Tier | Evidence |
 | --- | --- | --- |
 | Fields and retirement | T3 | Three properties and four Kani harnesses cover descriptors, contexts, arena sizing, tag wrap and coalescing |
-| Control and dispatch | T2 | Ten scenarios exercise all contexts, queue pressure, delayed waits, composite events, indirect DMA, DMI, translation denial, bus faults, cancellation and invalid tickets |
+| Control and dispatch | T2 | Eleven scenarios exercise the pause of 2.2, all contexts, queue pressure, delayed waits, composite events, indirect DMA, DMI, translation denial, bus faults, cancellation and invalid tickets |
 | Integration | T2 | Three tests check `Send`, fence and sync audits and surprise removal across 178 accesses |
 
 On x86-64 debug with `NopHal`, `ZeroMmio` and `HostDma`, start, ticket
-wait, space wait, drain, recover and stop futures use 288, 344, 296,
-280, 288 and 288 B. `qcom_cdm_wasm_demo` runs all four contexts. The
+wait, space wait, drain, recover and stop futures use 312, 344, 296,
+280, 312 and 312 B. `qcom_cdm_wasm_demo` runs all four contexts. The
 Criterion target compiles a publish and retire cycle. No timings.
 
 ## Known gaps

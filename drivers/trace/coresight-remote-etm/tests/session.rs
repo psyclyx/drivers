@@ -1,6 +1,7 @@
 //! Session lifecycle, cancellation and endpoint retirement.
 use coresight_remote_etm::{
-    Action, Controller, Error, Fault, Invalid, LINUX, State, Wait, service,
+    Action, AssignEtr, AssignIds, Controller, Error, Fault, Invalid, LINUX, Owner, State, Wait,
+    service,
 };
 use coresight_remote_etm_model::{Fault as Inject, Model, ModelConfig};
 use hw::{
@@ -186,6 +187,85 @@ fn malformed() {
         .unwrap()
         .unwrap();
     assert_eq!(m.peer.service.changes, [true, false]);
+}
+const ROUTER: AssignEtr = AssignEtr {
+    etr: 1,
+    owner: Owner::Modem,
+    base: 0x8800_0000,
+    size: 0x0200_0000,
+};
+#[test]
+fn router_to_the_modem_and_back() {
+    let (mut c, mut m, h) = setup();
+    let ids = AssignIds {
+        name: b"modem-etm0",
+        ids: &[36],
+    };
+    h.run_within(ms(10), c.assign_router(&mut m, &h, ROUTER))
+        .unwrap()
+        .unwrap();
+    h.run_within(ms(10), c.assign_ids(&mut m, &h, ids))
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.state(), State::Idle);
+    h.run_within(ms(10), c.execute(&mut m, &h, Action::Start))
+        .unwrap()
+        .unwrap();
+    // Not while trace flows into it.
+    assert_eq!(c.begin_router(&h, ROUTER), Err(Invalid::State.into()));
+    assert_eq!(c.begin_ids(&h, ids), Err(Invalid::State.into()));
+    h.run_within(ms(10), c.execute(&mut m, &h, Action::Suspend))
+        .unwrap()
+        .unwrap();
+    let back = AssignEtr {
+        owner: Owner::Apps,
+        ..ROUTER
+    };
+    m.inject(Inject::Reject(3));
+    assert!(matches!(
+        h.run_within(ms(10), c.assign_router(&mut m, &h, back))
+            .unwrap(),
+        Err(Error::Device(Fault::Rejected(_)))
+    ));
+    assert_eq!(c.state(), State::Suspended);
+    h.run_within(ms(10), c.assign_router(&mut m, &h, back))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.peer.service.routers, [ROUTER, back]);
+    assert_eq!(m.peer.service.ids, [(b"modem-etm0".to_vec(), vec![36])]);
+}
+#[test]
+fn a_router_nobody_confirmed() {
+    let (mut c, mut m, h) = setup();
+    assert!(
+        c.begin_ids(
+            &h,
+            AssignIds {
+                name: b"",
+                ids: &[1]
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(c.state(), State::Idle);
+    m.inject(Inject::Drop);
+    assert!(
+        h.run_within(ms(1), c.assign_router(&mut m, &h, ROUTER))
+            .is_none()
+    );
+    assert_eq!(c.state(), State::Changing);
+    assert!(c.disconnect(&h, server()));
+    assert_eq!(c.state(), State::Unknown);
+    let mut fresh = Model::default();
+    c.bind(&h, server()).unwrap();
+    assert_eq!(c.begin_router(&h, ROUTER), Err(Invalid::State.into()));
+    h.run_within(ms(10), c.execute(&mut fresh, &h, Action::Stop))
+        .unwrap()
+        .unwrap();
+    h.run_within(ms(10), c.assign_router(&mut fresh, &h, ROUTER))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.peer.service.routers, [ROUTER]);
 }
 #[test]
 fn futures() {

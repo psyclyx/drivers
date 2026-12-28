@@ -165,12 +165,14 @@ fn write(d: &mut impl DmaBuffer, base: u32, at: usize, reg: Reg<u32>, value: u32
 fn commands(
     d: &mut impl DmaBuffer,
     base: u32,
-    pair: u8,
+    cfg: &Config,
+    id: Detected,
     op: Operation<'_>,
     req: Requirements,
 ) -> Result<usize> {
     let mut bytes = 0;
-    command::program(pair, op, req.layout, |r, v| {
+    let base = base & id.command_mask();
+    command::program(cfg.pair, cfg.key_index, op, req.layout, |r, v| {
         if bytes < wire::UNLOCK {
             write(d, base, bytes, r, v);
         }
@@ -179,13 +181,12 @@ fn commands(
     if bytes > wire::UNLOCK {
         return Err(Invalid::Capacity.into());
     }
-    write(
-        d,
-        base,
-        wire::UNLOCK,
-        r::CRYPTO_CONFIG_REG,
-        r::CRYPTO_CONFIG_RESET,
-    );
+    let (reg, value) = if id.auto_shutdown() {
+        (r::CRYPTO_PWR_CTRL, r::CRYPTO_AUTO_SHUTDOWN_EN)
+    } else {
+        (r::CRYPTO_CONFIG_REG, r::CRYPTO_CONFIG_RESET)
+    };
+    write(d, base, wire::UNLOCK, reg, value);
     if req.delayed {
         let mut pos = wire::NULL;
         command::null(|r, v| {
@@ -201,6 +202,7 @@ fn commands(
 pub(crate) fn build(
     d: &mut impl DmaBuffer,
     cfg: &Config,
+    id: Detected,
     job: Job<'_>,
     req: Requirements,
     scratch: &mut [Descriptor],
@@ -219,7 +221,7 @@ pub(crate) fn build(
         d.write_u32_le(wire::NULL_RESULT + 96, u32::MAX);
     }
     if let Port::Bam { base } = cfg.port {
-        let n = commands(d, base, cfg.pair, job.operation, req)?;
+        let n = commands(d, base, cfg, id, job.operation, req)?;
         input.internal(0, n, Flags::CMD | Flags::LOCK)?;
     }
     let end = Flags::EOT | Flags::NWD;
@@ -274,15 +276,21 @@ pub(crate) fn direct(
     job: Job<'_>,
     layout: Layout,
 ) -> Result<()> {
-    command::program(cfg.pair, job.operation, layout, |reg, value| {
-        if reg == r::CRYPTO_GOPROC_REG || reg == r::CRYPTO_GOPROC_QC_KEY_REG {
-            b.fence(Fence::DmaWrite);
-        }
-        m.write(reg, value);
-        if reg == r::CRYPTO_CONFIG_REG {
-            b.fence(Fence::Full);
-        }
-    })
+    command::program(
+        cfg.pair,
+        cfg.key_index,
+        job.operation,
+        layout,
+        |reg, value| {
+            if reg == r::CRYPTO_GOPROC_REG || reg == r::CRYPTO_GOPROC_QC_KEY_REG {
+                b.fence(Fence::DmaWrite);
+            }
+            m.write(reg, value);
+            if reg == r::CRYPTO_CONFIG_REG {
+                b.fence(Fence::Full);
+            }
+        },
+    )
 }
 pub(crate) fn space(engine: &impl bam::Engine, req: Requirements) -> Result<()> {
     if engine.free(Pipe::Consumer) < req.consumer || engine.free(Pipe::Producer) < req.producer {

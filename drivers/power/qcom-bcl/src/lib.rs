@@ -1,11 +1,12 @@
 //! # pure-qcom-bcl
 //!
-//! Qualcomm PMIC5 battery current limiter.
+//! Qualcomm PMIC5 battery current limiter and its revision 5.
 //!
 //! ## Layers
 //!
 //! [`wire`] contains signed current, ADC voltage, comparator and
 //! threshold conversions. [`Controller`] services one SPMI page.
+//! [`v5::Monitor`] does so for digital revision 5 of the SM8850 PMICs.
 //! [`soc::Monitor`] tracks the separate battery depletion trip.
 //!
 //! ## Who owns what
@@ -48,9 +49,10 @@ pub mod input;
 mod proofs;
 pub mod regs;
 pub mod soc;
+pub mod v5;
 pub mod wire;
 pub use ctrl::{Config, Controller, Detected, Event, Reading, Snapshot, State};
-pub use error::{Error, Fault, Invalid, Result};
+pub use error::{Error, Fault, Invalid, Result, Unsupported};
 pub use input::{Input, Level, Measurement, VoltageTrip};
 pub use wire::{CurrentTrip, Limits, Range, Scale, VoltageTrips};
 /// Diagnostic name.

@@ -1,6 +1,6 @@
 # pure-qcom-qce
 
-Qualcomm QCE v5.3 and later 5.x engines, following
+Qualcomm QCE v5.3 to 6.x engines, following
 [qce50.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/crypto/msm/qce50.c),
 [qcryptohw_50.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/crypto/msm/qcryptohw_50.h)
 and the CCM formatting in
@@ -41,6 +41,21 @@ Reset the core and pair before reuse if the controller enters
 `NeedsReset`. Synchronize and erase private output on authentication
 failure. The controller scrubs its workspace after completion or stop.
 Never trace production traffic.
+
+## SM8850
+
+Use `Config::SM8850` for `qcom,qcedev@1de0000` (pair 2, version 6). It
+follows `crypto-qti/qce50.c` of `securemsm-kernel` in the
+[SM8850 modules](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850-modules).
+Command elements carry 18 address bits, the core gates its own clocks
+from version 5.9, and each request selects slot 0 of the pipe key table.
+The clocks belong to the firmware, so `qcom-ce-power` is only needed for
+the interconnect vote.
+
+Known gaps: the content protection pipes and their key slots, the
+status registers 3 to 6 that explain key table errors, and the first
+SM8850 silicon (`TCSR_SOC_HW_VERSION` 0xa01b0100), whose descriptor FIFO
+needs padded lists. Do not use the driver on that revision.
 
 ## Verification
 

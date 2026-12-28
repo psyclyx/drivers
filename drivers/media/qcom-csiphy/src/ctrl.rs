@@ -107,7 +107,7 @@ impl<M: Mmio> Controller<M> {
     async fn reset<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         enter(h, &mut self.state, State::Resetting);
         self.read_lanes()?;
-        irq::masks(&self.regs, [0; 11]);
+        irq::masks(&self.regs, &irq::BANKS, [0; 11]);
         self.enable(h, 0).await?;
         self.active = 0;
         wait::delay(h, self.cfg.timeouts.drain).await;
@@ -116,7 +116,7 @@ impl<M: Mmio> Controller<M> {
         self.regs.write(r::CMN_CTRL0, 1);
         wait::delay(h, self.cfg.timeouts.reset).await;
         self.regs.write(r::CMN_CTRL0, 0);
-        irq::take(&self.regs)?;
+        irq::take(&self.regs, &irq::BANKS)?;
         self.read_lanes()?;
         Ok(())
     }
@@ -140,8 +140,8 @@ impl<M: Mmio> Controller<M> {
                 lanes::trios(&self.regs, h, &self.plan, self.cfg.timeouts.tune).await;
             }
         }
-        irq::take(&self.regs)?;
-        irq::masks(&self.regs, self.cfg.irqs);
+        irq::take(&self.regs, &irq::BANKS)?;
+        irq::masks(&self.regs, &irq::BANKS, self.cfg.irqs);
         self.confirm(lanes)
     }
 
@@ -158,7 +158,7 @@ impl<M: Mmio> Controller<M> {
             if e == Error::Gone {
                 enter(h, &mut self.state, State::Gone);
             } else {
-                irq::masks(&self.regs, [0; 11]);
+                irq::masks(&self.regs, &irq::BANKS, [0; 11]);
                 self.regs.write(r::LANE_ENABLE, 0);
                 enter(h, &mut self.state, State::Failed);
             }

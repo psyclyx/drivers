@@ -30,6 +30,7 @@
 //! | attach | new | csr_probe |
 //! | configure | start | csr_parse_of_data |
 //! | run | events, counter, usb, timestamp | coresight_csr_hwctrl_set, coresight_csr_set_byte_cntr, msm_qdss_csr_enable_bam_to_usb, timestamp_show |
+//! | run | admit | coresight_csr_set_etr_atid |
 //! | run | connect, reader, disconnect | usb_bypass_start, usb_read_work_fn, usb_bypass_stop |
 //! | stop | suspend, stop | msm_qdss_csr_disable_flush, msm_qdss_csr_disable_bam_to_usb |
 //! | recover | resume | restore owned routes after clock or power loss |
@@ -53,6 +54,6 @@ pub mod stream;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
-pub use wire::{Block, Features, Usb};
+pub use wire::{Block, Features, Router, Usb};
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-qdss";

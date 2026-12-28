@@ -83,6 +83,8 @@ pub enum Arbitration {
 pub struct Timeouts {
     /// Pause interval before issuing reset.
     pub pause: Duration,
+    /// Pause acknowledgment of a 2.2 core. Expiry does not fail the reset.
+    pub paused: Bound,
     /// Reset-done wait across all IRQ banks.
     pub reset: Bound,
     /// Publication ring space and command retirements.
@@ -93,6 +95,8 @@ impl Timeouts {
     /// kernel completions.
     pub const LINUX: Self = Self {
         pause: ms(1),
+        // CAM_CDM_PAUSE_CORE_US_TIMEOUT
+        paused: Bound::new(ms(10), us(50)),
         reset: Bound::new(ms(900), us(100)),
         list: Bound::new(ms(2000), us(100)),
     };
@@ -131,7 +135,11 @@ impl Config {
         {
             return Err(Invalid::Slot.into());
         }
-        for b in [self.timeouts.reset, self.timeouts.list] {
+        for b in [
+            self.timeouts.paused,
+            self.timeouts.reset,
+            self.timeouts.list,
+        ] {
             if b.poll.is_zero() && !b.limit.is_zero() {
                 return Err(Invalid::Interval.into());
             }

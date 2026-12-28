@@ -1,0 +1,23 @@
+[package]
+name = "pure-rpmh-model"
+description = "Recording RPMh endpoint for pure-rpmh clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rpmh_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-rpmh"
+
+[dependencies]
+hw.workspace = true
+cmd-db.workspace = true
+rpmh.workspace = true
+
+[lints]
+workspace = true
