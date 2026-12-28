@@ -173,6 +173,17 @@ impl<M: Mmio, B: DmaBuffer> Controller<M, B> {
             .transaction(h, || layout.free(&self.memory, target))
             .await
     }
+    /// Release the metadata lock if a crashed remote processor still holds
+    /// it. Halt the processor first. Metadata it was changing is checked
+    /// again by the next lookup.
+    /// linux: qcom_smem_bust_hwspin_lock_by_host, where the owner is the
+    /// host number plus one.
+    pub fn bust(&mut self, h: &(impl Diag + hw::Barrier + ?Sized), host: u16) -> Result<bool> {
+        if host == self.local || usize::from(host) >= HOSTS {
+            return Err(Error::Invalid(Invalid::Host));
+        }
+        self.lock.bust(h, u32::from(host) + 1)
+    }
     /// Borrow a single item for data-plane access without a metadata lock.
     #[inline]
     pub fn view(&mut self, item: Item) -> Result<View<'_, B>> {

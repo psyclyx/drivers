@@ -4,8 +4,10 @@
 use crate::{Error, Fault, Invalid, Result, Unsupported};
 use hw::DmaBuffer;
 
-/// Number of SMEM hosts in the SM4350 ABI.
-pub const HOSTS: usize = 14;
+/// Number of SMEM hosts. SM4350 stops at 14, SM8850 has a partition for
+/// the SoCCP at 19 and the DCP at 22.
+/// linux: SMEM_HOST_COUNT.
+pub const HOSTS: usize = 30;
 /// Two global host IDs designate a v12 global partition.
 pub const GLOBAL: u16 = 0xfffe;
 /// Maximum number of items without an SIII extension.
@@ -50,7 +52,7 @@ pub struct Info {
     /// Exclusive item ID limit.
     pub items: u16,
     /// Bitmap of private peer partitions.
-    pub private: u16,
+    pub private: u32,
 }
 
 #[derive(Debug, Copy, Clone)]
