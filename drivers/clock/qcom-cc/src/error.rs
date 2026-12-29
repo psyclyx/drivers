@@ -80,8 +80,5 @@ hw::errors! {
     }
 }
 pub(crate) fn supply(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Voltage(k)),
-    }
+    Error::from_bus(e, Fault::Voltage)
 }

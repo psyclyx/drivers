@@ -1,7 +1,7 @@
 //! Booker CI node identity and paired-register access through the
 //! Samsung register service. linux: read_bci_reg, write_bci_reg.
 use crate::{Error, Fault, Result, regs};
-use hw::{Reg, error::BusError};
+use hw::Reg;
 use smccc::{Monitor, exynos::Access};
 /// Error record security state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,10 +120,9 @@ impl Node {
 pub(crate) use arm_ci::address;
 #[inline]
 fn call(s: &mut (impl Monitor + ?Sized), op: Access) -> Result<u32> {
-    let result = s.invoke(op.frame()).map_err(|e| match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    })?;
+    let result = s
+        .invoke(op.frame())
+        .map_err(|e| Error::from_bus(e, Fault::Transport))?;
     Ok(result[0] as u32)
 }
 /// The high lane is read first, even when just the low bits are used.

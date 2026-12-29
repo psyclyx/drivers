@@ -46,11 +46,7 @@ pub async fn stable<W: Label + Copy>(
     }
 }
 fn timer(e: Kind) -> Error {
-    if e == Kind::Gone {
-        Error::Gone
-    } else {
-        Error::Device(Fault::Counter(e))
-    }
+    Error::from_bus(e, Fault::Counter)
 }
 /// Batched subsystem sleep collector for a common SMEM mapping.
 #[must_use]

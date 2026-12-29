@@ -22,7 +22,7 @@ use charger::{
     pd::Contract,
     secondary::{Bus, Device, Grant, Role, Sense},
 };
-use hw::{Diag, Kind, Sleep, error::BusError, lifecycle::enter, wait::delay};
+use hw::{Diag, Sleep, error::BusError, lifecycle::enter, wait::delay};
 use spmi::Spmi;
 pub(crate) mod qualify;
 const COMMANDS: u8 = EN_STAT_CMD | EN_CP_CMD;
@@ -171,16 +171,10 @@ impl<'a, P: ?Sized, D: ?Sized, S: ?Sized, G: ?Sized> Link<'a, P, D, S, G> {
     }
 }
 fn device(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Secondary(k).into(),
-    }
+    Error::from_bus(e, Fault::Secondary)
 }
 fn gauge(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Sense(k).into(),
-    }
+    Error::from_bus(e, Fault::Sense)
 }
 /// If any participating transport disappeared preserve that fact.
 pub(crate) fn combine(first: Result<()>, second: Result<()>) -> Result<()> {

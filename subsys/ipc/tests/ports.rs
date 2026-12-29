@@ -1,11 +1,24 @@
 //! Packet and stream contracts.
 use hw::{Bound, Kind, time::ms};
-use ipc::{Error, Occupancy, Packet, Stream, Wait, recv, send, spans};
+use ipc::{Error, Fault, Occupancy, Packet, Stream, Wait, recv, send, spans, translate};
 use ipc_model::{Queue, Ring};
 use proptest::prelude::*;
 use sim::{DMA_BASE, FlatRegs, Sim};
 const BOUND: Bound = Bound::new(ms(5), ms(1));
 
+#[test]
+fn only_removal_is_not_a_fault_of_the_client() {
+    let client = |kind: Kind| -> Error { translate(kind, Fault::Transport) };
+    assert_eq!(client(Kind::Gone), Error::Gone);
+    for kind in [
+        Kind::Timeout,
+        Kind::Invalid,
+        Kind::Unsupported,
+        Kind::Device,
+    ] {
+        assert_eq!(client(kind), Error::Device(Fault::Transport(kind)));
+    }
+}
 #[test]
 fn backpressure() {
     let s = Sim::new(FlatRegs::new(0), DMA_BASE);

@@ -84,8 +84,5 @@ pub(crate) fn bus(e: impl i2c::BusError) -> Error {
     }
 }
 pub(crate) fn gpio(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }

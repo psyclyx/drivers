@@ -96,10 +96,7 @@ hw::errors! {
 }
 
 fn bus_error(kind: hw::Kind) -> Error {
-    match kind {
-        hw::Kind::Gone => Error::Gone,
-        other => Fault::Bus(other).into(),
-    }
+    Error::from_bus(kind, Fault::Bus)
 }
 fn stream_error(error: slimbus::Error) -> Error {
     match error {

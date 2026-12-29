@@ -52,10 +52,7 @@ impl Region {
 }
 /// Read a pointer or a size. Payload words use plain MMIO instead.
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        n => Ok(n),
-    }
+    Error::live(m.read(r))
 }
 fn array(start: u32, count: u32, stride: u32, limit: u32) -> Result<Region> {
     Region::check(start, count.checked_mul(stride).ok_or(BAD)?, limit)

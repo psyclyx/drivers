@@ -41,20 +41,33 @@ fn numeric_word_conversion() {
     assert_eq!(w.convert_le(w.convert_le(x)), x & mask);
     assert_eq!(w.convert_le(x) & !mask, 0);
 }
+/// A word goes out in the order of its bytes. Nothing comes in before it.
 #[kani::proof]
-#[kani::unwind(6)]
-fn word_cursor_correspondence() {
+#[kani::unwind(5)]
+fn word_cursor_output() {
+    let tx: [u8; 4] = kani::any();
+    let mut rx = [0; 4];
+    let mut phase = [Transfer::Duplex(&tx, &mut rx)];
+    let mut stream = WordCursor::new(&mut phase, Word::Be32).unwrap();
+    assert!(!stream.input(kani::any()));
+    assert_eq!(stream.output(), Some(u32::from_be_bytes(tx)));
+    assert_eq!(stream.remaining(), 0);
+    assert_eq!(stream.pending(), 1);
+}
+/// The word that comes in for it is stored in the same order. A word that
+/// comes in too early or as a surplus changes nothing.
+#[kani::proof]
+#[kani::unwind(5)]
+fn word_cursor_input() {
     let tx: [u8; 4] = kani::any();
     let value: u32 = kani::any();
     let mut rx = [0; 4];
     let mut phase = [Transfer::Duplex(&tx, &mut rx)];
     let mut stream = WordCursor::new(&mut phase, Word::Be32).unwrap();
-    assert!(!stream.input(value));
-    assert_eq!(stream.output(), Some(u32::from_be_bytes(tx)));
-    assert_eq!(stream.remaining(), 0);
-    assert_eq!(stream.pending(), 1);
+    assert!(!stream.input(kani::any()));
+    assert!(stream.output().is_some());
     assert!(stream.input(value));
     assert!(stream.complete());
-    assert!(!stream.input(value));
+    assert!(!stream.input(kani::any()));
     assert_eq!(rx, value.to_be_bytes());
 }

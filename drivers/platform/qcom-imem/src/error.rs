@@ -23,17 +23,11 @@ hw::errors! {
     }
 }
 pub(crate) fn monitor(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Monitor(k).into(),
-    }
+    Error::from_bus(e, Fault::Monitor)
 }
 /// Read a word that is never all ones.
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 /// Write such a word and check it.
 pub(crate) fn write(m: &impl Mmio, r: Reg<u32>, v: u32) -> Result<()> {

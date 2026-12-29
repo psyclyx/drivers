@@ -72,10 +72,7 @@ impl Controller {
                 .await?;
             delay(h, self.cfg.timeouts.phase).await;
         }
-        let output = conversion.await.map_err(|e| match e.bus_kind() {
-            hw::Kind::Gone => Error::Gone,
-            k => Error::Device(Fault::Adc(k)),
-        });
+        let output = conversion.await.map_err(|e| Error::from_bus(e, Fault::Adc));
         if self.phase.is_some() {
             self.restore_sensor(b, h).await?;
         }

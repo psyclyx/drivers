@@ -33,8 +33,5 @@ hw::errors! {
     }
 }
 pub(crate) fn fault(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Vote(k)),
-    }
+    Error::from_bus(e, Fault::Vote)
 }

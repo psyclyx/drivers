@@ -144,14 +144,8 @@ hw::errors! {
 }
 
 fn spi_error(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Spi(k).into(),
-    }
+    Error::from_bus(e, Fault::Spi)
 }
 fn gpio_error(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }

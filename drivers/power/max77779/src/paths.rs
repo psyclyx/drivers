@@ -630,10 +630,7 @@ impl<P: Copy + Eq> Router<P> {
             }
             line.drive(outputs, b, h, on)
                 .await
-                .map_err(|e| match e.bus_kind() {
-                    hw::Kind::Gone => Error::Gone,
-                    k => Error::Device(Fault::Output(k)),
-                })?;
+                .map_err(|e| Error::from_bus(e, Fault::Output))?;
             if !on {
                 self.driven &= !s.bit();
             }

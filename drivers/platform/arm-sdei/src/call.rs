@@ -2,7 +2,6 @@
 //! include/uapi/linux/arm_sdei.h, drivers/firmware/arm_sdei.c.
 use crate::{Error, Fault, Invalid, Result, Unsupported};
 use core::fmt;
-use hw::error::BusError;
 use smccc::{Monitor, Registers, Version};
 
 /// Event that [`signal`] raises on another CPU.
@@ -57,10 +56,7 @@ pub(crate) const fn check(x0: u64) -> Result<u64> {
 fn raw<M: Monitor + ?Sized>(m: &mut M, function: u8, args: [u64; 5]) -> Result<u64> {
     match m.invoke(frame(function, args)) {
         Ok(r) => Ok(r[0]),
-        Err(e) => Err(match e.bus_kind() {
-            hw::Kind::Gone => Error::Gone,
-            kind => Fault::Conduit(kind).into(),
-        }),
+        Err(e) => Err(Error::from_bus(e, Fault::Conduit)),
     }
 }
 fn invoke<M: Monitor + ?Sized>(m: &mut M, function: u8, args: [u64; 5]) -> Result<u64> {

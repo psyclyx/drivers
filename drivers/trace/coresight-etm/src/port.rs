@@ -63,10 +63,7 @@ pub trait Bank {
     fn window<'a, B: Barrier + ?Sized>(&'a mut self, h: &'a B) -> Result<impl Window + 'a>;
 
     fn control(&self, r: Reg<u32>) -> Result<u32> {
-        match self.read(r)? {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.read(r)?)
     }
     fn identify(&self) -> Result<Caps> {
         let dfr = self.cpu().read(ID_AA64DFR0_EL1).map_err(bus)?;
@@ -131,10 +128,7 @@ impl<M: Mmio, B: Barrier + ?Sized> Window for coresight::Access<'_, M, B> {
     }
 }
 fn claim_error(e: impl BusError) -> coresight::Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => coresight::Error::Gone,
-        k => coresight::Fault::Transport(k).into(),
-    }
+    coresight::Error::from_bus(e, coresight::Fault::Transport)
 }
 struct Tags<'a, S>(&'a S);
 impl<S: TraceSync> ClaimPort for Tags<'_, S> {

@@ -103,6 +103,18 @@ impl<'a> Message<'a> {
         }
         Ok(value)
     }
+    /// Read an optional TLV as Linux's decoder does: each repetition is
+    /// written over the one before, so the last counts.
+    pub fn last(self, tag: u8) -> Result<Option<&'a [u8]>> {
+        let mut value = None;
+        for field in self.tlvs() {
+            let field = field?;
+            if field.tag == tag {
+                value = Some(field.value);
+            }
+        }
+        Ok(value)
+    }
     /// Read a singleton required TLV.
     pub fn bytes(self, tag: u8) -> Result<&'a [u8]> {
         self.get(tag)?.ok_or(Error::Missing(tag))

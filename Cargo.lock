@@ -1234,6 +1234,8 @@ dependencies = [
  "halos-mhi-model",
  "halos-probe",
  "halos-qca-fw",
+ "halos-qmi",
+ "halos-qrtr",
  "halos-sim",
  "proptest",
 ]
@@ -1246,6 +1248,8 @@ dependencies = [
  "halos-hw",
  "halos-mhi",
  "halos-mhi-model",
+ "halos-qmi",
+ "halos-qrtr",
  "halos-sim",
 ]
 

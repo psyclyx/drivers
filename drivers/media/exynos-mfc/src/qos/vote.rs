@@ -75,10 +75,7 @@ pub trait Resources {
 }
 
 fn error(e: Kind) -> Error {
-    match e {
-        Kind::Gone => Error::Gone,
-        _ => Fault::Resource(e).into(),
-    }
+    Error::from_bus(e, Fault::Resource)
 }
 
 /// Raise both memory floors before changing the bus vote. Lower the

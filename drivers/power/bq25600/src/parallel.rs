@@ -8,7 +8,7 @@ use charger::{
 };
 use core::time::Duration;
 use gpio::{Input, Line, Output};
-use hw::{Diag, Kind, Sleep, error::BusError, lifecycle::enter, wait::delay};
+use hw::{Diag, Sleep, error::BusError, lifecycle::enter, wait::delay};
 use i2c::I2c;
 
 impl Ovp {
@@ -75,10 +75,7 @@ fn ready(status: crate::Status) -> Result<()> {
     Ok(())
 }
 fn pin(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }
 /// Parallel charger with an externally driven CE pin. Bind the pin in
 /// its inactive state before probing. The hardware input and control

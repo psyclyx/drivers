@@ -273,10 +273,7 @@ impl<M: Mmio> Controller<M> {
             .ok_or_else(|| Invalid::Id.into())
     }
     fn config(&self) -> Result<u32> {
-        match self.m.read(CONFIG) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.m.read(CONFIG))
     }
     /// The unit is still there. This also completes the writes before it.
     fn confirm(&self, layout: Layout) -> Result<()> {

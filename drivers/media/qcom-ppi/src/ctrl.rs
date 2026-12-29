@@ -82,10 +82,7 @@ impl<M: Mmio> IrqHandle<M> {
 
 #[inline]
 fn read<M: Mmio>(m: &M, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 #[inline]
 fn ack<M: Mmio>(m: &M, bits: Irq) {

@@ -453,6 +453,7 @@ impl<T: AsMut<[u8]>, R: AsMut<[u8]>> Controller<Calls, T, R> {
 
 #[cfg(kani)]
 #[kani::proof]
+#[kani::solver(kissat)]
 fn known_call_tone_follows_active_state() {
     let id = kani::any::<u8>();
     let call_state = kani::any();

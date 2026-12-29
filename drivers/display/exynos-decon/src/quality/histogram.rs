@@ -8,7 +8,7 @@ use crate::{
         DQE_HIST_START, DQE_HIST_THRESH, DQE_HIST_WEIGHT_0, DQE_HIST_WEIGHT_1,
     },
 };
-use hw::{Barrier, BusAddr, DmaBuffer, Fence, Kind, Mmio, Reg, error::BusError};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio, Reg};
 use scanout::Rect;
 use smccc::{Function, Monitor};
 
@@ -36,10 +36,7 @@ trait Access {
     fn read(&mut self, r: Reg<u32>) -> Result<u32>;
     fn write(&mut self, r: Reg<u32>, v: u32) -> Result<()>;
     fn control(&mut self, id: u8) -> Result<u32> {
-        match self.read(bank(id, DQE_HIST))? {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.read(bank(id, DQE_HIST))?)
     }
 }
 struct Direct<'a, M>(&'a M);
@@ -169,10 +166,7 @@ impl<F: Monitor> Secure<F> {
         let reply = self
             .monitor
             .invoke(frame)
-            .map_err(|error| match error.bus_kind() {
-                Kind::Gone => Error::Gone,
-                kind => Error::Device(Fault::Transport(kind)),
-            })?;
+            .map_err(|error| Error::from_bus(error, Fault::Transport))?;
         Ok(reply[0] as u32)
     }
 }

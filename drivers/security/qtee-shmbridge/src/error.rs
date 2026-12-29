@@ -45,8 +45,5 @@ pub(crate) fn descriptor(e: scm::Error) -> Error {
     }
 }
 pub(crate) fn transport(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    Error::from_bus(e, Fault::Transport)
 }

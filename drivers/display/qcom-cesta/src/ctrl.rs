@@ -196,10 +196,7 @@ pub struct Voter<M> {
 }
 #[inline]
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 const fn own(r: Reg<u32>, client: u8) -> Reg<u32> {
     r.at(client as usize, CLIENT_STRIDE)

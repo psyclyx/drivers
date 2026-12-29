@@ -29,14 +29,8 @@ hw::errors! {
 }
 
 pub(crate) fn system(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Pmu(k)),
-    }
+    Error::from_bus(e, Fault::Pmu)
 }
 pub(crate) fn clock(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Clock(k)),
-    }
+    Error::from_bus(e, Fault::Clock)
 }

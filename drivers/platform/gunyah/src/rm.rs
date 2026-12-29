@@ -280,13 +280,44 @@ impl<'b, H: Hypervisor, F: FnMut(Event<'_>)> Rm<'b, H, F> {
             },
         }
     }
+    /// Make this any state that messages can lead to: all that
+    /// [`Self::is_valid`] allows.
     #[cfg(kani)]
-    pub(crate) const fn expect_reply(&mut self, id: u32, sequence: u16) {
-        self.waiting = Some((id, sequence));
+    pub(crate) fn any_state(&mut self) {
+        self.waiting = kani::any();
+        self.code = kani::any();
+        self.result = match kani::any() {
+            0u8 => None,
+            1 => Some(Ok(kani::any())),
+            _ => Some(Err(Fault::Reply.into())),
+        };
+        self.series = kani::any::<bool>().then(|| Series {
+            to: match kani::any() {
+                0u8 => To::Reply,
+                1 => To::Event,
+                _ => To::Skip,
+            },
+            id: kani::any(),
+            more: kani::any(),
+            left: kani::any(),
+            len: kani::any(),
+        });
+        kani::assume(self.is_valid());
     }
+    /// What holds after each message: a series has parts left, and all
+    /// lengths are of bytes that were written to a buffer.
     #[cfg(kani)]
-    pub(crate) fn reply_len(&self) -> Option<usize> {
-        self.result.and_then(Result::ok)
+    pub(crate) fn is_valid(&self) -> bool {
+        let reply = self.buf.reply.len();
+        let series = self.series.is_none_or(|s| {
+            s.left > 0
+                && match s.to {
+                    To::Reply => s.len <= reply,
+                    To::Event => s.len <= self.buf.event.len(),
+                    To::Skip => true,
+                }
+        });
+        series && !matches!(self.result, Some(Ok(n)) if n > reply)
     }
     // Handle what is there. The limit keeps a busy sender from holding this
     // machine in one look.

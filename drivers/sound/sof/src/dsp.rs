@@ -38,10 +38,7 @@ const fn raw<T>(r: Reg<T>) -> Reg<u32> {
 }
 
 fn adspcs<M: Mmio>(dsp: &M) -> Result<u32> {
-    match dsp.read(HDA_DSP_REG_ADSPCS).0 {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(dsp.read(HDA_DSP_REG_ADSPCS).0)
 }
 
 /// Poll a raw register under `bound` until `(v & mask) == want`.

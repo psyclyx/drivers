@@ -138,10 +138,7 @@ hw::staged! {
 }
 #[inline]
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 
 struct Pending {

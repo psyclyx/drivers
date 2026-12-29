@@ -56,8 +56,5 @@ pub(crate) const NODE: Error = Error::Invalid(Invalid::Node);
 pub(crate) const TICKET: Error = Error::Invalid(Invalid::Ticket);
 pub(crate) const FRAME: Error = Error::Device(Fault::Frame);
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

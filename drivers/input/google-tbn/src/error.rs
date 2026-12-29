@@ -54,8 +54,5 @@ pub(crate) const BUSY: Error = Error::Invalid(Invalid::Busy);
 pub(crate) const STATE: Error = Error::Invalid(Invalid::State);
 pub(crate) const USER: Error = Error::Invalid(Invalid::User);
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

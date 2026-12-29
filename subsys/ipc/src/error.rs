@@ -1,4 +1,14 @@
 //! Controller errors and wait labels.
+use hw::{
+    Kind,
+    error::{BusError, Vocabulary},
+};
+/// A client's own error for a failure of its endpoint. Removal stays
+/// [`hw::Error::Gone`]. Any other kind goes into the client's fault.
+#[inline]
+pub fn translate<V: Vocabulary>(e: impl BusError, fault: fn(Kind) -> V::Fault) -> hw::Error<V> {
+    hw::Error::from_bus(e, fault)
+}
 hw::errors! {
     /// Wait labels.
     pub enum Wait {

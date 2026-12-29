@@ -13,10 +13,7 @@ use crate::{
 use hw::{Diag, Mmio, lifecycle::enter, mmio::Reg};
 #[inline]
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 
 // All control writes complete before the next setting takes effect.

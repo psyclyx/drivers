@@ -202,10 +202,7 @@ impl<M: Mmio> Controller<M> {
         self.m
     }
     fn read_status(&self) -> Result<u32> {
-        match self.m.read(self.domain.status()) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.m.read(self.domain.status()))
     }
     fn apply(&mut self) -> Result<()> {
         self.read_status()?;

@@ -64,8 +64,5 @@ impl Iocc {
 }
 
 fn failure(error: impl BusError) -> Error {
-    match error.bus_kind() {
-        Kind::Gone => Error::Gone,
-        kind => Fault::Coherence(kind).into(),
-    }
+    Error::from_bus(error, Fault::Coherence)
 }

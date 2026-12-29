@@ -38,10 +38,7 @@ pub(crate) struct Local<M> {
     reset: Option<u32>,
 }
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        value => Ok(value),
-    }
+    Error::live(m.read(reg))
 }
 fn assign(m: &impl Mmio, reg: Reg<u32>, value: u32) -> Result<()> {
     m.write(reg, value);

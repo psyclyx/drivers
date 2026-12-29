@@ -181,13 +181,25 @@ fn htc_frame_parse_is_bounded() {
 /// (sizes up to 64 KiB, any type) over two buffers, every placed segment
 /// lies inside one buffer, on the family's alignment, disjoint from the
 /// others; segments the family does not provide get address zero.
+/// One harness per family (the alignment is then a constant); the two are
+/// every case of the body.
 #[kani::proof]
 #[kani::unwind(4)]
-fn fwmem_placement_is_disjoint_aligned_inside() {
+fn fwmem_placement_is_disjoint_aligned_inside_ath11k() {
+    fwmem_placement(false);
+}
+
+/// See [`fwmem_placement_is_disjoint_aligned_inside_ath11k`].
+#[kani::proof]
+#[kani::unwind(4)]
+fn fwmem_placement_is_disjoint_aligned_inside_ath12k() {
+    fwmem_placement(true);
+}
+
+fn fwmem_placement(ath12k: bool) {
     use crate::fwmem::{ATH11K_ALIGN, ATH12K_ALIGN, Placement, Rules, place};
     use crate::quirks::Family;
     use crate::wire::qmi::{MemGrant, MemSeg};
-    let ath12k: bool = kani::any();
     let rules = Rules {
         family: if ath12k {
             Family::Ath12k
@@ -238,11 +250,13 @@ fn fwmem_placement_is_disjoint_aligned_inside() {
 }
 
 /// A `REQUEST_MEM_IND` of up to 24 adversarial body bytes never panics
-/// the decoder, and what it returns has no more segments than fit.
+/// the decoder, and what it returns has no more segments than fit. In
+/// three parts, each over what the one before allows: here the frame,
+/// whose payload is the body; in [`mem_request_value_is_inside`] the
+/// search for the TLV; in [`mem_request_decode_is_bounded`] its decoder.
 #[kani::proof]
-#[kani::unwind(10)]
-fn mem_request_decode_is_bounded() {
-    use crate::wire::qmi::{MemRequest, Message};
+#[kani::unwind(9)]
+fn mem_request_frame_is_the_body() {
     let mut b = [0u8; 31];
     let body: [u8; 24] = kani::any();
     let len: usize = kani::any();
@@ -251,10 +265,58 @@ fn mem_request_decode_is_bounded() {
     b[3] = 0x35;
     b[5] = len as u8;
     b[7..7 + 24].copy_from_slice(&body);
-    if let Ok(m) = Message::parse(&b[..7 + len]) {
-        if let Ok(r) = MemRequest::decode(&m) {
-            assert!(r.segs().len() * 9 + 4 <= len);
-        }
+    if let Ok(m) = qmi::Message::parse(&b[..7 + len]) {
+        assert_eq!(m.header, qmi::Header::indication(0x35));
+        assert_eq!(m.payload.len(), len);
+        assert_eq!(m.payload.as_ptr(), b[7..].as_ptr());
+    }
+}
+
+/// The value [`Message::last`](qmi::Message::last) finds lies in the body
+/// behind a TLV header, whether or not the whole body frames.
+#[kani::proof]
+#[kani::unwind(9)]
+fn mem_request_value_is_inside() {
+    let body: [u8; 24] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 24);
+    let m = mem_request(&body[..len]);
+    if let Ok(Some(v)) = m.last(kani::any()) {
+        let at = v.as_ptr().addr() - m.payload.as_ptr().addr();
+        assert!(at >= 3 && at + v.len() <= len);
+    }
+}
+
+fn mem_request(payload: &[u8]) -> qmi::Message<'_> {
+    qmi::Message {
+        header: qmi::Header::indication(0x35),
+        payload,
+    }
+}
+
+/// Any answer [`mem_request_value_is_inside`] allows. (`'a: 'a` gives it
+/// the generics of the method it stands in for.)
+fn any_value<'a: 'a>(m: qmi::Message<'a>, _: u8) -> qmi::Result<Option<&'a [u8]>> {
+    if kani::any() {
+        return Err(qmi::Error::Field);
+    }
+    let (at, n): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(at >= 3 && at <= m.payload.len() && n <= m.payload.len() - at);
+    Ok(kani::any::<bool>().then(|| &m.payload[at..at + n]))
+}
+
+/// The decoder over any value in any body: see
+/// [`mem_request_frame_is_the_body`].
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(qmi::Message::last, any_value)]
+fn mem_request_decode_is_bounded() {
+    use crate::wire::qmi::MemRequest;
+    let body: [u8; 24] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 24);
+    if let Ok(r) = MemRequest::decode(&mem_request(&body[..len])) {
+        assert!(r.segs().len() * 9 + 4 <= len);
     }
 }
 

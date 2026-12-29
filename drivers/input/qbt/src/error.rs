@@ -39,8 +39,5 @@ pub(crate) const STATE: Error = Error::Invalid(Invalid::State);
 pub(crate) const BUSY: Error = Error::Invalid(Invalid::Busy);
 pub(crate) const PACKET: Error = Error::Invalid(Invalid::Packet);
 pub(crate) fn gpio(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Gpio(k)),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }

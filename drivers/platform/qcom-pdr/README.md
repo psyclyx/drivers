@@ -41,7 +41,7 @@ driver does not infer these from the text of a domain path.
 | --- | --- | --- |
 | Discovery progress and event ordering | Service changes and acknowledgements | Queue indices and revision tracking |
 
-All 25 tests passed natively and under Miri with four property cases.
+All 27 tests passed natively and under Miri with four property cases.
 They cover property checks, message-order faults, cancellation,
 root loss, a boot change before sending a pending receipt and surprise removal at eight lookup and 17 restart packet
 accesses. Separate QRTR tests exercise the GLINK, SMEM and IPCC

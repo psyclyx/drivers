@@ -5,7 +5,7 @@
 use super::{Level, Manager, Point, Selection};
 use crate::{Error, Fault, Invalid, Result};
 use clock::{Demand, Provider};
-use hw::{Diag, Kind, Sleep, error::BusError};
+use hw::{Diag, Sleep, error::BusError};
 use interconnect::{Bandwidth, Path};
 
 /// Next idempotent provider operation. Retain clock and path bindings
@@ -44,10 +44,7 @@ fn vote<const P: usize>(old: Point<P>, new: Point<P>, cursor: usize, force: bool
     (force || current != bandwidth).then_some(Vote::Path { index, bandwidth })
 }
 fn failure(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        kind => Fault::Vote(kind).into(),
-    }
+    Error::from_bus(e, Fault::Vote)
 }
 impl<const N: usize, const P: usize> Manager<'_, N, P> {
     /// Last fully applied level. During a transition some requests

@@ -184,6 +184,17 @@ fn acknowledgment_decides_after_a_rejection() {
     assert_eq!(c.state(), Exchange::Idle);
 }
 #[test]
+fn sm8850_waits_five_seconds_for_a_reply() {
+    let (s, _, mut p) = setup(Protocol::Ssctl);
+    p.silent = true;
+    let mut c = Sysmon::new(Protocol::Ssctl, Timeouts::SM8850).unwrap();
+    let r = s.run(c.execute(&mut p, &s, Request::Counted(EVENT, 1)));
+    let Err(Error::Timeout { timeout, .. }) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(timeout.after, ms(5000));
+}
+#[test]
 fn deadline_after_publication() {
     let (s, mut c, mut p) = setup(Protocol::Confirmed);
     p.silent = true;

@@ -23,11 +23,7 @@ const CALIBRATED: u32 = 1 << 10;
 #[derive(Clone, Copy, Debug)]
 pub struct Pmu(pub Reg<u32>);
 fn error(kind: Kind) -> Error {
-    if kind == Kind::Gone {
-        Error::Gone
-    } else {
-        Fault::Pmu(kind).into()
-    }
+    Error::from_bus(kind, Fault::Pmu)
 }
 impl Pmu {
     fn set(self, s: &mut (impl Syscon + ?Sized), mask: u32, on: bool) -> Result<()> {

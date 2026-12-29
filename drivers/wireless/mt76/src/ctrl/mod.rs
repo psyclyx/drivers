@@ -1150,10 +1150,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let m = self.map(addr);
         let v = self.regs.read(m.reg::<u32>());
         self.unmap(m);
-        match v {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(v)
     }
 
     pub(crate) fn chip_write(&self, addr: u32, v: u32) {

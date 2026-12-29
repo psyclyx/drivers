@@ -57,8 +57,5 @@ pub fn apply(m: &impl Mmio, noc: Noc) -> Result<usize> {
     Ok(n)
 }
 fn read(m: &impl Mmio, r: Reg<Main>) -> Result<u32> {
-    match m.read(r).0 {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r).0)
 }

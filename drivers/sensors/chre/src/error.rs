@@ -82,8 +82,5 @@ pub(crate) fn encode(e: flatbuffers::Error) -> Error {
     Error::Invalid(Invalid::Encoding(e))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

@@ -64,10 +64,7 @@ pub(crate) const LEASE: Error = Error::Invalid(Invalid::Lease);
 pub(crate) const ENVELOPE: Error = Error::Device(Fault::Envelope);
 pub(crate) const SEQUENCE: Error = Error::Device(Fault::Sequence);
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
 pub(crate) fn decode(e: flatbuffers::Error) -> Error {
     Error::Device(Fault::FlatBuffer(e))

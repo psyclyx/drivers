@@ -665,10 +665,7 @@ impl<M: Mmio, D: DmaBuffer, R: Resources> Controller<M, D, Msm<R>> {
 }
 
 fn read<M: Mmio>(m: &M, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        value => Ok(value),
-    }
+    Error::live(m.read(reg))
 }
 
 fn update<M: Mmio>(m: &M, reg: Reg<u32>, mask: u32, value: u32) -> Result<()> {

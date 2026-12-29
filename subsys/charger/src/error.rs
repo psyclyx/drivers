@@ -86,10 +86,7 @@ hw::errors! {
     }
 }
 pub(crate) fn bus(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Phy(k).into(),
-    }
+    Error::from_bus(e, Fault::Phy)
 }
 pub(crate) fn local(e: usb_pd::Error) -> Error {
     Invalid::Packet(e).into()

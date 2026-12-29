@@ -80,8 +80,5 @@ pub(crate) fn command(e: fastrpc::Error) -> Error {
     Error::Invalid(Invalid::Command(e))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

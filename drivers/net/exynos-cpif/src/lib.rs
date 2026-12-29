@@ -137,8 +137,5 @@ hw::errors! {
 }
 
 fn transport(kind: hw::Kind) -> Error {
-    match kind {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Transport(k).into(),
-    }
+    Error::from_bus(kind, Fault::Transport)
 }

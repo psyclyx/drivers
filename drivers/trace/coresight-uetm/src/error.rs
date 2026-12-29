@@ -22,9 +22,5 @@ hw::errors! {
 }
 /// The provider's lost device is a lost device here.
 pub(crate) fn firmware(e: hw::Kind) -> Error {
-    if e == hw::Kind::Gone {
-        Error::Gone
-    } else {
-        Fault::Firmware(e).into()
-    }
+    Error::from_bus(e, Fault::Firmware)
 }

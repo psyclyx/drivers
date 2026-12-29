@@ -53,10 +53,7 @@ pub(crate) const STORAGE: Error = Error::Invalid(Invalid::Storage);
 pub(crate) const POOL: Error = Error::Device(Fault::Pool);
 pub(crate) const MEMORY: Error = Error::Device(Fault::Unavailable);
 pub(crate) fn endpoint(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Error::Device(Fault::Endpoint(kind)),
-    }
+    Error::from_bus(e, Fault::Endpoint)
 }
 pub(crate) fn monitor(e: scm::Error) -> Error {
     match e {

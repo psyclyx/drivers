@@ -264,10 +264,7 @@ pub fn switch_intel_ports<C: PciConfig + ?Sized>(
     if key.subsystem == hw::PciId::new(SONY, 0x90a8) {
         return Ok(None);
     }
-    let read = |off| match pci.read32(off) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    };
+    let read = |off| Error::live(pci.read32(off));
     let ss = read(USB_INTEL_USB3PRM)?;
     pci.write32(USB_INTEL_USB3_PSSEN, ss);
     let superspeed = read(USB_INTEL_USB3_PSSEN)?;

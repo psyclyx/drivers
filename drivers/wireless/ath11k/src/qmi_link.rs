@@ -13,14 +13,15 @@
 //! there for the caller to decode once [`QmiLink::request`] returns.
 
 use hw::wait::{Bound, Paced};
-use hw::{Barrier, DmaBuffer, Hal, Mmio, Segment};
+use hw::{Barrier, DmaBuffer, Hal, Mmio, Segment, log};
 use mhi::{Channel, Host, TreFlags};
+use qmi::{Message, ServiceResult};
+use qrtr::Address;
 
 use crate::error::{Fault, Invalid, Result, Wait, from_mhi};
 use crate::mhi_cfg::{IPCR_DL, IPCR_UL};
 use crate::qmi::{QmiClient, QmiRx};
-use crate::wire::qmi::{Indication, MemRequest, Message, QmiError};
-use crate::wire::qrtr::Addr;
+use crate::wire::qmi::{Indication, MemRequest};
 
 /// One slot holds a whole QRTR packet: the largest request is a
 /// `BDF_DOWNLOAD` (6189 bytes of QMI and a 32-byte QRTR header), the
@@ -32,6 +33,10 @@ pub const SCRATCH: usize = 2 * SLOT;
 
 /// Received completion lengths a single MHI event may carry.
 const BACKLOG: usize = 16;
+
+/// Events looked at between two looks at the deadline, so that a firmware
+/// that never stops talking cannot hold a wait past it.
+const BURST: usize = 64;
 
 /// Indications seen and not yet consumed (`ath11k_qmi_driver_event_post()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,6 +100,7 @@ pub struct QmiLink<D> {
     backlog_n: usize,
     client: QmiClient,
     latch: Latch,
+    dropped: u32,
 }
 
 impl<D: DmaBuffer> QmiLink<D> {
@@ -137,6 +143,7 @@ impl<D: DmaBuffer> QmiLink<D> {
             backlog_n: 0,
             client: QmiClient::new(service_ins_id),
             latch: Latch::default(),
+            dropped: 0,
         })
     }
 
@@ -150,8 +157,13 @@ impl<D: DmaBuffer> QmiLink<D> {
         &self.latch
     }
 
+    /// Packets from the firmware dropped as Linux drops them.
+    pub const fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
     /// The WLFW server, once announced.
-    pub const fn server(&self) -> Option<Addr> {
+    pub const fn server(&self) -> Option<Address> {
         self.client.server()
     }
 
@@ -300,16 +312,27 @@ impl<D: DmaBuffer> QmiLink<D> {
         if d.reply > 0 {
             self.send(b, host, &reply[..d.reply])?;
         }
-        if let QmiRx::Indication { ind, msg_at } = d.rx {
+        let mut rx = d.rx;
+        if let QmiRx::Indication { ind, msg_at } = rx {
             if ind == Indication::RequestMem {
                 // ath11k_qmi_msg_mem_request_cb(): decoded now, acted on
                 // by whoever waits for it.
-                let m = Message::parse(&pkt[msg_at.0..msg_at.1])?;
-                self.latch.mem = Some(MemRequest::decode(&m)?);
+                let m = Message::parse(&pkt[msg_at.0..msg_at.1]).map_err(Into::into);
+                match m.and_then(|m| MemRequest::decode(&m)) {
+                    Ok(m) => {
+                        self.latch.mem = Some(m);
+                        self.latch.set(ind);
+                    }
+                    Err(e) => rx = QmiRx::Dropped(Fault::Qmi(e)),
+                }
+            } else {
+                self.latch.set(ind);
             }
-            self.latch.set(ind);
         }
-        Ok(Some(d.rx))
+        if matches!(rx, QmiRx::Dropped(_)) {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        Ok(Some(rx))
     }
 
     async fn wait<H: Hal + ?Sized, M: Mmio, D2: DmaBuffer, const E: usize, T>(
@@ -326,7 +349,15 @@ impl<D: DmaBuffer> QmiLink<D> {
             if let Some(t) = want(&mut self.latch, None) {
                 return Ok(w.ready(t));
             }
-            while let Some(rx) = self.poll(hal, host, scratch)? {
+            for _ in 0..BURST {
+                let Some(rx) = self.poll(hal, host, scratch)? else {
+                    break;
+                };
+                if let QmiRx::Dropped(why) = rx
+                    && self.dropped == 1
+                {
+                    log!(hal, Warn, "dropped a packet from the firmware: {why}");
+                }
                 if let Some(t) = want(&mut self.latch, Some(&rx)) {
                     return Ok(w.ready(t));
                 }
@@ -343,7 +374,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         host: &mut Host<M, D2, E>,
         bound: Bound,
         scratch: &mut [u8],
-    ) -> Result<Addr> {
+    ) -> Result<Address> {
         if let Some(a) = self.client.server() {
             return Ok(a);
         }
@@ -370,7 +401,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         hal: &H,
         host: &mut Host<M, D2, E>,
         msg: u16,
-        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, QmiError>,
+        encode: impl FnOnce(&mut [u8], u16) -> ServiceResult<usize>,
         bound: Bound,
         scratch: &mut [u8],
     ) -> Result<(core::result::Result<(), (u16, u16)>, (usize, usize))> {
@@ -388,11 +419,15 @@ impl<D: DmaBuffer> QmiLink<D> {
                         msg: m,
                         result,
                         msg_at,
-                    }) if *m == msg => Some((*result, *msg_at)),
+                    }) if *m == msg => Some(Ok((*result, *msg_at))),
+                    Some(QmiRx::BadResponse { msg: m, why }) if *m == msg => {
+                        Some(Err((*why).into()))
+                    }
                     _ => None,
                 },
             )
-            .await;
+            .await
+            .and_then(|r| r);
         if r.is_err() {
             self.client.abandon();
         }
@@ -406,7 +441,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         hal: &H,
         host: &mut Host<M, D2, E>,
         msg: u16,
-        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, QmiError>,
+        encode: impl FnOnce(&mut [u8], u16) -> ServiceResult<usize>,
         bound: Bound,
         scratch: &mut [u8],
     ) -> Result<(usize, usize)> {

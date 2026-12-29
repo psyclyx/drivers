@@ -106,8 +106,5 @@ pub(crate) fn status(code: u32) -> Error {
     Error::Device(Fault::Status(code))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Error::Device(Fault::Transport(kind)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

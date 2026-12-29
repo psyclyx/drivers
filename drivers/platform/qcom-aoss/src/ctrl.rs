@@ -69,10 +69,7 @@ pub struct Controller<M, B, F> {
     block: usize,
 }
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 /// Bytes per message in an area of `size` bytes at `offset`, of `ram` bytes
 /// in all.

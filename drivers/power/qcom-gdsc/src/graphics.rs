@@ -10,10 +10,7 @@ use hw::{Mmio, Reg, Sleep};
 
 impl<M: Mmio> Controller<M> {
     pub(crate) fn word(&self, reg: Reg<u32>) -> Result<u32> {
-        match self.mmio.read(reg) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.mmio.read(reg))
     }
     /// Change some bits and flush. What reads back is not judged: Linux
     /// does not look, and a part may leave a bit out.

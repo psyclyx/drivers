@@ -20,7 +20,7 @@ use crate::{
 };
 use core::time::Duration;
 use gpio::{Input, Line, Output};
-use hw::{Diag, Instant, Kind, Sleep, error::BusError, time::ms, wait::delay};
+use hw::{Diag, Instant, Sleep, error::BusError, time::ms, wait::delay};
 use i2c::I2c;
 
 /// Implemented p9xxx GPIO offsets. The P9412 divider does not exist
@@ -376,10 +376,7 @@ impl Controller {
     }
 }
 fn fault(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Pin(k).into(),
-    }
+    Error::from_bus(e, Fault::Pin)
 }
 /// Bus-backed GPIO provider for charger power routing.
 pub struct Port<'a, P, G: ?Sized> {

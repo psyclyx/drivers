@@ -25,10 +25,7 @@ impl Choice {
 }
 impl<M: Mmio> Controller<'_, M> {
     pub(crate) fn word(&self, a: Address) -> Result<u32> {
-        match self.mmio(a.unit)?.read(a.reg) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.mmio(a.unit)?.read(a.reg))
     }
     pub(crate) fn control(&self, c: Control) -> Result<u32> {
         let word = self.word(c.address)?;

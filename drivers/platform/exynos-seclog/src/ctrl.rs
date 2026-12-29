@@ -4,11 +4,7 @@ use crate::{
     Error, Fault, Invalid, Result,
     wire::{self, CPUS, Entry, HEADER, INFO, INITIAL, READ, RETURN, Report, SLOT, START, WRITE},
 };
-use hw::{
-    Barrier, Diag, DmaBuffer, Fence,
-    error::{BusError, Kind},
-    lifecycle::enter,
-};
+use hw::{Barrier, Diag, DmaBuffer, Fence, lifecycle::enter};
 use smccc::Monitor;
 
 /// Controller lifecycle.
@@ -106,10 +102,9 @@ impl<D: DmaBuffer> Controller<D> {
         self.buf.sync_for_device(0, wire::BYTES);
         h.fence(Fence::DmaWrite);
         enter(h, &mut self.state, State::Pending);
-        let answer = monitor.invoke(frame).map_err(|e| match e.bus_kind() {
-            Kind::Gone => Error::Gone,
-            kind => Fault::Transport(kind).into(),
-        })?;
+        let answer = monitor
+            .invoke(frame)
+            .map_err(|e| Error::from_bus(e, Fault::Transport))?;
         h.fence(Fence::Full);
         let report = Report::parse(answer[0]);
         match report {

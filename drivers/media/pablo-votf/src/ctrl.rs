@@ -32,10 +32,7 @@ hw::staged! {State{
 }}
 
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        raw => Ok(raw),
-    }
+    Error::live(m.read(reg))
 }
 pub(crate) fn verify(m: &impl Mmio, reg: Reg<u32>, v: u32) -> Result<()> {
     if read(m, reg)? != v {

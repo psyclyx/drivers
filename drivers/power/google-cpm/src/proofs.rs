@@ -211,18 +211,66 @@ fn exact_alarm() {
     }
 }
 
+/// The first measurement fills every slot, so one other does not show yet.
 #[kani::proof]
 #[kani::unwind(6)]
-fn virtual_filter() {
+#[kani::stub(crate::battery::sensors::mean, any_mean)]
+fn virtual_filter_first() {
     use crate::battery::sensors::Filter;
     let first: i16 = kani::any();
-    let mut filter = Filter::new(first);
+    assert_eq!(Filter::new(first).push(kani::any()), first);
+}
+// With one more, the output is never outside of the readings, wherever the
+// first one lies among the three: it is the least, the most or strictly
+// between the others. The mean is replaced by what [`mean_of_three`] proves.
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::stub(crate::battery::sensors::mean, any_mean)]
+fn virtual_filter_rises() {
+    virtual_filter(|first, a, b| first <= a && first <= b);
+}
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::stub(crate::battery::sensors::mean, any_mean)]
+fn virtual_filter_falls() {
+    virtual_filter(|first, a, b| first >= a && first >= b);
+}
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::stub(crate::battery::sensors::mean, any_mean)]
+fn virtual_filter_crosses() {
+    virtual_filter(|first, a, b| a.min(b) < first && first < a.max(b));
+}
+fn virtual_filter(case: impl Fn(i16, i16, i16) -> bool) {
+    use crate::battery::sensors::Filter;
+    let first: i16 = kani::any();
     let second: i16 = kani::any();
     let third: i16 = kani::any();
-    assert_eq!(filter.push(second), first);
+    kani::assume(case(first, second, third));
+    let mut filter = Filter::new(first);
+    filter.push(second);
     let filtered = filter.push(third);
     assert!(filtered >= first.min(second).min(third));
     assert!(filtered <= first.max(second).max(third));
+}
+/// The mean of any three readings is their sum divided by three, toward zero.
+#[kani::proof]
+fn mean_of_three() {
+    let sum: i32 = kani::any();
+    kani::assume(SUMS.contains(&sum));
+    assert!(is_mean(sum, crate::battery::sensors::mean(sum)));
+}
+const SUMS: core::ops::RangeInclusive<i32> = 3 * i16::MIN as i32..=3 * i16::MAX as i32;
+fn is_mean(sum: i32, mean: i16) -> bool {
+    let rest = sum - 3 * i32::from(mean);
+    rest.abs() < 3 && (rest == 0 || (rest < 0) == (sum < 0))
+}
+// All that `mean_of_three` proves, and no more.
+fn any_mean(sum: i32) -> i16 {
+    assert!(SUMS.contains(&sum));
+    let mean = kani::any();
+    kani::assume(is_mean(sum, mean));
+    mean
 }
 #[kani::proof]
 fn virtual_readings() {

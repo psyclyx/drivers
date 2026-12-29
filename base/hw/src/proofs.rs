@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+use core::time::Duration;
+
 use crate::array_mmio::ArrayMmio;
 use crate::bits::{Bits, Field, Register};
 use crate::dma::{BusAddr, HostDma, Segment};
@@ -168,14 +170,35 @@ fn flags_set_algebra() {
 
 /// `DescRing` puts entry `i` at `i << shift`, owes a doorbell exactly
 /// after a claim and never after a store, and the store carries the tail,
-/// for every small geometry and every reachable claim count.
+/// for every small geometry and every reachable claim count. One proof for
+/// each size from two to four, with loops over all shifts and counts.
 #[kani::proof]
 #[kani::unwind(6)]
-fn desc_ring_offsets_and_doorbell() {
-    let size: u32 = kani::any();
-    kani::assume(size >= 2 && size <= 4);
-    let shift: u8 = kani::any();
-    kani::assume(shift <= 2);
+fn desc_ring_of_two() {
+    desc_ring_offsets_and_doorbell(2);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn desc_ring_of_three() {
+    desc_ring_offsets_and_doorbell(3);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn desc_ring_of_four() {
+    desc_ring_offsets_and_doorbell(4);
+}
+
+fn desc_ring_offsets_and_doorbell(size: u32) {
+    for shift in 0..=2 {
+        for n in 0..=4 {
+            desc_ring_claims(size, shift, n);
+        }
+    }
+}
+
+fn desc_ring_claims(size: u32, shift: u8, n: u32) {
     // 4 entries of at most 4 bytes.
     let mut r = DescRing::new(
         HostDma::new([0u8; 16], BusAddr(0x100)),
@@ -187,8 +210,6 @@ fn desc_ring_offsets_and_doorbell() {
     let hal = NopHal::new();
     let mmio = ArrayMmio::<1>::new();
     let db = Reg::<u32>::new(0);
-    let n: u32 = kani::any();
-    kani::assume(n <= 4);
     let mut i = 0;
     while i < n {
         let got = r.push(&[0xa5]);
@@ -572,10 +593,10 @@ fn ext_cap_walk_is_bounded() {
 /// 584 years a `u64` of nanoseconds holds, so both sides of saturation are
 /// covered).
 #[kani::proof]
+#[kani::solver(kissat)]
 fn bound_deadline_saturates() {
     use crate::time::Instant;
     use crate::wait::Bound;
-    use core::time::Duration;
     let start: u64 = kani::any();
     let secs: u64 = kani::any();
     let sub: u32 = kani::any();
@@ -600,30 +621,42 @@ fn bound_deadline_saturates() {
 /// The wait loop (`wait::poll_until`'s shape) under a clock that advances
 /// by at least `poll` per sleep probes at most `max_probes` times and
 /// gives up no earlier than the limit.
+///
+/// By induction: the state before the first sleep is one of `reached`, a
+/// sleep of any length leads from there to another one, and the loop ends
+/// well from each. All of them are below `max_probes`, so the loop ends.
 #[kani::proof]
-#[kani::unwind(70)]
 fn bound_max_probes_covers_the_loop() {
     use crate::time::Instant;
     use crate::wait::Bound;
-    use core::time::Duration;
-    let limit: u64 = kani::any();
-    let poll: u64 = kani::any();
-    let extra: u64 = kani::any();
-    kani::assume(limit <= 64 && poll >= 1 && poll <= 16 && extra <= 4);
+    let limit = u64::from(kani::any::<u8>());
+    let poll = u64::from(kani::any::<u8>());
+    kani::assume(poll >= 1);
     let b = Bound::new(Duration::from_nanos(limit), Duration::from_nanos(poll));
-    let deadline = b.deadline(Instant::ZERO).as_nanos();
-    let (mut now, mut probes) = (0u64, 0u64);
-    loop {
-        probes += 1;
-        if now >= deadline {
-            probes += 1;
-            break;
-        }
-        now += poll + extra;
-    }
     assert!(b.is_paced());
-    assert!(probes <= b.max_probes().unwrap());
-    assert!(now >= limit);
+    let deadline = b.deadline(Instant::ZERO).as_nanos();
+    let most = b.max_probes().unwrap();
+    assert!(reached(limit, poll, 0, 0));
+    let sleeps = u64::from(kani::any::<u16>());
+    let now = u64::from(kani::any::<u16>());
+    kani::assume(reached(limit, poll, sleeps, now));
+    // One probe before each sleep, and the one that did not succeed now.
+    let probes = sleeps + 1;
+    if now >= deadline {
+        assert!(probes < most);
+        assert!(now >= limit);
+    } else {
+        let slept = u64::from(kani::any::<u8>());
+        kani::assume(slept >= poll);
+        assert!(probes < most);
+        assert!(reached(limit, poll, sleeps + 1, now + slept));
+    }
+}
+
+/// A clock that a wait can show after this many sleeps of at least `poll`:
+/// the last one began before the limit.
+fn reached(limit: u64, poll: u64, sleeps: u64, now: u64) -> bool {
+    now >= sleeps * poll && (sleeps == 0 || (sleeps - 1) * poll < limit)
 }
 
 /// `Backoff::next_interval` never shrinks the interval, doubles it only
@@ -633,7 +666,6 @@ fn bound_max_probes_covers_the_loop() {
 #[kani::proof]
 fn backoff_interval_doubles_up_to_the_cap() {
     use crate::wait::Bound;
-    use core::time::Duration;
     let slept = u64::from(kani::any::<u32>());
     let max = u64::from(kani::any::<u32>());
     let b = Bound::new(Duration::ZERO, Duration::ZERO).backoff(Duration::from_nanos(max));
@@ -653,28 +685,39 @@ fn backoff_interval_doubles_up_to_the_cap() {
 /// advances exactly by each sleep makes its last look exactly at the
 /// deadline, and never looks more often than a fixed-interval wait under
 /// the same bound would (`max_probes`).
+///
+/// By induction, as above. The interval is never below `poll`, and never
+/// above both `poll` and twice the cap.
 #[kani::proof]
-#[kani::unwind(36)]
 fn backoff_loop_lands_on_the_deadline() {
     use crate::wait::{Bound, Pace};
-    use core::time::Duration;
-    let limit: u64 = kani::any();
-    let poll: u64 = kani::any();
-    let max: u64 = kani::any();
-    kani::assume(limit <= 32 && poll >= 1 && poll <= 8 && max <= 32);
+    let limit = u64::from(kani::any::<u8>());
+    let poll = u64::from(kani::any::<u8>());
+    let max = u64::from(kani::any::<u8>());
+    kani::assume(poll >= 1);
     let b = Bound::new(Duration::from_nanos(limit), Duration::from_nanos(poll))
         .backoff(Duration::from_nanos(max));
-    let (mut now, mut interval, mut looks) = (0u64, b.bound().poll, 0u64);
-    loop {
-        looks += 1;
-        if now >= limit {
-            break;
-        }
-        now += (interval.as_nanos() as u64).min(limit - now);
-        interval = b.next(interval);
+    let most = b.bound.max_probes().unwrap();
+    let valid = |sleeps, now, interval: u64| {
+        interval >= poll
+            && interval <= poll.max(2 * max)
+            && now <= limit
+            && (reached(limit, poll, sleeps, now)
+                || now == limit && reached(limit, poll, sleeps, sleeps * poll))
+    };
+    assert!(valid(0, 0, b.bound().poll.as_nanos() as u64));
+    let sleeps = u64::from(kani::any::<u16>());
+    let now = u64::from(kani::any::<u16>());
+    let interval = u64::from(kani::any::<u16>());
+    kani::assume(valid(sleeps, now, interval));
+    let looks = sleeps + 1;
+    assert!(looks <= most);
+    if now >= limit {
+        assert_eq!(now, limit);
+    } else {
+        let next = b.next(Duration::from_nanos(interval)).as_nanos() as u64;
+        assert!(valid(sleeps + 1, now + interval.min(limit - now), next));
     }
-    assert_eq!(now, limit);
-    assert!(looks <= b.bound.max_probes().unwrap());
 }
 
 /// `DescRing::restore` rebuilds exactly the state a ring reports, for

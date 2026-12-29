@@ -17,6 +17,8 @@ role = "driver"
 hw.workspace = true
 qca-fw.workspace = true
 mhi.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

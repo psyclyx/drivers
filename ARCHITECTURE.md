@@ -157,6 +157,9 @@ a fuzzer wants the parsers without the driver.
   `Gone`, `Invalid(_)`, `Unsupported(_)`, `Device(_)` (spec-named faults:
   CFS, HCE, PxIS, command status). `Error::kind()` classifies every driver's
   errors the same way.
+* `Error::live` turns an all-ones read into `Gone`, only for a register that
+  cannot hold all ones. `Error::from_bus` turns a failure of the bus or
+  provider below into the driver's own error and keeps `Gone`.
 * A command ring with a response ring (NVMe admin, xHCI command/event, HDA
   CORB/RIRB) is a "command channel": a public synchronous producer/consumer
   pair that never waits (`submit_admin`/`poll_admin`, `submit_verb`/

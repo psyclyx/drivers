@@ -1,6 +1,6 @@
 //! Kani proofs of the pure parts. Run with `scripts/kani.sh -p mali-csf`.
 
-use crate::fw::layout::{Blocks, Layout, locate, separate};
+use crate::fw::layout::{Blocks, CS, CSG, GLB, Layout, locate, separate};
 use crate::heap::oom::{Answer, Limits, Passes, answer, chunk_pointer};
 use crate::iface;
 use crate::mmu::encode::{Attributes, MemoryType, lock_region, transcfg};
@@ -196,7 +196,7 @@ fn image_entry() {
 /// Whatever the firmware writes, only the section is read, and every block
 /// the driver will touch lies in it and is aligned.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(2)]
 fn interface_discovery() {
     let size: u32 = kani::any();
     kani::assume(size <= 1 << 28);
@@ -205,10 +205,13 @@ fn interface_discovery() {
         kani::any()
     };
     if let Ok(l) = locate::<1, 1>(size, read) {
-        for b in [l.glb, l.csg[0], l.cs[0][0]] {
-            assert!(b.input % 8 == 0 && b.input < size);
-            assert!(b.output % 8 == 0 && b.output < size);
-        }
+        let inside = |b: Blocks, (input, output): (u32, u32)| {
+            assert!(b.input % 8 == 0 && b.input < size && size - b.input >= input);
+            assert!(b.output % 8 == 0 && b.output < size && size - b.output >= output);
+        };
+        inside(l.glb, GLB);
+        inside(l.csg[0], CSG);
+        inside(l.cs[0][0], CS);
         assert!(l.suspend_size != 0);
     }
 }
@@ -245,48 +248,79 @@ fn interface_lines() {
     }
 }
 
-/// Any four steps on two slots: an owner is in one slot at most, a pinned
-/// slot is never offered, and a stale name is refused.
+/// Any steps on two slots, however many: an owner is in one slot at most, a
+/// pinned slot is never offered, and a cleared slot does nothing.
+///
+/// By induction: new slots are in a valid state, and a step from any valid
+/// state does all this and leads to a valid state.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(3)]
 fn slots() {
-    let mut s = Slots::<2>::new(0b11);
+    assert!(Slots::<2>::new(0b11).valid(None));
+    // The caller pins one slot at most, and knows which.
+    let mut s = Slots::<2>::any();
     let mut pinned = None;
-    for _ in 0..4 {
-        let owner: u64 = kani::any();
-        kani::assume(owner < 3);
-        match s.acquire(owner) {
-            Acquire::Hit(slot) => {
-                assert_eq!(s.owner(slot.index()), Some((owner, slot)));
-                if pinned.is_none() && kani::any() {
-                    assert!(s.pin(slot));
-                    pinned = Some((slot, owner));
-                }
-            }
-            Acquire::Vacant(slot) => {
-                assert!(pinned.is_none_or(|(p, _)| p.index() != slot.index()));
-                if kani::any() {
-                    assert!(s.programmed(slot));
-                }
-            }
-            Acquire::Evict(slot) => {
-                assert!(pinned.is_none_or(|(p, _)| p != slot));
-                assert_eq!(s.pins(slot), 0);
-                if kani::any() {
-                    assert!(s.vacated(slot));
-                    assert!(!s.pin(slot) && !s.vacated(slot) && !s.programmed(slot));
-                }
-            }
-            Acquire::Busy => assert!(false, "one of two slots is never pinned"),
-        }
-        if let Some((slot, owner)) = pinned {
-            assert_eq!(s.lookup(owner), Some(slot));
-        }
-        for owner in 0..3 {
-            if let Some(slot) = s.lookup(owner) {
-                assert_eq!(s.held_by(owner), Some(slot));
+    let owner: u64 = kani::any();
+    if let Some(slot) = s.lookup(owner)
+        && s.pins(slot) == 1
+    {
+        pinned = Some((slot, owner));
+    }
+    kani::assume(s.valid(pinned.map(|(slot, _)| slot)));
+
+    let owner: u64 = kani::any();
+    match s.acquire(owner) {
+        Acquire::Hit(slot) => {
+            assert_eq!(s.owner(slot.index()), Some((owner, slot)));
+            if pinned.is_none() && kani::any() {
+                assert!(s.pin(slot));
+                pinned = Some((slot, owner));
             }
         }
+        Acquire::Vacant(slot) => {
+            assert!(pinned.is_none_or(|(p, _)| p.index() != slot.index()));
+            if kani::any() {
+                assert!(s.programmed(slot));
+            }
+        }
+        Acquire::Evict(slot) => {
+            assert!(pinned.is_none_or(|(p, _)| p != slot));
+            assert_eq!(s.pins(slot), 0);
+            if kani::any() {
+                assert!(s.vacated(slot));
+                assert!(!s.pin(slot) && !s.vacated(slot) && !s.programmed(slot));
+            }
+        }
+        Acquire::Busy => assert!(false, "one of two slots is never pinned"),
+    }
+    if let Some((slot, owner)) = pinned {
+        assert_eq!(s.lookup(owner), Some(slot));
+    }
+    let owner: u64 = kani::any();
+    if let Some(slot) = s.lookup(owner) {
+        assert_eq!(s.held_by(owner), Some(slot));
+    }
+    assert!(s.valid(pinned.map(|(slot, _)| slot)));
+}
+
+/// The name of a cleared slot stays refused after the slot is in use again.
+#[kani::proof]
+#[kani::unwind(3)]
+fn stale_slots() {
+    let mut s = Slots::<2>::any();
+    kani::assume(s.valid(None));
+    let Acquire::Evict(old) = s.acquire(kani::any()) else {
+        return;
+    };
+    assert!(s.vacated(old));
+    if let Acquire::Vacant(new) = s.acquire(kani::any())
+        && new.index() == old.index()
+    {
+        assert_ne!(new, old);
+        assert!(!s.programmed(old) && s.programmed(new));
+        assert!(!s.pin(old) && s.pin(new));
+        assert!(!s.unpin(old) && !s.retire(old) && !s.vacated(old));
+        assert_eq!((s.pins(old), s.pins(new)), (0, 1));
     }
 }
 

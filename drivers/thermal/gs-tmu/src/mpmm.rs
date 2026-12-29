@@ -4,7 +4,7 @@
 //! firmware control. The enable byte selects individual cores.
 
 use crate::{Error, Fault, Invalid, Result, Zone, wire::Op};
-use hw::{Diag, Kind, Reg, Sleep, error::BusError};
+use hw::{Diag, Reg, Sleep, error::BusError};
 use ipc::Rpc;
 use syscon::Syscon;
 
@@ -57,10 +57,7 @@ pub struct Status {
     pub enabled: u8,
 }
 fn system(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::System(k).into(),
-    }
+    Error::from_bus(e, Fault::System)
 }
 impl Cluster {
     /// Use the CPU mask supplied for this thermal zone. All mapped

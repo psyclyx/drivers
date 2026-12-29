@@ -263,6 +263,53 @@ impl<const N: usize> Slots<N> {
     }
 }
 
+#[cfg(kani)]
+impl Slots<2> {
+    /// Two present slots with anything in them. The clock is
+    /// not at the end of its 2^64 steps.
+    pub(crate) fn any() -> Self {
+        let entry = || Entry {
+            state: match kani::any() {
+                0u8 => State::Vacant,
+                1 => State::Claimed,
+                2 => State::Live,
+                _ => State::Retiring,
+            },
+            owner: kani::any(),
+            pins: kani::any(),
+            generation: kani::any(),
+            used: kani::any(),
+        };
+        let clock = kani::any();
+        kani::assume(clock < u64::MAX - 8);
+        Self {
+            entries: [entry(), entry()],
+            present: 0b11,
+            clock,
+        }
+    }
+
+    /// What holds between the steps of a caller that evicts only what
+    /// [`Self::acquire`] offers and has pinned nothing but `pinned`, once:
+    /// no owner has two slots, and a slot is cleared only while the other one
+    /// is taken.
+    pub(crate) fn valid(&self, pinned: Option<Slot>) -> bool {
+        use State::{Live, Retiring, Vacant};
+        let [a, b] = &self.entries;
+        let pins = |i: usize| u32::from(pinned == Some(self.slot(i)));
+        let live = |e: &Entry| e.pins == 0 || e.state == Live;
+        let clears = |e: &Entry, other: &Entry| {
+            e.state != Retiring || !matches!(other.state, Vacant | Retiring)
+        };
+        (a.state == Vacant || b.state == Vacant || a.owner != b.owner)
+            && (a.pins, b.pins) == (pins(0), pins(1))
+            && live(a)
+            && live(b)
+            && clears(a, b)
+            && clears(b, a)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

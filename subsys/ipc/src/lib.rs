@@ -30,7 +30,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 use core::ops::Range;
-use hw::{Bound, Diag, Kind, Sleep, wait};
+use hw::{Bound, Diag, Sleep, wait};
 mod binding;
 pub use binding::Binding;
 pub mod cyclic;
@@ -39,7 +39,7 @@ pub mod error;
 mod proofs;
 pub mod qmi;
 pub use cyclic::Cyclic;
-pub use error::{Error, Fault, Result, Wait};
+pub use error::{Error, Fault, Result, Wait, translate};
 /// Diagnostic name.
 pub const DEVICE: &str = "ipc";
 /// Error category of a transport.
@@ -250,10 +250,7 @@ pub fn spans(capacity: usize, offset: usize, len: usize) -> Option<[Range<usize>
     Some([offset..offset + first, 0..len - first])
 }
 fn fault(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    translate(e, Fault::Transport)
 }
 /// Bounded control-plane send. Only retry when the endpoint accepted nothing.
 pub async fn send<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(

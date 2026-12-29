@@ -68,7 +68,7 @@ fn rejected_append_is_atomic() {
     assert_eq!(bytes, [0x11; HEADER + 4]);
 }
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(3)]
 fn dms_address_round_trip() {
     use crate::dms::{GET_MAC_ADDRESS, MAX_MESSAGE, MacAddress};
     let tx = kani::any();
@@ -81,11 +81,15 @@ fn dms_address_round_trip() {
     let n = reply.write(&mut out, tx).unwrap();
     let msg = Message::parse(&out[..n]).unwrap();
     assert!(msg.header.matches(Header::request(tx, GET_MAC_ADDRESS)));
-    assert_eq!(MacAddress::parse(msg).unwrap().mac(), Some(address));
+    let mac = MacAddress::parse(msg).unwrap().mac().unwrap();
+    // Every byte, without the loop of an array comparison.
+    let i: usize = kani::any();
+    kani::assume(i < mac.len());
+    assert_eq!(mac[i], address[i]);
 }
 
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(3)]
 fn wlfw_msa_assignment() {
     use crate::wlfw::{Region, Regions, id};
     let r = Region {
@@ -121,7 +125,7 @@ fn wlfw_counted_array_bounds() {
     }
 }
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(3)]
 fn wlfw_diagnostic_round_trip() {
     use crate::wlfw::{Diagnostic, id};
     let event = Diagnostic {
@@ -534,7 +538,7 @@ fn signed_reference_power() {
     assert_eq!(v.snr, i16::from_le_bytes([b[4], b[5]]));
 }
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(3)]
 fn neighbor_cell_count() {
     let mut b = [0; 16];
     b[5] = kani::any();
@@ -606,7 +610,7 @@ fn pdc_image_frame() {
     }
 }
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(3)]
 fn pbm_nested_count() {
     let mut b = [0; 4];
     b[1] = kani::any();

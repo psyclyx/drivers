@@ -1,5 +1,6 @@
 //! Bounds of what the hypervisor and the resource manager return.
 use crate::{Buffers, Hypervisor, Receiver, Rm, Sender, Timeouts, hyp};
+use gunyah_rm::{event::Event, rpc::PART};
 
 // Any answer to any call.
 struct Any;
@@ -31,11 +32,15 @@ fn received_length() {
         assert!(n <= 240);
     }
 }
-/// Two messages in any order never write outside of the buffers.
+/// Any messages in any order never write outside of the buffers. A new
+/// client is in a valid state, and one message in any valid state leads to a
+/// valid state again. So this covers two messages and any other number.
+/// Events are decoded in the proof below, for any content of the buffer.
 #[kani::proof]
 #[kani::unwind(3)]
-fn any_two_messages() {
-    let (mut reply, mut event) = ([0; 232], [0; 232]);
+#[kani::stub(Event::parse, any_event)]
+fn any_messages() {
+    let (mut reply, mut event) = ([0; PART], [0; PART]);
     let buf = Buffers {
         request: &mut [],
         reply: &mut reply,
@@ -43,9 +48,33 @@ fn any_two_messages() {
     };
     let (tx, rx) = (Sender::new(Any, 0), Receiver::new(Any, 0));
     let mut rm = Rm::new(tx, rx, buf, Timeouts::DEFAULT, |_| ()).unwrap();
-    rm.expect_reply(kani::any(), kani::any());
-    for _ in 0..2 {
-        let _ = rm.poll();
-    }
-    assert!(rm.reply_len().is_none_or(|n| n <= 232));
+    assert!(rm.is_valid());
+    rm.any_state();
+    let _ = rm.poll();
+    assert!(rm.is_valid());
+}
+/// Any event of any length that fits the buffer decodes or not, but never
+/// reads outside of it. The one with lists in it is a proof of its own.
+#[kani::proof]
+#[kani::unwind(3)]
+fn any_event_decodes_or_not() {
+    decodes_or_not(|id| id != MEM_SHARED);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+fn any_shared_memory_decodes_or_not() {
+    decodes_or_not(|id| id == MEM_SHARED);
+}
+const MEM_SHARED: u32 = 0x5110_0011;
+fn decodes_or_not(case: impl Fn(u32) -> bool) {
+    let event: [u8; PART] = kani::any();
+    let (id, len) = (kani::any(), kani::any());
+    kani::assume(case(id) && len <= PART);
+    let _ = Event::parse(id, &event[..len]);
+}
+// Any answer. (The bound gives it the signature of the method: a lifetime
+// that belongs to the type.)
+fn any_event<'a: 'a>(id: u32, b: &'a [u8]) -> Option<Event<'a>> {
+    assert!(b.len() <= PART);
+    kani::any::<bool>().then_some(Event::Unknown(id, b))
 }

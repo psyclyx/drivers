@@ -5,7 +5,7 @@ use crate::regs::{
     UFS_PHY_CONTROL, USB20_PHY_CONTROL, USB31_PHY_CONTROL,
 };
 use crate::{Error, Fault, Monitor, Result};
-use hw::{Reg, error::BusError};
+use hw::Reg;
 use smccc::exynos::{Access, PRIV_REG};
 /// Zuma Pro PMU_ALIVE base.
 pub const BASE: u32 = 0x1546_0000;
@@ -32,10 +32,7 @@ impl Call {
     pub(crate) fn submit(self, firmware: &mut impl Monitor) -> Result<()> {
         let registers = firmware
             .invoke(self.frame())
-            .map_err(|e| match e.bus_kind() {
-                hw::Kind::Gone => Error::Gone,
-                k => Error::Device(Fault::Transport(k)),
-            })?;
+            .map_err(|e| Error::from_bus(e, Fault::Transport))?;
         match (registers[0] as u32).cast_signed() {
             0 => Ok(()),
             code => Err(Error::Device(Fault::Firmware(code))),

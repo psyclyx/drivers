@@ -70,10 +70,7 @@ pub struct Power<P, const N: usize> {
 }
 
 fn supply(e: Kind) -> Error {
-    match e {
-        Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Power(k)),
-    }
+    Error::from_bus(e, Fault::Power)
 }
 
 impl<P: Copy, const N: usize> Power<P, N> {

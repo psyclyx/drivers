@@ -86,10 +86,7 @@ pub(crate) const fn global(base: u32, n: u8) -> hw::Reg<u32> {
 /// Read a presence-bearing control or identification register.
 #[inline]
 pub(crate) fn read(m: &impl hw::Mmio, r: hw::Reg<u32>) -> crate::Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(crate::Error::Gone),
-        v => Ok(v),
-    }
+    crate::Error::live(m.read(r))
 }
 /// Read discovery metadata. Counters use a separate presence check.
 #[inline]

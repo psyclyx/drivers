@@ -42,14 +42,15 @@ use ath11k::wire::board::{self, BoardId, Ie, NameKind};
 use ath11k::wire::ce::{DstDesc, SrcDesc, StatusDesc};
 use ath11k::wire::htc::{self, ConnectResponse, ConnectService, Frame, Header, Ready, svc};
 use ath11k::wire::qmi::{
-    self as q, HostCap, MemGrant, MemSeg, Message, PhyCap, QmiStr, TargetCap, mem_type,
+    self as q, HostCap, MemGrant, MemSeg, PhyCap, QmiStr, TargetCap, mem_type,
 };
-use ath11k::wire::qrtr::{self, Addr, Server, ty};
 use ath11k::wire::wmi::{self, ReadyEvent};
 use hw::pci::{PciId, vendor};
 use hw::{BusAddr, Instant};
 use mhi::Ee;
 use mhi_model::{Downlink, Firmware, MhiEngine};
+use qmi::{Header as QmiHeader, Message, Status};
+use qrtr::{Address, Command, Kind, Server};
 use sim::pci::ConfigBytes;
 use sim::{Ctx, Device, Presence, Width};
 
@@ -316,6 +317,12 @@ pub struct Wlfw {
     pub refuse: Option<u16>,
     /// Why the firmware refused something, in order.
     pub refusals: Vec<String>,
+    /// Send [`bad_packets`] before every message.
+    pub bad_packets: bool,
+    /// Send packets of an unknown version without end, and nothing else.
+    pub flood: bool,
+    /// Answer requests with this message id with a TLV that overruns.
+    pub bad_answer: Option<u16>,
     data_sent: u32,
     awaiting_resume: bool,
     held: VecDeque<Vec<u8>>,
@@ -473,19 +480,45 @@ impl Expect {
     }
 }
 
+/// One of each packet Linux drops (`qrtr_endpoint_post()`, `-EINVAL`) or
+/// skips (`qmi_handle_message()`: too short, no handler, not decodable).
+#[must_use]
+pub fn bad_packets() -> Vec<Vec<u8>> {
+    let data = |qmi: &[u8]| {
+        let to = Address::new(ath11k::qmi::HOST_NODE, ath11k::qmi::HOST_PORT);
+        let h = qrtr::Header::new(Kind::Data, Address::new(FW_NODE, WLFW_PORT), to);
+        let mut b = vec![0; 64];
+        let n = h.encode(&mut b, qmi).expect("room");
+        b.truncate(n);
+        b
+    };
+    let ready = data(&[4, 0, 0, 0x21, 0, 0, 0]);
+    let mut stray = data(&Command::Hello.bytes());
+    stray[4] = Kind::Hello as u8;
+    let mut empty = ready[..32].to_vec();
+    empty[20] = 0;
+    vec![
+        ready[..8].to_vec(),                           // no whole header
+        [&[9], &ready[1..]].concat(),                  // version
+        ready[..36].to_vec(),                          // cut short
+        [&ready[..], &[0; 4]].concat(),                // too long
+        ready[..39].to_vec(),                          // no padding
+        empty,                                         // no payload
+        stray,                                         // control traffic to the client's port
+        data(&[4, 0, 0]),                              // no whole QMI header
+        data(&[4, 0, 0, 0x99, 0, 9, 0, 1, 9]),         // no handler: neither length nor TLV fits
+        data(&[4, 0, 0, 0x21, 0, 2, 0, 1, 9]),         // FW_READY that does not decode
+        data(&[4, 0, 0, 0x35, 0, 4, 0, 1, 1, 0, 200]), // REQUEST_MEM of 200 segments
+        data(&[2, 0xff, 0xff, 0x24, 0, 1, 0, 2]),      // an answer to nothing
+    ]
+}
+
 impl Wlfw {
     fn dl(dl: &mut Downlink, h: qrtr::Header, payload: &[u8]) {
-        let mut out = vec![0u8; qrtr::HDR_LEN + payload.len() + 4];
-        let n = qrtr::build(&mut out, &h, payload).expect("room");
+        let mut out = vec![0u8; h.version.size() + payload.len() + 4];
+        let n = h.encode(&mut out, payload).expect("room");
         out.truncate(n);
         dl.push(IPCR_DL, out);
-    }
-
-    fn host() -> Addr {
-        Addr {
-            node: ath11k::qmi::HOST_NODE,
-            port: ath11k::qmi::HOST_PORT,
-        }
     }
 
     /// Send a QMI message, with QRTR flow control: every
@@ -496,42 +529,41 @@ impl Wlfw {
             self.held.push_back(qmi.to_vec());
             return;
         }
+        self.pester(dl);
         self.data_sent += 1;
         let every = self.expect.confirm_rx_every;
-        let confirm_rx = every != 0 && self.data_sent.is_multiple_of(every);
-        self.awaiting_resume = confirm_rx;
+        let confirm = every != 0 && self.data_sent.is_multiple_of(every);
+        self.awaiting_resume = confirm;
         let h = qrtr::Header {
-            ty: ty::DATA,
-            src: Addr {
-                node: FW_NODE,
-                port: WLFW_PORT,
-            },
-            confirm_rx,
-            size: 0,
-            dst: Self::host(),
+            confirm,
+            ..qrtr::Header::new(
+                Kind::Data,
+                Address::new(FW_NODE, WLFW_PORT),
+                Address::new(ath11k::qmi::HOST_NODE, ath11k::qmi::HOST_PORT),
+            )
         };
         Self::dl(dl, h, qmi);
     }
 
+    fn pester(&self, dl: &mut Downlink) {
+        if self.bad_packets {
+            for p in bad_packets() {
+                dl.push(IPCR_DL, p);
+            }
+        }
+    }
+
     fn respond(&mut self, dl: &mut Downlink, txn: u16, msg: u16, err: Option<u16>) {
         let mut b = [0u8; 32];
-        let mut w = q::Writer::new(&mut b, q::QMI_RESPONSE, txn, msg);
-        let r = match err {
-            None => [0, 0, 0, 0],
-            Some(e) => {
-                let e = e.to_le_bytes();
-                [1, 0, e[0], e[1]]
-            }
-        };
-        w.tlv(q::RESULT_TLV, &[&r]);
-        let n = w.finish().expect("room");
+        let s = err.map_or(Status::OK, Status::failure);
+        let n = qmi::respond(&mut b, QmiHeader::request(txn, msg), s).expect("room");
         self.send_data(dl, &b[..n]);
     }
 
     fn indicate(&mut self, dl: &mut Downlink, msg: u16) {
         let mut b = [0u8; 16];
-        let n = q::Writer::new(&mut b, q::QMI_INDICATION, 0, msg)
-            .finish()
+        let n = QmiHeader::indication(msg)
+            .encode(&mut b, &[])
             .expect("room");
         self.send_data(dl, &b[..n]);
     }
@@ -552,36 +584,22 @@ impl Wlfw {
     }
 
     fn announce(&mut self, dl: &mut Downlink) {
+        if self.flood {
+            return;
+        }
         if self.announced || !self.started.iter().all(|&s| s) {
             return;
         }
         self.announced = true;
-        let ctrl = Addr {
-            node: FW_NODE,
-            port: qrtr::PORT_CTRL,
+        self.pester(dl);
+        let server = Server {
+            service: q::wlfw_service(self.instance),
+            address: Address::new(FW_NODE, WLFW_PORT),
         };
-        let mut hello = [0u8; qrtr::CTRL_LEN];
-        hello[..4].copy_from_slice(&ty::HELLO.to_le_bytes());
-        let bcast = Addr {
-            node: qrtr::NODE_BCAST,
-            port: qrtr::PORT_CTRL,
-        };
-        let hdr = |t| qrtr::Header {
-            ty: t,
-            src: ctrl,
-            confirm_rx: false,
-            size: 0,
-            dst: bcast,
-        };
-        Self::dl(dl, hdr(ty::HELLO), &hello);
-        let s = Server {
-            cmd: ty::NEW_SERVER,
-            service: q::QMI_SERVICE_ID_WLFW,
-            instance: qrtr::wlfw_instance(self.instance),
-            node: FW_NODE,
-            port: WLFW_PORT,
-        };
-        Self::dl(dl, hdr(ty::NEW_SERVER), &s.encode());
+        for c in [Command::Hello, Command::NewServer(server)] {
+            let (from, to) = (Address::control(FW_NODE), Address::control(qrtr::BROADCAST));
+            Self::dl(dl, qrtr::Header::new(c.kind(), from, to), &c.bytes());
+        }
     }
 
     /// Is everything the firmware needs in place?
@@ -700,6 +718,9 @@ impl Firmware for Wlfw {
                 expect: self.expect.clone(),
                 ready_after: self.ready_after,
                 refuse: self.refuse,
+                bad_packets: self.bad_packets,
+                flood: self.flood,
+                bad_answer: self.bad_answer,
                 requests: core::mem::take(&mut self.requests),
                 ..Self::default()
             };
@@ -717,10 +738,11 @@ impl Firmware for Wlfw {
         if chan != IPCR_UL {
             return;
         }
-        let Ok((h, payload)) = qrtr::Header::parse(bytes) else {
+        let Ok(f) = qrtr::Frame::parse(bytes) else {
             return;
         };
-        if h.ty == ty::RESUME_TX && h.dst.port == WLFW_PORT {
+        let h = f.header;
+        if h.kind == Kind::ResumeTx && h.destination.port == WLFW_PORT {
             self.resumes += 1;
             self.awaiting_resume = false;
             while !self.awaiting_resume
@@ -730,26 +752,34 @@ impl Firmware for Wlfw {
             }
             return;
         }
-        if h.ty != ty::DATA || h.dst.port != WLFW_PORT {
+        if h.kind != Kind::Data || h.destination.port != WLFW_PORT {
             return;
         }
-        let Ok(m) = Message::parse(payload) else {
+        let Ok(m) = Message::parse(f.payload) else {
             return;
         };
-        if m.hdr.ty != q::QMI_REQUEST {
+        if m.header.kind != qmi::Kind::Request {
             return;
         }
-        let (txn, id) = (m.hdr.txn, m.hdr.msg);
+        let (txn, id) = (m.header.transaction, m.header.id);
         self.requests.push(id);
         if self.refuse == Some(id) {
             self.respond(dl, txn, id, Some(qmi_err::OUT_OF_ORDER));
             return;
         }
+        if self.bad_answer == Some(id) {
+            let mut b = [0u8; 16];
+            let n = QmiHeader::request(txn, id)
+                .response()
+                .encode(&mut b, &[2, 4, 0, 0, 0])
+                .expect("room");
+            self.send_data(dl, &b[..n]);
+            return;
+        }
         let err = match id {
             q::msg::IND_REGISTER => {
-                self.fw_ready_enable = m.u8(0x10).ok().flatten() == Some(1);
-                self.mem_indications =
-                    m.u8(0x16).ok().flatten() == Some(1) && m.u8(0x17).ok().flatten() == Some(1);
+                self.fw_ready_enable = m.u8(0x10) == Ok(1);
+                self.mem_indications = m.u8(0x16) == Ok(1) && m.u8(0x17) == Ok(1);
                 None
             }
             q::msg::PHY_CAP => match self.expect.phy_cap {
@@ -831,11 +861,11 @@ impl Firmware for Wlfw {
                 None
             }
             q::msg::WLAN_CFG if self.ready => {
-                if let Ok(Some(v)) = m.tlv(0x11) {
+                if let Ok(Some(v)) = m.get(0x11) {
                     self.pipes = v.first().copied().unwrap_or(0) as usize;
                 }
                 let shadow = if self.ath12k { 0x17 } else { 0x14 };
-                if let Ok(Some(v)) = m.tlv(shadow) {
+                if let Ok(Some(v)) = m.get(shadow) {
                     self.shadow = v[1..]
                         .as_chunks::<4>()
                         .0
@@ -846,7 +876,7 @@ impl Firmware for Wlfw {
                 None
             }
             q::msg::WLAN_MODE if self.ready && self.pipes != 0 => {
-                if m.u32(0x01).ok().flatten() == Some(q::mode::NORMAL) {
+                if m.u32(0x01) == Ok(q::mode::NORMAL) {
                     self.mode_on = true;
                 }
                 None
@@ -860,6 +890,9 @@ impl Firmware for Wlfw {
     }
 
     fn poll(&mut self, now: Instant, dl: &mut Downlink) -> Option<Instant> {
+        while self.flood && dl.len() < 64 {
+            dl.push(IPCR_DL, [9u8; 32]);
+        }
         if !self.mem.is_empty() && !self.mem_check && !self.mem_ready_sent {
             self.mem_ready_sent = true;
             self.indicate(dl, q::msg::FW_MEM_READY_IND);
@@ -962,6 +995,13 @@ pub enum Fault {
     RefuseService(u16),
     /// Refuse QMI requests with this id.
     RefuseQmi(u16),
+    /// Packets Linux drops or skips come before every message
+    /// ([`bad_packets`]).
+    BadPackets,
+    /// Packets of an unknown version come without end, and nothing else.
+    PacketFlood,
+    /// The answer to QMI requests with this id does not decode.
+    BadAnswer(u16),
     /// Leave the bus once the first board-data segment arrived.
     VanishInBoardDownload,
 }
@@ -1058,6 +1098,9 @@ impl Ath11kModel {
             Fault::BadPointer => self.bad_ptr = true,
             Fault::NoHtcReady => self.target.mute = true,
             Fault::RefuseService(s) => self.target.refuse = Some(s),
+            Fault::BadPackets => self.mhi.firmware_mut().bad_packets = true,
+            Fault::PacketFlood => self.mhi.firmware_mut().flood = true,
+            Fault::BadAnswer(m) => self.mhi.firmware_mut().bad_answer = Some(m),
             Fault::RefuseQmi(m) => self.mhi.firmware_mut().refuse = Some(m),
             Fault::VanishInBoardDownload => self.vanish_in_bdf = true,
         }
@@ -1478,6 +1521,13 @@ impl Ath11kModel {
     fn write32(&mut self, cx: &mut Ctx, offset: usize, v: u32) {
         if self.mhi.serves(offset) {
             self.mhi.mmio_write(cx, offset, Width::W32, u64::from(v));
+            if self.mhi.firmware().flood
+                && let Some(at) = self.mhi.tick(cx)
+            {
+                // Faster than the host: a slot is filled as it is handed
+                // back, before the host looks again.
+                cx.wake_at(at);
+            }
             return;
         }
         let shadow = self.chip.regs.shadow_base as usize;

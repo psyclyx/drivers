@@ -58,8 +58,5 @@ pub(crate) const ID: Error = Error::Invalid(Invalid::Id);
 pub(crate) const SLOT: Error = Error::Invalid(Invalid::Slot);
 pub(crate) const ENVELOPE: Error = Error::Device(Fault::Envelope);
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
