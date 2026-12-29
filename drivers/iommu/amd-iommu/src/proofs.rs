@@ -241,19 +241,22 @@ fn ivrs_header_is_total() {
     }
 }
 
-/// The block walk never panics and ends, for any 44 bytes of blocks (a
-/// zero or short length is an error, not Linux's endless loop).
+/// One step of the block walk, from any place in any 44 bytes of blocks,
+/// never panics and gets at least four bytes further, or to the end after an
+/// error (a zero or short length is one, not Linux's endless loop). So the
+/// walk ends, after 11 blocks at most, whatever they are.
 #[kani::proof]
 #[kani::unwind(13)]
 fn ivrs_block_walk_is_total() {
     let body: [u8; 44] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 44);
-    let mut n = 0usize;
-    for b in Blocks::from_offset(&body[..len], 0) {
-        n += 1;
-        assert!(n <= 11);
-        let _ = b;
+    let at: usize = kani::any();
+    kani::assume(len <= 44 && at <= len);
+    let mut walk = Blocks::from_offset(&body[..len], at);
+    match walk.next() {
+        None => assert!(at == len && walk.offset() == at),
+        Some(Ok(_)) => assert!(walk.offset() >= at + 4 && walk.offset() <= len),
+        Some(Err(_)) => assert!(at < len && walk.offset() == len),
     }
 }
 

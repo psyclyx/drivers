@@ -282,6 +282,12 @@ impl<'a> Blocks<'a> {
     pub const fn from_offset(bytes: &'a [u8], offset: usize) -> Self {
         Self { bytes, offset }
     }
+
+    /// Where the next block starts.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.offset
+    }
 }
 
 impl<'a> Iterator for Blocks<'a> {
