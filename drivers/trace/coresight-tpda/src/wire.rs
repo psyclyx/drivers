@@ -1,10 +1,34 @@
 //! TPDA control and data element encodings.
 use crate::{
-    Invalid, Result,
+    Invalid, Result, Unsupported,
     regs::{EN, SHARED},
 };
 use coresight::{PortError, TraceId};
 use hw::AmbaId;
+
+/// Generation of the aggregator, from its AMBA part number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Part `b969`, as in SM4350.
+    First,
+    /// Part `f0f`, as in SM8850. Linux programs only the ATB ID, the
+    /// trigger options, the DSB and CMB sizes and the synchronization
+    /// count, and never touches the claim tags.
+    Second,
+}
+
+impl Part {
+    /// linux: tpda_ids, of both generations.
+    pub fn decode(id: AmbaId) -> Result<Self> {
+        if id.matches(0x0003_b969, 0x0003_ffff) {
+            Ok(Self::First)
+        } else if id.matches(0x000f_0f00, 0x000f_ff00) {
+            Ok(Self::Second)
+        } else {
+            Err(Unsupported::Identity.into())
+        }
+    }
+}
 
 /// Width of basic counter, tenure counter and DSB elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +85,15 @@ impl Format {
         }
         if enabled { word | EN } else { word }
     }
+    /// Port word of [`Part::Second`]. linux: tpda_set_element_size of
+    /// SM8850. An unspecified DSB size is 32 bits, other bits are kept.
+    #[must_use]
+    pub fn sizes(self, old: u32, enabled: bool) -> u32 {
+        (old & !0x1c1)
+            | ((self.cmb as u32) << 6)
+            | (u32::from(self.dsb == Some(Width::Bits64)) << 8)
+            | if enabled { EN } else { 0 }
+    }
 }
 
 hw::flags! {
@@ -112,6 +145,16 @@ impl Config {
             .get_mut(usize::from(port))
             .ok_or(Invalid::Port(PortError::Port(port)))?;
         *slot = Some(format);
+        Ok(())
+    }
+    /// Refuse settings the part has no documented field for.
+    pub fn check(&self, part: Part) -> Result<()> {
+        let counters = |f: &Format| f.bc.is_some() || f.tc.is_some();
+        if part == Part::Second
+            && (self.frequency.is_some() || self.inputs.iter().flatten().any(counters))
+        {
+            return Err(Unsupported::Setting.into());
+        }
         Ok(())
     }
     /// Connected port bitmap.

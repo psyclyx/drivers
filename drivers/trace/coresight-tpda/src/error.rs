@@ -17,6 +17,8 @@ hw::errors! {
         Identity => "Unsupported trace aggregator",
         /// Trace authorization denied.
         Access => "Trace authorization denied",
+        /// Counter sizes or a frequency request, which this part does not document.
+        Setting => "Counter sizes or frequency request on this aggregator",
     }
     /// Device faults.
     pub enum Fault {

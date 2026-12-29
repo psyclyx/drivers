@@ -1,11 +1,17 @@
 //! TPDA fields, ATB paths and recovery.
-use coresight::{PortError, TraceId};
+use coresight::{
+    PortError, TraceId,
+    regs::{CLAIMCLR, CLAIMSET},
+};
 use coresight_tpda::{
-    Combined, Config, Controller, Fault, Flush, Format, Invalid, Mode, State, Unsupported, Width,
-    regs::{TPDA_CR, TPDA_FREQREQ_VAL, TPDA_PN_CR, TPDA_SYNCR},
+    Combined, Config, Controller, Fault, Flush, Format, Invalid, Mode, Part, State, Unsupported,
+    Width,
+    regs::{TPDA_CR, TPDA_FPID_CR, TPDA_FREQREQ_VAL, TPDA_PN_CR, TPDA_SYNCR},
     wire,
 };
 use coresight_tpda_model::{Dataset, Fault as Event, Model, ModelConfig};
+use hw::AmbaId;
+use probe::query;
 use proptest::prelude::*;
 use sim::{DMA_BASE, Sim};
 
@@ -158,4 +164,82 @@ fn interrupted() {
     s.with_device(|m, _| m.inject(Event::Shared(0)));
     assert_eq!(c.acquire(&s, 3), Err(Fault::Context.into()));
     c.stop(&s).unwrap();
+}
+
+/// The aggregators of SM8850 (`arm,primecell-periphid = <0xf0f00>`). Invasive
+/// debug reads as disabled there and no driver touches the claim tags, so
+/// neither may stop the trace.
+#[test]
+fn second_part() {
+    let mut model = ModelConfig::default();
+    model.management.pid = AmbaId(0x000f_0f00);
+    model.management.auth = 0xaa;
+    model.management.tags = 0xf;
+    model.ports[31] = 0x13e;
+    let s = Sim::new(Model::new(model), DMA_BASE);
+    let mut cfg = Config::new(TraceId::new(76).unwrap());
+    cfg.mode |= Mode::TRIG_FLAG_TS;
+    cfg.connect(
+        31,
+        Format {
+            cmb: Combined::Bits32,
+            ..Format::DEFAULT
+        },
+    )
+    .unwrap();
+    cfg.connect(
+        4,
+        Format {
+            dsb: Some(Width::Bits64),
+            ..Format::DEFAULT
+        },
+    )
+    .unwrap();
+    let mut c = Controller::new(s.mmio(), cfg).unwrap();
+    c.start(&s).unwrap();
+    c.acquire(&s, 31).unwrap();
+    c.acquire(&s, 4).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.word(TPDA_CR), (76 << 6) | 0x14);
+        // Size of the DSB cleared, hold time and counter sizes kept.
+        assert_eq!(m.word(TPDA_PN_CR.at(31, 4)), 0x7f);
+        assert_eq!(m.word(TPDA_PN_CR.at(4, 4)), 0x101);
+        assert_eq!(m.word(TPDA_SYNCR), 0xfff);
+        assert_eq!(m.sample(31, Dataset::Cmb, 7).unwrap().bits, 32);
+        assert_eq!(m.block.tags(), 0xf);
+    });
+    c.suspend(&s).unwrap();
+    s.with_device(|m, _| m.inject(Event::PowerLoss));
+    c.resume(&s).unwrap();
+    c.stop(&s).unwrap();
+    let trace = s.trace();
+    assert_eq!(query::writes(&trace, TPDA_FREQREQ_VAL.offset).count(), 0);
+    assert!(query::writes(&trace, TPDA_FPID_CR.offset).count() > 0);
+    for r in [CLAIMSET, CLAIMCLR] {
+        assert_eq!(query::writes(&trace, r.offset).count(), 0);
+        assert_eq!(query::reads(&trace, r.offset).count(), 0);
+    }
+}
+#[test]
+fn second_part_settings() {
+    assert_eq!(Part::decode(AmbaId(0x001f_0f42)), Ok(Part::Second));
+    assert_eq!(Part::decode(AmbaId(0x000b_b969)), Ok(Part::First));
+    for id in [0x000f_0e00, 0x000f_0c00, 0x000b_b968] {
+        assert_eq!(Part::decode(AmbaId(id)), Err(Unsupported::Identity.into()));
+    }
+    let mut model = ModelConfig::default();
+    model.management.pid = AmbaId(0x000f_0f00);
+    // The common configuration asks for 64-bit basic counts and a frequency.
+    let mut counts = config();
+    counts.frequency = None;
+    let mut frequency = Config::new(TraceId::new(55).unwrap());
+    frequency.connect(3, Format::DEFAULT).unwrap();
+    frequency.frequency = Some(1);
+    for cfg in [counts, frequency] {
+        let s = Sim::new(Model::new(model), DMA_BASE);
+        let mut c = Controller::new(s.mmio(), cfg).unwrap();
+        assert_eq!(c.start(&s), Err(Unsupported::Setting.into()));
+        c.stop(&s).unwrap();
+        assert_eq!(s.with_device(|m, _| m.word(TPDA_CR)), 0);
+    }
 }

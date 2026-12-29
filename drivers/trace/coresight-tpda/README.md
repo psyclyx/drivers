@@ -16,12 +16,24 @@ in reverse order. `flush` submits a per-port or global request and
 defines when a flush completes. Suspend saves the counts and releases
 the hardware. Resume restores every open port and its shared settings.
 
-Eight tests cover T1 field packing and T2 shared inputs, loss of power,
+`Part::Second` is the aggregator of the SM8850 (peripheral ID 0xf0f00). It
+has no authorization test, claim tags or basic and tenure count sizes, and
+discrete data is either 32 or 64 bits wide. `Config::check` refuses settings
+it lacks. The reference is `drivers/hwtracing/coresight/coresight-tpda.c` in the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+
+Ten tests cover T1 field packing and T2 shared inputs, loss of power,
 denied access, an occupied input, incomplete configuration, flushes and
-a 179-access removal audit. All tests passed under Miri. Three T3 Kani harnesses check control,
-element widths and authorization. Compiling the Linux programming
+removal audits of 179 accesses, 149 for the second part. The tests passed under Miri before the SM8850 additions.
+Five T3 Kani harnesses check control, element widths, authorization
+and the parts. Compiling the Linux programming
 functions and comparing their output matched 20,736 input combinations
 and 56,832 shared control words. The WASI example delivers one 64-bit
 CMB value after a second path closes. The model checks logical element
 widths and trace IDs. It does not encode the physical trace stream.
 No control futures. The benchmark compiles without running.
+
+## Known gaps
+
+The legacy timestamp mode of the second part (`qcom,legacy-timestamp-en`) is
+left out. The phone's device tree does not ask for it.
