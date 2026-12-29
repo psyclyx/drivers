@@ -38,7 +38,7 @@ Check `.nodes` first.
 | GPU | Adreno 840 (gen8-2-1): GMU, HFI, hardware scheduling, preemption, recovery; its SMMU; hardware fences, IPCLite, synx |
 | Camera | CPAS, CDM 2.2, CSIPHY 2.4.0, CSID 1080, MC-TFE 1080, lite paths, TPG 1.0.4, ICP v2.1 (its firmware runs IPE and OFE), JPEG 780; sensor and lens control, EEPROM, flash; TOF8806 |
 | Video | canoe v2 VIDC (HFI gen 2+), EVA/CVP |
-| Audio | GPR, AudioReach (SPF, PRM, audio packet), LPASS CDC macros and clock manager, LPI pins, SoundWire masters, WCD939x, TFA98xx, `lpass-bt-swr`, SLIMbus 1.5, USB audio offload |
+| Audio | GPR, AudioReach (SPF, PRM, audio packet), LPASS CDC macros and clock manager, LPI pins, SoundWire masters, WCD939x, TFA98xx, `lpass-bt-swr`, USB audio offload. SLIMbus 1.5 is written, but its node is disabled on this phone |
 | Remote processors, security, trace | canoe PAS (ADSP, CDSP, modem, SoCCP, SPSS), SPCOM and SPSS utilities, SMP2P/IPCC/SMEM rows, FastRPC and CDSP resource manager, memshare, minidump, dump table, ramoops; SMMU rows (QTB500, `qsmmu-v500`), SMMU proxy; smcinvoke, TME, QCE and BAM 1.7, TRNG, TZ log; CoreSight additions (UETM, secure ETR, trace NoC, CSR) |
 | Modem data | IPA v5.5 with its GSI, `rmnet_ipa`, the SMP2P handshake with the modem, SMEM mailbox |
 
