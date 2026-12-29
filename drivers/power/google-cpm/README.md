@@ -170,7 +170,7 @@ distance between the endpoints, checked independently on 32,768 pairs.
 | Reporting | T1, T2, T3 | Gauge data, bounded capacity health, current correction, adapter rating, power demand, learned times and partial charge intervals |
 | Physical buses | T2 | Shared and split bus tests, USI fence and sync audit, all 6,971 removal points per path |
 
-64 native tests and 17 Kani harnesses. Debug x86-64 future sizes over the wired
+64 native tests and 21 Kani harnesses. Debug x86-64 future sizes over the wired
 USI path in bytes are 1728 for start, 3336 for service, 3368 for cooling,
 1664 for recovery and 2424 for stop. The WASI demo completes a wired
 charge and contract return. Criterion compiles the eligibility bench.
