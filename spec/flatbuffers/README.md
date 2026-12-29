@@ -34,5 +34,5 @@ Eleven native tests cover C++ reference packets, negative displacements,
 raw fields, nested heapless construction, malformed buffers and three
 property tests. The Rust-encoded test message was also accepted by
 the AOSP [generated message verifier](https://android.googlesource.com/platform/system/chre/+/77beed6007208e42009a789eab55df13f9069e0b/host/common/include/chre_host/generated/host_messages_generated.h).
-Eight Kani harnesses cover offsets, scalar and vector bounds, omissions,
+Nine Kani harnesses cover offsets, scalar and vector bounds, omissions,
 framing and capacity checks.
