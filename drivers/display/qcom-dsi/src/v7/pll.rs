@@ -4,7 +4,7 @@ use super::regs::*;
 use super::{Phy, STATE};
 use crate::{
     Error, Fault, Invalid, PhyState, PllState, Result, Wait,
-    pll::{REF, Spread},
+    pll::{REF, Spread, fixed},
     read, update, verify,
 };
 use hw::{Fence, Field, Hal, Mmio, Reg, lifecycle::enter, wait};
@@ -128,7 +128,7 @@ impl Clocks {
             .find(|(max, ..)| self.bit <= *max)
             .ok_or(RATE)?;
         let vco = (u64::from(self.bit) * u64::from(bit)) << out;
-        let fixed = ((vco << 18) / (2 * u64::from(REF))) as u32;
+        let fixed = fixed(vco);
         let spread = match self.spread {
             Some(s) => Some(s.registers(fixed)?),
             None => None,
