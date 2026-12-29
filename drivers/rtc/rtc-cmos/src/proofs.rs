@@ -144,20 +144,36 @@ fn irq_masking() {
 
 /// `cmos_validate_alarm`'s reach: one day exactly; one month is 28..=31
 /// days and one year 365..=366 days (the target day clamped to the
-/// month's last), for every valid time of 1970..2200.
+/// month's last), for every valid time of 1970..2200. A proof for each.
 #[kani::proof]
-fn alarm_reach() {
+#[kani::solver(kissat)]
+fn alarm_reaches_a_day() {
+    assert_eq!(alarm_reach(AlarmRange::Day), DAY);
+}
+
+#[kani::proof]
+#[kani::solver(kissat)]
+fn alarm_reaches_a_month() {
+    let m = alarm_reach(AlarmRange::Month);
+    assert!(m >= 28 * DAY && m <= 31 * DAY);
+}
+
+#[kani::proof]
+#[kani::solver(kissat)]
+fn alarm_reaches_a_year() {
+    let yr = alarm_reach(AlarmRange::Year);
+    assert!(yr >= 365 * DAY && yr <= 366 * DAY);
+}
+
+const DAY: i64 = 86_400;
+
+/// From any midnight to the first second out of reach.
+fn alarm_reach(range: AlarmRange) -> i64 {
     let y: i32 = kani::any();
     let mo: u8 = kani::any();
     let d: u8 = kani::any();
     kani::assume(y >= 1970 && y < 2200 && mo >= 1 && mo <= 12);
     kani::assume(d >= 1 && d <= days_in_month(mo, y));
     let now = RtcTime::new(y, mo, d, 0, 0, 0);
-    let t = now.to_secs();
-    const DAY: i64 = 86_400;
-    assert_eq!(alarm_limit(&now, AlarmRange::Day), t + DAY - 1);
-    let m = alarm_limit(&now, AlarmRange::Month) + 1 - t;
-    assert!(m >= 28 * DAY && m <= 31 * DAY);
-    let yr = alarm_limit(&now, AlarmRange::Year) + 1 - t;
-    assert!(yr >= 365 * DAY && yr <= 366 * DAY);
+    alarm_limit(&now, range) + 1 - now.to_secs()
 }
