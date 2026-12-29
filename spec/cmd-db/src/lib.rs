@@ -9,6 +9,7 @@
 //! linux: drivers/soc/qcom/cmd-db.c. The table never changes after boot.
 //! Every offset in it is checked against the mapping before it is used.
 #![no_std]
+#![cfg_attr(kani, feature(ascii_char))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 pub mod aux;

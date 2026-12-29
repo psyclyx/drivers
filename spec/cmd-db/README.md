@@ -19,6 +19,6 @@ mapping are skipped, and an entry with address zero reads as absent.
 | Component | Tier | Evidence |
 |---|---|---|
 | Lookup, auxiliary data | T1, T3 | two layout tests, two property tests (row scan, arbitrary bytes), a Kani proof that no entry leaves the mapping |
-| Addresses, names, corners | T3 | three Kani proofs |
+| Addresses, names, corners | T3 | four Kani proofs |
 
 Model-only: no table from the phone has been read.
