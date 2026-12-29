@@ -50,6 +50,6 @@ pub mod regs;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
-pub use wire::{Caps, Config, Events, Metadata, Packet, Port, Timing};
+pub use wire::{Caps, Config, Events, Metadata, Packet, Port, Producer, Timing};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-stm";

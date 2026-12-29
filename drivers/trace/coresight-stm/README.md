@@ -20,16 +20,26 @@ event bank, enable mask and trigger subset in `Events`.
 Start the downstream sink first. `packet` issues one stimulus write.
 `basic` timestamps the first fragment and closes the record with a flag.
 `ost` emits a marked four-byte header, metadata, body and timestamped
-tail. Serialize writers sharing one channel. These are posted writes.
+tail. `frame` emits version
+0.3 of that format, which the [SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850)
+writes (`drivers/hwtracing/stm/p_ost.c`): a 24-byte data header with no
+task name for `Producer::Ftrace`, none for `Producer::Diag`. Serialize writers sharing one channel. These are posted writes.
 A successful return checks component ownership and does not confirm
 delivery to the sink. Quiesce producers before updating ports or stopping.
 Keep power and the ID reserved during a pending stop and retry on timeout.
 
-Ten tests cover T1 address flags and fragmentation, T2 32- and 64-bit
+Eleven tests cover T1 address flags and fragmentation, T2 32- and 64-bit
 mappings, unaligned payloads, port groups, event triggers, ignored
-writes, a cancelled drain and a 93-access removal sweep. All passed
-under Miri. Three T3 Kani harnesses cover addresses, port bounds and
+writes, a cancelled drain and a 101-access removal sweep. All passed under Miri before the SM8850 additions. Three T3 Kani harnesses cover addresses, port bounds and
 transfer widths. The Linux C expressions matched 1,048,576 stimulus
 addresses and 65,536 OST headers. The WASI example sends a seven-byte
 record. Stop is a Send future measuring 432 bytes on the native target.
 Benchmarks compile without running. The tests use a software STM.
+
+The control sequence was compared with `coresight-stm.c` of the SM8850 and is
+the same.
+
+## Known gaps
+
+`Controller` takes the claim tag. No Linux STM driver does, and whether the
+SM8850 part implements the tag is not known.
