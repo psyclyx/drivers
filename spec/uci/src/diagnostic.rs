@@ -244,16 +244,26 @@ impl Segments<'_> {
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(4)]
-fn diagnostic_measurements() {
+fn diagnostic_impulses() {
+    diagnostic_measurements(2);
+}
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn diagnostic_segments() {
+    diagnostic_measurements(6);
+}
+#[cfg(kani)]
+fn diagnostic_measurements(tag: u8) {
     let mut b = [0; 20];
-    b[0] = if kani::any() { 2 } else { 6 };
+    b[0] = tag;
     b[1] = 17;
     b[3] = kani::any();
     b[18] = kani::any();
     b[19] = kani::any();
     let mut c = Cursor(&b);
     let result = metric(&mut c);
-    if b[0] == 2 {
+    if tag == 2 {
         assert_eq!(result.is_ok(), b[3] == 1 && b[18] == 0 && b[19] == 0);
     } else {
         assert_eq!(result.is_ok(), b[3] & 7 < 5);

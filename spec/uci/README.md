@@ -40,7 +40,7 @@ also treats vendor message types 4 through 7 as wide-length packets.
 ## Verification
 
 22 native tests include four properties and every truncation of multiple
-fixed and variable measurement records. Nine Kani harnesses cover packet
+fixed and variable measurement records. Thirteen Kani harnesses cover packet
 identity and size, reassembly, session-init encoding, counted TLVs,
 versioned capabilities, active-state credit consumption, allocation
 width, multicast counts and nested measurement sizes. The QM35
