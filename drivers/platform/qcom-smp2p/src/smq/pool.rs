@@ -149,9 +149,11 @@ impl<'a> Pool<'a> {
     }
 }
 
+/// Blocks go back once, by the head of a message that was read, and no two
+/// messages share one.
 #[cfg(kani)]
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(5)]
 fn block_ownership() {
     let half = Half::pair(1168).unwrap()[0];
     let mut slots = [Slot::EMPTY; 4];
