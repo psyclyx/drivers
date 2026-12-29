@@ -15,12 +15,12 @@
 use hw::wait::{Bound, Paced};
 use hw::{Barrier, DmaBuffer, Hal, Mmio, Segment};
 use mhi::{Channel, Host, TreFlags};
+use qrtr::Address;
 
 use crate::error::{Fault, Invalid, Result, Wait, from_mhi};
 use crate::mhi_cfg::{IPCR_DL, IPCR_UL};
 use crate::qmi::{QmiClient, QmiRx};
 use crate::wire::qmi::{Indication, MemRequest, Message, QmiError};
-use crate::wire::qrtr::Addr;
 
 /// One slot holds a whole QRTR packet: the largest request is a
 /// `BDF_DOWNLOAD` (6189 bytes of QMI and a 32-byte QRTR header), the
@@ -151,7 +151,7 @@ impl<D: DmaBuffer> QmiLink<D> {
     }
 
     /// The WLFW server, once announced.
-    pub const fn server(&self) -> Option<Addr> {
+    pub const fn server(&self) -> Option<Address> {
         self.client.server()
     }
 
@@ -343,7 +343,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         host: &mut Host<M, D2, E>,
         bound: Bound,
         scratch: &mut [u8],
-    ) -> Result<Addr> {
+    ) -> Result<Address> {
         if let Some(a) = self.client.server() {
             return Ok(a);
         }

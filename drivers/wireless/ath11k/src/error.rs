@@ -6,7 +6,6 @@ use crate::quirks::UnknownSoc;
 use crate::wire::board::BoardError;
 use crate::wire::htc::HtcError;
 use crate::wire::qmi::QmiError;
-use crate::wire::qrtr::QrtrError;
 use crate::wire::wmi::WmiError;
 
 hw::errors! {
@@ -112,7 +111,7 @@ hw::errors! {
         /// A QMI message did not parse.
         Qmi(QmiError) => "{}",
         /// A QRTR packet did not parse.
-        Qrtr(QrtrError) => "{}",
+        Qrtr(qrtr::Error) => "QRTR packet {:?}",
         /// The firmware kept asking for memory (`REQUEST_MEM_IND`) after
         /// this many answers.
         MemRequests(u32) => "the firmware asked for memory {} times",
@@ -175,8 +174,7 @@ impl From<QmiError> for Error {
     }
 }
 
-impl From<QrtrError> for Error {
-    fn from(e: QrtrError) -> Self {
-        Fault::Qrtr(e).into()
-    }
+/// A QRTR packet that did not parse or fit.
+pub(crate) fn from_qrtr(e: qrtr::Error) -> Error {
+    Fault::Qrtr(e).into()
 }

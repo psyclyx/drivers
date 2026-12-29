@@ -17,20 +17,23 @@
 //! d.rx == QmiRx::Indication { ind: Indication::FwReady, .. }
 //! ```
 
-use crate::error::{Fault, Invalid, Result};
+use crate::error::{Fault, Invalid, Result, from_qrtr};
 use crate::wire::qmi::{self, Indication, Message, QMI_INDICATION, QMI_RESPONSE};
-use crate::wire::qrtr::{self, Addr, Header, Server, ty};
+use qrtr::{Address, Command, Frame, Header, Kind, Service, Version};
 
 /// Host-side QRTR node id (`qrtr_local_nid`'s default).
 pub const HOST_NODE: u32 = 1;
 /// The host client's port.
 pub const HOST_PORT: u32 = 0x4000;
 
+/// Where a request's QMI message starts: after the v1 header.
+const ENVELOPE: usize = Version::V1.size();
+
 /// What a packet from the firmware meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QmiRx {
     /// The WLFW server announced itself.
-    ServerUp(Addr),
+    ServerUp(Address),
     /// The WLFW server left (`DEL_SERVER` / `BYE`).
     ServerDown,
     /// The response to the outstanding request.
@@ -72,9 +75,9 @@ impl Digest {
 /// One WLFW client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QmiClient {
-    local: Addr,
-    instance: u32,
-    server: Option<Addr>,
+    local: Address,
+    service: Service,
+    server: Option<Address>,
     remote_node: Option<u32>,
     txn: u16,
     pending: Option<(u16, u16)>,
@@ -86,11 +89,8 @@ impl QmiClient {
     #[must_use]
     pub const fn new(service_ins_id: u8) -> Self {
         Self {
-            local: Addr {
-                node: HOST_NODE,
-                port: HOST_PORT,
-            },
-            instance: qrtr::wlfw_instance(service_ins_id),
+            local: Address::new(HOST_NODE, HOST_PORT),
+            service: qmi::wlfw_service(service_ins_id),
             server: None,
             remote_node: None,
             txn: 0,
@@ -99,7 +99,7 @@ impl QmiClient {
     }
 
     /// The WLFW server, once announced.
-    pub const fn server(&self) -> Option<Addr> {
+    pub const fn server(&self) -> Option<Address> {
         self.server
     }
 
@@ -135,94 +135,58 @@ impl QmiClient {
         let Some(server) = self.server else {
             return Err(Invalid::State.into());
         };
-        if self.pending.is_some() || out.len() < qrtr::HDR_LEN {
+        if self.pending.is_some() || out.len() < ENVELOPE {
             return Err(Invalid::State.into());
         }
         self.txn = self.txn.wrapping_add(1).max(1);
-        let (hdr, body) = out.split_at_mut(qrtr::HDR_LEN);
-        let n = encode(body, self.txn)?;
-        let h = Header {
-            ty: ty::DATA,
-            src: self.local,
-            confirm_rx: false,
-            size: n as u32,
-            dst: server,
-        };
-        hdr.copy_from_slice(&h.encode());
-        let padded = n.next_multiple_of(4);
-        if qrtr::HDR_LEN + padded > out.len() {
-            return Err(Invalid::NoRoom {
-                need: qrtr::HDR_LEN + padded,
-                have: out.len(),
-            }
-            .into());
-        }
-        out[qrtr::HDR_LEN + n..qrtr::HDR_LEN + padded].fill(0);
+        let n = encode(&mut out[ENVELOPE..], self.txn)?;
+        let total = Header::new(Kind::Data, self.local, server)
+            .write(out, n)
+            .map_err(from_qrtr)?;
         self.pending = Some((self.txn, msg));
-        Ok(qrtr::HDR_LEN + padded)
-    }
-
-    fn ctrl(
-        &self,
-        out: &mut [u8],
-        cmd: u32,
-        from_port: u32,
-        to: Addr,
-        body: &[u8],
-    ) -> Result<usize> {
-        let h = Header {
-            ty: cmd,
-            src: Addr {
-                node: self.local.node,
-                port: from_port,
-            },
-            confirm_rx: false,
-            size: 0,
-            dst: to,
-        };
-        Ok(qrtr::build(out, &h, body)?)
+        Ok(total)
     }
 
     /// Digest one packet from the firmware; a reply the host must send
     /// (before acting on the packet) goes into `reply`.
     pub fn on_packet(&mut self, pkt: &[u8], reply: &mut [u8]) -> Result<Digest> {
-        let (h, payload) = Header::parse(pkt)?;
-        match h.ty {
-            ty::HELLO => {
-                self.remote_node = Some(h.src.node);
+        let f = match Frame::parse(pkt) {
+            Ok(f) => f,
+            // A type nobody knows, or control traffic for another port:
+            // Linux drops or ignores these.
+            Err(qrtr::Error::Kind | qrtr::Error::Address) => {
+                return Ok(Digest::rx(QmiRx::Nothing));
+            }
+            Err(e) => return Err(from_qrtr(e)),
+        };
+        let (h, payload) = (f.header, f.payload);
+        match h.kind {
+            Kind::Hello => {
+                self.remote_node = Some(h.source.node);
                 // `qrtr_node_rx_work()`: answer HELLO with HELLO.
-                let mut b = [0u8; qrtr::CTRL_LEN];
-                b[..4].copy_from_slice(&ty::HELLO.to_le_bytes());
-                let n = self.ctrl(
-                    reply,
-                    ty::HELLO,
-                    qrtr::PORT_CTRL,
-                    Addr {
-                        node: h.src.node,
-                        port: qrtr::PORT_CTRL,
-                    },
-                    &b,
-                )?;
+                let up = Header::new(
+                    Kind::Hello,
+                    Address::control(self.local.node),
+                    Address::control(h.source.node),
+                );
                 Ok(Digest {
                     rx: QmiRx::Nothing,
-                    reply: n,
+                    reply: up
+                        .encode(reply, &Command::Hello.bytes())
+                        .map_err(from_qrtr)?,
                 })
             }
-            ty::NEW_SERVER => match Server::decode(payload) {
-                Some(s) if s.service == qmi::QMI_SERVICE_ID_WLFW && s.instance == self.instance => {
-                    let a = Addr {
-                        node: s.node,
-                        port: s.port,
-                    };
-                    self.server = Some(a);
-                    Ok(Digest::rx(QmiRx::ServerUp(a)))
+            Kind::NewServer => match Command::parse(h.kind, payload) {
+                Ok(Command::NewServer(s)) if s.service == self.service => {
+                    self.server = Some(s.address);
+                    Ok(Digest::rx(QmiRx::ServerUp(s.address)))
                 }
                 _ => Ok(Digest::rx(QmiRx::Nothing)),
             },
-            ty::DEL_SERVER | ty::BYE => {
-                let gone = match (h.ty, Server::decode(payload), self.server) {
-                    (ty::BYE, _, Some(s)) => h.src.node == s.node,
-                    (_, Some(d), Some(s)) => d.node == s.node && d.port == s.port,
+            Kind::DelServer | Kind::Bye => {
+                let gone = match (h.kind, Command::parse(h.kind, payload), self.server) {
+                    (Kind::Bye, _, Some(s)) => h.source.node == s.node,
+                    (_, Ok(Command::DelServer(d)), Some(s)) => d.address == s,
                     _ => false,
                 };
                 if gone {
@@ -232,20 +196,20 @@ impl QmiClient {
                     Ok(Digest::rx(QmiRx::Nothing))
                 }
             }
-            ty::DATA => {
-                let reply = if h.confirm_rx {
+            Kind::Data => {
+                let reply = if h.confirm {
                     // `qrtr_node_rx_work()`: the sender wants flow-control
                     // credit back, from the address it wrote to.
-                    let mut b = [0u8; qrtr::CTRL_LEN];
-                    b[..4].copy_from_slice(&ty::RESUME_TX.to_le_bytes());
-                    b[4..8].copy_from_slice(&h.dst.node.to_le_bytes());
-                    b[8..12].copy_from_slice(&h.dst.port.to_le_bytes());
-                    self.ctrl(reply, ty::RESUME_TX, h.dst.port, h.src, &b)?
+                    let from = Address::new(self.local.node, h.destination.port);
+                    Header::new(Kind::ResumeTx, from, h.source)
+                        .encode(reply, &Command::ResumeTx(h.destination).bytes())
+                        .map_err(from_qrtr)?
                 } else {
                     0
                 };
                 let m = Message::parse(payload)?;
-                let msg_at = (qrtr::HDR_LEN, qrtr::HDR_LEN + qmi::HDR_LEN + m.body.len());
+                let at = h.version.size() + f.options.len();
+                let msg_at = (at, at + qmi::HDR_LEN + m.body.len());
                 let rx = match m.hdr.ty {
                     QMI_RESPONSE => match self.pending {
                         Some((txn, msg)) if txn == m.hdr.txn && msg == m.hdr.msg => {
@@ -281,26 +245,20 @@ impl QmiClient {
 #[allow(clippy::many_single_char_names, clippy::single_match_else)]
 mod tests {
     use super::*;
+    use qrtr::Server;
     #[allow(unused_imports)]
     use std::{vec, vec::Vec};
 
-    fn pkt(t: u32, src: Addr, payload: &[u8]) -> Vec<u8> {
+    fn pkt(kind: Kind, source: Address, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; 128];
-        let n = qrtr::build(
-            &mut out,
-            &Header {
-                ty: t,
-                src,
-                confirm_rx: false,
-                size: 0,
-                dst: Addr {
-                    node: 1,
-                    port: HOST_PORT,
-                },
-            },
-            payload,
-        )
-        .unwrap();
+        let port = if kind == Kind::Data {
+            HOST_PORT
+        } else {
+            qrtr::CONTROL
+        };
+        let n = Header::new(kind, source, Address::new(1, port))
+            .encode(&mut out, payload)
+            .unwrap();
         out.truncate(n);
         out
     }
@@ -308,31 +266,25 @@ mod tests {
     #[test]
     fn hello_server_request_response() {
         let mut c = QmiClient::new(1);
-        let fw = Addr {
-            node: 3,
-            port: qrtr::PORT_CTRL,
-        };
+        let fw = Address::control(3);
         let mut reply = [0u8; 64];
         assert_eq!(
-            c.on_packet(&pkt(ty::HELLO, fw, &[2, 0, 0, 0]), &mut reply)
+            c.on_packet(&pkt(Kind::Hello, fw, &[2, 0, 0, 0]), &mut reply)
                 .unwrap(),
             Digest {
                 rx: QmiRx::Nothing,
                 reply: 52
             }
         );
-        let s = Server {
-            cmd: ty::NEW_SERVER,
-            service: 0x45,
-            instance: qrtr::wlfw_instance(1),
-            node: 3,
-            port: 9,
-        };
+        let s = Command::NewServer(Server {
+            service: qmi::wlfw_service(1),
+            address: Address::new(3, 9),
+        });
         assert_eq!(
-            c.on_packet(&pkt(ty::NEW_SERVER, fw, &s.encode()), &mut reply)
+            c.on_packet(&pkt(Kind::NewServer, fw, &s.bytes()), &mut reply)
                 .unwrap()
                 .rx,
-            QmiRx::ServerUp(Addr { node: 3, port: 9 })
+            QmiRx::ServerUp(Address::new(3, 9))
         );
         let mut up = [0u8; 128];
         let n = c
@@ -340,15 +292,15 @@ mod tests {
                 qmi::wlan_mode(b, t, qmi::mode::NORMAL)
             })
             .unwrap();
-        let (h, body) = Header::parse(&up[..n]).unwrap();
-        assert_eq!(h.dst, Addr { node: 3, port: 9 });
-        let txn = Message::parse(body).unwrap().hdr.txn;
+        let f = Frame::parse(&up[..n]).unwrap();
+        assert_eq!(f.header.destination, Address::new(3, 9));
+        let txn = Message::parse(f.payload).unwrap().hdr.txn;
         // The response.
         let mut b = [0u8; 32];
         let mut w = qmi::Writer::new(&mut b, QMI_RESPONSE, txn, qmi::msg::WLAN_MODE);
         w.tlv(qmi::RESULT_TLV, &[&[0, 0, 0, 0]]);
         let m = w.finish().unwrap();
-        let mut p = pkt(ty::DATA, Addr { node: 3, port: 9 }, &b[..m]);
+        let mut p = pkt(Kind::Data, Address::new(3, 9), &b[..m]);
         // The firmware asks for flow-control credit.
         p[16] = 1;
         let d = c.on_packet(&p, &mut reply).unwrap();
@@ -357,21 +309,84 @@ mod tests {
             QmiRx::Response {
                 msg: qmi::msg::WLAN_MODE,
                 result: Ok(()),
-                msg_at: (qrtr::HDR_LEN, qrtr::HDR_LEN + m),
+                msg_at: (ENVELOPE, ENVELOPE + m),
             }
         );
         // RESUME_TX back to the sender, from the port it wrote to.
-        let (rh, rp) = Header::parse(&reply[..d.reply]).unwrap();
-        assert_eq!(rh.ty, ty::RESUME_TX);
-        assert_eq!(
-            rh.src,
-            Addr {
-                node: 1,
-                port: HOST_PORT
-            }
-        );
-        assert_eq!(rh.dst, Addr { node: 3, port: 9 });
-        assert_eq!(&rp[4..12], &[1, 0, 0, 0, 0, 0x40, 0, 0]);
+        let r = Frame::parse(&reply[..d.reply]).unwrap();
+        assert_eq!(r.header.kind, Kind::ResumeTx);
+        assert_eq!(r.header.source, Address::new(1, HOST_PORT));
+        assert_eq!(r.header.destination, Address::new(3, 9));
+        assert_eq!(&r.payload[4..12], &[1, 0, 0, 0, 0, 0x40, 0, 0]);
         assert_eq!(c.pending(), None);
+    }
+
+    /// The compact header (v2) carries the same conversation, its answers
+    /// in v1 as Linux writes them; a packet whose size disagrees with its
+    /// length is refused, control traffic for another port skipped
+    /// (`qrtr_endpoint_post()`).
+    #[test]
+    fn compact_and_malformed_packets() {
+        let v2 = |kind, source, to, options: &[u8], payload: &[u8]| {
+            let mut out = vec![0u8; 128];
+            let header = Header {
+                version: Version::V2,
+                confirm: kind == Kind::Data,
+                ..Header::new(kind, source, to)
+            };
+            let f = Frame {
+                header,
+                options,
+                payload,
+            };
+            let n = f.encode(&mut out).unwrap();
+            out.truncate(n);
+            out
+        };
+        let mut c = QmiClient::new(1);
+        let mut reply = [0u8; 64];
+        let server = Address::new(3, 9);
+        let s = Command::NewServer(Server {
+            service: qmi::wlfw_service(1),
+            address: server,
+        });
+        let from = Address::control(3);
+        let mut stray = pkt(Kind::Data, from, &s.bytes());
+        stray[4] = Kind::NewServer as u8;
+        assert_eq!(
+            c.on_packet(&stray, &mut reply),
+            Ok(Digest::rx(QmiRx::Nothing))
+        );
+        let up = v2(Kind::NewServer, from, Address::control(1), &[], &s.bytes());
+        assert_eq!(
+            c.on_packet(&up, &mut reply),
+            Ok(Digest::rx(QmiRx::ServerUp(server)))
+        );
+        // FW_READY, after four bytes of options.
+        let ready = [4, 0, 0, 0x21, 0, 0, 0];
+        let p = v2(
+            Kind::Data,
+            server,
+            Address::new(1, HOST_PORT),
+            &[0; 4],
+            &ready,
+        );
+        let d = c.on_packet(&p, &mut reply).unwrap();
+        let (ind, msg_at) = (Indication::FwReady, (20, 27));
+        assert_eq!(d.rx, QmiRx::Indication { ind, msg_at });
+        assert_eq!(p[20..27], ready);
+        let r = Frame::parse(&reply[..d.reply]).unwrap();
+        assert_eq!(
+            (r.header.version, r.header.kind),
+            (Version::V1, Kind::ResumeTx)
+        );
+
+        let good = pkt(Kind::Data, server, &ready);
+        assert!(c.on_packet(&good, &mut reply).is_ok());
+        assert!(c.on_packet(&good[..good.len() - 1], &mut reply).is_err());
+        assert!(
+            c.on_packet(&[&good[..], &[0; 4]].concat(), &mut reply)
+                .is_err()
+        );
     }
 }

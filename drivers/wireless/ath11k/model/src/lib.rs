@@ -44,12 +44,12 @@ use ath11k::wire::htc::{self, ConnectResponse, ConnectService, Frame, Header, Re
 use ath11k::wire::qmi::{
     self as q, HostCap, MemGrant, MemSeg, Message, PhyCap, QmiStr, TargetCap, mem_type,
 };
-use ath11k::wire::qrtr::{self, Addr, Server, ty};
 use ath11k::wire::wmi::{self, ReadyEvent};
 use hw::pci::{PciId, vendor};
 use hw::{BusAddr, Instant};
 use mhi::Ee;
 use mhi_model::{Downlink, Firmware, MhiEngine};
+use qrtr::{Address, Command, Kind, Server};
 use sim::pci::ConfigBytes;
 use sim::{Ctx, Device, Presence, Width};
 
@@ -475,17 +475,10 @@ impl Expect {
 
 impl Wlfw {
     fn dl(dl: &mut Downlink, h: qrtr::Header, payload: &[u8]) {
-        let mut out = vec![0u8; qrtr::HDR_LEN + payload.len() + 4];
-        let n = qrtr::build(&mut out, &h, payload).expect("room");
+        let mut out = vec![0u8; h.version.size() + payload.len() + 4];
+        let n = h.encode(&mut out, payload).expect("room");
         out.truncate(n);
         dl.push(IPCR_DL, out);
-    }
-
-    fn host() -> Addr {
-        Addr {
-            node: ath11k::qmi::HOST_NODE,
-            port: ath11k::qmi::HOST_PORT,
-        }
     }
 
     /// Send a QMI message, with QRTR flow control: every
@@ -498,17 +491,15 @@ impl Wlfw {
         }
         self.data_sent += 1;
         let every = self.expect.confirm_rx_every;
-        let confirm_rx = every != 0 && self.data_sent.is_multiple_of(every);
-        self.awaiting_resume = confirm_rx;
+        let confirm = every != 0 && self.data_sent.is_multiple_of(every);
+        self.awaiting_resume = confirm;
         let h = qrtr::Header {
-            ty: ty::DATA,
-            src: Addr {
-                node: FW_NODE,
-                port: WLFW_PORT,
-            },
-            confirm_rx,
-            size: 0,
-            dst: Self::host(),
+            confirm,
+            ..qrtr::Header::new(
+                Kind::Data,
+                Address::new(FW_NODE, WLFW_PORT),
+                Address::new(ath11k::qmi::HOST_NODE, ath11k::qmi::HOST_PORT),
+            )
         };
         Self::dl(dl, h, qmi);
     }
@@ -556,32 +547,14 @@ impl Wlfw {
             return;
         }
         self.announced = true;
-        let ctrl = Addr {
-            node: FW_NODE,
-            port: qrtr::PORT_CTRL,
+        let server = Server {
+            service: q::wlfw_service(self.instance),
+            address: Address::new(FW_NODE, WLFW_PORT),
         };
-        let mut hello = [0u8; qrtr::CTRL_LEN];
-        hello[..4].copy_from_slice(&ty::HELLO.to_le_bytes());
-        let bcast = Addr {
-            node: qrtr::NODE_BCAST,
-            port: qrtr::PORT_CTRL,
-        };
-        let hdr = |t| qrtr::Header {
-            ty: t,
-            src: ctrl,
-            confirm_rx: false,
-            size: 0,
-            dst: bcast,
-        };
-        Self::dl(dl, hdr(ty::HELLO), &hello);
-        let s = Server {
-            cmd: ty::NEW_SERVER,
-            service: q::QMI_SERVICE_ID_WLFW,
-            instance: qrtr::wlfw_instance(self.instance),
-            node: FW_NODE,
-            port: WLFW_PORT,
-        };
-        Self::dl(dl, hdr(ty::NEW_SERVER), &s.encode());
+        for c in [Command::Hello, Command::NewServer(server)] {
+            let (from, to) = (Address::control(FW_NODE), Address::control(qrtr::BROADCAST));
+            Self::dl(dl, qrtr::Header::new(c.kind(), from, to), &c.bytes());
+        }
     }
 
     /// Is everything the firmware needs in place?
@@ -717,10 +690,11 @@ impl Firmware for Wlfw {
         if chan != IPCR_UL {
             return;
         }
-        let Ok((h, payload)) = qrtr::Header::parse(bytes) else {
+        let Ok(f) = qrtr::Frame::parse(bytes) else {
             return;
         };
-        if h.ty == ty::RESUME_TX && h.dst.port == WLFW_PORT {
+        let h = f.header;
+        if h.kind == Kind::ResumeTx && h.destination.port == WLFW_PORT {
             self.resumes += 1;
             self.awaiting_resume = false;
             while !self.awaiting_resume
@@ -730,10 +704,10 @@ impl Firmware for Wlfw {
             }
             return;
         }
-        if h.ty != ty::DATA || h.dst.port != WLFW_PORT {
+        if h.kind != Kind::Data || h.destination.port != WLFW_PORT {
             return;
         }
-        let Ok(m) = Message::parse(payload) else {
+        let Ok(m) = Message::parse(f.payload) else {
             return;
         };
         if m.hdr.ty != q::QMI_REQUEST {

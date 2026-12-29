@@ -33,6 +33,16 @@ pub const WLFW_SERVICE_VERS_V01: u32 = 0x01;
 /// `QMI_WLANFW_CLIENT_ID` ("LENK").
 pub const QMI_WLANFW_CLIENT_ID: u32 = 0x4b4e_454c;
 
+/// The WLFW service on a chip (`qmi_add_lookup(..,
+/// ATH11K_QMI_WLFW_SERVICE_VERS_V01, ab->qmi.service_ins_id)`).
+#[must_use]
+pub const fn wlfw_service(service_ins_id: u8) -> qrtr::Service {
+    qrtr::Service {
+        id: QMI_SERVICE_ID_WLFW,
+        instance: WLFW_SERVICE_VERS_V01 | (service_ins_id as u32) << 8,
+    }
+}
+
 /// WLFW message ids (`qmi.h`).
 pub mod msg {
     /// `QMI_WLANFW_IND_REGISTER_REQ_V01` / `_RESP_V01`.
