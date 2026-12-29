@@ -55,7 +55,7 @@ saved. Replay only those authorized for the new endpoint.
 | --- | --- | --- |
 | Temperature encoding and trip order | Remote monitoring and service loss | Trip windows and level limits |
 
-29 tests include binary32 round trips, both reply orders, stale and
+30 tests include binary32 round trips, both reply orders, stale and
 missing data, cancellation, level bounds, cross-client constraints,
 replacement notifications, reordered limits, reset and replay. Miri
 covered both new lease checks for stale samples and mitigation limits.

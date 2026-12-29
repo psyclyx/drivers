@@ -2,14 +2,14 @@
 mod common;
 use common::{SERVICE, domain, fast, listener, locator, world};
 use hw::{
-    NopHal,
+    Bound, NopHal,
     time::{ms, us},
 };
 use ipc_model::Queue;
 use proptest::prelude::*;
 use qcom_pdr::{
     Cause, Change, Domain, Error, Event, Fault, Invalid, Lookup, Name, Notifier, Receipt, Request,
-    Root, ServiceState as State, State as Link, Wait,
+    Root, ServiceState as State, State as Link, Timeouts, Wait,
 };
 use qcom_pdr_model::{Fault as Peer, Model, ModelConfig, Service, indication, reply};
 use qmi::Status;
@@ -115,6 +115,21 @@ fn acknowledgement_without_waiting_for_its_reply() {
         .unwrap();
     assert_eq!(result.request, Request::Restart);
     assert_eq!(c.state(), Link::Online);
+}
+#[test]
+fn sm8850_waits_five_seconds() {
+    let s = world();
+    let mut entries = [Receipt::EMPTY];
+    let bound = Bound::new(Timeouts::SM8850.notify.limit, ms(10));
+    let mut c = Notifier::new(domain(), &mut entries, bound).unwrap();
+    let mut p = Model::listener(domain());
+    p.inject(Peer::Missing);
+    c.start(&s).unwrap();
+    let r = s.run(c.execute(&mut p, &s, Request::Query, &mut ignored));
+    let Err(Error::Timeout { timeout, .. }) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(timeout.after, ms(5000));
 }
 #[test]
 fn stale_query_must_not_override_an_update() {

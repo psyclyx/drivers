@@ -114,7 +114,7 @@ accesses. Cancelling authenticated startup before readiness and losing
 the VM reclaim response keep the restart domain blocked until PAS
 confirms exclusive host ownership and synchronizes the image.
 
-All 35 tests passed natively and under Miri with four randomized
+All 36 tests passed natively and under Miri with four randomized
 cases per property. They cover shared references, confirmed power recovery,
 both readiness orders, late replies, cancellation,
 malformed packets, phase ordering, failure cleanup and recovery. The

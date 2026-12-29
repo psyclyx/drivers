@@ -1,10 +1,14 @@
 //! Lookup pagination, revision consistency and service publication.
 mod common;
 use common::{PATH, SERVICE, domain, fast, locator, registry, world};
-use hw::time::us;
+use hw::{
+    Bound,
+    time::{ms, us},
+};
 use proptest::prelude::*;
 use qcom_pdr::{
-    Database, Discovery, Domain, Error, Fault, Invalid, Locator, Lookup, Name, State, Wait,
+    Database, Discovery, Domain, Error, Fault, Invalid, Locator, Lookup, Name, State, Timeouts,
+    Wait,
 };
 use qcom_pdr_model::Fault as Peer;
 use qmi::Status;
@@ -182,6 +186,22 @@ fn publication_retained_and_cancelled() {
     assert!(c.domains().is_none());
     c.disconnect(&s);
     assert!(!c.pending());
+}
+#[test]
+fn sm8850_looks_up_for_five_seconds() {
+    let s = world();
+    let mut p = registry(1, 1);
+    let mut records = [Domain::EMPTY; 1];
+    let (tx, rx) = ([0; wire::MAX_REQUEST], [0; wire::MAX_RESPONSE]);
+    let bound = Bound::new(Timeouts::SM8850.lookup.limit, ms(10));
+    let mut c = Locator::new(tx, rx, &mut records, bound).unwrap();
+    c.start(&s).unwrap();
+    p.inject(Peer::Missing);
+    let r = s.run(c.lookup(&mut p, &s, SERVICE));
+    let Err(Error::Timeout { timeout, .. }) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(timeout.after, ms(5000));
 }
 #[test]
 fn invalid_names_and_short_buffers() {
