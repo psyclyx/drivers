@@ -75,6 +75,8 @@ hw::errors! {
         Readback{offset:u32,expected:u32,observed:u32}=>"camera register {offset:#x} read {observed:#x}, expected {expected:#x}",
         /// The lens was no longer in active mode.
         Mode(u8)=>"camera actuator returned mode {:#x}",
+        /// The stabilizer reported a failed calibration or flash write.
+        Stabilizer(u16)=>"camera stabilizer error {:#x}",
         /// The application loader reported a failure.
         Update(u8)=>"camera firmware update status {:#x}",
         /// Payload integrity readback failed.

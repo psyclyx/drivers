@@ -36,7 +36,7 @@ Check `.nodes` first.
 | Wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI; its Bluetooth part: shared power (`qcom-wcn-power`), setup and HCI on two wires (`hci-uart`), SoundWire audio ports (`btfm-swr`). The setup repeats that of the WCN7850 on trust, see below; SN-series NFC and eSE |
 | Display and input | SDE for canoe with its hardware votes, DSI 2.10 and PHY v7.2, 3 nm DP PLL and DP controller, DSC, HDCP, writeback, the phone's panels; Synaptics S3910 touch over the HBP bus, ultrasonic fingerprint, MKH100A cover sensor, IR blaster |
 | GPU | Adreno 840 (gen8-2-1): GMU, HFI, hardware scheduling, preemption, recovery; its SMMU; hardware fences, IPCLite, synx |
-| Camera | CPAS, CDM 2.2, CSIPHY 2.4.0, CSID 1080, MC-TFE 1080, lite paths, TPG 1.0.4, ICP v2.1 (its firmware runs IPE and OFE), JPEG 780; sensor and lens control, EEPROM, flash; TOF8806 |
+| Camera | CPAS, CDM 2.2, CSIPHY 2.4.0, CSID 1080, MC-TFE 1080, lite paths, TPG 1.0.4, ICP v2.1 (its firmware runs IPE and OFE), JPEG 780; sensor and lens control, the telephoto stabiliser (SEM1217S, named only in a commented-out line), EEPROM, flash; TOF8806 |
 | Video | canoe v2 VIDC (HFI gen 2+), EVA/CVP |
 | Audio | GPR, AudioReach (SPF, PRM, audio packet), LPASS CDC macros and clock manager, LPI pins, SoundWire masters, WCD939x, TFA98xx, `lpass-bt-swr`, SLIMbus 1.5, USB audio offload |
 | Remote processors, security, trace | canoe PAS (ADSP, CDSP, modem, SoCCP, SPSS), SPCOM and SPSS utilities, SMP2P/IPCC/SMEM rows, FastRPC and CDSP resource manager, memshare, minidump, dump table, ramoops; SMMU rows (QTB500, `qsmmu-v500`), SMMU proxy; smcinvoke, TME, QCE and BAM 1.7, TRNG, TZ log; CoreSight additions (UETM, secure ETR, trace NoC, CSR) |
@@ -49,8 +49,9 @@ No driver source is published for these, so there is nothing to follow:
 * the satellite chips (`cetc,rsmc`, `oplus,702_satellite`) and the ICC
   microcontroller (`oplus,icc_mcu_dev`)
 * the PMIC watchdog (`pon_pmicwd`): no published driver binds its node
-* the optical stabiliser: the source does not name the chip. Nor does it name
-  the exact part among the TFA98xx amplifiers
+* the main camera's optical stabiliser: the source does not name the chip, except
+  for `"bu63169";//??` in a comment. The published tree has no BU63169 driver
+* the exact part among the TFA98xx amplifiers is not named
 
 Written, but resting on assumptions:
 
