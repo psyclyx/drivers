@@ -85,7 +85,7 @@ writes no register.
 | Driver vs model | T1 | 3 proptests in `tests/prop.rs`: set/read round trip for any time in any chip encoding (BCD/binary × 12/24 h × century), the clock advances by virtual time, an alarm within the day fires at its second |
 | Whole stack | T2+ | `rtc_cmos_wasm_demo` under `wasmtime` |
 
-Counts: 47 tests (the calendar and BCD tests moved to `halos-rtc`): 10 unit/proptest in `src/`, 4 in the model, 33 scenario,
+Counts: 48 tests (the calendar and BCD tests moved to `halos-rtc`): 11 unit/proptest in `src/`, 4 in the model, 33 scenario,
 property and audit in `tests/`; `scripts/kani.sh -p halos-rtc-cmos` runs 6
 harnesses.
 

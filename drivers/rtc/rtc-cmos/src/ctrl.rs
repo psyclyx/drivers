@@ -751,3 +751,23 @@ pub const fn alarm_limit(now: &RtcTime, range: AlarmRange) -> i64 {
     }
     max.to_secs() - 1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AlarmRange, RtcTime, alarm_limit};
+
+    /// The day of a longer month is clamped, also to and from a leap day.
+    #[test]
+    fn the_alarm_limit_stays_in_a_shorter_month() {
+        for (range, from, to) in [
+            (AlarmRange::Month, (2023, 1, 31), (2023, 2, 28)),
+            (AlarmRange::Month, (2024, 1, 31), (2024, 2, 29)),
+            (AlarmRange::Month, (2024, 3, 31), (2024, 4, 30)),
+            (AlarmRange::Month, (2023, 12, 31), (2024, 1, 31)),
+            (AlarmRange::Year, (2024, 2, 29), (2025, 2, 28)),
+        ] {
+            let at = |(y, m, d)| RtcTime::new(y, m, d, 10, 20, 30);
+            assert_eq!(alarm_limit(&at(from), range), at(to).to_secs() - 1);
+        }
+    }
+}
