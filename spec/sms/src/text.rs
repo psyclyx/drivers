@@ -25,6 +25,11 @@ const MORE: [(u8, char); 10] = [
     (0x40, '|'),
     (0x65, '€'),
 ];
+/// The letter of a septet after the escape.
+pub(crate) fn escaped(code: u8) -> Option<char> {
+    let (_, c) = MORE.iter().find(|(m, _)| *m == code)?;
+    Some(*c)
+}
 /// The septets of a letter: whether it needs the escape, and which one.
 pub(crate) fn septet(c: char) -> Option<(bool, u8)> {
     if let Some((code, _)) = MORE.iter().find(|(_, m)| *m == c) {
@@ -65,8 +70,7 @@ impl Iterator for Septets<'_> {
         }
         // One that is not there is shown as the letter in its place.
         let code = self.code()?;
-        let more = MORE.iter().find(|(m, _)| *m == code);
-        Some(more.map_or(LETTERS[usize::from(code)], |(_, c)| *c))
+        Some(escaped(code).unwrap_or(LETTERS[usize::from(code)]))
     }
 }
 
@@ -109,7 +113,7 @@ impl core::fmt::Debug for Text<'_> {
     }
 }
 /// The alphabet and the class of a coding byte.
-fn coding(b: u8) -> (Alphabet, Option<u8>) {
+pub(crate) fn coding(b: u8) -> (Alphabet, Option<u8>) {
     let of = |bits| match bits {
         0 => Alphabet::Seven,
         2 => Alphabet::Wide,
