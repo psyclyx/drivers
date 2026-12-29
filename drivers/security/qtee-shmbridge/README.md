@@ -14,6 +14,12 @@ and [upstream equivalents](https://github.com/torvalds/linux/blob/97d73c8251226c
 agree on the create status and handle in a1 and a2, respectively. Delete
 uses only the transport result.
 
+SM8850 uses `Config::SM8850`, after
+[qcom_tzmem.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/firmware/qcom/qcom_tzmem.c).
+The default pool carries the self-owner flag and no VM. A bridge that names
+VMs carries no flag. The default pool of that kernel is 512 KiB. It counts
+repeated registrations of one address, which this driver refuses.
+
 ## Layout and ownership
 
 - `scm::bridge` checks page geometry, up to four distinct non-secure VMs
@@ -55,7 +61,7 @@ once every mapping has been revoked and every client quiesced.
 
 | Tier | Evidence |
 | --- | --- |
-| T1 | 14 native tests including a bitmap property test, malformed inputs, both owner profiles, handle recycling, lost replies, cancellation, and a WASI round trip |
+| T1 | 15 native tests including a bitmap property test, malformed inputs, all owner profiles, handle recycling, lost replies, cancellation, and a WASI round trip |
 | T2 | Independent firmware decoder through the production SCM and SMCCC adapter, DMA and fence audits and removal at all 16 monitor accesses |
 | T3 | Kani proofs for size rounding, optimal disjoint placement and stale generations. Scoped Miri tests use four property cases |
 

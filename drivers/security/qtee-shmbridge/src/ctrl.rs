@@ -272,7 +272,7 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         let region = self.region();
         let policy = match self.cfg.owner {
             Owner::Host => Policy::HOST,
-            Owner::Hypervisor => Policy::HYPERVISOR,
+            Owner::Hypervisor | Owner::Unlisted => Policy::HYPERVISOR,
         };
         let request = self.create(region, policy)?;
         if !self.enabled {
@@ -296,7 +296,11 @@ impl<'a, D: DmaBuffer> Controller<'a, D> {
         let policy = Policy {
             access,
             secure,
-            hypervisor: self.cfg.owner == Owner::Hypervisor,
+            hypervisor: match self.cfg.owner {
+                Owner::Host => false,
+                Owner::Hypervisor => true,
+                Owner::Unlisted => access.is_empty(),
+            },
         };
         let r = self.create(region, policy)?;
         if !self.external.iter().any(|e| e.0.is_none()) {
