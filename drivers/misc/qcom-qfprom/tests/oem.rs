@@ -12,6 +12,7 @@ use sim::{DMA_BASE, Sim};
 const CFG: Config = Config {
     span: 32,
     presence: Some(2),
+    ..Config::HOLI
 };
 const WORDS: Words = Words {
     config: 28,
@@ -22,6 +23,7 @@ fn world(c: u32, a: u32) -> Sim<Model> {
     let mut m = Model::new(ModelConfig {
         span: CFG.span as usize,
         fill: 0,
+        ..ModelConfig::default()
     });
     assert!(m.load(WORDS.config as usize, &c.to_le_bytes()));
     assert!(m.load(WORDS.anti as usize, &a.to_le_bytes()));

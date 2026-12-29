@@ -4,8 +4,8 @@
 //!
 //! ## Layers
 //!
-//! [`Controller`] reads individual bytes and implements [`nvmem::Reader`].
-//! [`holi`] describes SoC fuse fields. Callers can provide arbitrary
+//! [`Controller`] reads individual bytes or whole words and implements [`nvmem::Reader`].
+//! [`holi`] and [`canoe`] describe SoC fuse fields. Callers can provide arbitrary
 //! validated [`Cell`] descriptors for other dies and revisions.
 //!
 //! ## Who owns what
@@ -45,9 +45,9 @@ pub mod oem;
 mod proofs;
 pub mod regs;
 pub mod wire;
-pub use ctrl::{Config, Controller};
+pub use ctrl::{Access, Config, Controller};
 pub use error::{Error, Invalid, Result};
 pub use nvmem::Cell;
-pub use wire::holi;
+pub use wire::{canoe, holi};
 /// Diagnostic name.
 pub const DEVICE: &str = "qcom-qfprom";

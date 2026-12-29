@@ -9,6 +9,10 @@ pub struct ModelConfig {
     pub span: usize,
     /// Default corrected value.
     pub fill: u8,
+    /// Accept only aligned word reads.
+    pub words: bool,
+    /// Start and end of areas that must not be read.
+    pub keepout: &'static [(u32, u32)],
 }
 
 impl Default for ModelConfig {
@@ -16,6 +20,8 @@ impl Default for ModelConfig {
         Self {
             span: holi::SPAN as usize,
             fill: 0,
+            words: false,
+            keepout: &[],
         }
     }
 }
@@ -25,6 +31,8 @@ pub struct Model {
     presence: Presence,
     rom: Vec<u8>,
     corrupt: Option<usize>,
+    /// Reads the hardware does not allow, by width or by place.
+    pub forbidden: u32,
 }
 impl Default for Model {
     fn default() -> Self {
@@ -39,6 +47,7 @@ impl Model {
             presence: Presence::new(cfg.span),
             rom: vec![cfg.fill; cfg.span],
             corrupt: None,
+            forbidden: 0,
         }
     }
     /// Initial setup.
@@ -81,6 +90,11 @@ impl DwordRegs for Model {
 }
 impl Device for Model {
     fn mmio_read(&mut self, cx: &mut Ctx, o: usize, w: Width) -> u64 {
+        let hole = |&(start, end): &(u32, u32)| (start as usize..end as usize).contains(&o);
+        if (self.cfg.words && w != Width::W32) || self.cfg.keepout.iter().any(hole) {
+            self.forbidden += 1;
+            return u64::MAX;
+        }
         self.presence
             .guard(o, w)
             .unwrap_or_else(|| self.read_dwords(cx, o, w))

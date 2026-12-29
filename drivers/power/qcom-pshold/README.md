@@ -47,3 +47,9 @@ Benchmark builds only. No timings or hardware runs.
 The kernel owns boot policy, command parsing, handoff to another
 reset provider and orderly quiescence. No legacy Gen1 PMIC sequencing.
 The model observes an issued command and cannot prove actual power loss.
+
+SM8850 has no PS_HOLD register. It resets through PSCI, and
+[qcom-reboot-reason.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/power/reset/qcom-reboot-reason.c)
+writes the reason to bits 1 to 7 of byte 0x48 in `sdam@7100`. The codes of
+`Reason::stored` are the same there. The controller does not fit that phone,
+and the vendor codes 0x21 to 0x3e of that file are missing here.

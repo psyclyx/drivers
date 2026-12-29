@@ -8,9 +8,9 @@ CORR:u8=0,region,unordered;
 }
 
 hw::regs! {
-/// Word-wide view of the corrected OEM status cells.
+/// Word-wide view of the same aperture.
 pub map OEM {
-/// Aligned OEM configuration word, indexed by byte offset.
+/// Aligned word, indexed by byte offset.
 CONFIG:u32=0,region,unordered;
 }
 }

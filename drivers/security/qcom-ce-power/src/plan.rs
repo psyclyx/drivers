@@ -11,6 +11,9 @@ use interconnect::Bandwidth;
 /// Linux host-engine request in decimal kB/s.
 /// linux: drivers/crypto/msm/qce.h CRYPTO_AVG_BW and CRYPTO_PEAK_BW
 pub const HOST: Bandwidth = Bandwidth::kbps(393_600, 393_600);
+/// Host request of SM8850. linux: CRYPTO_AVG_BW and CRYPTO_PEAK_BW of
+/// securemsm-kernel, crypto-qti/qce.h.
+pub const SM8850: Bandwidth = Bandwidth::kbps(384, 384);
 /// Idle release delay for scaled secure commands and image loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
@@ -111,6 +114,14 @@ pub struct Config<I> {
     pub delay: Duration,
 }
 impl<I> Config<I> {
+    /// `qcom,qcedev` of SM8850. Firmware owns the clocks
+    /// (`qcom,no-clock-support`), so only the data path is voted.
+    pub const SM8850: Self = Self {
+        clocks: Clocks::NONE,
+        bandwidth: Some(SM8850),
+        order: Order::Host,
+        delay: Duration::ZERO,
+    };
     /// Linux host defaults. Select [`Order::BusFirst`] for hosts requiring
     /// fabric access before clock programming.
     pub const fn host(clocks: Clocks<I>) -> Self {

@@ -64,6 +64,9 @@ pub enum Owner {
     Host,
     /// Hypervisor self-owner flags.
     Hypervisor,
+    /// Self-owner flags only on a bridge that names no VM, such as the
+    /// default pool. linux: qcom_tzmem_shm_bridge_create_with_vmid.
+    Unlisted,
 }
 
 /// Shared-memory pool allocation policy.
@@ -79,6 +82,11 @@ impl Config {
     /// Linux host bridge with 4-KiB pages.
     pub const LINUX: Self = Self {
         owner: Owner::Host,
+        page: 4096,
+    };
+    /// SM8850. linux: drivers/firmware/qcom/qcom_tzmem.c.
+    pub const SM8850: Self = Self {
+        owner: Owner::Unlisted,
         page: 4096,
     };
 }

@@ -1,5 +1,5 @@
 //! Checked intervals and chip cell bounds.
-use crate::wire::{holi, range};
+use crate::wire::{blocked, canoe, holi, range};
 #[kani::proof]
 fn checked_range() {
     let span: u32 = kani::any();
@@ -27,6 +27,27 @@ fn cells() {
     }
 }
 
+/// No cell of SM8850 leads to a word in a kept out area.
+#[kani::proof]
+#[kani::unwind(21)]
+fn canoe_cells() {
+    let cells = [
+        canoe::GPU_DEBUG_BUS_BIN,
+        canoe::GPU_SPEED_BIN,
+        canoe::DISPLAY,
+        canoe::SSIP_CONFIG,
+        canoe::TZ_DEBUG,
+        canoe::DEBUG_BUS,
+        canoe::GPU_NIDEN,
+        canoe::CPR_GFX,
+    ];
+    let i: usize = kani::any();
+    kani::assume(i < cells.len());
+    let r = range(canoe::SPAN, cells[i].offset(), cells[i].size()).unwrap();
+    let words = r.start & !3..r.end.next_multiple_of(4);
+    assert!(words.end <= canoe::SPAN as usize);
+    assert!(!blocked(canoe::KEEPOUT, &words));
+}
 #[kani::proof]
 fn oem_words() {
     use crate::oem::{Binding, Stage, Words};

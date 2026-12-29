@@ -13,6 +13,12 @@ The [VM IDs](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a
 and [SCM memory assignment ABI](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/firmware/qcom_scm-smc.c)
 supply the service vocabulary.
 
+SM8850 uses `Config::SM8850`: its device tree makes the camera preview
+read-only. The newer [secure_buffer.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/soc/qcom/secure_buffer.c)
+has the same limits, and [qcom_scm.h](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/include/linux/firmware/qcom/qcom_scm.h)
+has the VM IDs of the trusted and maker's virtual machines, the SoC control
+processor and the secure world.
+
 ## Layout and ownership
 
 - `Config::batches` validates all extents before producing the first
@@ -68,4 +74,9 @@ The platform supplies physical mappings, authorization, remote
 quiescence and the initial ownership evidence. It mirrors confirmed
 results into its page allocator and enforces memory isolation. The
 monitor model cannot verify hypervisor behavior or cache attributes on
-physical hardware. The shared SCM owner mask supports VM IDs 0 to 63.
+physical hardware. On SM8850 the kernel asks the Gunyah resource manager at
+boot whether memory still has to be assigned through the monitor. If not,
+[gh_rm_iface.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/virt/gunyah/gh_rm_iface.c)
+skips the call for transfers between the host and other virtual machines.
+The sources do not tell which case the phone is in. The caller decides
+before it uses this driver for such a transfer. The shared SCM owner mask supports VM IDs 0 to 63.

@@ -1,7 +1,8 @@
 //! Qualcomm RPMh master sleep statistics shared through SMEM.
 //!
 //! linux: drivers/soc/qcom/rpmh_master_stat.h and
-//! subsystem_sleep_stats.c. [`Record`] contains firmware timer ticks.
+//! subsystem_sleep_stats.c, and the same records in qcom_stats.c of the
+//! SM8850 kernel. [`Record`] contains firmware timer ticks.
 //! Read the counter in the same domain and include residency still in
 //! progress with [`Record::observe`]. Discard the baseline after reset.
 #![no_std]
@@ -29,6 +30,10 @@ pub mod item {
     pub const SENSOR: u16 = 608;
     /// Display.
     pub const DISPLAY: u16 = 610;
+    /// SoC control processor. SMEM host 19 on SM8850.
+    pub const SOCCP: u16 = 607;
+    /// Display control processor. SMEM host 22 on SM8850.
+    pub const DCP: u16 = 607;
     /// Audio or sensor island.
     pub const ISLAND: u16 = 613;
     /// Application processors.

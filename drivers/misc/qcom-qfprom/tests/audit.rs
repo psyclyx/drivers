@@ -1,8 +1,8 @@
 //! Register ordering and surprise removal on every access boundary.
 use probe::{Faulty, Removal, audit};
 use qcom_qfprom::regs::QFPROM;
-use qcom_qfprom::{Config, Controller, Error, holi};
-use qcom_qfprom_model::Model;
+use qcom_qfprom::{Config, Controller, Error, canoe, holi};
+use qcom_qfprom_model::{Model, ModelConfig};
 use sim::{DMA_BASE, Sim};
 
 fn run(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
@@ -45,5 +45,42 @@ fn audit_and_removal() {
             Ok(()) => assert_eq!(removal.lost_reads(), 0, "k={k}"),
             Err(e) => assert_eq!(e, Error::Gone, "k={k}"),
         }
+    }
+}
+/// The same sweep with the word reads of SM8850.
+#[test]
+fn canoe_removal() {
+    let run = |plan: &Removal| {
+        let s = Sim::new(
+            Model::new(ModelConfig {
+                span: canoe::SPAN as usize,
+                words: true,
+                keepout: canoe::KEEPOUT,
+                ..ModelConfig::default()
+            }),
+            DMA_BASE,
+        );
+        let r = Controller::new(
+            Faulty::new(s.mmio(), plan),
+            Config {
+                presence: Some(0x142),
+                ..Config::CANOE
+            },
+        )
+        .and_then(|c| {
+            c.cell(canoe::GPU_SPEED_BIN)?;
+            c.cell(canoe::DISPLAY)?;
+            c.read(0x141, &mut [0; 8])
+        });
+        assert_eq!(audit::fences(&s.records(), QFPROM).count(), 0);
+        assert_eq!(s.with_device(|d, _| d.forbidden), 0);
+        r
+    };
+    let plan = Removal::after(u64::MAX);
+    run(&plan).unwrap();
+    // Three intervals of one, one and three words, and a presence word each.
+    assert_eq!(plan.accesses(), 8);
+    for k in 0..plan.accesses() {
+        assert_eq!(run(&Removal::after(k)), Err(Error::Gone), "k={k}");
     }
 }

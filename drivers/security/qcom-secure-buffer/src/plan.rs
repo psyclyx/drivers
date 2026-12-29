@@ -28,6 +28,12 @@ impl Config {
         bytes: 2 << 20,
         preview_read_only: false,
     };
+    /// SM8850. linux: `qcom,secure-buffer` of canoe carries
+    /// `qcom,vmid-cp-camera-preview-ro`.
+    pub const SM8850: Self = Self {
+        preview_read_only: true,
+        ..Self::LINUX
+    };
     fn valid(self) -> Result<()> {
         if self.page < 4096
             || !self.page.is_power_of_two()

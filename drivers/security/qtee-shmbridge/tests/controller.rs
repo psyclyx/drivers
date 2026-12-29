@@ -105,6 +105,25 @@ fn hypervisor_and_larger_host_pages() {
     c.free(&NopHal, l).unwrap();
     complete(c.stop(&mut f, &NopHal)).unwrap();
 }
+/// linux: qcom_tzmem_shm_bridge_create_with_vmid. Naming a VM and claiming
+/// self-ownership exclude each other.
+#[test]
+fn canoe_owner_flag_only_without_vms() {
+    let mut slots = [Slot::EMPTY];
+    let mut entries = [Entry::EMPTY];
+    let mut c = attached(&mut slots, &mut entries, 4, Config::SM8850);
+    let mut f = Model::default();
+    complete(c.start(&mut f, &NopHal)).unwrap();
+    assert!(f.records[0].hypervisor && f.records[0].access.is_empty());
+    let m = complete(c.register(&mut f, &NopHal, EXT, VM, READ)).unwrap();
+    assert!(!f.records[1].hypervisor);
+    assert_eq!(f.records[1].access, VM);
+    complete(c.deregister(&mut f, &NopHal, m)).unwrap();
+    let m = complete(c.register(&mut f, &NopHal, EXT, &[], RW)).unwrap();
+    assert!(f.records[1].hypervisor && f.records[1].access.is_empty());
+    complete(c.deregister(&mut f, &NopHal, m)).unwrap();
+    complete(c.stop(&mut f, &NopHal)).unwrap();
+}
 #[test]
 fn validate_pool_before_access() {
     for (addr, size, page) in [
