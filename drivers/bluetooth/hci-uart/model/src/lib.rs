@@ -1,6 +1,8 @@
 //! Bluetooth UART peer. Independently decodes serial framing, vendor
 //! commands, streamed EDL policy and power pulses. Standard HCI commands
 //! and ACL traffic go through [`bt_hci_model::HciController`].
+//! The WCN786x part follows what the stock host library sends and accepts.
+//! No radio was observed.
 #![forbid(unsafe_code)]
 use bt_hci::{BdAddr, Opcode, PacketType};
 use bt_hci_model::HciController;
@@ -22,6 +24,8 @@ pub enum Profile {
     Qualcomm,
     /// WCN7850 family UART and IBS, answering in command completions.
     Wcn,
+    /// WCN786x: the same behind a peripheral core that starts Bluetooth.
+    Peach,
 }
 /// Initial controller and line assumptions.
 #[derive(Debug, Clone)]
@@ -32,10 +36,14 @@ pub struct ModelConfig {
     pub width: usize,
     /// Configuration of the HCI core.
     pub hci: bt_hci_model::ModelConfig,
-    /// SoC ID of a [`Profile::Wcn`] radio.
+    /// SoC ID of a [`Profile::Wcn`] or [`Profile::Peach`] radio.
     pub soc: u32,
     /// Board ID its patched firmware reports.
     pub board: u16,
+    /// Firmware state of a [`Profile::Peach`] radio's peripheral and
+    /// security core at power-on: 0 without, 0x0b while UWB loads it, 0x17
+    /// loaded, 5 or 6 not wanted.
+    pub loads: [u8; 2],
 }
 impl ModelConfig {
     /// Synthetic dual-mode target with zero command latency.
@@ -49,8 +57,13 @@ impl ModelConfig {
             profile,
             width: 16,
             hci,
-            soc: 0x4017_0200,
+            soc: if profile == Profile::Peach {
+                0x4021_0200
+            } else {
+                0x4017_0200
+            },
             board: 0,
+            loads: [0; 2],
         }
     }
 }
@@ -70,6 +83,14 @@ pub enum Fault {
     /// A WCN7850 family radio acknowledges every segment, also those the
     /// patch says to stream. Stays set.
     Acknowledge,
+    /// The next core that starts its firmware reports this status.
+    Boot(u8),
+    /// Answer the peripheral core's request with this code by this status.
+    Refuse(u8, u8),
+    /// Ignore the peripheral core's request with this code.
+    Ignore(u8),
+    /// Send a wake byte before the answer to this request.
+    Stir(u8),
 }
 
 fn uart_rate(code: u8) -> Option<u32> {
@@ -78,6 +99,28 @@ fn uart_rate(code: u8) -> Option<u32> {
         921_600, 1_000_000, 1_250_000, 2_000_000, 3_000_000, 4_000_000, 1_600_000, 3_200_000,
     ];
     rates.get(usize::from(code)).copied()
+}
+
+/// End of an ELF file by its program table.
+fn elf_end(b: &[u8]) -> Option<usize> {
+    let word = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize);
+    let half = |at: usize| {
+        Some(usize::from(u16::from_le_bytes([
+            *b.get(at)?,
+            *b.get(at + 1)?,
+        ])))
+    };
+    let (table, sizes, offset, size) = match b.get(4)? {
+        1 => (word(28)?, 42, 4, 16),
+        _ => (word(32)?, 54, 8, 32),
+    };
+    let (entry, count) = (half(sizes)?, half(sizes + 2)?);
+    let mut end = table + entry * count;
+    for i in 0..count {
+        let at = table + i * entry;
+        end = end.max(word(at + offset)? + word(at + size)?);
+    }
+    Some(end)
 }
 
 /// The controller side, also usable with other UART models.
@@ -113,6 +156,16 @@ pub struct Radio {
     pub logging: bool,
     /// A WCN7850 family radio was told that its power goes.
     pub shutdown: bool,
+    /// WCN786x requests to the peripheral core in order, from the opcode.
+    pub requests: Vec<Vec<u8>>,
+    /// WCN786x files by core number.
+    pub shared: Vec<(u8, Vec<u8>)>,
+    /// WCN786x firmware states, as [`ModelConfig::loads`].
+    pub loads: [u8; 2],
+    /// Whether Bluetooth answers. The peripheral core of a WCN786x starts
+    /// and stops it.
+    pub active: bool,
+    held: Vec<u8>,
     /// Whether a WCN3990 power pulse has asserted the radio.
     pub powered: bool,
 }
@@ -121,6 +174,11 @@ impl Radio {
     pub fn new(cfg: ModelConfig) -> Self {
         Self {
             hci: HciController::new(cfg.hci.clone()),
+            requests: Vec::new(),
+            shared: Vec::new(),
+            loads: cfg.loads,
+            active: cfg.profile != Profile::Peach,
+            held: Vec::new(),
             cfg,
             fault: None,
             armed: None,
@@ -159,6 +217,10 @@ impl Radio {
         self.baud = 115_200;
         self.logging = true;
         self.shutdown = false;
+        self.shared.clear();
+        self.held.clear();
+        self.loads = self.cfg.loads;
+        self.active = self.cfg.profile != Profile::Peach;
     }
     /// Raise a one-shot error at the next EDL request with this code.
     pub const fn on_request(&mut self, request: u8, f: Fault) {
@@ -230,11 +292,15 @@ impl Radio {
             self.errors += 1;
             return None;
         }
-        let total = 4
-            + usize::from(bytes[1])
-            + (usize::from(bytes[2]) << 8)
-            + (usize::from(bytes[3]) << 16);
-        let mode = if bytes[0] == 1 {
+        let elf = bytes.starts_with(b"\x7fELF") && self.cfg.profile == Profile::Peach;
+        let total = if elf {
+            elf_end(bytes).unwrap_or(0)
+        } else {
+            4 + usize::from(bytes[1]) + (usize::from(bytes[2]) << 8) + (usize::from(bytes[3]) << 16)
+        };
+        let mode = if elf {
+            3
+        } else if bytes[0] == 1 {
             bytes.get(14).copied().unwrap_or(0)
         } else {
             0
@@ -303,9 +369,11 @@ impl Radio {
     fn wcn(&mut self, out: &mut VecDeque<u8>, line: Line, op: Opcode, params: &[u8]) {
         // Which steps need a patch, an NVM and a reset in between.
         let patched = !self.images.is_empty();
+        let peach = self.cfg.profile == Profile::Peach;
         match (op.0, params) {
             (0xfc00, [0x19]) => {
-                let mut version = vec![0x0c, 0x34, 0x12, 0, 0, 1, 0, 0, 2];
+                let product = if peach { 0x1e } else { 0x34 };
+                let mut version = vec![0x0c, product, 0x12, 0, 0, 1, 0, 0, 2];
                 version.extend(self.cfg.soc.to_le_bytes());
                 self.edl(out, 0x19, &version);
             }
@@ -323,7 +391,7 @@ impl Radio {
             (0xfc00, [0x20]) => self.edl(out, 0x20, b"\x0bMODEL.2.0-1"),
             (0xfc00, [0x23]) if patched => {
                 let [high, low] = self.cfg.board.to_be_bytes();
-                self.edl(out, 0x23, &[3, high, low]);
+                self.edl(out, 0x23, &[if peach { 2 } else { 3 }, high, low]);
             }
             (0xfc08, []) => {
                 self.shutdown = true;
@@ -338,6 +406,9 @@ impl Radio {
             (0xfc17, [0x14, on]) => {
                 self.logging = *on != 0;
                 Self::complete(out, op, 0, &[]);
+            }
+            (0xfc48, [code]) if peach => {
+                self.change(*code, &[4, 0x0e, 4, 1, 0x48, 0xfc, 1]);
             }
             (0xfc48, [code]) => match uart_rate(*code) {
                 Some(baud) if line.flow == Flow::Hold => {
@@ -355,8 +426,126 @@ impl Radio {
             _ => Self::complete(out, op, 1, &[]),
         }
     }
+    /// Go to another speed and answer once the host has followed.
+    fn change(&mut self, code: u8, answer: &[u8]) {
+        match uart_rate(code) {
+            Some(baud) => {
+                self.baud = baud;
+                self.held = answer.to_vec();
+            }
+            None => self.errors += 1,
+        }
+    }
+    fn core_event(out: &mut VecDeque<u8>, body: &[u8]) {
+        out.extend([0x34, 0, 0xff, body.len() as u8 + 1, 0xf0]);
+        out.extend(body);
+    }
+    /// Report the firmware start of the peripheral or the security core.
+    fn booted(&mut self, out: &mut VecDeque<u8>, core: usize) {
+        let mut status = 0;
+        if let Some(Fault::Boot(code)) = self.fault {
+            (self.fault, status) = (None, code);
+        } else {
+            self.loads[core] = 0x17;
+        }
+        Self::core_event(out, &[3, status, [0, 3][core]]);
+    }
+    fn request(&mut self, data: &[u8], out: &mut VecDeque<u8>) {
+        self.requests.push(data.to_vec());
+        let (op, code, params) = ([data[0], data[1]], data[3], &data[4..]);
+        let done = |out: &mut VecDeque<u8>, status: u8, extra: &[u8]| {
+            let head = [1, 1, op[0], op[1], status, code];
+            Self::core_event(out, &[&head[..], extra].concat());
+        };
+        match self.fault {
+            Some(Fault::Refuse(target, status)) if target == code => {
+                self.fault = None;
+                if code == 0 {
+                    Self::core_event(out, &[0, status, 1, op[0], op[1]]);
+                } else {
+                    done(out, status, params);
+                }
+                return;
+            }
+            Some(Fault::Ignore(target)) if target == code => {
+                self.fault = None;
+                return;
+            }
+            Some(Fault::Stir(target)) if target == code => {
+                self.fault = None;
+                out.push_back(0xfd);
+            }
+            _ => {}
+        }
+        let slot = |ss: u8| usize::from(ss == 3);
+        match (op, code, params) {
+            ([0xf0, 0xff], 5, [ss @ (0 | 3)]) => {
+                let mut extra = vec![*ss, 0x1e, 0, 0, 0, 5, 0, 0, 2];
+                extra.extend(self.cfg.soc.to_le_bytes());
+                extra.push(1);
+                done(out, 0, &extra);
+            }
+            ([0xf0, 0xff], 6, [ss @ (0 | 3), n, data @ ..])
+                if data.len() == usize::from(*n) && self.loads[slot(*ss)] == 0 =>
+            {
+                let before = self.images.len();
+                match self.collect(data) {
+                    Some((last, mode)) => {
+                        if last || mode & 1 == 0 || self.fault == Some(Fault::Acknowledge) {
+                            done(out, 0, &[*ss]);
+                        }
+                    }
+                    None => done(out, 2, &[*ss]),
+                }
+                if self.images.len() != before {
+                    self.shared.push((*ss, self.images.pop().unwrap()));
+                    if *ss == 3 {
+                        self.booted(out, 1);
+                    }
+                }
+            }
+            ([0xf0, 0xff], 8, [ss @ (0 | 3), 0]) => {
+                let slot = slot(*ss);
+                done(out, self.loads[slot], &[*ss]);
+                if self.loads[slot] == 0x0b {
+                    self.booted(out, slot);
+                }
+            }
+            ([0xf0, 0xff], 9, [ss]) => {
+                done(out, 0, &[&[*ss, 10][..], b"PERI.2.0-1"].concat());
+            }
+            ([0xf0, 0xff], 0x0a, []) if self.shared.len() == 1 => {
+                let [high, low] = self.cfg.board.to_be_bytes();
+                done(out, 0, &[2, high, low]);
+            }
+            ([0xf1, 0xff], 0, [1, on @ 0..=1]) => {
+                // Bluetooth starts only when the cores before it run.
+                let ready = self.loads[0] == 0x17 && matches!(self.loads[1], 0x17 | 5 | 6);
+                Self::core_event(out, &[0, u8::from(!ready), 1, op[0], op[1]]);
+                if ready {
+                    self.active = *on == 1;
+                    Self::core_event(out, &[2, 1, *on]);
+                }
+            }
+            ([0xf1, 0xff], 2, [speed]) => {
+                self.change(*speed, &[0x34, 0, 0xff, 7, 0xf0, 1, 1, 0xf1, 0xff, 1, 2]);
+            }
+            ([0xf1, 0xff], 3, []) if self.shared.len() == 2 => {
+                done(out, 0, &[]);
+                self.booted(out, 0);
+            }
+            _ => {
+                self.errors += 1;
+                done(out, 1, &[]);
+            }
+        }
+    }
     fn command(&mut self, line: Line, data: &[u8], out: &mut VecDeque<u8>) {
         self.commands.push(data.to_vec());
+        if !self.active {
+            self.errors += 1;
+            return;
+        }
         let op = Opcode(u16::from_le_bytes([data[0], data[1]]));
         if op.0 == 0xfc00
             && let Some((request, fault)) = self.armed
@@ -384,12 +573,15 @@ impl Radio {
         match self.cfg.profile {
             Profile::Broadcom => self.broadcom(out, op, &data[3..]),
             Profile::Qualcomm => self.qca(out, line, op, &data[3..]),
-            Profile::Wcn => self.wcn(out, line, op, &data[3..]),
+            Profile::Wcn | Profile::Peach => self.wcn(out, line, op, &data[3..]),
             Profile::Plain => Self::complete(out, op, 1, &[]),
         }
     }
     fn control(&mut self, line: Line, byte: u8, out: &mut VecDeque<u8>) -> bool {
-        if !matches!(self.cfg.profile, Profile::Qualcomm | Profile::Wcn) {
+        if !matches!(
+            self.cfg.profile,
+            Profile::Qualcomm | Profile::Wcn | Profile::Peach
+        ) {
             return false;
         }
         if self.cfg.profile == Profile::Qualcomm
@@ -427,6 +619,13 @@ impl Radio {
             return;
         }
         self.raw.push(byte);
+        if self.raw[0] == 0x31 && self.cfg.profile == Profile::Peach {
+            if self.raw.len() > 4 && self.raw.len() == 5 + usize::from(self.raw[4]) {
+                let raw = core::mem::take(&mut self.raw);
+                self.request(&raw[2..], out);
+            }
+            return;
+        }
         let Some(kind) = PacketType::from_u8(self.raw[0]) else {
             self.errors += 1;
             self.raw.clear();
@@ -453,6 +652,9 @@ impl Radio {
 }
 impl Peer for Radio {
     fn switched(&mut self, line: Line, out: &mut VecDeque<u8>) {
+        if line.baud == self.baud && line.flow != Flow::Hold {
+            out.extend(self.held.drain(..));
+        }
         // Nothing arrives across a speed change of the receiver.
         if self.wait_baud == Some(line.baud) && !out.is_empty() {
             self.errors += 1;

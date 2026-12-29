@@ -6,6 +6,7 @@ use crate::{
     wire::{
         Decoder, Frame, Protocol, Signal,
         bcm::Hcd,
+        peri::{Event, Request, Subsystem},
         qca::{Baud, Mode, Nvm, Version},
     },
 };
@@ -32,7 +33,7 @@ fn receive_prefix() {
                     assert!(at_boundary);
                     assert_eq!(signal as u8, b);
                 }
-                Frame::Diagnostic(_, _) => panic!(),
+                Frame::Diagnostic(..) | Frame::Peripheral(_) => panic!(),
             }
         }
         assert!(rx.needed() > 0 && rx.needed() <= 4);
@@ -168,6 +169,67 @@ fn nvm_speed_byte_by_family() {
     assert_eq!(input[16], before[16] | 0x80);
     assert_eq!(input[17], if later { 17 } else { before[17] });
     assert_eq!(input[18], if later { before[18] } else { 17 });
+}
+#[kani::proof]
+#[kani::unwind(35)]
+fn nvm_of_wcn786x() {
+    // HCI tag, then the sleep tag.
+    let mut input: [u8; 33] = kani::any();
+    input[..8].copy_from_slice(&[2, 29, 0, 0, 17, 0, 3, 0]);
+    input[19..23].copy_from_slice(&[27, 0, 2, 0]);
+    let before = input;
+    let sleep: bool = kani::any();
+    let baud = Baud::parse(15).unwrap();
+    let done = Nvm::prepare_wcn786x(&mut input, baud, sleep, None).is_ok();
+    assert!(done);
+    let mut expected = before;
+    expected[17] = 15;
+    expected[32] = (before[32] & 0xfe) | u8::from(sleep);
+    assert!(input == expected);
+}
+#[kani::proof]
+#[kani::unwind(12)]
+fn peripheral_requests_declare_their_length() {
+    let data: [u8; 4] = kani::any();
+    let n: usize = kani::any_where(|&n| n <= 4);
+    let core = if kani::any() {
+        Subsystem::Peripheral
+    } else {
+        Subsystem::Security
+    };
+    let request = match kani::any_where(|&k: &u8| k < 8) {
+        0 => Request::Version(core),
+        1 => Request::Segment(core, &data[..n]),
+        2 => Request::Arbitrate(core),
+        3 => Request::Label(core),
+        4 => Request::Board,
+        5 => Request::Activate(kani::any()),
+        6 => Request::Speed(Baud::BOOT),
+        _ => Request::Reset,
+    };
+    let mut out = [0; 12];
+    let total = request.encode(&mut out).unwrap();
+    let (op, code) = request.id();
+    assert_eq!((out[0], out[1], out[5]), (0x31, 0, code));
+    assert_eq!(u16::from_le_bytes([out[2], out[3]]), op);
+    assert_eq!(usize::from(out[4]) + 5, total);
+    assert!(request.encode(&mut out[..total - 1]).is_none());
+}
+#[kani::proof]
+fn peripheral_events_are_bounded() {
+    let input: [u8; 12] = kani::any();
+    let n: usize = kani::any_where(|&n| n <= 12);
+    match Event::parse(&input[..n]) {
+        None => {}
+        Some(event) => {
+            assert!(n >= 5 && input[1] == 0xff && usize::from(input[2]) + 3 == n);
+            assert_eq!(input[3], 0xf0);
+            if let Event::Complete { status, data, .. } = event {
+                assert_eq!((input[4], input[8]), (1, status));
+                assert_eq!(data.len(), n - 10);
+            }
+        }
+    }
 }
 #[kani::proof]
 fn carried_steps_are_opt_in() {

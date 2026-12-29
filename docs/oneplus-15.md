@@ -33,7 +33,7 @@ Check `.nodes` first.
 | PMICs | SPMI arbiter v8; the PMK8850, PMH0101, PMH0110, PMIH010x, PMH0104, PMD802x, PMR735D parts: GPIO, PON, RTC, SDAM, PWM, temp alarm, ADC5 gen4, BCL v5, flash, AMOLED ECM, eUSB2 repeater, HV haptics (SPMI and SoundWire), power telemetry, ECID, voltage adjustment index |
 | Charging | PMIC GLINK: battery manager, UCSI, altmode, ADC, log; the NU1669 wireless receiver and the HL7603 converter |
 | Storage and buses | MSM PCIe root complex and PHY with CRM; UFS QMP v4-canoe PHY and host rows, ICE and HWKM; M31 eUSB2 PHY; QMP USB3/DP combo for canoe; `dwc3-msm`, WCD939x USB subsystem switch; GENI and GPI rows; SDHCI row; EUD |
-| Wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI; its Bluetooth part: shared power (`qcom-wcn-power`), setup and HCI on two wires (`hci-uart`), SoundWire audio ports (`btfm-swr`). The setup repeats that of the WCN7850 on trust, see below; SN-series NFC and eSE |
+| Wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI; its Bluetooth part: shared power (`qcom-wcn-power`), setup from the shared peripheral core on and HCI on two wires (`hci-uart`), SoundWire audio ports (`btfm-swr`). The setup was read off the stock library, see below; SN-series NFC and eSE |
 | Display and input | SDE for canoe with its hardware votes, DSI 2.10 and PHY v7.2, 3 nm DP PLL and DP controller, DSC, HDCP, writeback, the phone's panels; Synaptics S3910 touch over the HBP bus, ultrasonic fingerprint, MKH100A cover sensor, IR blaster |
 | GPU | Adreno 840 (gen8-2-1): GMU, HFI, hardware scheduling, preemption, recovery; its SMMU; hardware fences, IPCLite, synx |
 | Camera | CPAS, CDM 2.2, CSIPHY 2.4.0, CSID 1080, MC-TFE 1080, lite paths, TPG 1.0.4, ICP v2.1 (its firmware runs IPE and OFE), JPEG 780; sensor and lens control, EEPROM, flash; TOF8806 |
@@ -56,17 +56,20 @@ No driver source is published for these, so there is nothing to follow:
   which this phone probably does not have
 * the exact part among the TFA98xx amplifiers is not named
 
-Written, but resting on assumptions:
+Written from the stock software, not from published source:
 
 * the setup of the WCN786x Bluetooth. Power, wiring, SoC IDs and the wake byte
-  are published. The commands are not: the vendor's are in a closed user-space
-  library, so `hci-uart` takes the steps mainline uses for the WCN7850. The
-  caller grants each step by name, and unlisted chip versions are refused
-  unless asked for. Unknown until the phone answers: the reply format, the
-  speed command, the container and names of the patch and NVM files, the place
-  of the speed in the NVM, the board ID request, and the commands for the log,
-  the label, the address and the shutdown. The
-  [README](../drivers/bluetooth/hci-uart/README.md) has a test for each
+  are published, the commands are not. `hci-uart` follows the stock library
+  `android.hardware.bluetooth@1.0-impl-qti.so` of CPH2745 17.0.2.301. The
+  evidence is static reading only, and nothing ran on hardware. Before
+  Bluetooth the host loads a peripheral core, which the chip shares with UWB,
+  and a security core, then starts Bluetooth. The files are `brhperifw`,
+  `brhperinv`, `tmel_peach`, `brhbtfw` and `brhbtnv` with the ROM version, on
+  the phone's Bluetooth partition. The line runs at 4 Mbit/s. Two points are
+  open and need the caller's consent: the address command (the stock way, an
+  NVM tag, needs none) and simultaneous discovery with wideband speech. The
+  [README](../drivers/bluetooth/hci-uart/README.md) names the evidence for
+  each step
 
 Published, but not written here:
 

@@ -1,7 +1,10 @@
-//! Qualcomm EDL version, patch and NVM formats of WCN3990 and WCN7850.
+//! Qualcomm EDL version, patch and NVM formats of WCN3990, WCN7850 and
+//! WCN786x.
 //!
 //! linux: btqca.h, btqca.c, qca_read_soc_version, qca_tlv_check_data,
-//! qca_download_firmware and qca_uart_setup. The caller authenticates
+//! qca_download_firmware and qca_uart_setup. For WCN786x the stock
+//! library's PatchDLManager::ReadTlvInfo, UpdateNewNvmFormat, TlvDnldReq
+//! and GetBoardIdReq. The caller authenticates
 //! files before parsing and owns any writable NVM copy.
 use crate::{Fault, Invalid, Result, Unsupported};
 use bt_hci::BdAddr;
@@ -78,7 +81,7 @@ impl Version {
         };
         Self::decode(data)
     }
-    fn decode(data: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(data: &[u8]) -> Result<Self> {
         if data.len() != 12 {
             return Err(Fault::Reply.into());
         }
@@ -94,7 +97,8 @@ impl Version {
         Ok(id)
     }
     /// ROM suffix of `crbtfw%02x.tlv` and `crnv%02x.bin`, on WCN7850 of
-    /// `hmtbtfw%02x.tlv` and `hmtnv%02x`.
+    /// `hmtbtfw%02x.tlv` and `hmtnv%02x`, on WCN786x of `brhbtfw%02x` and
+    /// its companions.
     #[must_use]
     pub const fn suffix(self) -> u8 {
         (((self.rom >> 4) & 0xf0) | (self.rom & 15)) as u8
@@ -166,10 +170,66 @@ fn whole(bytes: &[u8]) -> Result<(u8, &[u8])> {
     Ok((kind, data))
 }
 
-/// A validated Patch TLV.
+/// Header sizes and places of ELF32 and ELF64, in this order.
+struct Elf {
+    header: usize,
+    table: usize,
+    entry: usize,
+    offset: usize,
+    size: usize,
+}
+const ELF: [Elf; 2] = [
+    Elf {
+        header: 52,
+        table: 28,
+        entry: 32,
+        offset: 4,
+        size: 16,
+    },
+    Elf {
+        header: 64,
+        table: 32,
+        entry: 56,
+        offset: 8,
+        size: 32,
+    },
+];
+/// Check that an ELF file is little-endian and holds its program table and
+/// every segment. The radio reads the rest.
+fn elf(bytes: &[u8]) -> Option<()> {
+    let [0x7f, b'E', b'L', b'F', class @ 1..=2, 1, ..] = bytes else {
+        return None;
+    };
+    let wide = *class == 2;
+    let f = &ELF[usize::from(wide)];
+    let head = bytes.get(..f.header)?;
+    let field = |d: &[u8], at: usize| {
+        if wide && word(d, at + 4) != 0 {
+            return None;
+        }
+        Some(word(d, at) as usize)
+    };
+    // e_phentsize and e_phnum follow the flags and the header size.
+    let counts = f.header - 10;
+    if usize::from(half(head, counts)) != f.entry || half(head, counts + 2) == 0 {
+        return None;
+    }
+    let table = bytes.get(field(head, f.table)?..)?;
+    let n = usize::from(half(head, counts + 2)) * f.entry;
+    for e in table.get(..n)?.chunks_exact(f.entry) {
+        let end = field(e, f.offset)?.checked_add(field(e, f.size)?)?;
+        if end > bytes.len() {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// A validated patch, either a TLV or, on WCN786x, an ELF file.
 #[derive(Debug, Clone, Copy)]
 pub struct Patch<'a> {
     bytes: &'a [u8],
+    elf: bool,
     mode: Mode,
     product: u16,
     rom: u16,
@@ -177,8 +237,21 @@ pub struct Patch<'a> {
 }
 impl<'a> Patch<'a> {
     /// Validate outer extent, inner header and data bounds. Signature
-    /// bytes may follow the declared patch data inside the TLV.
+    /// bytes may follow the declared patch data inside the TLV. An ELF file
+    /// names no target and no revision, and only its last segment is
+    /// acknowledged.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.first() == Some(&0x7f) {
+            elf(bytes).ok_or(Invalid::Firmware)?;
+            return Ok(Self {
+                bytes,
+                elf: true,
+                mode: Mode::Stream,
+                product: 0,
+                rom: 0,
+                revision: 0,
+            });
+        }
         let (kind, d) = whole(bytes)?;
         if kind != 1 {
             return Err(Unsupported::Image(kind).into());
@@ -188,11 +261,24 @@ impl<'a> Patch<'a> {
         }
         Ok(Self {
             bytes,
+            elf: false,
             mode: Mode::parse(d[10])?,
             product: half(d, 12),
             rom: half(d, 14),
             revision: half(d, 16),
         })
+    }
+    /// An ELF file.
+    #[must_use]
+    pub const fn is_elf(self) -> bool {
+        self.elf
+    }
+    /// Refuse a file that this radio's loader is not known to take.
+    pub(crate) fn tlv(self) -> Result<()> {
+        if self.elf {
+            return Err(Unsupported::Image(0x7f).into());
+        }
+        Ok(())
     }
     /// Header product ID.
     #[must_use]
@@ -204,7 +290,7 @@ impl<'a> Patch<'a> {
     pub const fn rom(self) -> u16 {
         self.rom
     }
-    /// Patch revision.
+    /// Patch revision, zero if the file has none.
     #[must_use]
     pub const fn revision(self) -> u16 {
         self.revision
@@ -231,7 +317,7 @@ impl<'a> Patch<'a> {
 struct Tags {
     address: Option<usize>,
     hci: Option<usize>,
-    sleep: Option<usize>,
+    sleep: Option<(usize, usize)>,
 }
 impl Tags {
     fn parse(bytes: &[u8]) -> Result<Self> {
@@ -270,7 +356,7 @@ impl Tags {
             match id {
                 2 if n == 6 && tags.address.is_none() => tags.address = Some(location),
                 17 if n >= 3 && tags.hci.is_none() => tags.hci = Some(location),
-                27 if n >= 1 && tags.sleep.is_none() => tags.sleep = Some(location),
+                27 if n >= 1 && tags.sleep.is_none() => tags.sleep = Some((location, n)),
                 2 | 17 | 27 => return Err(Invalid::Firmware.into()),
                 _ => {}
             }
@@ -279,12 +365,12 @@ impl Tags {
         Ok(tags)
     }
 }
-/// Place of the line speed in the HCI tag.
+/// Places of the line speed in the HCI tag and of the sleep bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub(crate) enum Layout {
-    Wcn7850 = 1,
-    Wcn3990 = 2,
+    Wcn3990,
+    Wcn7850,
+    Wcn786x,
 }
 /// Validated NVM for one specific line configuration.
 #[derive(Clone, Copy, Debug)]
@@ -293,26 +379,60 @@ pub struct Nvm<'a> {
     factory: Option<BdAddr>,
     baud: Baud,
     ibs: bool,
+    own: bool,
     layout: Layout,
 }
 impl<'a> Nvm<'a> {
     /// Validate the entire file before modifying any byte. WCN3990
     /// stores baud in HCI tag byte two. Set sleep flags in both tags.
     pub fn prepare(bytes: &'a mut [u8], baud: Baud, ibs: bool) -> Result<Self> {
-        Self::edit(bytes, baud, ibs, Layout::Wcn3990)
+        Self::edit(bytes, baud, ibs, None, Layout::Wcn3990)
     }
     /// The same for WCN7850, which stores baud in HCI tag byte one.
     pub fn prepare_wcn7850(bytes: &'a mut [u8], baud: Baud, ibs: bool) -> Result<Self> {
-        Self::edit(bytes, baud, ibs, Layout::Wcn7850)
+        Self::edit(bytes, baud, ibs, None, Layout::Wcn7850)
     }
-    fn edit(bytes: &'a mut [u8], baud: Baud, ibs: bool, layout: Layout) -> Result<Self> {
+    /// The same for WCN786x, for its Bluetooth and its peripheral file. It
+    /// has the sleep bit in byte one of the sleep tag and none in the HCI
+    /// tag. The device address, if any, goes into the address tag of the
+    /// Bluetooth file.
+    pub fn prepare_wcn786x(
+        bytes: &'a mut [u8],
+        baud: Baud,
+        ibs: bool,
+        public: Option<BdAddr>,
+    ) -> Result<Self> {
+        Self::edit(bytes, baud, ibs, public, Layout::Wcn786x)
+    }
+    fn edit(
+        bytes: &'a mut [u8],
+        baud: Baud,
+        ibs: bool,
+        public: Option<BdAddr>,
+        layout: Layout,
+    ) -> Result<Self> {
         let tags = Tags::parse(bytes)?;
+        let later = layout == Layout::Wcn786x;
+        if later && tags.sleep.is_some_and(|(_, n)| n < 2) {
+            return Err(Invalid::Firmware.into());
+        }
+        if let Some(address) = public {
+            let place = tags.address.ok_or(Invalid::Address)?;
+            if address.is_any() || address == BdAddr::NONE {
+                return Err(Invalid::Address.into());
+            }
+            bytes[place..place + 6].copy_from_slice(&address.0);
+        }
         let factory = tags.address.and_then(|i| BdAddr::from_wire(&bytes[i..]));
         if let Some(i) = tags.hci {
-            bytes[i] = (bytes[i] & 0x7f) | (u8::from(ibs) << 7);
-            bytes[i + layout as usize] = baud.code();
+            if !later {
+                bytes[i] = (bytes[i] & 0x7f) | (u8::from(ibs) << 7);
+            }
+            let speed = if layout == Layout::Wcn3990 { 2 } else { 1 };
+            bytes[i + speed] = baud.code();
         }
-        if let Some(i) = tags.sleep {
+        if let Some((i, _)) = tags.sleep {
+            let i = i + usize::from(later);
             bytes[i] = (bytes[i] & !1) | u8::from(ibs);
         }
         Ok(Self {
@@ -320,13 +440,19 @@ impl<'a> Nvm<'a> {
             factory,
             baud,
             ibs,
+            own: public.is_some(),
             layout,
         })
     }
     pub(crate) const fn layout(self) -> Layout {
         self.layout
     }
-    /// NVM default to check against the public controller address.
+    /// Device address written by [`Nvm::prepare_wcn786x`].
+    #[must_use]
+    pub fn public(self) -> Option<BdAddr> {
+        self.factory.filter(|_| self.own)
+    }
+    /// Address in the file, to check against the controller's.
     #[must_use]
     pub const fn factory(self) -> Option<BdAddr> {
         self.factory

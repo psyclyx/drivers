@@ -29,6 +29,7 @@
 //! | --- | --- | --- |
 //! | attach | [`Controller::new`] | hci_uart_register_device |
 //! | power | [`bcm::Power`], [`qca::Power`] or `qcom-wcn-power` | nitrous_rfkill_set_power or qca_regulator_init |
+//! | share | [`Controller::probe_peripheral`] and [`Controller::load_peripheral`], WCN786x only | not in Linux |
 //! | identify | [`Controller::probe_bcm`], [`Controller::probe_qca`] or [`Controller::probe_wcn`] | btbcm_initialize or qca_read_soc_version |
 //! | configure | [`Controller::load_bcm`], [`Controller::load_qca`], [`Controller::load_wcn`] or [`Controller::start`] | bcm_setup, qca_setup or h4_open |
 //! | start | [`Controller::port`] and [`bt_hci::Control::open`] | hci_uart_open |

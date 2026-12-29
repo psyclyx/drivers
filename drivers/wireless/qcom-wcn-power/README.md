@@ -104,8 +104,9 @@ the lines to the pin controllers, and send AOP texts padded to 64 bytes.
 Then follow the lifecycle table. `ath11k` drives the chip once the link
 is up. It expects a freshly powered chip on Peach and issues no software
 reset. For Bluetooth call `bluetooth_on`, open the UART and hand it to
-`hci-uart`, whose `tests/oneplus15.rs` runs both together. Call its
-`Port::shutdown` before `bluetooth_off`.
+`hci-uart`, whose `tests/oneplus15.rs` runs both together. Hold the
+sole use (`request`, `release`) while it loads the cores that Bluetooth
+shares with UWB. Call its `Port::shutdown` before `bluetooth_off`.
 
 ## Known gaps
 

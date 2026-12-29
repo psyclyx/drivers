@@ -141,7 +141,7 @@ fn phone(plan: &Removal) -> Result<(), Kind> {
                 rx: s.alloc(2048, 64),
             };
             let source = async |baud| {
-                let clocks = [(7_372_800, 0), (48_000_000, 1)];
+                let clocks = [(7_372_800, 0), (48_000_000, 1), (64_000_000, 2)];
                 Source::select(&clocks.map(|(hz, index)| Source { hz, index }), baud)
             };
             let cfg = qcom_geni::Config::sm8850(protocol, 7_372_800);
@@ -151,7 +151,7 @@ fn phone(plan: &Removal) -> Result<(), Kind> {
 
             power.bluetooth_on(&mut board, &s).await.map_err(class)?;
             engine.start(&s).await.map_err(class)?;
-            let mut cfg = ModelConfig::new(Profile::Wcn);
+            let mut cfg = ModelConfig::new(Profile::Peach);
             (cfg.soc, cfg.board) = (0x4021_0200, 0x12);
             let mut u = Wires {
                 sim: &s,
@@ -169,9 +169,14 @@ fn phone(plan: &Removal) -> Result<(), Kind> {
                 ..fast()
             };
             let mut c = Controller::new(&mut buffers.rx, &mut buffers.tx, cfg).unwrap();
+            // UWB has to wait while Bluetooth loads the shared cores.
+            assert!(power.request(Client::Bluetooth).unwrap());
+            let cores = shared(&mut c, &mut u, &s, PEACH).await.map_err(class)?;
+            assert_eq!(cores.board, Some(0x12));
+            power.release(Client::Bluetooth).unwrap();
             let version = c.probe_wcn(&mut u, &s, PEACH).await.map_err(class)?;
             let (image, mut nvram) = (patch(300, 3), nvm());
-            let files = single(&image, &mut nvram, true);
+            let files = single(PEACH, &image, &mut nvram, true);
             let up = c.load_wcn(&mut u, &s, Image::Files(files), Some(ADDRESS));
             let up = up.await.map_err(class)?;
             assert_eq!((up.board, up.detected.address), (Some(0x12), Some(ADDRESS)));
@@ -199,7 +204,8 @@ fn phone(plan: &Removal) -> Result<(), Kind> {
                 port.shutdown(&s).await.map_err(class)?;
             }
             assert!(u.radio.shutdown);
-            assert_eq!((u.radio.errors, u.radio.baud), (0, HIGH));
+            assert_eq!((u.radio.errors, u.radio.baud), (0, 115_200));
+            assert!(!u.radio.active);
             c.after_reset(&s);
             engine.stop(&s).await.map_err(class)?;
             power.bluetooth_off(&mut board, &s).await.map_err(class)?;

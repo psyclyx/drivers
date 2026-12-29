@@ -2,13 +2,19 @@
 //!
 //! linux: hci_serdev.c, hci_uart_register_device and hci_uart_write_work.
 //! Setup runs with the HCI host detached and owns all command replies.
+//! WCN786x timing is that of the stock library
+//! `android.hardware.bluetooth@1.0-impl-qti.so`, by function name.
 use crate::{
     Error, Fault, Invalid, Result, Wait, bcm,
     error::serial,
     ibs,
     qca::Chip,
     transport::{Power, Queue},
-    wire::{Decoder, Frame, Protocol, qca::Version},
+    wire::{
+        Decoder, Frame, Protocol, Signal,
+        peri::{self, Subsystem},
+        qca::{Baud, Version},
+    },
 };
 use bt_hci::{
     BdAddr, Event, Opcode, PacketType, Quirks,
@@ -42,6 +48,12 @@ pub struct Timeouts {
     pub ibs_idle: Duration,
     /// WCN3990 baud change settle.
     pub speed_change: Duration,
+    /// WCN786x pause between a speed command and the host's own change.
+    /// Stock: SetBaudRateReq, SetPeriBaudRateReq.
+    pub speed_hold: Duration,
+    /// Interval between the wake bytes before WCN786x setup steps.
+    /// Stock: WakeUpSoC.
+    pub rouse: Duration,
     /// Silence from a WCN3990 before its baud changes. Every setup command
     /// is answered by a vendor event and a completion after it.
     pub quiet: Duration,
@@ -72,6 +84,8 @@ impl Timeouts {
         retransmit: ms(100),
         ibs_idle: ms(2000),
         speed_change: ms(1),
+        speed_hold: ms(20),
+        rouse: ms(10),
         quiet: ms(5),
         nvm: ms(10),
         shutdown: ms(8),
@@ -87,10 +101,16 @@ impl Timeouts {
 pub struct Retries {
     /// Maximum wake requests including the initial indication.
     pub wake: u8,
+    /// Wake bytes before a WCN786x setup step. Setup goes on without an
+    /// answer. Stock: WakeUpSoC.
+    pub rouse: u8,
 }
 impl Retries {
     /// Bound Linux's repeating wake timer by one HCI_CMD_TIMEOUT.
-    pub const LINUX: Self = Self { wake: 20 };
+    pub const LINUX: Self = Self {
+        wake: 20,
+        rouse: 10,
+    };
 }
 /// Host choices before probing.
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +135,19 @@ impl Config {
             retries: Retries::LINUX,
         }
     }
+    /// In-band sleep of the stock WCN786x library: 10 ms between wake
+    /// bytes for about 2.6 s, sleep after 250 ms and up to a second for the
+    /// radio to follow.
+    /// Stock: IbsHandler::StartWackTimer, InitInt, waitUntilSleepIndRecvd.
+    #[must_use]
+    pub const fn wcn786x(line: Line) -> Self {
+        let mut cfg = Self::linux(line);
+        cfg.timeouts.retransmit = ms(10);
+        cfg.timeouts.ibs_idle = ms(250);
+        cfg.timeouts.suspend = Bound::new(s(1), us(20));
+        cfg.retries.wake = u8::MAX;
+        cfg
+    }
     pub(crate) const fn ibs(self) -> ibs::Policy {
         ibs::Policy {
             idle: self.timeouts.ibs_idle,
@@ -132,6 +165,8 @@ pub enum Identity {
     Broadcom(bcm::Identity),
     /// Qualcomm WCN3990.
     Qca(Version),
+    /// Peripheral core of a WCN786x. Bluetooth is not running yet.
+    Peripheral(Chip, Version),
     /// Qualcomm WCN7850 or WCN786x.
     Wcn(Chip, Version),
 }
@@ -158,6 +193,8 @@ pub enum State {
     Identified,
     /// Sending vendor commands.
     Loading,
+    /// Bluetooth of a WCN786x runs its ROM and may be probed.
+    Activated,
     /// Host core may open.
     Ready,
     /// Host core owns HCI.
@@ -176,10 +213,24 @@ pub enum State {
     Failed,
 }
 hw::staged! {State{
-    Attached=>Attached,Probing=>Handoff,Identified=>Handoff,Loading=>Reset,
+    Attached=>Attached,Probing=>Handoff,Identified=>Handoff,Loading=>Reset,Activated=>Handoff,
     Ready=>Configured,Running=>Running,Suspending=>Running,Suspended=>Stopped,
     Resuming=>Configured,Closing=>Running,Stopped=>Stopped,Failed=>Failed
 }}
+
+/// Latest word of the peripheral core. Notifications can overtake the
+/// answer to a request, so they are kept until somebody asks.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Notes {
+    /// Opcode, request byte and status of a finished request.
+    pub(crate) done: Option<((u16, u8), u8)>,
+    /// Opcode and status of a request refused outright.
+    pub(crate) refused: Option<(u16, u8)>,
+    /// Bluetooth was started or stopped.
+    pub(crate) active: Option<bool>,
+    /// Download results of the peripheral and the security core.
+    pub(crate) patched: [Option<u8>; 2],
+}
 
 /// Exclusive H:4 state, independent of the platform UART and HCI host.
 pub struct Controller<'a> {
@@ -192,6 +243,11 @@ pub struct Controller<'a> {
     pub(crate) queue: Queue<'a>,
     pub(crate) power: Power,
     pub(crate) failure: Option<Error>,
+    /// Current line speed during vendor setup.
+    pub(crate) baud: Baud,
+    /// A wake byte received during setup is not answered yet.
+    pub(crate) ack: bool,
+    pub(crate) notes: Notes,
 }
 impl<'a> Controller<'a> {
     /// Validate buffers and timing without touching the line. RX holds
@@ -223,6 +279,9 @@ impl<'a> Controller<'a> {
             queue: Queue::new(tx),
             power: Power::Plain,
             failure: None,
+            baud: Baud::BOOT,
+            ack: false,
+            notes: Notes::default(),
         })
     }
     /// Current lifecycle stage.
@@ -282,6 +341,9 @@ impl<'a> Controller<'a> {
             return Err(Invalid::State.into());
         }
         self.rx.reset(protocol);
+        self.baud = Baud::BOOT;
+        self.ack = false;
+        self.notes = Notes::default();
         enter(h, &mut self.state, State::Probing);
         Ok(())
     }
@@ -336,6 +398,44 @@ impl<'a> Controller<'a> {
         }
         Ok(None)
     }
+    /// Pull at most one frame during setup. A radio with a peripheral core
+    /// may use in-band wake at any time, so its wake bytes are answered.
+    pub(crate) fn poll<U: Uart + ?Sized>(&mut self, u: &mut U) -> Result<Option<Frame>> {
+        let frame = self.receive(u)?;
+        if self.rx.protocol() == Protocol::Peripheral {
+            match frame {
+                Some(Frame::Ibs(Signal::Wake)) => self.ack = true,
+                Some(frame) => self.note(frame),
+                None => {}
+            }
+        }
+        if self.ack && u.write(&[Signal::Ack as u8]).map_err(serial)? != 0 {
+            self.ack = false;
+        }
+        Ok(frame)
+    }
+    /// Keep the content of a peripheral event.
+    pub(crate) fn note(&mut self, frame: Frame) {
+        let event = self.rx.peripheral(frame).and_then(peri::Event::parse);
+        let notes = &mut self.notes;
+        match event {
+            Some(peri::Event::Complete { id, status, .. }) => notes.done = Some((id, status)),
+            Some(peri::Event::Status { status, opcode }) if status != 0 => {
+                notes.refused = Some((opcode, status));
+            }
+            Some(peri::Event::Activated { subsystem, on })
+                if subsystem == Subsystem::Bluetooth as u8 =>
+            {
+                notes.active = Some(on);
+            }
+            Some(peri::Event::Patched { status, subsystem }) => match subsystem {
+                0 => notes.patched[0] = Some(status),
+                3 => notes.patched[1] = Some(status),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
     /// Read and drop what the peer still sends, until it has been silent
     /// for a while.
     pub(crate) async fn quiesce<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
@@ -350,7 +450,7 @@ impl<'a> Controller<'a> {
             Wait::Speed,
             bound.with_limit(quiet + bound.limit),
             || {
-                let more = match self.receive(u) {
+                let more = match self.poll(u) {
                     Ok(frame) => frame.is_some() || self.rx_more,
                     Err(e) => return Some(Err(e)),
                 };
@@ -414,7 +514,7 @@ impl<'a> Controller<'a> {
         u: &mut U,
         expected: Reply,
     ) -> Result<Option<(Frame, usize)>> {
-        let Some(frame) = self.receive(u)? else {
+        let Some(frame) = self.poll(u)? else {
             return Ok(None);
         };
         let Some(p) = self.rx.packet(frame) else {

@@ -3,8 +3,10 @@
 //!
 //! linux: hci_qca.c, qca_setup, qca_set_speed and qca_recv_event,
 //! btqca.c, qca_read_soc_version, qca_tlv_send_segment and qca_uart_setup.
+mod peri;
 mod power;
 mod wcn;
+pub use peri::{Shared, Started};
 pub use power::{Level, Plan, Power, PowerState, PowerTiming, Supply};
 pub use wcn::{Board, Booted, Carried, Chip, Files, Image, Label, Versions, WCN786X};
 
@@ -81,6 +83,9 @@ impl Controller<'_> {
         }
         if public.is_some_and(|a| a.is_any() || a == BdAddr::NONE) {
             return Err(Invalid::Address.into());
+        }
+        if let Firmware::Download { patch, .. } = fw {
+            patch.tlv()?;
         }
         if let Firmware::Download { patch, nvm } = fw
             && (!patch.matches(version) || nvm.layout() != Layout::Wcn3990)

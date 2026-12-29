@@ -1,5 +1,5 @@
 //! H:4 serial, firmware and power failures.
-use crate::qca::Carried;
+use crate::{qca::Carried, wire::peri::Subsystem};
 use bt_hci::XportError;
 use hw::{Kind, error::BusError};
 hw::errors! {
@@ -19,6 +19,14 @@ hw::errors! {
         Close=>"transport close",
         /// Wait for in-band sleep in both directions.
         Suspend=>"controller entering sleep",
+        /// Answer to a WCN786x setup wake byte.
+        Rouse=>"radio waking up",
+        /// Answer of the WCN786x peripheral core.
+        Peripheral=>"peripheral core answer",
+        /// Notification that a WCN786x core runs its firmware.
+        Firmware=>"peripheral firmware start",
+        /// Notification that Bluetooth was started or stopped.
+        Activate=>"Bluetooth subsystem change",
         /// Power indication after the wake pulse.
         Power=>"controller ready",
     }
@@ -49,6 +57,8 @@ hw::errors! {
         Image(u8)=>"firmware image type {:#x}",
         /// Download event mode outside the supported set.
         Mode(u8)=>"patch event mode {:#x}",
+        /// The core has no firmware yet and the caller supplied none.
+        Unpatched(Subsystem)=>"no firmware for the unpatched {:?} core",
         /// The caller did not grant steps carried over from WCN7850.
         Carried(Carried)=>"steps carried over from WCN7850, not granted: {:?}",
         /// SoC ID outside the published ones.
