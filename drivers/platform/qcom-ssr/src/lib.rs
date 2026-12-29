@@ -75,6 +75,11 @@ pub enum Protocol {
     Ssctl,
     /// SSCTL v2 requiring shutdown acknowledgment via indication or IRQ.
     Confirmed,
+    /// SSCTL v2 as Linux 6.12 uses it on SM8850: only the shutdown
+    /// acknowledgment, by IRQ or indication, tells whether a shutdown worked.
+    /// It is waited for even when the request was rejected.
+    /// linux: ssctl_request_shutdown
+    Acknowledged,
 }
 
 /// Wait budgets.
@@ -97,6 +102,12 @@ impl Timeouts {
         shutdown: Bound::new(ms(10_000), ms(1)),
         legacy: Bound::new(ms(5000), ms(1)),
         cleanup: Bound::new(ms(1000), ms(1)),
+    };
+    /// Linux 6.12 on SM8850 gives SSCTL requests five seconds as well.
+    /// linux: qcom_sysmon.c and qcom_glink_ssr.c
+    pub const SM8850: Self = Self {
+        monitor: Bound::new(ms(5000), ms(1)),
+        ..Self::LINUX
     };
 }
 /// Maximum storage for the SMEM subsystem failure reason including a terminator.

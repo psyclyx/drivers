@@ -138,6 +138,52 @@ fn negative_reply_overrides_irq() {
     assert_eq!(c.state(), Exchange::Idle);
 }
 #[test]
+fn acknowledgment_decides_after_a_rejection() {
+    // Rejected, and the acknowledgment comes before or after that.
+    for early in [true, false] {
+        let (s, mut c, mut p) = setup(Protocol::Acknowledged);
+        p.status = Status::failure(37);
+        c.begin(&s, Request::Shutdown).unwrap();
+        assert_eq!(c.step(&mut p, &s), Ok(Progress::Sent));
+        if early {
+            assert!(c.acknowledge());
+        } else {
+            assert_eq!(c.step(&mut p, &s), Ok(Progress::WaitAck));
+            assert!(c.acknowledge());
+        }
+        assert_eq!(c.step(&mut p, &s), Ok(Progress::Complete(Outcome::Ack)));
+        assert_eq!(c.state(), Exchange::Idle);
+    }
+    // Rejected and nothing else.
+    let (s, mut c, mut p) = setup(Protocol::Acknowledged);
+    p.status = Status::failure(37);
+    let r = s
+        .run_within(ms(30), c.execute(&mut p, &s, Request::Shutdown))
+        .unwrap();
+    assert!(matches!(
+        r,
+        Err(Error::Timeout {
+            waiting_for: Wait::Shutdown,
+            ..
+        })
+    ));
+    // Everything but a shutdown still reports a rejection.
+    let (s, mut c, mut p) = setup(Protocol::Acknowledged);
+    p.status = Status::failure(37);
+    let r = s.run(c.execute(&mut p, &s, Request::Counted(EVENT, 3)));
+    assert_eq!(r, Err(Error::Device(Fault::Status(p.status))));
+    assert_eq!(
+        p.requests,
+        [Command::Counted(
+            b"test".to_vec(),
+            Stage::BeforeShutdown,
+            Some(Driven::Forced),
+            3
+        )]
+    );
+    assert_eq!(c.state(), Exchange::Idle);
+}
+#[test]
 fn deadline_after_publication() {
     let (s, mut c, mut p) = setup(Protocol::Confirmed);
     p.silent = true;

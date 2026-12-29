@@ -5,6 +5,39 @@ use qmi::{
     ssctl::{self, Driven, Event, Request, Response, Stage},
 };
 #[test]
+fn counted_event_layout() {
+    let mut bytes = [0; ssctl::MAX_REQUEST];
+    let event = Event {
+        name: b"adsp",
+        stage: Stage::AfterPowerup,
+        driven: Some(Driven::Forced),
+    };
+    let request = Request::Counted(event, 0x0102);
+    let n = request.write(&mut bytes, 7).unwrap();
+    assert_eq!(
+        bytes[..n],
+        [
+            0, 7, 0, 0x25, 0, 29, 0, // header
+            1, 5, 0, 4, b'a', b'd', b's', b'p', // name
+            2, 4, 0, 1, 0, 0, 0, // stage
+            3, 4, 0, 2, 1, 0, 0, // count
+            0x10, 4, 0, 0, 0, 0, 0, // source
+        ]
+    );
+    let message = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(Request::parse(message), Ok(request));
+    let long = Event {
+        name: b"123456789012345",
+        ..event
+    };
+    let n = Request::Counted(long, 1).write(&mut bytes, 7);
+    assert_eq!(n, Ok(ssctl::MAX_REQUEST));
+    // The count is not optional.
+    let n = Request::Event(event).write(&mut bytes, 7).unwrap();
+    bytes[3] = 0x25;
+    assert!(Request::parse(Message::parse(&bytes[..n]).unwrap()).is_err());
+}
+#[test]
 fn packed_transition() {
     let req = Request::Event(Event {
         name: b"audio",

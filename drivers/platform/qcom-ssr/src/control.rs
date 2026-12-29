@@ -90,7 +90,7 @@ impl<'a> Node<'a> {
             && match self.monitor {
                 None => false,
                 Some(Protocol::Legacy) => stage == Stage::BeforeShutdown,
-                Some(Protocol::Ssctl | Protocol::Confirmed) => true,
+                Some(Protocol::Ssctl | Protocol::Confirmed | Protocol::Acknowledged) => true,
             }
     }
 }
