@@ -542,3 +542,61 @@ fn sequencer_does_not_replay_after_failed_load_or_cancelled_wait() {
     s.run(ctrl.port(M0).batch(&s, ADDR, &writes, None)).unwrap();
     s.with_device(|m, _| assert_eq!(m.bus(M0).target::<Eeprom>(ADDR).unwrap().data[6], 80));
 }
+
+#[test]
+fn long_queue_revision_loads_long_programs_and_deep_fifos() {
+    let s = world_with(ModelConfig {
+        version: Revision::V1_10_0,
+        fifo_words: 300,
+        ..ModelConfig::default()
+    });
+    let mut c = bring_up(&s);
+    // 200 register writes, one word each, in one submission.
+    let data: Vec<[u8; 2]> = (0..200).map(|i| [i, !i]).collect();
+    let writes: Vec<Write<'_>> = data
+        .iter()
+        .map(|d| Write {
+            data: d,
+            delay_us: 0,
+        })
+        .collect();
+    let list = Operation::Batch {
+        writes: &writes,
+        sync: None,
+    };
+    c.submit(M0, ADDR, list).unwrap();
+    s.run(c.wait(&s, M0, &mut [])).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.submissions().len(), 1);
+        assert_eq!(m.submissions()[0].words.len(), 204);
+        let e = m.bus(M0).target::<Eeprom>(ADDR).unwrap();
+        assert!((0..200).all(|i: u8| e.data[usize::from(i)] == !i));
+    });
+    // The timer queue has the same 32 words as before.
+    let sync = Some(SyncPoint {
+        csid: 0,
+        cid: 0,
+        line: 1,
+    });
+    assert!(matches!(
+        c.submit(
+            M0,
+            ADDR,
+            Operation::Batch {
+                writes: &writes[..32],
+                sync
+            }
+        ),
+        Err(Error::Invalid(Invalid::Full { have: 32, .. }))
+    ));
+    // More than 64 words may be waiting at one threshold interrupt.
+    let mut out = vec![0; if cfg!(miri) { 1500 } else { 35840 }];
+    s.run(Client::new(ADDR).write_read(&mut c.port(M1), &s, &[0], &mut out))
+        .unwrap();
+    assert!(out.iter().all(|&b| b == 255));
+    let read = Operation::Read {
+        prefix: &[],
+        len: 35841,
+    };
+    assert_eq!(c.submit(M0, ADDR, read), Err(Invalid::Length(35841).into()));
+}

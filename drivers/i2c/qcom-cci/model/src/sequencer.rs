@@ -88,8 +88,13 @@ impl Engine {
         self.fifo.pop_front().unwrap_or(0)
     }
 
-    fn refill(&mut self, capacity: u8) -> Event {
-        let n = usize::from(capacity.min(64)).min(self.to_read.len());
+    fn refill(&mut self, cfg: ModelConfig) -> Event {
+        let depth = if cfg.version == 0x100a_0000 {
+            cfg.fifo_words
+        } else {
+            cfg.fifo_words.min(64)
+        };
+        let n = usize::from(depth).min(self.to_read.len());
         self.fifo.extend(self.to_read.drain(..n));
         Event::Read {
             done: self.to_read.is_empty(),
@@ -107,7 +112,7 @@ impl Engine {
             return Event::Busy(None);
         }
         if !self.to_read.is_empty() {
-            return self.refill(cfg.fifo_words);
+            return self.refill(cfg);
         }
         let Some(mut task) = self.active.take() else {
             return Event::Busy(None);
@@ -207,7 +212,7 @@ impl Engine {
         if a.locked || self.to_read.is_empty() {
             Event::Error
         } else {
-            self.refill(cfg.fifo_words)
+            self.refill(cfg)
         }
     }
 }

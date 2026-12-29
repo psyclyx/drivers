@@ -25,8 +25,9 @@ pub struct ModelConfig {
     pub version: u32,
     /// Sequencer clock for WAIT.
     pub source_hz: u32,
-    /// Number of FIFO words exposed per refill, at most 64.
-    pub fifo_words: u8,
+    /// Number of FIFO words exposed per refill. At most 64, except on
+    /// 1.10.0, whose depth is not published.
+    pub fifo_words: u16,
 }
 
 impl Default for ModelConfig {
@@ -282,11 +283,12 @@ impl DwordRegs for CciModel {
             for q in [Queue::Priority, Queue::Sync] {
                 if off == r::queue(r::I2C_M0_Q0_LOAD_DATA, m, q).offset {
                     let words = &mut self.engines[m as usize].words[q as usize];
-                    let capacity = match (q, self.cfg.version == 0x1002_0009) {
-                        (Queue::Priority, false) => 128,
-                        (Queue::Priority, true) => 64,
-                        (Queue::Sync, false) => 32,
-                        (Queue::Sync, true) => 16,
+                    let capacity = match (q, self.cfg.version) {
+                        (Queue::Priority, 0x100a_0000) => 1024,
+                        (Queue::Priority, 0x1002_0009) => 64,
+                        (Queue::Priority, _) => 128,
+                        (Queue::Sync, 0x1002_0009) => 16,
+                        (Queue::Sync, _) => 32,
                     };
                     if words.len() < capacity && !self.faults.contains(&Fault::DropWord(m)) {
                         words.push(v);
