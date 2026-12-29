@@ -1,5 +1,8 @@
 //! Port masks, trigger filtering and channel routing.
-use crate::{Invalid, Result, Unsupported};
+use crate::{
+    Invalid, Result, Unsupported,
+    regs::{Bank, EXTENDED_BANK, STANDARD_BANK},
+};
 use hw::{AmbaId, Bits};
 
 /// Trace trigger direction.
@@ -33,6 +36,34 @@ pub struct Status {
     pub incoming: u16,
     /// Matrix output channels.
     pub outgoing: u16,
+}
+
+/// Register arrangement. Nothing in the component tells which: the
+/// firmware description does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The ARM component, with up to 32 triggers.
+    Standard,
+    /// The Qualcomm component with up to 128 triggers, `qcom,extended_cti`.
+    /// Its claim tags are never used.
+    Extended,
+}
+
+impl Layout {
+    /// Most triggers the arrangement has registers for.
+    #[must_use]
+    pub const fn triggers(self) -> u8 {
+        match self {
+            Self::Standard => 32,
+            Self::Extended => 128,
+        }
+    }
+    pub(crate) const fn bank(self) -> Bank {
+        match self {
+            Self::Standard => STANDARD_BANK,
+            Self::Extended => EXTENDED_BANK,
+        }
+    }
 }
 
 /// Implemented trigger count and matrix width.
@@ -74,10 +105,23 @@ impl Caps {
         }
         Ok(Self { triggers, channels })
     }
-    /// Bit mask covering the implemented trigger lines.
+    /// Decode an extended interface. linux: cti_set_default_config.
+    pub fn extended(id: AmbaId, devid: u32) -> Result<Self> {
+        if id.0 & 0x000f_ffff != 0x000b_b922 {
+            return Err(Unsupported::Identity.into());
+        }
+        let triggers = (devid >> 8) as u8;
+        let channels = ((devid >> 16) & 15) as u8;
+        if !(1..=Layout::Extended.triggers()).contains(&triggers) || channels == 0 {
+            return Err(Unsupported::Geometry.into());
+        }
+        Ok(Self { triggers, channels })
+    }
+    /// Bit mask covering the implemented lines among the first 32, the
+    /// only ones a [`Wiring`] can name.
     #[must_use]
     pub fn trigger_mask(self) -> u32 {
-        u32::low_mask(u32::from(self.triggers))
+        u32::low_mask(u32::from(self.triggers.min(32)))
     }
     /// Bit mask covering all matrix channels.
     #[must_use]
@@ -172,10 +216,14 @@ impl Routes {
         Ok(self.raw(d, trigger))
     }
     pub(crate) fn raw(&self, d: Direction, trig: u8) -> u16 {
+        // Lines past the wiring of an extended interface have no routes.
         match d {
-            Direction::Input => self.inputs[usize::from(trig)],
-            Direction::Output => self.outputs[usize::from(trig)],
+            Direction::Input => &self.inputs,
+            Direction::Output => &self.outputs,
         }
+        .get(usize::from(trig))
+        .copied()
+        .unwrap_or(0)
     }
     pub(crate) fn set(&mut self, d: Direction, trig: u8, channels: u16) {
         match d {

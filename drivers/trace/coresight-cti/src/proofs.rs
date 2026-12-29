@@ -1,5 +1,5 @@
 //! Channel and signal invariants.
-use crate::{Caps, Direction, Routes, Wiring, wire};
+use crate::{Caps, Direction, Layout, Routes, Wiring, regs, wire};
 
 #[kani::proof]
 fn identity() {
@@ -52,4 +52,54 @@ fn single_change() {
     assert_eq!(set & bit, bit);
     assert_eq!(set & !bit, old & !bit);
     assert_eq!(wire::update(set, bit, false), old & !bit);
+}
+#[kani::proof]
+fn extended() {
+    let id: u32 = kani::any();
+    let devid: u32 = kani::any();
+    if let Ok(c) = Caps::extended(hw::AmbaId(id), devid) {
+        assert_eq!(id & 0xfffff, 0xbb922);
+        assert!((1..=128).contains(&c.triggers) && (1..=15).contains(&c.channels));
+        assert_eq!(c.trigger_mask() == u32::MAX, c.triggers >= 32);
+        let wiring = Wiring {
+            inputs: kani::any(),
+            outputs: 0,
+            filtered: 0,
+            channels: 1,
+        };
+        let t: u8 = kani::any();
+        kani::assume(t < c.triggers);
+        assert_eq!(Routes::new(wiring).raw(Direction::Input, t), 0);
+    }
+}
+/// No trigger register of either arrangement reaches another register.
+#[kani::proof]
+fn banks() {
+    let layout = if kani::any() {
+        Layout::Standard
+    } else {
+        Layout::Extended
+    };
+    let bank = layout.bank();
+    let t: u8 = kani::any();
+    kani::assume(t < layout.triggers());
+    let input = bank.input.at(usize::from(t), 4).offset;
+    let output = bank.output.at(usize::from(t), 4).offset;
+    assert!(input < bank.output.offset && output >= bank.output.offset);
+    assert!(output < coresight::regs::CLAIMSET.offset);
+    for r in [
+        bank.control,
+        bank.acknowledge,
+        bank.set,
+        bank.clear,
+        bank.pulse,
+        bank.triggers_in,
+        bank.triggers_out,
+        bank.channels_in,
+        bank.channels_out,
+        bank.gate,
+    ] {
+        assert!(r.offset != input && r.offset != output);
+    }
+    assert!(regs::EXTENDED_BANK.set.offset != regs::STANDARD_BANK.set.offset);
 }

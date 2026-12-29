@@ -1,9 +1,6 @@
 //! Cross-trigger component with programmable matrix gates and IRQ latches.
 #![forbid(unsafe_code)]
-use coresight_cti::regs::{
-    CTIAPPCLEAR, CTIAPPPULSE, CTIAPPSET, CTICHINSTATUS, CTICHOUTSTATUS, CTICONTROL, CTIGATE,
-    CTIINEN, CTIINTACK, CTIOUTEN, CTITRIGINSTATUS, CTITRIGOUTSTATUS,
-};
+use coresight_cti::regs::{Bank, EXTENDED_BANK, STANDARD_BANK};
 use coresight_model::{Management, ModelConfig as ManagementConfig};
 use hw::AmbaId;
 use sim::{Ctx, Device, Presence, Width, regfile::DwordRegs};
@@ -15,6 +12,8 @@ pub struct ModelConfig {
     pub management: ManagementConfig,
     /// Trigger outputs connected to interrupt inputs.
     pub latched: u32,
+    /// Registers of the extended interface, with 128 triggers.
+    pub extended: bool,
 }
 
 impl Default for ModelConfig {
@@ -27,6 +26,7 @@ impl Default for ModelConfig {
                 ..ManagementConfig::default()
             },
             latched: 0,
+            extended: false,
         }
     }
 }
@@ -41,6 +41,8 @@ pub enum Fault {
     Ignore(usize),
     /// Mark control enabled by a previous user.
     Busy,
+    /// Channels a previous user left connected to one trigger output.
+    Stale(u8, u16),
 }
 
 /// One CTI. Connect the outgoing matrix mask to another CTI's `matrix`
@@ -58,8 +60,8 @@ pub struct Model {
     pending: u32,
     pulses: u32,
     pulse_channels: u32,
-    in_map: [u32; 32],
-    out_map: [u32; 32],
+    in_map: [u32; 128],
+    out_map: [u32; 128],
     ignore: Option<usize>,
 }
 impl Model {
@@ -77,8 +79,8 @@ impl Model {
             pending: 0,
             pulses: 0,
             pulse_channels: 0,
-            in_map: [0; 32],
-            out_map: [0; 32],
+            in_map: [0; 128],
+            out_map: [0; 128],
             ignore: None,
         }
     }
@@ -92,6 +94,7 @@ impl Model {
             Fault::PowerLoss => *self = Self::new(self.cfg),
             Fault::Management(e) => self.block.inject(e),
             Fault::Busy => self.enabled = true,
+            Fault::Stale(t, channels) => self.out_map[usize::from(t)] = u32::from(channels),
             Fault::Ignore(off) => self.ignore = Some(off),
         }
     }
@@ -125,6 +128,25 @@ impl Model {
     pub const fn pending(&self) -> u32 {
         self.pending
     }
+    /// Channels connected to one trigger output, whatever its number.
+    pub fn output(&self, trigger: u8) -> u16 {
+        self.out_map[usize::from(trigger)] as u16
+    }
+    const fn bank(&self) -> Bank {
+        if self.cfg.extended {
+            EXTENDED_BANK
+        } else {
+            STANDARD_BANK
+        }
+    }
+    // Trigger number of a route register, true for an output.
+    fn route(&self, o: usize) -> Option<(bool, usize)> {
+        let count = if self.cfg.extended { 128 } else { 32 };
+        [(false, self.bank().input), (true, self.bank().output)]
+            .into_iter()
+            .find(|(_, r)| (r.offset..r.offset + 4 * count).contains(&o))
+            .map(|(out, r)| (out, (o - r.offset) / 4))
+    }
     fn local(&self) -> u32 {
         if !self.enabled {
             return 0;
@@ -142,7 +164,7 @@ impl Model {
             return 0;
         }
         let mut levels = 0;
-        for (i, m) in self.out_map.iter().enumerate() {
+        for (i, m) in self.out_map[..32].iter().enumerate() {
             if channels & m != 0 {
                 levels |= 1 << i;
             }
@@ -166,26 +188,27 @@ impl DwordRegs for Model {
         if let Some(v) = self.block.read(o) {
             return v;
         }
-        if o == CTICONTROL.offset {
+        let bank = self.bank();
+        if o == bank.control.offset {
             u32::from(self.enabled)
-        } else if o == CTIGATE.offset {
+        } else if o == bank.gate.offset {
             self.gate
-        } else if o == CTIAPPSET.offset {
+        } else if o == bank.set.offset {
             self.levels
-        } else if o == CTITRIGINSTATUS.offset {
+        } else if o == bank.triggers_in.offset {
             self.inputs
-        } else if o == CTITRIGOUTSTATUS.offset {
+        } else if o == bank.triggers_out.offset {
             self.current() | self.pending
-        } else if o == CTICHINSTATUS.offset {
+        } else if o == bank.channels_in.offset {
             self.incoming
-        } else if o == CTICHOUTSTATUS.offset {
+        } else if o == bank.channels_out.offset {
             self.local() & self.gate
-        } else if (CTIINEN.offset..CTIINEN.offset + 128).contains(&o) {
-            self.in_map[(o - CTIINEN.offset) / 4]
-        } else if (CTIOUTEN.offset..CTIOUTEN.offset + 128).contains(&o) {
-            self.out_map[(o - CTIOUTEN.offset) / 4]
         } else {
-            0
+            match self.route(o) {
+                Some((false, t)) => self.in_map[t],
+                Some((true, t)) => self.out_map[t],
+                None => 0,
+            }
         }
     }
     fn write_dword(&mut self, _: &mut Ctx, o: usize, v: u32) {
@@ -196,25 +219,28 @@ impl DwordRegs for Model {
             self.ignore = None;
             return;
         }
-        if o == CTICONTROL.offset {
+        let bank = self.bank();
+        if o == bank.control.offset {
             self.enabled = v & 1 != 0;
-        } else if o == CTIGATE.offset {
+        } else if o == bank.gate.offset {
             self.gate = v;
-        } else if o == CTIINTACK.offset {
+        } else if o == bank.acknowledge.offset {
             self.pending &= !v;
-        } else if o == CTIAPPSET.offset {
+        } else if o == bank.set.offset {
             self.levels |= v;
-        } else if o == CTIAPPCLEAR.offset {
+        } else if o == bank.clear.offset {
             self.levels &= !v;
-        } else if o == CTIAPPPULSE.offset && self.enabled {
+        } else if o == bank.pulse.offset && self.enabled {
             let output = self.outputs(v);
             self.pulses |= output;
             self.pending |= output & self.cfg.latched;
             self.pulse_channels |= v & self.gate;
-        } else if (CTIINEN.offset..CTIINEN.offset + 128).contains(&o) {
-            self.in_map[(o - CTIINEN.offset) / 4] = v;
-        } else if (CTIOUTEN.offset..CTIOUTEN.offset + 128).contains(&o) {
-            self.out_map[(o - CTIOUTEN.offset) / 4] = v;
+        } else if let Some((out, t)) = self.route(o) {
+            if out {
+                self.out_map[t] = v;
+            } else {
+                self.in_map[t] = v;
+            }
         }
         self.refresh();
     }

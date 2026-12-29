@@ -1,12 +1,7 @@
 //! Serialized CTI lifecycle and checked single-register changes.
 use crate::{
-    Caps, Direction, Drive, Fault, Invalid, Result, Routes, Status, Wiring,
-    error::access,
-    regs::{
-        CTIAPPCLEAR, CTIAPPPULSE, CTIAPPSET, CTICHINSTATUS, CTICHOUTSTATUS, CTICONTROL, CTIGATE,
-        CTIINEN, CTIINTACK, CTIOUTEN, CTITRIGINSTATUS, CTITRIGOUTSTATUS,
-    },
-    wire,
+    Caps, Direction, Drive, Fault, Invalid, Layout, Result, Routes, Status, Wiring, error::access,
+    regs::Bank, wire,
 };
 use coresight::{
     Component, checked, read,
@@ -44,6 +39,7 @@ hw::staged! {
 pub struct Controller<M> {
     block: Component<M>,
     identity: Option<AmbaId>,
+    layout: Layout,
     routes: Routes,
     caps: Option<Caps>,
     state: State,
@@ -59,10 +55,19 @@ impl<M: Mmio> Controller<M> {
         Self {
             block: Component::new(m),
             identity,
+            layout: Layout::Standard,
             routes: Routes::new(wiring),
             caps: None,
             state: State::Attached,
             owned: false,
+        }
+    }
+    /// Attach an extended interface. Name the lines below 32 only, the
+    /// others stay without a route.
+    pub fn extended(m: M, wiring: Wiring, identity: Option<AmbaId>) -> Self {
+        Self {
+            layout: Layout::Extended,
+            ..Self::with_identity(m, wiring, identity)
         }
     }
     /// Current lifecycle.
@@ -80,6 +85,9 @@ impl<M: Mmio> Controller<M> {
             Some(id) => id,
             None => AmbaId::identify(m)?,
         };
+        if self.layout == Layout::Extended {
+            return Caps::extended(id, read(m, DEVID).map_err(access)?);
+        }
         Caps::decode(
             id,
             read(m, DEVARCH).map_err(access)?,
@@ -122,10 +130,15 @@ impl<M: Mmio> Controller<M> {
         if self.caps.is_some_and(|old| old != caps) {
             return Err(Fault::Context.into());
         }
+        let bank = self.layout.bank();
+        if self.layout == Layout::Extended {
+            // linux: cti_enable_hw claims only the standard component.
+            self.block.exclusive().map_err(access)?;
+        }
         self.block.claim(h).map_err(access)?;
         let g = self.block.access(h).map_err(access)?;
         let m = g.regs();
-        if read(m, CTICONTROL).map_err(access)? & 1 != 0 {
+        if read(m, bank.control).map_err(access)? & 1 != 0 {
             return Err(Fault::Busy.into());
         }
         self.owned = true;
@@ -133,16 +146,17 @@ impl<M: Mmio> Controller<M> {
         let mask = u32::from(caps.channel_mask());
         // linux: cti_write_all_hw_regs. Route with the global control
         // disabled. Avoid inheriting an application level on warm reset.
-        checked(m, CTICONTROL, 0, 1).map_err(access)?;
-        m.write(CTIAPPCLEAR, mask);
+        checked(m, bank.control, 0, 1).map_err(access)?;
+        m.write(bank.clear, mask);
         for t in 0..caps.triggers {
             for d in [Direction::Input, Direction::Output] {
-                checked(m, reg(d, t), u32::from(self.routes.raw(d, t)), mask).map_err(access)?;
+                checked(m, bank.route(d, t), u32::from(self.routes.raw(d, t)), mask)
+                    .map_err(access)?;
             }
         }
-        checked(m, CTIGATE, u32::from(self.routes.gates()), mask).map_err(access)?;
-        checked(m, CTIAPPSET, u32::from(self.routes.asserted()), mask).map_err(access)?;
-        checked(m, CTICONTROL, 1, 1).map_err(access)?;
+        checked(m, bank.gate, u32::from(self.routes.gates()), mask).map_err(access)?;
+        checked(m, bank.set, u32::from(self.routes.asserted()), mask).map_err(access)?;
+        checked(m, bank.control, 1, 1).map_err(access)?;
         g.verify().map_err(access)?;
         Ok(caps)
     }
@@ -158,10 +172,11 @@ impl<M: Mmio> Controller<M> {
         f: impl FnOnce(&M) -> Result<()>,
     ) -> Result<()> {
         self.active()?;
+        let bank = self.layout.bank();
         let result = (|| {
             let g = self.block.access(h).map_err(access)?;
             let m = g.regs();
-            if read(m, CTICONTROL).map_err(access)? & 1 == 0 {
+            if read(m, bank.control).map_err(access)? & 1 == 0 {
                 return Err(Fault::Context.into());
             }
             f(m)?;
@@ -203,10 +218,11 @@ impl<M: Mmio> Controller<M> {
         let mask = self.active()?.channel_mask();
         let next = self.routes.assignment(d, t, ch, on)?;
         let old = self.routes.raw(d, t);
+        let bank = self.layout.bank();
         if old == next {
             return Ok(false);
         }
-        self.change(h, |m| replace(m, reg(d, t), mask, old, next))?;
+        self.change(h, |m| replace(m, bank.route(d, t), mask, old, next))?;
         self.routes.set(d, t, next);
         Ok(true)
     }
@@ -220,8 +236,9 @@ impl<M: Mmio> Controller<M> {
         let mask = self.active()?.channel_mask();
         let bit = self.routes.wiring().channel(channel)?;
         let old = self.routes.gates();
+        let gate = self.layout.bank().gate;
         let next = wire::update(old, bit, on);
-        self.change(h, |m| replace(m, CTIGATE, mask, old, next))?;
+        self.change(h, |m| replace(m, gate, mask, old, next))?;
         self.routes.set_gates(next);
         Ok(())
     }
@@ -240,15 +257,16 @@ impl<M: Mmio> Controller<M> {
             return Err(Invalid::Held.into());
         }
         let next = wire::update(old, bit, action == Drive::Set);
+        let bank = self.layout.bank();
         let cmd = match action {
-            Drive::Set => CTIAPPSET,
-            Drive::Clear => CTIAPPCLEAR,
-            Drive::Pulse => CTIAPPPULSE,
+            Drive::Set => bank.set,
+            Drive::Clear => bank.clear,
+            Drive::Pulse => bank.pulse,
         };
         self.change(h, |m| {
-            verify(m, CTIAPPSET, mask, old)?;
+            verify(m, bank.set, mask, old)?;
             m.write(cmd, u32::from(bit));
-            verify(m, CTIAPPSET, mask, next)
+            verify(m, bank.set, mask, next)
         })?;
         self.routes.levels(next);
         Ok(())
@@ -256,8 +274,9 @@ impl<M: Mmio> Controller<M> {
     /// Acknowledge a permitted output wired as an interrupt.
     pub fn acknowledge(&mut self, h: &(impl Barrier + Diag + ?Sized), output: u8) -> Result<()> {
         let bit = self.routes.wiring().trigger(Direction::Output, output)?;
+        let acknowledge = self.layout.bank().acknowledge;
         self.change(h, |m| {
-            m.write(CTIINTACK, bit);
+            m.write(acknowledge, bit);
             Ok(())
         })
     }
@@ -266,13 +285,14 @@ impl<M: Mmio> Controller<M> {
         self.active()?;
         self.block.verify().map_err(access)?;
         let m = self.block.regs();
+        let bank = self.layout.bank();
         let wiring = self.routes.wiring();
         // All 32 trigger signals can be asserted at once.
         let status = Status {
-            inputs: m.read(CTITRIGINSTATUS) & wiring.inputs,
-            outputs: m.read(CTITRIGOUTSTATUS) & wiring.allowed(Direction::Output),
-            incoming: m.read(CTICHINSTATUS) as u16 & wiring.channels,
-            outgoing: m.read(CTICHOUTSTATUS) as u16 & wiring.channels,
+            inputs: m.read(bank.triggers_in) & wiring.inputs,
+            outputs: m.read(bank.triggers_out) & wiring.allowed(Direction::Output),
+            incoming: m.read(bank.channels_in) as u16 & wiring.channels,
+            outgoing: m.read(bank.channels_out) as u16 & wiring.channels,
         };
         self.block.verify().map_err(access)?;
         Ok(status)
@@ -310,13 +330,14 @@ impl<M: Mmio> Controller<M> {
     fn disable(&mut self, h: &(impl Barrier + ?Sized)) -> Result<()> {
         if self.owned {
             let caps = self.caps.ok_or(Invalid::State)?;
+            let bank = self.layout.bank();
             let g = self.block.access(h).map_err(access)?;
             let m = g.regs();
-            checked(m, CTICONTROL, 0, 1).map_err(access)?;
+            checked(m, bank.control, 0, 1).map_err(access)?;
             let mask = caps.channel_mask();
-            m.write(CTIAPPCLEAR, u32::from(mask));
-            verify(m, CTIAPPSET, mask, 0)?;
-            checked(m, CTIGATE, u32::from(mask), u32::from(mask)).map_err(access)?;
+            m.write(bank.clear, u32::from(mask));
+            verify(m, bank.set, mask, 0)?;
+            checked(m, bank.gate, u32::from(mask), u32::from(mask)).map_err(access)?;
             g.verify().map_err(access)?;
             self.owned = false;
         }
@@ -324,12 +345,14 @@ impl<M: Mmio> Controller<M> {
     }
 }
 
-fn reg(d: Direction, t: u8) -> Reg<u32> {
-    match d {
-        Direction::Input => CTIINEN,
-        Direction::Output => CTIOUTEN,
+impl Bank {
+    fn route(self, d: Direction, t: u8) -> Reg<u32> {
+        match d {
+            Direction::Input => self.input,
+            Direction::Output => self.output,
+        }
+        .at(usize::from(t), 4)
     }
-    .at(usize::from(t), 4)
 }
 fn verify(m: &impl Mmio, r: Reg<u32>, mask: u16, expected: u16) -> Result<()> {
     if read(m, r).map_err(access)? as u16 & mask != expected {

@@ -1,4 +1,5 @@
 //! Trigger filtering, CTM propagation and a TMC hardware flush.
+use coresight::regs::{CLAIMCLR, CLAIMSET};
 use coresight_cti::{
     Caps, Controller,
     Direction::{Input, Output},
@@ -9,6 +10,7 @@ use coresight_cti_model::{Fault as Event, Model, ModelConfig};
 use coresight_tmc::{Config as SinkConfig, Controller as Sink, Kind, Storage};
 use coresight_tmc_model::{Model as Buffer, ModelConfig as SinkModel};
 use hw::AmbaId;
+use probe::query;
 use proptest::prelude::*;
 use sim::{DMA_BASE, Sim};
 const WIRE: Wiring = Wiring {
@@ -205,4 +207,95 @@ fn no_takeover() {
     assert_eq!(c.start(&s), Err(Fault::Busy.into()));
     c.stop(&s).unwrap();
     assert!(s.with_device(|m, _| m.enabled()));
+}
+
+/// Lines from SM8850: inputs 4 and 24 and output 1 of `cti@11300000`, and
+/// output 27 of `cti@10010000`, the highest any interface there connects.
+const EXTENDED_WIRE: Wiring = Wiring {
+    inputs: 1 << 4 | 1 << 24,
+    outputs: 1 << 1 | 1 << 27,
+    filtered: 0,
+    channels: 15,
+};
+fn extended(triggers: u32) -> Sim<Model> {
+    let mut cfg = ModelConfig {
+        latched: 1 << 27,
+        extended: true,
+        ..ModelConfig::default()
+    };
+    cfg.management.pid = AmbaId(0x000b_b922);
+    cfg.management.devid[0] = 4 << 16 | triggers << 8;
+    // No driver looks at the claim tags of this interface.
+    cfg.management.tags = 0xf;
+    Sim::new(Model::new(cfg), DMA_BASE)
+}
+#[test]
+fn extended_registers() {
+    let s = extended(128);
+    let mut c = Controller::extended(s.mmio(), EXTENDED_WIRE, None);
+    // A route past the wired lines, left by a boot stage, must go.
+    s.with_device(|m, _| m.inject(Event::Stale(127, 1)));
+    let caps = c.start(&s).unwrap();
+    assert_eq!((caps.triggers, caps.channels), (128, 4));
+    assert_eq!(s.with_device(|m, _| m.output(127)), 0);
+    assert!(c.connect(&s, Input, 24, 1).unwrap());
+    assert!(c.connect(&s, Output, 27, 1).unwrap());
+    assert_eq!(
+        c.connect(&s, Output, 32, 1),
+        Err(Invalid::Trigger(32).into())
+    );
+    s.with_device(|m, _| m.triggers(1 << 24));
+    let status = c.status().unwrap();
+    assert_eq!(
+        (status.inputs, status.outputs, status.outgoing),
+        (1 << 24, 1 << 27, 2)
+    );
+    s.with_device(|m, _| m.triggers(0));
+    assert!(s.irq_asserted());
+    c.acknowledge(&s, 27).unwrap();
+    assert!(!s.irq_asserted());
+    c.gate(&s, 1, false).unwrap();
+    c.drive(&s, 1, Drive::Set).unwrap();
+    assert_eq!(c.status().unwrap().outgoing, 0);
+    c.suspend(&s).unwrap();
+    s.with_device(|m, _| m.inject(Event::PowerLoss));
+    c.resume(&s).unwrap();
+    assert_eq!(c.status().unwrap().outputs, 1 << 27);
+    c.drive(&s, 1, Drive::Clear).unwrap();
+    c.drive(&s, 1, Drive::Pulse).unwrap();
+    assert_eq!(s.with_device(|m, _| m.take_pulses()), 1 << 27);
+    c.stop(&s).unwrap();
+    let trace = s.trace();
+    let offsets = |o: usize| query::writes(&trace, o).count() + query::reads(&trace, o).count();
+    assert_eq!(offsets(CLAIMSET.offset) + offsets(CLAIMCLR.offset), 0);
+    // Where the ARM component has its application and gate registers.
+    for o in [0x010, 0x014, 0x018, 0x01c, 0x140] {
+        assert_eq!(offsets(o), 0, "{o:#x}");
+    }
+    assert_eq!(query::writes(&trace, 0x800 + 4 * 127).count(), 2);
+}
+#[test]
+fn extended_identity() {
+    let id = AmbaId(0x000b_b922);
+    assert_eq!(
+        Caps::extended(id, 0x42000),
+        Ok(Caps {
+            triggers: 32,
+            channels: 4
+        })
+    );
+    for devid in [0, 0x100, 0x40000, 0x48100, 0x4ff00] {
+        assert_eq!(Caps::extended(id, devid), Err(Unsupported::Geometry.into()));
+    }
+    assert_eq!(
+        Caps::extended(AmbaId(0x000b_b966), 0x40800),
+        Err(Unsupported::Identity.into())
+    );
+    // The same component read as the ARM one has too many triggers.
+    let s = extended(64);
+    let mut c = Controller::with_identity(s.mmio(), EXTENDED_WIRE, Some(id));
+    assert_eq!(c.start(&s), Err(Unsupported::Geometry.into()));
+    let s = extended(24);
+    let mut c = Controller::extended(s.mmio(), EXTENDED_WIRE, Some(id));
+    assert_eq!(c.start(&s), Err(Invalid::Wiring.into()));
 }
