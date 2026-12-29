@@ -89,8 +89,5 @@ pub(crate) fn outbound(e: qmi::ServiceError) -> Error {
     Error::Invalid(Invalid::Wire(e))
 }
 pub(crate) fn transport(error: impl ipc::BusError) -> Error {
-    match error.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Error::Device(Fault::Transport(kind)),
-    }
+    ipc::translate(error, Fault::Transport)
 }

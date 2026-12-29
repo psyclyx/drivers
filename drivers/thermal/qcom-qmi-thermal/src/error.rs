@@ -50,10 +50,7 @@ pub(crate) fn frame(e: qmi::ServiceError) -> Error {
     Error::Device(Fault::Frame(e))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
 pub(crate) fn channel(e: ipc::qmi::Error) -> Error {
     use ipc::qmi::{Error as Link, Fault as Remote, Invalid as Bad};

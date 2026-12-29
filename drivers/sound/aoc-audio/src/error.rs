@@ -72,10 +72,7 @@ hw::errors! {
     }
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
 pub(crate) fn envelope(e: aoc_command::Error) -> Error {
     Error::Device(Fault::Envelope(e))

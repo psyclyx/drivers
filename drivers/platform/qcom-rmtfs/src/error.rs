@@ -55,10 +55,7 @@ pub(crate) fn monitor(e: scm::Error) -> Error {
     }
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
 pub(crate) fn codec(e: qmi::ServiceError) -> Error {
     Error::Device(Fault::Codec(e))
