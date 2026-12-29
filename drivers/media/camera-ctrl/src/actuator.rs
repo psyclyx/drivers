@@ -6,11 +6,11 @@ use split::Drive;
 pub use split::{Ak737x, Travel};
 
 use crate::{
-    Bus, Config, Controller, Error, Gate, Invalid, Poll, Register, Result, State, Target, Width,
-    Write,
+    Bus, Config, Controller, Error, Fault, Gate, Invalid, Poll, Register, Result, State, Target,
+    Width, Write,
 };
 use core::time::Duration;
-use hw::{Bound, Diag, Sleep, time::ms};
+use hw::{Bound, Diag, Sleep, time::ms, wait::delay};
 
 /// Command format and travel limits for one actuator.
 #[derive(Debug, Clone, Copy)]
@@ -103,6 +103,42 @@ impl Motor {
     }
 }
 
+/// A second chance for a focus write which the bus refused.
+///
+/// Oplus `cam_actuator_i2c_modes_util` repeats a write which failed
+/// with `-EINVAL`. From the CCI that is a NACK, or a queue or read
+/// FIFO error. A timeout is `-ETIMEDOUT` and ends it at once. Here the
+/// same failures are repeated, as [`i2c::ErrorKind::NoAck`],
+/// [`DataNak`](i2c::ErrorKind::DataNak) and
+/// [`Io`](i2c::ErrorKind::Io), and nothing else: no timeout, no
+/// removal, no request the adapter rejects, and no failure on SPI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retry {
+    /// Writes after the first one, at most.
+    pub limit: u8,
+    /// Time between two of them. The first follows without a pause.
+    pub pause: Duration,
+}
+impl Retry {
+    /// The first failure is final.
+    pub const NONE: Self = Self {
+        limit: 0,
+        pause: Duration::ZERO,
+    };
+    /// OnePlus 15: ten more writes, 3 ms apart.
+    pub const ONEPLUS15: Self = Self {
+        limit: 10,
+        pause: ms(3),
+    };
+}
+
+/// Did the bus refuse a transfer it carried out?
+// linux: cam_cci_irq(), CCI_IRQ_STATUS_0_I2C_M0_ERROR_BMSK
+const fn refused(e: &Error) -> bool {
+    use i2c::ErrorKind::{DataNak, Io, NoAck};
+    matches!(e, Error::Device(Fault::I2c(NoAck | DataNak | Io)))
+}
+
 /// An actuator owns its camera target. The reported position is the
 /// last settled command, with no claim of mechanical feedback.
 pub struct Actuator<T> {
@@ -112,6 +148,7 @@ pub struct Actuator<T> {
     minimum: u16,
     park: u16,
     motor: Motor,
+    retry: Retry,
     position: Option<u16>,
 }
 impl<T: Target> Actuator<T> {
@@ -144,9 +181,24 @@ impl<T: Target> Actuator<T> {
             minimum,
             park,
             motor,
+            retry: Retry::NONE,
             position: None,
         })
     }
+    /// Repeat focus writes which the bus refuses. A new owner has
+    /// [`Retry::NONE`]. Enabling and disabling the output are not
+    /// repeated.
+    #[must_use]
+    pub const fn with_retry(mut self, retry: Retry) -> Self {
+        self.retry = retry;
+        self
+    }
+    /// The policy in use.
+    #[must_use]
+    pub const fn retry(&self) -> Retry {
+        self.retry
+    }
+
     #[inline]
     fn encode(&self, position: u16) -> Result<Write> {
         if position < self.minimum {
@@ -211,8 +263,38 @@ impl<T: Target> Actuator<T> {
         Ok(())
     }
 
+    /// Both halves of a split command, again from the first if either
+    /// is refused, so that the lens never latches half of an old code.
+    // linux: cam_actuator_i2c_modes_util()
+    async fn command<B: Bus<T> + ?Sized, H: Sleep + Diag + ?Sized>(
+        &self,
+        b: &mut B,
+        h: &H,
+        (first, second): (Write, Option<Write>),
+    ) -> Result<()> {
+        let t = self.controller.cfg.target;
+        let mut retries = 0;
+        loop {
+            let mut sent = self.controller.put(b, h, t, first).await;
+            if let (Ok(()), Some(op)) = (sent, second) {
+                sent = self.controller.put(b, h, t, op).await;
+            }
+            match sent {
+                Err(e) if retries < self.retry.limit && refused(&e) => {
+                    if retries > 0 {
+                        delay(h, self.retry.pause).await;
+                    }
+                    retries += 1;
+                }
+                _ => return sent,
+            }
+        }
+    }
+
     /// Send a direct focus command as in Linux `s_ctrl`. For limited
-    /// slew use [`Self::move_to`].
+    /// slew use [`Self::move_to`]. A refused write is repeated as
+    /// [`Self::with_retry`] allows. If it fails all the same, or is
+    /// cancelled, the position is unknown.
     pub async fn set<B: Bus<T> + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         b: &mut B,
@@ -222,7 +304,7 @@ impl<T: Target> Actuator<T> {
         if self.controller.usable()? != State::Streaming {
             return Err(Invalid::State.into());
         }
-        let (first, second) = self.drive.command(self.encode(position)?);
+        let command = self.drive.command(self.encode(position)?);
         if let Some(p) = self.motor.ready {
             self.controller
                 .poll(b, h, self.controller.cfg.target, p)
@@ -230,10 +312,12 @@ impl<T: Target> Actuator<T> {
                 .map_err(|e| self.controller.fail(h, e))?;
         }
         self.position = None;
-        self.controller.write(b, h, first).await?;
-        if let Some(op) = second {
-            self.controller.write(b, h, op).await?;
-        }
+        self.controller.applying(h);
+        self.command(b, h, command)
+            .await
+            .map_err(|e| self.controller.fail(h, e))?;
+        self.controller.progress.completed = 1;
+        hw::lifecycle::enter(h, &mut self.controller.state, State::Streaming);
         self.position = Some(position);
         Ok(())
     }

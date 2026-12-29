@@ -41,6 +41,8 @@ pub enum Fault {
     Read(u32),
     /// Reject an I²C data byte after the given number of successful writes.
     RejectAfter(usize),
+    /// NACK the address of the next writes, this many.
+    Refuse(usize),
     /// Lose the next write to the given offset, leaving ACK asserted.
     Discard(u32),
     /// Change a register when the I²C adapter next ticks at or after the deadline.
@@ -70,6 +72,7 @@ pub struct CameraModel {
     read_fault: Option<u32>,
     discard: Option<u32>,
     reject: Option<usize>,
+    refusals: usize,
     change: Option<(Instant, u32, u8)>,
 }
 
@@ -91,6 +94,7 @@ impl CameraModel {
             read_fault: None,
             discard: None,
             reject: None,
+            refusals: 0,
             change: None,
         }
     }
@@ -108,6 +112,7 @@ impl CameraModel {
         match f {
             Fault::Read(offset) => self.read_fault = Some(offset),
             Fault::RejectAfter(n) => self.reject = Some(n),
+            Fault::Refuse(writes) => self.refusals = writes,
             Fault::Discard(offset) => self.discard = Some(offset),
             Fault::Change { at, offset, value } => self.change = Some((at, offset, value)),
         }
@@ -179,6 +184,10 @@ impl CameraModel {
 impl i2c_model::Target for CameraModel {
     fn start(&mut self, read: bool) -> bool {
         if !self.presence.is_present() {
+            return false;
+        }
+        if !read && self.refusals > 0 {
+            self.refusals -= 1;
             return false;
         }
         if !read {
