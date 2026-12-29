@@ -33,13 +33,4 @@ hw::errors! {
         Context => "System trace configuration changed",
     }
 }
-impl hw::AmbaVocab for Vocab {
-    const NOT_PRIME_CELL: Unsupported = Unsupported::Identity;
-}
-pub(crate) fn access(e: coresight::Error) -> Error {
-    if e == coresight::Error::Gone {
-        Error::Gone
-    } else {
-        Fault::Component(e).into()
-    }
-}
+coresight::component_errors!(Identity);

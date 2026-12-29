@@ -59,13 +59,7 @@ hw::errors! {
         Changed => "Trace unit capabilities changed during suspend",
     }
 }
-pub(crate) fn access(e: coresight::Error) -> Error {
-    if e == coresight::Error::Gone {
-        Error::Gone
-    } else {
-        Fault::Component(e).into()
-    }
-}
+coresight::component_errors!();
 pub(crate) fn bus(e: impl hw::error::BusError) -> Error {
     match e.bus_kind() {
         hw::Kind::Gone => Error::Gone,

@@ -36,10 +36,4 @@ hw::errors! {
         Write(usize) => "write rejected at {}",
     }
 }
-pub(crate) fn access(e: coresight::Error) -> Error {
-    if e == coresight::Error::Gone {
-        Error::Gone
-    } else {
-        Fault::Component(e).into()
-    }
-}
+coresight::component_errors!();

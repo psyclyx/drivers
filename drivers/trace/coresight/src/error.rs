@@ -21,3 +21,26 @@ hw::errors! {
         Write(usize) => "control field at {:#x}",
     }
 }
+
+/// Beside a driver's `hw::errors!` table, emit `access`, which turns a
+/// component [`Error`] into the driver's own: a lost component is a lost
+/// device, anything else is `Fault::Component`. Name the `Unsupported` row
+/// for a page that is no PrimeCell to implement `hw::AmbaVocab` as well.
+#[macro_export]
+macro_rules! component_errors {
+    ($identity:ident) => {
+        impl hw::AmbaVocab for Vocab {
+            const NOT_PRIME_CELL: Unsupported = Unsupported::$identity;
+        }
+        $crate::component_errors!();
+    };
+    () => {
+        pub(crate) fn access(e: $crate::Error) -> Error {
+            if e == $crate::Error::Gone {
+                Error::Gone
+            } else {
+                Fault::Component(e).into()
+            }
+        }
+    };
+}
