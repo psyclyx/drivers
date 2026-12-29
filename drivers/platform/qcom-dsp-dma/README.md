@@ -60,7 +60,7 @@ channel requires platform recovery.
 | --- | --- | --- |
 | Address and page bounds | T3 | Six Kani checks, interval properties and wire differential against FastRPC and Linux tag rules |
 | Mapping and retirement | T2 | Separate page-table and device views, disjoint scatter pages, simultaneous loans, rejection, cancellation and retry |
-| SMMUv2 v500 | T2 | Cross-page DMA in both directions, stale translation retirement, recovery after timeout or cancellation, sync and fence audits and surprise removal at 118 MMIO accesses |
+| SMMUv2 v500 | T2 | Cross-page DMA in both directions, stale translation retirement, recovery after timeout or cancellation, sync and fence audits and surprise removal at 125 MMIO accesses |
 | Service clients | T2 | Production AVS command exchange for five service mappings and a FastRPC attach, invocation with shared output and release |
 
 Tests of Q6 audio, voice, listen and SEE use the optional
