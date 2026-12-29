@@ -54,6 +54,8 @@ pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use program::{
     Basic, Continuous, Counters, Discrete, General, Lanes, Program, Tenure, Trigger,
 };
-pub use wire::{Bank, Caps, Datasets, Integration, Options, Overflow, Selector, Support};
+pub use wire::{
+    Bank, Caps, Datasets, Integration, Msrs, Options, Overflow, Part, Selector, Support,
+};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-tpdm";

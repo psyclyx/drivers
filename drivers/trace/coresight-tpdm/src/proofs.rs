@@ -1,5 +1,5 @@
 //! Data set geometry and register boundaries.
-use crate::{Bank, Caps, Continuous, Discrete, Lanes, Selector, wire};
+use crate::{Bank, Caps, Continuous, Datasets, Discrete, Lanes, Msrs, Part, Selector, wire};
 #[kani::proof]
 fn counters() {
     let caps = Caps::decode(kani::any(), kani::any(), kani::any());
@@ -65,4 +65,28 @@ fn continuous() {
         assert_eq!(v >> 18 & 7, u32::from(lanes.trigger));
         assert_eq!(v & !0x001f_ff07, old & !0x001f_ff07);
     }
+}
+#[kani::proof]
+fn parts() {
+    let id: u32 = kani::any();
+    match Part::decode(hw::AmbaId(id)) {
+        Ok(Part::First) => assert_eq!(id & 0x3_ffff, 0x3_b968),
+        Ok(Part::Second) => assert_eq!(id >> 8 & 0xfff, 0xf0e),
+        Err(_) => assert!(id & 0x3_ffff != 0x3_b968 && id >> 8 & 0xfff != 0xf0e),
+    }
+    let msrs = Msrs {
+        discrete: kani::any(),
+        continuous: kani::any(),
+    };
+    kani::assume(msrs.valid());
+    let caps = Caps::second(id as u8, kani::any(), msrs);
+    assert!(caps.msrs == msrs && caps.part == Part::Second);
+    assert!(
+        !caps
+            .datasets
+            .intersects(Datasets::BC | Datasets::TC | Datasets::GPR)
+    );
+    let old = Caps::decode(id as u8, kani::any(), kani::any());
+    assert!(old.msrs.discrete <= 32 && old.msrs.continuous <= 128);
+    assert_eq!(old.msrs.discrete == 0, old.revision == 0);
 }

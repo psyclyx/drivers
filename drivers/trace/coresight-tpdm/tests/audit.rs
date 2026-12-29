@@ -2,7 +2,7 @@
 use coresight_tpdm::regs::MAP;
 use coresight_tpdm::{
     Bank, Basic, Continuous, Controller, Datasets, Discrete, Error, General, Integration, Lanes,
-    Options, Program, Selector, Tenure,
+    Msrs, Options, Program, Selector, Tenure,
 };
 use coresight_tpdm_model::{Model, ModelConfig};
 use hw::AmbaId;
@@ -76,6 +76,49 @@ fn audit_and_removal() {
     for k in 0..=plan.accesses() {
         let removal = Removal::after(k);
         match run(&removal).1 {
+            Ok(()) => assert_eq!(removal.lost_reads(), 0, "k={k}"),
+            Err(e) => assert_eq!(e, Error::Gone, "k={k}"),
+        }
+    }
+}
+
+fn second(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
+    let mut cfg = ModelConfig::default();
+    cfg.management.pid = AmbaId(0x001f_0e00);
+    let s = Sim::new(
+        Model::new(cfg.datasets(Datasets::DSB | Datasets::CMB)),
+        DMA_BASE,
+    );
+    let m = Faulty::new(s.mmio(), plan);
+    let result = (|| {
+        let mut c = Controller::new(m, Integration::default()).with_msrs(Msrs {
+            discrete: 32,
+            continuous: 12,
+        })?;
+        let signals = Discrete::default();
+        let cmb = Continuous::default();
+        let program = Program {
+            discrete: Some(&signals),
+            continuous: Some(&cmb),
+            ..Program::default()
+        };
+        c.start(&s, &program)?;
+        c.stop(&s)
+    })();
+    (s, result)
+}
+#[test]
+fn second_part_audit_and_removal() {
+    let plan = Removal::after(u64::MAX);
+    let (s, r) = second(&plan);
+    r.unwrap();
+    let trace = s.records();
+    assert_eq!(audit::fences(&trace, &MAP).count(), 0);
+    assert_eq!(audit::sync(&trace, &MAP).count(), 0);
+    println!("{} accesses", plan.accesses());
+    for k in 0..=plan.accesses() {
+        let removal = Removal::after(k);
+        match second(&removal).1 {
             Ok(()) => assert_eq!(removal.lost_reads(), 0, "k={k}"),
             Err(e) => assert_eq!(e, Error::Gone, "k={k}"),
         }

@@ -1,5 +1,7 @@
 //! Borrowed data set programming and validation.
-use crate::{Bank, Caps, Datasets, Integration, Invalid, Options, Result, Support, Unsupported};
+use crate::{
+    Bank, Caps, Datasets, Integration, Invalid, Options, Part, Result, Support, Unsupported,
+};
 /// One explicitly assigned general-purpose register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct General {
@@ -250,8 +252,8 @@ pub struct Program<'a> {
     /// Single or multi-lane signal collection.
     pub continuous: Option<&'a Continuous>,
 }
-fn msr(values: &[u32], allowed: bool) -> Result<()> {
-    if !allowed && values.iter().any(|v| *v != 0) {
+fn msr(values: &[u32], count: usize) -> Result<()> {
+    if values.iter().skip(count).any(|v| *v != 0) {
         return Err(Unsupported::Msr.into());
     }
     Ok(())
@@ -306,7 +308,11 @@ impl Program<'_> {
             }
             dirty[i] |= bit;
         }
-        let has_msr = caps.revision != 0;
+        let words = |n: usize| if caps.revision != 0 { n } else { 0 };
+        let second = caps.part == Part::Second;
+        if second && io.options != Options::NONE {
+            return Err(Invalid::Mode.into());
+        }
         if let Some(b) = self.basic {
             if (b.counters.enabled | b.counters.interrupts | b.saturation | b.gang)
                 & !caps.mask(Bank::Basic)
@@ -321,7 +327,7 @@ impl Program<'_> {
             if b.trigger.iter().skip(usize::from(count)).any(|v| *v != 0) {
                 return Err(Invalid::Trigger.into());
             }
-            msr(&b.msr, has_msr)?;
+            msr(&b.msr, words(4))?;
         }
         if let Some(t) = self.tenure {
             if (t.counters.enabled | t.counters.interrupts) & !caps.mask(Bank::Tenure) != 0 {
@@ -335,7 +341,7 @@ impl Program<'_> {
             {
                 return Err(Invalid::Trigger.into());
             }
-            msr(&t.msr, has_msr)?;
+            msr(&t.msr, words(6))?;
         }
         if let Some(d) = self.discrete {
             d.control(0)?;
@@ -345,14 +351,20 @@ impl Program<'_> {
             {
                 return Err(Invalid::Range.into());
             }
-            msr(&d.msr, has_msr)?;
+            // Two bits of test mode, and no selection of cycle-accurate inputs.
+            if second && (d.cycle > 3 || d.select != [0; 8]) {
+                return Err(Unsupported::Register.into());
+            }
+            msr(&d.msr, usize::from(caps.msrs.discrete))?;
         }
         if let Some(c) = self.continuous {
             c.control(0)?;
-            msr(
-                &c.msr,
-                has_msr && (c.lanes.is_some() || !io.options.contains(Options::CMB_SKIP)),
-            )?;
+            if second && c.cycle != 0 {
+                return Err(Unsupported::Register.into());
+            }
+            let skip = c.lanes.is_none() && io.options.contains(Options::CMB_SKIP);
+            let count = if skip { 0 } else { caps.msrs.continuous };
+            msr(&c.msr, usize::from(count))?;
         }
         Ok(selected)
     }

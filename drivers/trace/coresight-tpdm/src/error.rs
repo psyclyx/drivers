@@ -33,6 +33,8 @@ hw::errors! {
         Msr => "Monitor skips the supplied mode-specific registers",
         /// Ganging unavailable.
         Ganging => "Ganging unavailable",
+        /// Register or field not published for this monitor generation.
+        Register => "Register not published for this monitor",
     }
     /// Device faults.
     pub enum Fault {

@@ -1,5 +1,5 @@
 //! Hardware capability and counter selectors. linux: tpdm_probe.
-use crate::{Invalid, Result};
+use crate::{Invalid, Result, Unsupported};
 use hw::{AmbaId, Bits};
 
 hw::flags! {
@@ -41,6 +41,47 @@ pub struct Integration {
     pub options: Options,
 }
 
+/// Generation of the monitor, from its AMBA part number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Part `b968`, as in SM4350.
+    First,
+    /// Part `f0e`, as in SM8850. Linux drives only the discrete and
+    /// continuous data sets, and never touches the claim tags.
+    Second,
+}
+
+impl Part {
+    /// linux: tpdm_ids, of both generations. PIDR0 holds the data sets of
+    /// the second.
+    pub fn decode(id: AmbaId) -> Result<Self> {
+        if id.matches(0x0003_b968, 0x0003_ffff) {
+            Ok(Self::First)
+        } else if id.matches(0x000f_0e00, 0x000f_ff00) {
+            Ok(Self::Second)
+        } else {
+            Err(Unsupported::Identity.into())
+        }
+    }
+}
+
+/// Implemented mode-specific registers of each data set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Msrs {
+    /// Discrete words, at most 32. Devicetree `qcom,dsb-msrs-num`.
+    pub discrete: u8,
+    /// Continuous words, at most 32. Devicetree `qcom,cmb-msrs-num`.
+    pub continuous: u8,
+}
+
+impl Msrs {
+    /// linux: TPDM_DSB_MAX_MSR and TPDM_CMB_MAX_MSR.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.discrete <= 32 && self.continuous <= 32
+    }
+}
+
 /// Optional trigger and ganging resources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
@@ -75,6 +116,10 @@ impl Support {
 /// Monitor capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
+    /// Register generation.
+    pub part: Part,
+    /// Mode-specific registers of the discrete and continuous data sets.
+    pub msrs: Msrs,
     /// PIDR2 revision.
     pub revision: u8,
     /// PIDR0 data set flags.
@@ -95,8 +140,21 @@ impl Caps {
     /// linux: tpdm_probe. Counter counts are encoded as count minus one.
     #[must_use]
     pub const fn decode(pid0: u8, pid2: u8, devid: u32) -> Self {
+        let revision = pid2 >> 4;
         Self {
-            revision: pid2 >> 4,
+            part: Part::First,
+            msrs: if revision == 0 {
+                Msrs {
+                    discrete: 0,
+                    continuous: 0,
+                }
+            } else {
+                Msrs {
+                    discrete: 32,
+                    continuous: 128,
+                }
+            },
+            revision,
             datasets: Datasets(pid0 & 0x7f),
             basic: ((devid >> 6) & 31) as u8 + 1,
             tenure: ((devid >> 4) & 3) as u8 + 1,
@@ -104,6 +162,17 @@ impl Caps {
             tenure_trigger: Support::decode(devid >> 27),
             gang: Support::decode(devid >> 23),
         }
+    }
+    /// Capabilities of [`Part::Second`]. The register counts come from the
+    /// firmware description, whatever the revision. linux: tpdm_datasets_setup
+    /// and tpdm_probe of SM8850.
+    #[must_use]
+    pub const fn second(pid0: u8, pid2: u8, msrs: Msrs) -> Self {
+        let mut caps = Self::decode(pid0, pid2, 0);
+        caps.part = Part::Second;
+        caps.msrs = msrs;
+        caps.datasets = Datasets(pid0 & 0x46);
+        caps
     }
     /// Implemented count mask.
     #[must_use]

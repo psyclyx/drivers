@@ -1,6 +1,6 @@
 //! Serialized APB counter reads, software events and CMB samples.
 use crate::{
-    Bank, Controller, Datasets, Fault, Invalid, Overflow, Result, Selector,
+    Bank, Controller, Datasets, Fault, Invalid, Overflow, Part, Result, Selector, Unsupported,
     error::access,
     regs::{
         APB, CAPTURE, RESET, TPDM_BC_CNTENCLR, TPDM_BC_CNTENSET, TPDM_BC_CNTR_HI, TPDM_BC_CNTR_LO,
@@ -55,6 +55,13 @@ impl Bank {
 }
 
 impl<M: Mmio> Controller<M> {
+    // The marker and readback registers of the second part are not published.
+    fn published(&self) -> Result<()> {
+        if self.active(Datasets::CMB | Datasets::MCMB)?.part == Part::Second {
+            return Err(Unsupported::Register.into());
+        }
+        Ok(())
+    }
     /// Read the selected counter with a high-low-high consistency check.
     /// One rollover is handled locally. Retry after an unstable sample.
     pub fn counter(&mut self, h: &(impl Barrier + ?Sized), sel: Selector) -> Result<u64> {
@@ -212,7 +219,7 @@ impl<M: Mmio> Controller<M> {
     }
     /// Select and read one CMB or MCMB word. linux: cmb_read_ctl_reg_store.
     pub fn sample(&mut self, h: &(impl Barrier + ?Sized), lane: u8, high: bool) -> Result<u32> {
-        self.active(Datasets::CMB | Datasets::MCMB)?;
+        self.published()?;
         let sel = wire::cmb_selector(self.datasets().contains(Datasets::MCMB), lane, high)?;
         let g = self.block.access(h).map_err(access)?;
         let m = g.regs();
@@ -223,7 +230,7 @@ impl<M: Mmio> Controller<M> {
     }
     /// Emit a caller-supplied CMB marker.
     pub fn mark(&mut self, h: &(impl Barrier + ?Sized), value: u32) -> Result<()> {
-        self.active(Datasets::CMB | Datasets::MCMB)?;
+        self.published()?;
         let g = self.block.access(h).map_err(access)?;
         g.regs().write(TPDM_CMB_MARKR, value);
         g.verify().map_err(access)

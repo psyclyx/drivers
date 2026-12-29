@@ -127,6 +127,10 @@ impl Model {
     pub fn word(&self, r: Reg<u32>) -> u32 {
         self.regs.get(r.offset / 4).copied().unwrap_or(0)
     }
+    /// Reset value of a control register, for bits the driver must keep.
+    pub fn preset(&mut self, r: Reg<u32>, v: u32) {
+        self.set(r, v);
+    }
     fn set(&mut self, r: Reg<u32>, v: u32) {
         self.regs[r.offset / 4] = v;
     }
