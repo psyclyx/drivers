@@ -36,10 +36,7 @@ trait Access {
     fn read(&mut self, r: Reg<u32>) -> Result<u32>;
     fn write(&mut self, r: Reg<u32>, v: u32) -> Result<()>;
     fn control(&mut self, id: u8) -> Result<u32> {
-        match self.read(bank(id, DQE_HIST))? {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.read(bank(id, DQE_HIST))?)
     }
 }
 struct Direct<'a, M>(&'a M);

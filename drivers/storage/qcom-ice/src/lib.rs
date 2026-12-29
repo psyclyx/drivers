@@ -107,8 +107,5 @@ hw::errors! {
 }
 
 fn read<M: hw::Mmio>(m: &M, r: hw::Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        value => Ok(value),
-    }
+    Error::live(m.read(r))
 }

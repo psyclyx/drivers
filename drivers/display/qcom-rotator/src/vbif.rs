@@ -31,10 +31,7 @@ pub(crate) struct Bus<V> {
     bound: Bound,
 }
 pub(crate) fn read<M: Mmio>(m: &M, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        value => Ok(value),
-    }
+    Error::live(m.read(reg))
 }
 // Packed words can legitimately have all fields set, for example four
 // clients with 255 outstanding transactions. Confirm against a status

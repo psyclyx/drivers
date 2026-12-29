@@ -104,10 +104,7 @@ fn config16(c: &impl PciConfig, pos: u16) -> Result<u16> {
     }
 }
 fn config32(c: &impl PciConfig, pos: u16) -> Result<u32> {
-    match c.read32(pos) {
-        u32::MAX => Err(Error::Gone),
-        x => Ok(x),
-    }
+    Error::live(c.read32(pos))
 }
 const TIMING: u32 = p::PCI_L1SS_CTL1_CM_RESTORE_TIME
     | p::PCI_L1SS_CTL1_LTR_L12_TH_VALUE

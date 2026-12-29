@@ -91,10 +91,7 @@ fn platform(error: Kind) -> Error {
     }
 }
 fn control(pcu: &impl Mmio) -> Result<u32> {
-    match pcu.read(WATCHDOG_CONTROL) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(pcu.read(WATCHDOG_CONTROL))
 }
 impl Progress {
     pub(crate) fn new(cfg: Config) -> Result<Self> {

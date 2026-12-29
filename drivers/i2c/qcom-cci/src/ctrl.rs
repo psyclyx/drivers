@@ -121,10 +121,7 @@ pub struct Controller<M> {
 }
 
 pub(crate) fn read<M: Mmio>(m: &M, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 
 impl<M: Mmio> Controller<M> {

@@ -14,10 +14,7 @@ fn read(m: &impl Mmio, off: usize) -> Result<u32> {
     if off > regs::XHCI_REGS_END - 3 || !off.is_multiple_of(4) {
         return Err(Fault::Protocol.into());
     }
-    match m.read32(off) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read32(off))
 }
 
 /// Count host-only USB 2 and USB 3 root ports in the Supported Protocol

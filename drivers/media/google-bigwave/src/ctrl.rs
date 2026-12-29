@@ -153,10 +153,7 @@ pub struct Controller<'a, M, D, const S: usize = 4, const N: usize = 16> {
 }
 
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 pub(crate) fn status(m: &impl Mmio) -> Result<Status> {
     read(m, r::BIGO_REG_STAT).map(Status)

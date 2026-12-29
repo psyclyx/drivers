@@ -311,10 +311,7 @@ impl<Action, F: FnMut(Action) -> Result<()>> Resources<Action> for F {
 }
 
 pub(crate) fn read<M: Mmio>(m: &M, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 
 // Read back the posted write before starting any reset or clock delay.

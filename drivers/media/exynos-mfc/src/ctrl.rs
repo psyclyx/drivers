@@ -175,10 +175,7 @@ pub struct Released<D: Memory, const S: usize, const N: usize> {
 }
 
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 
 fn check_instance<D, const N: usize>(slots: &[Option<Instance<D, N>>], id: Id) -> Result<usize> {

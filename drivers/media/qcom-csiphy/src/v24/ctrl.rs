@@ -61,10 +61,7 @@ impl<M: Mmio> Controller<M> {
     }
 
     fn lanes(&self) -> Result<u32> {
-        match self.regs.read(r::LANE_ENABLE) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.regs.read(r::LANE_ENABLE))
     }
     fn confirm(&self, active: u8) -> Result<()> {
         let expected = self.plan.lanes(active)?;

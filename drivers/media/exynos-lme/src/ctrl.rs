@@ -33,10 +33,7 @@ hw::staged! {State{
 }}
 
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 pub(crate) fn checked(m: &impl Mmio, reg: Reg<u32>, value: u32) -> Result<()> {
     m.write(reg, value);

@@ -247,10 +247,7 @@ impl<M: Mmio, D: DmaBuffer, R: Resources, Q: Mmio> Queue<M, D, R, Q> {
 }
 
 fn read<Q: Mmio>(q: &Q, reg: Reg<u32>) -> Result<u32> {
-    match q.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(q.read(reg))
 }
 
 fn ice_error(e: ice::Error) -> Error {
