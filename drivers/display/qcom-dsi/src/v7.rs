@@ -355,11 +355,15 @@ impl<M: Mmio> Phy<M> {
 #[cfg(kani)]
 mod proofs {
     use super::{pll::Clocks, rescode};
-    use crate::pll::REF;
+    use crate::pll::{REF, fixed};
 
     /// Every plan has an oscillator inside the range of the tables, and its
-    /// clocks divide back to the request.
+    /// clocks divide back to the request. The feedback divider is proved by
+    /// itself below, for every oscillator there can be. Here it is any
+    /// number, and the plan has it for its own oscillator.
     #[kani::proof]
+    #[kani::unwind(27)]
+    #[kani::stub(crate::pll::fixed, any_fixed)]
     fn dividers() {
         let bit: u32 = kani::any();
         let clocks = Clocks {
@@ -371,11 +375,42 @@ mod proofs {
         if let Ok(p) = clocks.plan() {
             assert!(bit.is_multiple_of(8));
             assert_eq!(p.vco, (u64::from(bit) * u64::from(p.bit)) << p.out);
-            assert!(p.vco >= 599_940_000 && p.vco <= 5_000_000_000);
+            assert!(p.vco >= 599_940_000 && p.vco <= VCO_MAX);
             assert!(p.bit > 0 && p.bit < 16 && p.out < 4);
-            assert!(p.fixed < 1 << 26);
-            assert!(u64::from(p.fixed) * 2 * u64::from(REF) <= p.vco << 18);
+            assert!(is_fixed(p.vco, p.fixed));
         }
+    }
+    /// The feedback divider fits its registers and is the exact one rounded
+    /// down, for every oscillator that [`dividers`] allows.
+    #[kani::proof]
+    #[kani::unwind(27)]
+    fn feedback() {
+        let vco: u64 = kani::any();
+        kani::assume(vco <= VCO_MAX);
+        assert!(is_fixed(vco, fixed(vco)));
+    }
+    const VCO_MAX: u64 = 5_000_000_000;
+    fn is_fixed(vco: u64, fixed: u32) -> bool {
+        let unit = 2 * u64::from(REF);
+        // `fixed * unit`, added up in the order in which the solver divides.
+        // It is very slow at finding out that another order is the same.
+        let mut down = 0;
+        for bit in 0..26 {
+            down += if fixed >> bit & 1 != 0 {
+                unit << bit
+            } else {
+                0
+            };
+        }
+        let exact = vco << 18;
+        fixed < 1 << 26 && down <= exact && exact - down < unit
+    }
+    // All that `feedback` proves, and no more.
+    fn any_fixed(vco: u64) -> u32 {
+        assert!(vco <= VCO_MAX);
+        let fixed = kani::any();
+        kani::assume(is_fixed(vco, fixed));
+        fixed
     }
     /// The pixel divider and the ratio of DISP_CC together give the depth.
     #[kani::proof]

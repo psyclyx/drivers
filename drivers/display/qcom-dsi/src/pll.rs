@@ -119,13 +119,14 @@ pub struct Rates {
 
 const MIN_VCO: u32 = 1_000_000_000;
 const MAX_VCO: u32 = 3_500_000_000;
-const fn fixed(vco: u32) -> u32 {
-    (((vco as u64) << 18) / (2 * REF as u64)) as u32
+/// Decimal and 18-bit fractional feedback divider, rounded down.
+pub(crate) const fn fixed(vco: u64) -> u32 {
+    ((vco << 18) / (2 * REF as u64)) as u32
 }
 
 /// Inverse of the 18-bit fractional feedback multiplier, rounded down.
 pub(crate) fn oscillator(value: u32) -> Result<u32> {
-    if !(fixed(MIN_VCO)..=fixed(MAX_VCO)).contains(&value) {
+    if !(fixed(MIN_VCO.into())..=fixed(MAX_VCO.into())).contains(&value) {
         return Err(RATE);
     }
     Ok(((u64::from(value) * u64::from(2 * REF)) >> 18) as u32)
@@ -232,7 +233,7 @@ impl Clocks {
                     if !(1..=15).contains(&d) || !rate.is_multiple_of(px) {
                         continue;
                     }
-                    let fixed = fixed(freq as u32);
+                    let fixed = fixed(freq);
                     let mut plan = Plan {
                         vco: freq as u32,
                         out,

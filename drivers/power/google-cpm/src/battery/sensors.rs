@@ -25,8 +25,12 @@ impl Filter {
             hi = hi.max(value);
             sum += i32::from(value);
         }
-        ((sum - i32::from(lo) - i32::from(hi)) / 3) as i16
+        mean(sum - i32::from(lo) - i32::from(hi))
     }
+}
+/// Mean of three readings from their sum, rounded toward zero.
+pub(crate) const fn mean(sum: i32) -> i16 {
+    (sum / 3) as i16
 }
 
 /// Battery temperature corrected for resistive self-heating.

@@ -381,6 +381,69 @@ impl TxAggregator {
     }
 }
 
+#[cfg(kani)]
+impl TxAggregator {
+    /// Any state between two calls: all that [`Self::is_valid`] allows.
+    pub(crate) fn any(p: TxParams, lim: &Limits) -> Self {
+        let count = || u64::from(kani::any::<u32>());
+        let mut tx = Self::new(p, lim).unwrap();
+        assert!(tx.is_valid());
+        tx.seq = kani::any();
+        tx.open = kani::any();
+        tx.cur_seq = kani::any();
+        tx.len = kani::any();
+        tx.n = kani::any();
+        tx.ndp = kani::any();
+        tx.ndp_at = kani::any();
+        for e in 0..usize::from(p.max_datagrams) {
+            tx.dpe[e] = Dpe {
+                index: kani::any(),
+                length: kani::any(),
+            };
+        }
+        tx.payload = kani::any();
+        tx.stats = TxStats {
+            ntbs: count(),
+            overhead: count(),
+            datagrams: count(),
+            dropped: count(),
+            reason_ntb_full: count(),
+            reason_max_datagram: count(),
+        };
+        tx
+    }
+
+    /// What holds before each push. There is room for the NDP and all
+    /// padding before it.
+    pub(crate) fn is_valid(&self) -> bool {
+        let p = &self.p;
+        let pad = p.ndp_modulus.max(p.modulus + p.remainder) - 1;
+        self.has_room(u32::from(pad))
+    }
+
+    /// What holds before [`Self::finish`]. The push that did not fit may have
+    /// used the room for the padding.
+    pub(crate) fn is_finishable(&self) -> bool {
+        self.has_room(0)
+    }
+
+    fn has_room(&self, pad: u32) -> bool {
+        let (p, nth) = (&self.p, self.p.format.nth_size() as u32);
+        let end = |at: u32, len: u32| u64::from(at) + u64::from(len);
+        !self.open
+            || end(self.payload, nth) <= self.len.into()
+                && self.len <= p.tx_max
+                && self.n <= p.max_datagrams
+                && (self.n == 0 || self.ndp)
+                && if p.ndp_to_end {
+                    self.n == 0 || end(self.len, p.max_ndp_size + pad) <= p.tx_max.into()
+                } else {
+                    !self.ndp
+                        || self.ndp_at >= nth && end(self.ndp_at, p.max_ndp_size) <= self.len.into()
+                }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

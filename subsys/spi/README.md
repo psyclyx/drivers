@@ -57,7 +57,7 @@ message. Check the peripheral before retrying.
 | Bus | Ideal controller in `halos-spi-model`, byte faults and removal. Targets also run behind the GENI and USI register models |
 | External CS | T1 randomized phase alignment and delays, T2 clockless control, cancellation at setup, data and hold, release errors and disconnection, T3 release obligation |
 
-Twelve tests and four Kani harnesses. On x86-64 debug builds the external
+Twelve tests and five Kani harnesses. On x86-64 debug builds the external
 transfer future with a delayed host uses 232 bytes and explicit release
 uses 120 bytes. Both are Send. See the controller READMEs for MMIO audits.
 

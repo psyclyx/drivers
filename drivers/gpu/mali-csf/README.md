@@ -160,7 +160,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
   Reads of page tables are left out: only the CPU writes them.
 * **Random** (`tests/random.rs`): groups, faults, waits, heaps, power cycles and
   resets at once. 64 cases per run; 5,000 were run once, and as many hostile streams.
-* **Kani**: 15 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
+* **Kani**: 16 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
 * **Miri**: the 39 unit tests are clean (`MIRIFLAGS=-Zmiri-disable-isolation
   PROPTEST_CASES=4 miri test -p halos-mali-csf --lib`). The scenarios were not run
   under it.

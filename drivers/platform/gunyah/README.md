@@ -49,7 +49,7 @@ Model-only. No SM8850 has run this driver.
 
 | T1 | T2 | T3 |
 | --- | --- | --- |
-| 1 property: noise in the queue | 17 [model tests](tests/) with all capabilities revoked at each of 75 calls | 3 [Kani proofs](src/proofs.rs): error codes, lengths, two arbitrary messages |
+| 1 property: noise in the queue | 17 [model tests](tests/) with all capabilities revoked at each of 75 calls | 5 [Kani proofs](src/proofs.rs): error codes, lengths, any number of arbitrary messages and events |
 
 Futures: `Rm::give` 880 bytes, `Rm::accept` 928, `Rm::status` 736. A WASI
 demo is in `model/examples` and a benchmark in `benches`.
