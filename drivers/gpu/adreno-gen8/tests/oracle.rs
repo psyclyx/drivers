@@ -191,3 +191,171 @@ fn register_numbers() {
     eprintln!("not in gen8_reg.h under that name: {missing:?}");
     assert!(missing.len() < 12, "{missing:?}");
 }
+
+impl Vendor {
+    fn hfi() -> Option<(BTreeMap<String, u32>, String)> {
+        let root = PathBuf::from(std::env::var_os("GPU_REF_DIR")?);
+        let dir = "android_kernel_oneplus_sm8850-modules/qcom/opensource/graphics-kernel";
+        let read = |f: &str| fs::read_to_string(root.join(dir).join(f)).expect(f);
+        let text = read("adreno_hfi.h") + &read("kgsl_gmu_core.h") + &read("adreno_gen8.h");
+        let mut names = BTreeMap::new();
+        for l in text.lines() {
+            let words: Vec<_> = l.split_whitespace().collect();
+            let (name, value) = match words[..] {
+                ["#define", name, value, ..] => (name, value),
+                [name, "=", value, ..] => (name, value.trim_end_matches(',')),
+                _ => continue,
+            };
+            let value = value.strip_prefix("BIT(").map_or_else(
+                || number(value),
+                |n| number(n.trim_end_matches(')')).map(|n| 1 << (n & 31)),
+            );
+            if let Some(v) = value {
+                names.insert(name.to_owned(), v);
+            }
+        }
+        Some((names, text))
+    }
+}
+/// The body of `kind name {`, one line each, without comments.
+fn block<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
+    let body = text.split_once(&format!("{head} {{")).expect(head).1;
+    let body = body.split_once("\n}").unwrap().0;
+    let lines = body.lines().map(|l| l.split("/*").next().unwrap().trim());
+    lines
+        .filter(|l| !l.starts_with('*') && (l.ends_with(',') || l.ends_with(';')))
+        .collect()
+}
+
+/// Numbers of messages, features, kinds of memory and errors.
+#[test]
+fn message_numbers() {
+    use adreno_gen8::hfi::{self, Bad, id};
+    use adreno_gen8::sched::{KIND_FENCES, KIND_IPC, KIND_MEMSTORE};
+    let Some((names, text)) = Vendor::hfi() else {
+        return;
+    };
+    for (ours, name) in [
+        (id::MEMORY, "F2H_MSG_MEM_ALLOC"),
+        (id::START, "H2F_MSG_START"),
+        (id::CORE_START, "H2F_MSG_CORE_FW_START"),
+        (id::COUNTER, "F2H_MSG_GMU_CNTR_REGISTER"),
+        (id::COUNTER_FREE, "F2H_MSG_GMU_CNTR_RELEASE"),
+        (id::REGISTER, "H2F_MSG_REGISTER_CONTEXT"),
+        (id::UNREGISTER, "H2F_MSG_UNREGISTER_CONTEXT"),
+        (id::SUBMIT, "H2F_MSG_ISSUE_CMD"),
+        (id::PACKETS, "H2F_MSG_ISSUE_CMD_RAW"),
+        (id::RETIRED, "F2H_MSG_TS_RETIRE"),
+        (id::POINTERS, "H2F_MSG_CONTEXT_POINTERS"),
+        (id::BAD, "F2H_MSG_CONTEXT_BAD"),
+        (id::PROCESS_TRACE, "F2H_MSG_PROCESS_TRACE"),
+        (id::PLATFORM, "F2H_MSG_PLATFORM_LA"),
+        (id::SIGNAL, "H2F_MSG_HW_FENCE_INFO"),
+        (id::WAIT, "H2F_MSG_ISSUE_SYNCOBJ"),
+        (id::QUESTION, "F2H_MSG_SYNCOBJ_QUERY"),
+    ] {
+        assert_eq!(u32::from(ours), names[name], "{name}");
+    }
+    for (ours, name) in [
+        (hfi::FEATURE_SCHEDULER, "HFI_FEATURE_HWSCHED"),
+        (hfi::FEATURE_PREEMPTION, "HFI_FEATURE_PREEMPTION"),
+        (hfi::FEATURE_LONG_STREAMS, "HFI_FEATURE_BAIL_OUT_TIMER"),
+        (hfi::FEATURE_FENCES, "HFI_FEATURE_HW_FENCE"),
+        (Bad::WAIT, "GMU_SYNCOBJ_TIMEOUT_ERROR"),
+        (hfi::VALUE_BIN_TIME, "HFI_VALUE_BIN_TIME"),
+        (Bad::TOO_LONG, "GMU_GPU_SW_HANG"),
+        (Bad::FUSE, "GMU_GPU_SW_FUSE_VIOLATION"),
+    ] {
+        assert_eq!(ours, names[name], "{name}");
+    }
+    let kinds = block(&text, "enum hfi_mem_kind");
+    let kind = |name: &str| kinds.iter().position(|k| k.starts_with(name)).unwrap() as u32;
+    assert_eq!(KIND_IPC, kind("HFI_MEMKIND_MMIO_IPC_CORE"));
+    assert_eq!(KIND_MEMSTORE, kind("HFI_MEMKIND_MEMSTORE"));
+    assert_eq!(KIND_FENCES, kind("HFI_MEMKIND_HW_FENCE"));
+}
+
+/// Each message has the words that the vendor's structure has.
+#[test]
+fn message_layouts() {
+    use adreno_gen8::hfi::{MemoryRequest, Message};
+    let Some((_, text)) = Vendor::hfi() else {
+        return;
+    };
+    let size = |name: &str| -> usize {
+        let fields = block(&text, &format!("struct {name}"));
+        let words = fields.iter().map(|f| {
+            let kind = f.split_whitespace().next().unwrap();
+            match kind {
+                "u32" => 1,
+                "u64" => 2,
+                // MAX_SYNCOBJ_QUERY_DWORDS
+                _ if f.contains("queries[") => 4,
+                // struct hfi_mem_alloc_desc
+                _ => 9,
+            }
+        });
+        words.sum()
+    };
+    let request = MemoryRequest {
+        header: 0,
+        flags: 0,
+        kind: 0,
+        handle: 0,
+        bytes: 0,
+        align: 0,
+    };
+    for (m, name) in [
+        (Message::register(1, 0, 0, 0), "hfi_register_ctxt_cmd"),
+        (Message::pointers(1, 0, 0, 0), "hfi_context_pointers_cmd"),
+        (Message::unregister(1, 0), "hfi_unregister_ctxt_cmd"),
+        (Message::memory(&request, 0, 0), "hfi_mem_alloc_reply_cmd"),
+        (Message::signal(1, 0, 0, 0), "hfi_hw_fence_info"),
+        (Message::signalled(1, 0, 0), "hfi_syncobj_query_cmd"),
+    ] {
+        assert_eq!(m.body().len() + 1, size(name), "{name}");
+    }
+    assert_eq!(size("hfi_mem_alloc_desc"), 9);
+    assert_eq!(size("hfi_submit_cmd"), 8);
+    assert_eq!(size("hfi_issue_ib"), 3);
+    assert_eq!(size("hfi_submit_syncobj"), 5);
+    assert_eq!(size("hfi_syncobj"), 8);
+}
+
+/// Packets and marks for changing rings.
+#[test]
+fn numbers_of_a_change() {
+    use adreno_gen8::pm4;
+    let Some(root) = std::env::var_os("GPU_REF_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: GPU_REF_DIR is not set");
+        return;
+    };
+    let dir = "android_kernel_oneplus_sm8850-modules/qcom/opensource/graphics-kernel";
+    let read = |f: &str| fs::read_to_string(root.join(dir).join(f)).expect(f);
+    let text = ["adreno_pm4types.h", "adreno.h", "adreno_gen8.h"].map(read);
+    let find = |name: &str| {
+        let lines = text.iter().flat_map(|t| t.lines());
+        let mut words = lines.map(|l| l.split_whitespace().collect::<Vec<_>>());
+        let line = words.find(|w| w.first() == Some(&"#define") && w.get(1) == Some(&name));
+        number(line.expect(name)[2].trim_end_matches("UL")).unwrap()
+    };
+    let packet = |name, len| pm4::type7(find(name) as u8, len);
+    let save = pm4::save_to(0x12_3456_7000);
+    let (record, user) = (
+        find("SET_PSEUDO_PRIV_NON_SECURE_SAVE_ADDR"),
+        find("SET_PSEUDO_NON_PRIV_SAVE_ADDR"),
+    );
+    assert_eq!(save[0], packet("CP_SET_PSEUDO_REGISTER", 12));
+    assert_eq!(save[1..4], [find("SET_PSEUDO_SMMU_INFO"), 0, 0]);
+    assert_eq!(save[4..7], [record, 0x3456_7000, 0x12]);
+    assert_eq!(save[7..10], [user, 0, 0]);
+    assert_eq!(save[10..], [find("SET_PSEUDO_COUNTER"), 0, 0]);
+    let amble = pm4::amble(0x12_3456_7000);
+    let kind = find("CP_KMD_AMBLE_TYPE") << 20 | pm4::CLEAR as u32;
+    let want = [packet("CP_SET_AMBLE", 3), 0x3456_7000, 0x12, kind];
+    assert_eq!(amble, want);
+    let offer = pm4::give_way();
+    assert_eq!(offer, [packet("CP_CONTEXT_SWITCH_YIELD", 4), 0, 0, 1, 0]);
+    let magics = ["GEN8_CP_CTXRECORD_MAGIC_REF", "GEN8_CP_SMMU_INFO_MAGIC_REF"];
+    assert_eq!(magics.map(find), [0xae39_9d6e, 0x2413_50d5]);
+}

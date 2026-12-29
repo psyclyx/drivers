@@ -14,12 +14,12 @@ use sim::{Bus, Ctx, Device, Presence, Width, regfile::DwordRegs};
 use smmu_v2::{
     Caps, Ids, Query, Route, Stream,
     regs::{
-        ATS1PR, ATSR, CBFRSYNRA, CFCFG, CFIE, CFRE, CLIENTPD, EXIDENABLE, EXIDVALID, FAR, FENCE,
-        FENCE_ACK, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK, HW_VERSION, ID0, ID1, ID2,
-        IDLE, INFLD0, INFLD1, INFLD2, LOCAL_HALT_REQ, MULTI, OUTFLD0, PAR, RESUME, S2CR, SCR0,
-        SCTLR, SID_HALT, SMR, SMR_VALID, SS, STATUS, TBU_PAR, TCR, TCR2, TLBGSTATUS, TLBGSYNC,
-        TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TLBSYNC, TRIGGER, TTBR0, TTBR1,
-        TXN_TRIGGER, USFCFG, VA_ADDR,
+        ACR, ACTLR, ATS1PR, ATSR, CACHE_LOCK, CBFRSYNRA, CFCFG, CFIE, CFRE, CLIENTPD, EXIDENABLE,
+        EXIDVALID, FAR, FENCE, FENCE_ACK, FSR, FSYNR0, FSYNR1, GFSR, GFSYNR1, HALT, HALT_ACK,
+        HW_VERSION, ID0, ID1, ID2, IDLE, INFLD0, INFLD1, INFLD2, LOCAL_HALT_REQ, MULTI, OUTFLD0,
+        PAR, RESUME, S2CR, SCR0, SCTLR, SID_HALT, SMR, SMR_VALID, SS, STATUS, TBU_PAR, TCR, TCR2,
+        TLBGSTATUS, TLBGSYNC, TLBIALL, TLBIALLNSNH, TLBIASID, TLBIVA, TLBIVAL, TLBSTATUS, TLBSYNC,
+        TRIGGER, TTBR0, TTBR1, TXN_TRIGGER, USFCFG, VA_ADDR,
     },
 };
 use std::collections::BTreeMap;
@@ -141,6 +141,8 @@ pub struct Model {
     fault: Option<Injection>,
     stalled: u128,
     locked: bool,
+    /// An MMU-500, whose auxiliary control locks the one of the banks.
+    lockable: bool,
     /// A Qualcomm hypervisor between the kernel and the registers.
     trapped: bool,
     lag: u32,
@@ -180,6 +182,7 @@ impl Model {
             fault: None,
             stalled: 0,
             locked: false,
+            lockable: false,
             trapped: false,
             lag: 0,
             absent: BTreeMap::new(),
@@ -195,6 +198,12 @@ impl Model {
     /// becomes a fault route.
     pub fn trap(&mut self) {
         self.trapped = true;
+    }
+    /// Behave like an MMU-500 out of reset: the bank `ACTLR` ignores writes
+    /// until the cache lock is cleared.
+    pub fn lock_actlr(&mut self) {
+        self.lockable = true;
+        self.set(ACR.offset, CACHE_LOCK);
     }
     /// Seed an existing route before handoff.
     pub fn firmware(&mut self, slot: u8, stream: Stream, route: Route) {
@@ -245,6 +254,9 @@ impl Model {
     pub fn collapse(&mut self) {
         let fresh = Self::new(self.cfg);
         self.regs = fresh.regs;
+        if self.lockable {
+            self.lock_actlr();
+        }
         self.set(SCR0.offset, self.reg(SCR0.offset) | CLIENTPD);
         self.forget();
         self.stalled = 0;
@@ -600,6 +612,11 @@ impl DwordRegs for Model {
         }
         if o == LOCK_BASE {
             self.locked = false;
+            return;
+        }
+        let banks = self.caps.pages * self.caps.page;
+        let actlr = o >= banks && o % self.caps.page == ACTLR.offset;
+        if self.lockable && actlr && self.reg(ACR.offset) & CACHE_LOCK != 0 {
             return;
         }
         let old = self.reg(o);

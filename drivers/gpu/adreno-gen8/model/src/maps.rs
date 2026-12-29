@@ -73,6 +73,12 @@ impl Maps {
             table.insert((va + at) / PAGE, Page { pa, prot });
         }
     }
+    /// Map pages in every space there is.
+    pub fn map_everywhere(&mut self, va: u64, pa: BusAddr, len: u64, prot: Prot) {
+        for ttbr0 in self.tables.keys().copied().collect::<Vec<_>>() {
+            self.map(ttbr0, va, pa, len, prot);
+        }
+    }
     /// Forget a space. Using it from now on is refused everywhere.
     pub fn retire(&mut self, ttbr0: u64) {
         self.tables.remove(&ttbr0);

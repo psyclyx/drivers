@@ -18,6 +18,17 @@ pub enum Violation {
     CommandQueue,
     /// A message at the wrong time, by number.
     Early(u8),
+    /// The scheduler's parameters or its trace buffer are not what the
+    /// firmware expects.
+    Parameters,
+    /// Memory of this kind that the firmware asked for is not there, not
+    /// clear, or not the same as last time.
+    Memory(u32),
+    /// A context's queue holds something else than work of that context.
+    ContextQueue,
+    /// Fences without the feature, out of order, or of a context that the
+    /// firmware does not have.
+    Fences,
     /// The ring was started with the bus halted.
     StartedWhileHalted,
     /// The GPU was started before this was set.
@@ -28,6 +39,15 @@ pub enum Violation {
     ApertureClosed,
     /// The table changed while the other thread ran a stream.
     SwitchWhileBinning,
+    /// The host asked for a change of rings while the firmware was still
+    /// waking the core.
+    SwitchWhileWaking,
+    /// It touched the ring, or asked for another change, before one was done.
+    SwitchWhileChanging,
+    /// A ring's record is not what the microcode expects.
+    Record(&'static str),
+    /// The counters of one ring's work were left for the next.
+    CountersKept,
     /// A stream ran while the GPU was in secure mode.
     StillSecure,
     /// Secure mode was to be left without a zap image.
@@ -82,10 +102,16 @@ pub enum Injection {
     Refuse(u8),
     /// It answers this message as an unknown one.
     Unknown(u8),
+    /// It reports this error of what runs, now (`GMU_GPU_*`).
+    Bad(u32),
     /// It puts an answer to nobody in front of the next one, once.
     StaleAnswer,
     /// It writes something for the log, now.
     Trace(u32),
+    /// It does not know hardware fences.
+    NoFences,
+    /// It takes fences and never signals them.
+    KeepsFences,
     /// The core does not come on.
     CoreStuck,
     /// The same, but the firmware says that it did.
@@ -106,6 +132,8 @@ pub enum Injection {
     GatingStuck,
     /// The command processor reads nothing more.
     CpStuck,
+    /// The command processor never leaves its ring.
+    ChangeStuck,
     /// This many interrupts are lost.
     DropInterrupts(u32),
     /// These causes, now.

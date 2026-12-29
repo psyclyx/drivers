@@ -3,13 +3,16 @@
 #![allow(dead_code, reason = "the test binaries use different subsets")]
 use adreno_gen8::regs::{GMU_BASE, MISC_BASE, RSCC_BASE};
 use adreno_gen8::rpmh::{Bcm, Buses, CoreLevel, HubLevel, Power, Rails, Tables};
+use adreno_gen8::sched::{FencePages, MEMSTORE_BYTES, PARAMETER_BYTES, Provider, Source, Want};
 use adreno_gen8::{
     Action, Capture, Completion, Config, Controller, Doorbell, Global, GmuPages, IrqHandle,
-    LOG_BYTES, Level, Microcode, Outcome, Pages, Patience, Platform, Queue, Refused, Result,
-    SecureExit, SmmuFault, StallsTerminated, State, Stream, Submitted, Table, Taken, Timeouts,
-    Verdict, Watchdog, Windows, fw, hfi,
+    LOG_BYTES, Level, Microcode, Outcome, Pages, Patience, Platform, Preemption, Queue, Refused,
+    Result, RingPages, Rings, Scheduler, SchedulerPages, SecureExit, SmmuFault, StallsTerminated,
+    State, Stream, Submitted, Table, Taken, Timeouts, Verdict, Watchdog, Windows, fw, hfi,
 };
 use adreno_gen8_model::{Injection, Model, ModelConfig};
+use core::future::{Future, poll_fn};
+use core::task::Poll;
 use core::time::Duration;
 use gpu::{Cause, Fault, Point, Scope};
 use hw::time::{ms, us};
@@ -463,4 +466,115 @@ impl Rig<'_> {
 /// The driver and this embedder made no mistake the model can see.
 pub(crate) fn clean(s: &World) {
     assert_eq!(s.with_device(|m, _| m.take_violations()), []);
+}
+/// Poll `f` up to `n` times, then drop it.
+pub(crate) fn cut<T>(s: &World, f: impl Future<Output = T>, n: usize) -> Option<T> {
+    let mut left = n;
+    let mut f = Box::pin(f);
+    let f = poll_fn(move |cx| match f.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(Some(v)),
+        Poll::Pending if left <= 1 => Poll::Ready(None),
+        Poll::Pending => {
+            left -= 1;
+            Poll::Pending
+        }
+    });
+    s.run_within(PATIENCE, f).expect("it ends")
+}
+
+pub(crate) const ROOM: u64 = 128 << 20;
+pub(crate) type Work = Scheduler<Dma, 6, 24, 3>;
+
+/// Finds and maps what the firmware wants.
+pub(crate) struct Finder<'a> {
+    pub(crate) s: &'a World,
+    pub(crate) asked: Vec<Want>,
+    pub(crate) refuse: Option<u32>,
+}
+impl Provider<Dma> for Finder<'_> {
+    async fn provide(&mut self, want: &Want) -> core::result::Result<Option<Dma>, Refused> {
+        self.s.sleep(us(2)).await;
+        self.asked.push(*want);
+        if self.refuse == Some(want.kind) {
+            return Err(Refused);
+        }
+        let mem = (want.source == Source::New).then(|| {
+            // Somebody else's data.
+            let mut mem = self.s.alloc(want.bytes, PAGE as u64);
+            mem.write_u32_le(0, 0x5ec2_e700);
+            mem.sync_for_device(0, 4);
+            mem
+        });
+        let pa = match want.source {
+            Source::New => mem.as_ref().unwrap().bus_addr(),
+            Source::Own(pa) | Source::Fences(pa) => pa,
+            Source::Ipc => Model::ipc_registers(),
+            Source::Protected => return Err(Refused),
+        };
+        self.s.with_device(|m, _| {
+            if let Some(p) = want.gmu {
+                m.maps.map_gmu(p.va, pa, want.bytes);
+            }
+            if let Some(p) = want.gpu {
+                assert!(p.prot.contains(Prot::PRIV));
+                m.maps.map_everywhere(p.va, pa, want.bytes as u64, p.prot);
+            }
+        });
+        Ok(mem)
+    }
+}
+
+/// A phone whose firmware knows hardware fences.
+pub(crate) fn fenced() -> World {
+    world_with(ModelConfig {
+        protocol: 7,
+        ..ModelConfig::canoe()
+    })
+}
+
+pub(crate) fn work(s: &World, gmu: &Gmu) -> Work {
+    let file = adreno_gen8_model::microcode();
+    let code = Microcode::parse(&file).unwrap();
+    let page = |len: usize| s.alloc(len.next_multiple_of(PAGE), PAGE as u64);
+    let pages = SchedulerPages {
+        memstore: page(MEMSTORE_BYTES),
+        restore: page(PAGE),
+        microcode: page(code.body().len()),
+        parameters: page(PARAMETER_BYTES),
+        contexts: [(); 6].map(|()| page(PAGE)),
+        // What an old firmware is given anyway.
+        fences: Some(FencePages {
+            at: page(3 * PAGE).bus_addr(),
+            bytes: 3 * PAGE,
+            entries: 8192,
+            contexts: page(6 * PAGE),
+        }),
+    };
+    Work::new(config().chip, gmu, pages, &code, BASE, ROOM)
+        .map_err(|e| e.0)
+        .unwrap()
+}
+
+pub(crate) const LEVELS: usize = 3;
+pub(crate) type Many = Rings<Dma, LEVELS, 6, 3>;
+pub(crate) const HOW: Preemption = Preemption {
+    timeout_ms: 1,
+    ..Preemption::LINUX
+};
+/// Rings with small records, or making them would take most of the time.
+pub(crate) fn rings(s: &World, how: Preemption) -> Many {
+    let chip = config().chip;
+    let file = adreno_gen8_model::microcode_with(16);
+    let code = Microcode::parse(&file).unwrap();
+    let record = Many::record_bytes(chip, &code);
+    let page = |len: usize| s.alloc(len.next_multiple_of(PAGE), PAGE as u64);
+    let pages = RingPages {
+        rings: [(); LEVELS].map(|()| page(0x8000)),
+        shared: [(); LEVELS].map(|()| page(PAGE)),
+        records: [(); LEVELS].map(|()| page(record)),
+        info: page(PAGE),
+        restore: page(PAGE),
+        microcode: page(code.body().len()),
+    };
+    Rings::new(chip, pages, &code, BASE, [10, 11, 12], how).unwrap()
 }

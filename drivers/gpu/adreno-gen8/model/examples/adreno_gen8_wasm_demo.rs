@@ -1,9 +1,11 @@
 //! Bring the GPU up through its GMU, run two jobs with a collapse of the
-//! core between them, and shut down again.
+//! core between them, and shut down again. Then start it once more with the
+//! firmware's scheduler, and let urgent work interrupt other work.
 use adreno_gen8::rpmh::{Bcm, Buses, CoreLevel, HubLevel, Power, Rails, Tables};
+use adreno_gen8::sched::{MEMSTORE_BYTES, Options, PARAMETER_BYTES, Provider, Source, Want};
 use adreno_gen8::{
     Config, Controller, Gmu, GmuPages, LOG_BYTES, Level, Microcode, PAGE, Pages, Platform, Queue,
-    Refused, SecureExit, Table, Windows, fw, hfi, regs,
+    Refused, Scheduler, SchedulerPages, SecureExit, Table, Windows, fw, hfi, regs,
 };
 use adreno_gen8_model::{Model, ModelConfig, Stream, firmware, microcode, world};
 use core::future::{Future, ready};
@@ -34,6 +36,27 @@ impl Platform for Rest<'_> {
     fn load_zap(&mut self) -> impl Future<Output = Answer<SecureExit>> {
         self.0.with_device(Model::load_zap);
         ready(Ok(SecureExit::ZapLoaded))
+    }
+}
+
+/// Memory for the firmware's scheduler.
+impl Provider<SimDma<Model>> for Rest<'_> {
+    fn provide(&mut self, want: &Want) -> impl Future<Output = Answer<Option<SimDma<Model>>>> {
+        let new = (want.source == Source::New).then(|| self.0.alloc(want.bytes, PAGE as u64));
+        let pa = match (&new, want.source) {
+            (Some(mem), _) => mem.bus_addr(),
+            (_, Source::Own(pa)) => pa,
+            _ => Model::ipc_registers(),
+        };
+        self.0.with_device(|m, _| {
+            if let Some(p) = want.gmu {
+                m.maps.map_gmu(p.va, pa, want.bytes);
+            }
+            if let Some(p) = want.gpu {
+                m.maps.map_everywhere(p.va, pa, want.bytes as u64, p.prot);
+            }
+        });
+        ready(Ok(new))
     }
 }
 
@@ -179,4 +202,69 @@ fn main() {
     gpu.power_lost(&s, &mut queue);
     assert_eq!(s.with_device(|m, _| m.take_violations()), []);
     println!("off at {} us", s.now().as_nanos() / 1000);
+
+    // The other way: contexts, and the firmware decides.
+    let mem = SchedulerPages {
+        memstore: page(MEMSTORE_BYTES),
+        restore: page(PAGE),
+        microcode: page(code.body().len()),
+        parameters: page(PARAMETER_BYTES),
+        contexts: [page(PAGE), page(PAGE)],
+        fences: None,
+    };
+    let (base, room) = (0x2_0000_0000, 128 << 20);
+    let work = Scheduler::<_, 2, 8>::new(config.chip, &gmu, mem, &code, base, room);
+    let Ok(mut work) = work else {
+        panic!("the pages are large enough")
+    };
+    s.with_device(|m, cx| {
+        for g in work.globals() {
+            m.maps.map(kernel.ttbr0, g.va, g.pa, g.len, g.prot);
+            m.maps.map(process.ttbr0, g.va, g.pa, g.len, g.prot);
+        }
+        for p in work.mappings() {
+            m.maps.map_gmu(p.va, p.pa, p.len);
+        }
+        m.power_up(cx, kernel.ttbr0);
+    });
+    let (mut rest, mut memory) = (Rest(&s), Rest(&s));
+    let f = gpu.start_scheduled(&s, &mut gmu, &mut work, &mut rest, &mut memory);
+    s.run(f).unwrap();
+    let bell = gpu.bell();
+    let mut jobs = Vec::new();
+    for (priority, n, pieces) in [(12, 3u32, 100), (0, 4, 1)] {
+        let options = Options {
+            priority,
+            ..Options::default()
+        };
+        let context = work.open(process, options, n).unwrap();
+        s.run(gpu.register(&s, &mut gmu, &mut work, context))
+            .unwrap();
+        let job = (0..pieces).fold(Stream::new(), |j, _| j.work(5000));
+        let bytes = job.draw(DATA + u64::from(n) * 4, n).bytes();
+        let va = CODE + u64::from(n) * 0x1000;
+        jobs.push((context, va, map(va, &bytes), bytes.len()));
+    }
+    for (context, va, _, len) in &jobs {
+        let stream = adreno_gen8::Stream {
+            va: *va,
+            dwords: (len / 4) as u32,
+        };
+        work.submit(&s, &bell, *context, &[stream], true).unwrap();
+        s.advance(us(100));
+    }
+    while work.outstanding() > 0 {
+        s.advance(us(10));
+        while work.service(&s, &mut gmu).unwrap().is_some() {}
+        while let Some(done) = work.poll(&s) {
+            let at = s.now().as_nanos() / 1000;
+            println!("job {}: {:?} at {at} us", done.point.timeline, done.outcome);
+        }
+    }
+    println!("preemptions: {}", work.preemptions()[0]);
+    s.run(gpu.stop(&s, &mut work)).unwrap();
+    s.run(gpu.slumber(&s, &mut gmu)).unwrap();
+    s.with_device(Model::power_down);
+    gpu.power_lost(&s, &mut work);
+    assert_eq!(s.with_device(|m, _| m.take_violations()), []);
 }

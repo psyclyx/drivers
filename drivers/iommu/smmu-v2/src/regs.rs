@@ -7,7 +7,8 @@ hw::regs! {
     pub map GR0 {
         /// Client fault, translation and stream policy.
         SCR0: u32 = 0x00, unordered;
-        /// Auxiliary control, implementation defined.
+        /// Auxiliary control, implementation defined. The secure copy decides
+        /// whether this one can be written.
         ACR: u32 = 0x10, unordered;
         /// Translation features and stream matching.
         ID0: u32 = 0x20, unordered;

@@ -149,13 +149,14 @@ impl Config {
     /// [`External`](crate::External). Walks are coherent, as the device tree
     /// has `dma-coherent`. The caller holds the clocks and `gpu_cc_cx_gdsc`.
     /// linux: `qsmmuv500_adreno_impl`, `kgsl_iommu_configure_gpu_sctlr`,
-    /// `qcom,actlr` of `kgsl-smmu@3da0000`.
+    /// `qsmmuv500_cfg_probe`, `qcom,actlr` of `kgsl-smmu@3da0000`.
     #[must_use]
     pub const fn canoe_gpu(bytes: usize) -> Self {
         Self {
             three_levels: true,
             coherent: Some(true),
             atos: false,
+            unlock: true,
             policy: Policy {
                 actlr: Some(0x32b),
                 hit_under_fault: true,

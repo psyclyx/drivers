@@ -73,6 +73,55 @@ impl Features {
     };
 }
 
+/// How the firmware schedules. Counts only for a
+/// [`Scheduler`](crate::Scheduler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scheduling {
+    /// Have it watch for streams that run too long
+    /// (`HFI_FEATURE_BAIL_OUT_TIMER`).
+    pub long_streams: bool,
+    /// Let urgent work interrupt other work.
+    pub preemption: Option<Preemption>,
+}
+
+impl Scheduling {
+    /// The vendor's.
+    pub const LINUX: Self = Self {
+        long_streams: true,
+        preemption: Some(Preemption::LINUX),
+    };
+}
+
+/// How work is interrupted (`enable_preemption()`): by the firmware, or by
+/// [`Rings`](crate::Rings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preemption {
+    /// Where: 0 between submissions, 1 also between bins, 2 also between
+    /// draws.
+    pub level: u8,
+    /// Save on-chip memory at level 1 (`usesgmem`).
+    pub save_gmem: bool,
+    /// Skip saving where a context says that it may be left out
+    /// (`skipsaverestore`).
+    pub skip_save: bool,
+    /// How long an interruption may take before the GPU counts as hung
+    /// (`ADRENO_PREEMPT_TIMEOUT`).
+    pub timeout_ms: u32,
+}
+
+impl Preemption {
+    /// The vendor's for this chip.
+    pub const LINUX: Self = Self {
+        level: 1,
+        save_gmem: true,
+        skip_save: true,
+        timeout_ms: 10_000,
+    };
+    pub(crate) const fn data(self) -> u32 {
+        (self.level as u32 & 3) | (self.save_gmem as u32) << 2 | (self.skip_save as u32) << 3
+    }
+}
+
 /// What a [`Controller`](crate::Controller) is made for.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -82,6 +131,8 @@ pub struct Config {
     pub memory: Memory,
     /// What the GMU does by itself.
     pub features: Features,
+    /// How it schedules.
+    pub scheduling: Scheduling,
     /// System cache slice of the GPU, if the caller has activated one
     /// (`_llc_configure_gpu_scid()`).
     pub cache_slice: Option<u8>,
@@ -101,6 +152,7 @@ impl Config {
             chip,
             memory: Memory::for_chip(chip),
             features: Features::LINUX,
+            scheduling: Scheduling::LINUX,
             cache_slice: None,
             timeouts: Timeouts::LINUX,
             patience: Patience::LINUX,

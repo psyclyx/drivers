@@ -352,6 +352,10 @@ members = [
   "drivers/platform/gunyah/model",
   "drivers/platform/arm-sdei",
   "drivers/platform/arm-sdei/model",
+  "drivers/platform/qcom-hw-fence",
+  "drivers/platform/qcom-hw-fence/model",
+  "drivers/platform/qcom-synx",
+  "drivers/platform/qcom-synx/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smem-mailbox",
@@ -1227,6 +1231,10 @@ gunyah = { package = "pure-gunyah", path = "drivers/platform/gunyah" }
 gunyah-model = { package = "pure-gunyah-model", path = "drivers/platform/gunyah/model" }
 arm-sdei = { package = "pure-arm-sdei", path = "drivers/platform/arm-sdei" }
 arm-sdei-model = { package = "pure-arm-sdei-model", path = "drivers/platform/arm-sdei/model" }
+qcom-hw-fence = { package = "pure-qcom-hw-fence", path = "drivers/platform/qcom-hw-fence" }
+qcom-hw-fence-model = { package = "pure-qcom-hw-fence-model", path = "drivers/platform/qcom-hw-fence/model" }
+qcom-synx = { package = "pure-qcom-synx", path = "drivers/platform/qcom-synx" }
+qcom-synx-model = { package = "pure-qcom-synx-model", path = "drivers/platform/qcom-synx/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smem-mailbox = { package = "pure-qcom-smem-mailbox", path = "drivers/platform/qcom-smem-mailbox" }

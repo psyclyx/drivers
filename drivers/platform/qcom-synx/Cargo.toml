@@ -1,0 +1,32 @@
+[package]
+name = "pure-qcom-synx"
+description = "Qualcomm synx: the table of fences that the camera, vision, video and compute processors signal for each other"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_synx"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+qcom-ipclite.workspace = true
+qcom-ipclite-model.workspace = true
+qcom-synx-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

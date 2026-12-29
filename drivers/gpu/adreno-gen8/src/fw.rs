@@ -158,19 +158,22 @@ impl<'a> Image<'a> {
     /// where the driver's own buffers go.
     #[must_use]
     pub fn free_va(&self) -> u32 {
+        self.free_in(UNCACHED)
+    }
+    /// The same in the cached space.
+    pub(crate) fn free_cached_va(&self) -> u32 {
+        self.free_in(CACHED)
+    }
+    fn free_in(&self, space: Range) -> u32 {
         let end = |r: Range| {
-            if UNCACHED.contains(r) {
-                r.va + r.len
-            } else {
-                0
-            }
+            if space.contains(r) { r.va + r.len } else { 0 }
         };
         let used = self.blocks().map(|b| match b {
             Block::Memory(r) => end(r),
             Block::Data { va, bytes } => end(Range::new(va, bytes.len() as u32)),
             _ => 0,
         });
-        used.fold(UNCACHED.va, u32::max).next_multiple_of(0x1000)
+        used.fold(space.va, u32::max).next_multiple_of(0x1000)
     }
 
     /// The versions it carries. Zero where it carries none; Linux then reads

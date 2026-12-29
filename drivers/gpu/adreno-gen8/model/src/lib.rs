@@ -35,16 +35,22 @@
 //! wrap; that a refused register write is dropped and the stream goes on.
 //! The firmware is an imitation that knows the messages the driver sends.
 //! There is no shader core: [`Stream`] has packets that stand for draws.
-//! Preemption, the hardware scheduler and secure contexts are missing.
+//! Its scheduler is one too: it runs one submission at a time and can put one
+//! aside for a more urgent one. Preemption by the host's own ring and secure
+//! contexts are missing.
 #![forbid(unsafe_code)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 mod cp;
+mod fences;
 mod gmu;
 mod maps;
+mod sched;
 mod stream;
+mod switch;
 mod violation;
 
+pub use fences::Fired;
 pub use gmu::firmware;
 pub use maps::{Client, Fault};
 pub use stream::Stream;
@@ -58,9 +64,11 @@ use gmu::Firmware;
 use hw::time::{Instant, us};
 use hw::{BusAddr, Reg};
 use maps::Maps;
+use sched::Granted;
 use sim::{Ctx, Device, Presence, Sim, Width, catch_up};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+use switch::is_switch;
 
 /// What a register without power reads as.
 pub const GARBAGE: u32 = 0xdead_d00d;
@@ -123,10 +131,37 @@ impl ModelConfig {
 /// The first word of the microcode proper.
 pub(crate) const MAGIC: u32 = 0x5351_4538;
 
+/// What that file says of a context record. The real one is much larger.
+const RECORD_KIB: u32 = 18 * 1024 + 4;
+
 /// A microcode file.
 #[must_use]
 pub fn microcode() -> Vec<u8> {
-    let words = [0xffff_ffff, 0x0840_01a3, MAGIC, 0, 0, 0];
+    microcode_with(RECORD_KIB)
+}
+
+/// One whose context records take this many KiB, for tests that build many.
+#[must_use]
+pub fn microcode_with(record_kib: u32) -> Vec<u8> {
+    // The last ones say how large a context record is, counted from the
+    // second.
+    let words = [
+        0xffff_ffff,
+        0x0840_01a3,
+        MAGIC,
+        0,
+        0,
+        0,
+        0xc00a_dded,
+        0xc000_0007,
+        0x1001,
+        1 << 16 | 3,
+        0,
+        0,
+        0x8002_0000,
+        record_kib,
+        16,
+    ];
     words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect()
 }
 
@@ -146,6 +181,18 @@ enum Event {
     Reinit,
     Gating,
     CountersClear,
+    /// The firmware has finished waking the core.
+    Active,
+    /// The command processor is in the other ring.
+    Changed,
+    /// The contexts of a level have work.
+    Work(u8, bool),
+    /// The firmware looks for fences to signal, and signalled ones.
+    Look,
+    /// It asks about those it waits for.
+    Doubt,
+    /// The firmware looks how long something has run.
+    Patience,
 }
 
 /// The GPU.
@@ -160,6 +207,8 @@ pub struct Model {
     cx: bool,
     gx: bool,
     gmu: Firmware,
+    /// Memory the firmware has been given.
+    granted: Granted,
     cp: Cp,
     events: Vec<(Instant, Event)>,
     int_status: u32,
@@ -172,6 +221,11 @@ pub struct Model {
     busy: (Duration, Instant),
     injected: Vec<Injection>,
     violations: Vec<Violation>,
+    /// Fences of the table that are signalled, and those of them that the
+    /// firmware has not heard of.
+    signalled: BTreeSet<u32>,
+    unnoticed: BTreeSet<u32>,
+    fired: Vec<Fired>,
 }
 
 /// A powered-off GPU whose CPU keeps each written word to itself until it is
@@ -216,6 +270,10 @@ impl Model {
             cx: false,
             gx: false,
             gmu: Firmware::default(),
+            granted: Granted::new(),
+            signalled: BTreeSet::new(),
+            unnoticed: BTreeSet::new(),
+            fired: Vec::new(),
             cp: Cp::default(),
             events: Vec::new(),
             int_status: 0,
@@ -316,6 +374,7 @@ impl Model {
             Injection::CpStuck => self.cp.engine = Engine::Dead,
             Injection::Assert => self.gmu_asserts(),
             Injection::Trace(word) => self.gmu_trace(cx, word),
+            Injection::Bad(error) => self.sched_fails(cx, error, &[(3, 1 << 12)]),
             other => self.injected.push(other),
         }
     }
@@ -344,9 +403,14 @@ impl Model {
         self.gx = false;
         let core = (regs::CORE_LEN / 4) as u32;
         self.regs.retain(|(_, n), _| *n >= core || is_bus(*n));
+        let changes = self.cp.changes;
         self.cp = Cp::default();
+        self.cp.changes = changes;
         self.int_status = 0;
-        let mine = |e: &Event| !matches!(e, Event::Collapse | Event::Gating | Event::CountersClear);
+        let mine = |e: &Event| {
+            use Event::{Active, Changed, Collapse, CountersClear, Gating};
+            !matches!(e, Active | Changed | Collapse | CountersClear | Gating)
+        };
         self.events.retain(|(_, e)| mine(e));
     }
     fn later(&mut self, now: Instant, after: Duration, what: Event) {
@@ -369,8 +433,10 @@ impl Model {
             && self.gmu.started
             && !self.gmu.held
             && self.get(g(regs::GMUCX_PWR_COL_KEEPALIVE)) == 0
+            && self.get(g(regs::GMUCX_PWR_COL_PREEMPTION_KEEPALIVE)) == 0
+            && !self.switch_wanted()
             && !self.cp.busy()
-            && self.cp.idle_marked
+            && (self.cp.idle_marked || self.gmu.sched.on)
             && self.cp.engine == Engine::Running
             && wanted == 0
             && !self.active(Injection::StaysOn)
@@ -392,11 +458,8 @@ impl Model {
     // ---- interrupts ---------------------------------------------------------
 
     fn raise(&mut self, bits: u32) {
-        for i in &mut self.injected {
-            if let Injection::DropInterrupts(left @ 1..) = i {
-                *left -= 1;
-                return;
-            }
+        if self.sched_cause(bits) || self.lost_interrupt() {
+            return;
         }
         self.int_status |= bits;
     }
@@ -493,10 +556,12 @@ impl Model {
         let now = cx.now();
         let n = (offset / 4) as u32;
         let guarded = offset == regs::CP_RB_WPTR_GC.offset;
-        if guarded && self.gmu.up {
+        let switches = is_switch(n);
+        if (guarded || switches) && self.gmu.up {
             // The fence stands in front of the core.
             let open = self.gx && self.get(g(regs::GMUAO_AHB_FENCE_CTRL)) == 0;
-            self.set(g(regs::GMUAO_AHB_FENCE_STATUS), u32::from(!open));
+            let dropped = u32::from(!open) << u32::from(switches);
+            self.set(g(regs::GMUAO_AHB_FENCE_STATUS), dropped);
             if !open {
                 if !self.events.iter().any(|(_, e)| *e == Event::Wake) && !self.gmu.dead {
                     self.later(now, us(60), Event::Wake);
@@ -556,6 +621,7 @@ impl Model {
                 self.set(offset, value);
                 self.sqe_control(cx, value);
             }
+            _ if switches => self.switch_write(n, value),
             o if guarded && o == offset => self.commit(now, value),
             _ => {
                 let bank = self.bank(n);
@@ -565,6 +631,9 @@ impl Model {
     }
     fn commit(&mut self, now: Instant, value: u32) {
         self.account(now);
+        if self.switch_wanted() {
+            self.complain(Violation::SwitchWhileChanging);
+        }
         let size = adreno_gen8::RING_WORDS;
         if value >= size {
             self.complain(Violation::WptrOutOfRange(value));
@@ -659,12 +728,22 @@ impl Model {
                     self.gmu.host_status |= 1 << 31;
                 }
             }
-            Event::Wake => self.core_on_again(now),
+            Event::Wake => {
+                let was = self.gx;
+                self.core_on_again(now);
+                if self.gx && !was {
+                    self.set(g(regs::GMUCX_RPMH_POWER_STATE), regs::IDLE_IFPC);
+                    self.later(now, us(4), Event::Active);
+                }
+            }
+            Event::Active => self.set(g(regs::GMUCX_RPMH_POWER_STATE), regs::IDLE_ACTIVE),
+            Event::Changed => self.switch_ends(cx),
             Event::Collapse => {
                 if !self.restorable(cx) {
                     self.complain(Violation::RestoreList);
                 }
                 self.gx = false;
+                self.events.retain(|(_, e)| *e != Event::Active);
                 self.set(g(regs::GMUAO_AHB_FENCE_CTRL), 1);
                 let level = if self.gmu.min_bandwidth {
                     regs::IDLE_MINBW
@@ -689,6 +768,13 @@ impl Model {
             }
             Event::Reinit => self.reinit = true,
             Event::Gating => self.set(regs::RBBM_CGC_P2S_STATUS.offset, 1),
+            Event::Look => self.fences_fire(cx),
+            Event::Doubt => self.fences_doubt(cx),
+            Event::Work(level, waits) => {
+                self.sched_reads(cx, Some(usize::from(level)), waits);
+            }
+            // `tick` looks.
+            Event::Patience => {}
             Event::CountersClear => {
                 self.set(regs::RBBM_PERFCTR_SRAM_INIT_STATUS.offset, 1);
             }
@@ -808,11 +894,12 @@ impl Device for Model {
             let (_, what) = self.events.swap_remove(i);
             self.fire(cx, what);
         }
-        self.run(cx);
+        self.sched_drive(cx);
         if self.hang_deadline().is_some_and(|t| t <= now) {
             self.cp.hang_seen = true;
             self.raise(RbbmInt0::HANG_DETECT.mask());
         }
+        self.sched_drive(cx);
         self.watch_idle(now);
         let event = self.events.iter().map(|(t, _)| *t).min();
         let next = [event, self.cp_next(), self.hang_deadline()];

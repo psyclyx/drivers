@@ -44,7 +44,7 @@ use iommu::prot::Prot;
 pub const PAGE: usize = 4096;
 /// Words in the ring.
 pub const RING_WORDS: u32 = 8192;
-const RING_BYTES: usize = RING_WORDS as usize * 4;
+pub(crate) const RING_BYTES: usize = RING_WORDS as usize * 4;
 /// `CP_RB_CNTL` (`GEN8_CP_RB_CNTL_DEFAULT`): 2^12 quadwords, and the read
 /// pointer stored every 2^2 quadwords.
 pub(crate) const RB_CNTL: u32 = 0x20c;
@@ -66,6 +66,8 @@ const READ_BR: usize = 0xc0;
 const READ_BV: usize = 0x100;
 /// The word `first_fence` uses, apart from the submissions' own.
 const PROBE: usize = 0x140;
+/// The table the ring is in, for the one that changes rings: `TTBR0`, tag.
+const TABLE: usize = 0x1c0;
 
 /// The memory a queue lives in. Page aligned, whole pages.
 #[derive(Debug)]
@@ -112,6 +114,35 @@ pub struct Stream {
     pub va: u64,
     /// Length in words.
     pub dwords: u32,
+}
+
+impl Stream {
+    /// Can it be a stream at all?
+    #[inline]
+    pub(crate) fn check(&self, chip: &Chip) -> Result<()> {
+        let end = self.va.checked_add(u64::from(self.dwords) * 4);
+        let fits = self.va.is_multiple_of(4) && end.is_some_and(|e| e <= 1 << chip.va_bits);
+        if self.dwords == 0 || self.dwords > pm4::IB_SIZE_MASK || !fits {
+            return Err(Invalid::Stream { va: self.va }.into());
+        }
+        Ok(())
+    }
+}
+
+/// On-chip memory hides whatever is mapped there.
+pub(crate) fn check_globals(
+    chip: &Chip,
+    base: u64,
+    span: u64,
+) -> core::result::Result<(), Invalid> {
+    let end = base.checked_add(span);
+    let hidden = chip.gmem_base + u64::from(chip.gmem);
+    if !base.is_multiple_of(PAGE as u64)
+        || end.is_none_or(|end| base < hidden && end > chip.gmem_base)
+    {
+        return Err(Invalid::Globals { base });
+    }
+    Ok(())
 }
 
 /// A submission in the ring.
@@ -187,6 +218,60 @@ struct Record<const S: usize> {
     stage: Stage,
 }
 
+/// What only one ring needs, however many there are.
+#[derive(Debug)]
+pub(crate) struct Code<D> {
+    restore: D,
+    microcode: D,
+    len: u64,
+}
+
+pub(crate) fn check_buffer<D: DmaBuffer>(
+    buf: &D,
+    need: usize,
+) -> core::result::Result<(), Invalid> {
+    let have = buf.len();
+    if have < need || !buf.bus_addr().is_aligned(PAGE as u64) {
+        return Err(Invalid::Buffer { need, have });
+    }
+    Ok(())
+}
+
+impl<D: DmaBuffer> Code<D> {
+    fn check(restore: &D, microcode: &D, image: &Microcode<'_>) -> Result<()> {
+        let len = image.body().len().next_multiple_of(PAGE);
+        check_buffer(restore, PAGE)?;
+        check_buffer(microcode, len)?;
+        if len > UCODE_MAX {
+            return Err(Invalid::Image.into());
+        }
+        Ok(())
+    }
+    pub(crate) fn new(mut restore: D, mut microcode: D, image: &Microcode<'_>) -> Result<Self> {
+        Self::check(&restore, &microcode, image)?;
+        let len = image.body().len().next_multiple_of(PAGE);
+        restore.zero(0, PAGE);
+        restore.sync_for_device(0, PAGE);
+        microcode.zero(0, len);
+        microcode.write_bytes(0, image.body());
+        microcode.sync_for_device(0, len);
+        Ok(Self {
+            restore,
+            microcode,
+            len: len as u64,
+        })
+    }
+}
+
+/// How a ring is put aside: see [`Rings`](crate::Rings).
+#[derive(Debug, Clone, Copy)]
+struct Aside {
+    record: u64,
+    amble: u64,
+    /// The microcode knows the record.
+    told: bool,
+}
+
 /// The ring and up to `N` submissions of up to `S` streams each.
 #[derive(Debug)]
 pub struct Queue<D, const N: usize, const S: usize = 4> {
@@ -194,9 +279,9 @@ pub struct Queue<D, const N: usize, const S: usize = 4> {
     base: u64,
     ring: WordRing<D, u32>,
     shared: D,
-    restore: D,
-    microcode: D,
-    microcode_len: u64,
+    /// With the first ring.
+    code: Option<Code<D>>,
+    aside: Option<Aside>,
     timeline: Timeline<u32>,
     /// The highest number the fence has reached.
     reached: u64,
@@ -220,7 +305,23 @@ pub struct Queue<D, const N: usize, const S: usize = 4> {
 /// Words one submission takes at most.
 #[must_use]
 pub const fn words(streams: usize) -> usize {
-    3 * 2 + 4 + pm4::SWITCH + 2 + 4 + 2 * 2 + 4 * streams + 4 * 2 + 2 + 5 + 2 + 5 + 5 + 3 * 2
+    // To be put aside: where to, what runs afterwards, the table, the offer.
+    let aside = 2 + pm4::SAVE + 4 + 6 + 2 + 5;
+    aside
+        + 3 * 2
+        + 4
+        + pm4::SWITCH
+        + 2
+        + 4
+        + 2 * 2
+        + 4 * streams
+        + 4 * 2
+        + 2
+        + 5
+        + 2
+        + 5
+        + 5
+        + 3 * 2
 }
 
 impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
@@ -240,67 +341,42 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         timeline: u32,
     ) -> core::result::Result<Self, (Error, Pages<D>)> {
         const { Self::FITS };
-        let body = microcode.body();
-        let code_len = body.len().next_multiple_of(PAGE);
-        let fits = |buf: &D, need: usize| {
-            if buf.len() < need || !buf.bus_addr().is_aligned(PAGE as u64) {
-                let have = buf.len();
-                return Err(Invalid::Buffer { need, have });
-            }
-            Ok(())
-        };
         let check = || {
-            fits(&pages.ring, RING_BYTES)?;
-            fits(&pages.shared, PAGE)?;
-            fits(&pages.restore, PAGE)?;
-            fits(&pages.microcode, code_len)?;
-            if code_len > UCODE_MAX {
-                return Err(Invalid::Image);
-            }
-            // On-chip memory hides whatever is mapped there.
-            let end = base.checked_add(SPAN);
-            let hidden = chip.gmem_base + u64::from(chip.gmem);
-            if !base.is_multiple_of(PAGE as u64)
-                || end.is_none_or(|end| base < hidden && end > chip.gmem_base)
-            {
-                return Err(Invalid::Globals { base });
-            }
-            Ok(())
+            check_buffer(&pages.ring, RING_BYTES)?;
+            check_buffer(&pages.shared, PAGE)?;
+            Code::check(&pages.restore, &pages.microcode, microcode)?;
+            Ok(check_globals(chip, base, SPAN)?)
         };
         if let Err(e) = check() {
-            return Err((e.into(), pages));
+            return Err((e, pages));
         }
         let Pages {
-            mut ring,
-            mut shared,
-            mut restore,
-            microcode: mut code,
+            ring,
+            shared,
+            restore,
+            microcode: code,
         } = pages;
-        for (buf, len) in [
-            (&mut ring, RING_BYTES),
-            (&mut shared, PAGE),
-            (&mut restore, PAGE),
-            (&mut code, code_len),
-        ] {
+        let code = Code::new(restore, code, microcode).ok();
+        Ok(Self::lay_out(chip, (ring, shared, code), base, timeline))
+    }
+    /// The ring and its page at `base`, once they are checked.
+    pub(crate) fn lay_out(
+        chip: &'static Chip,
+        (mut ring, mut shared, code): (D, D, Option<Code<D>>),
+        base: u64,
+        timeline: u32,
+    ) -> Self {
+        for (buf, len) in [(&mut ring, RING_BYTES), (&mut shared, PAGE)] {
             buf.zero(0, len);
-        }
-        code.write_bytes(0, body);
-        for (buf, len) in [
-            (&ring, RING_BYTES),
-            (&shared, PAGE),
-            (&restore, PAGE),
-            (&code, code_len),
-        ] {
             buf.sync_for_device(0, len);
         }
-        Ok(Self {
+        Self {
             chip,
             base,
             ring: WordRing::new(ring, RING_WORDS, PAGE as u64).expect("size and alignment checked"),
             shared,
-            restore,
-            microcode: code,
-            microcode_len: code_len as u64,
+            code,
+            aside: None,
             timeline: Timeline::new(timeline, 0),
             reached: 0,
             emitted: 0,
@@ -311,7 +387,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             resident: NOWHERE,
             undelivered: false,
             live: false,
-        })
+        }
     }
 
     /// What every address space has to map before a submission names it, the
@@ -320,6 +396,8 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
     pub fn globals(&self) -> impl Iterator<Item = Global> + use<D, N, S> {
         const READ: Prot = Prot::READ.with(Prot::PRIV);
         const DATA: Prot = Prot::RW.with(Prot::PRIV).with(Prot::NOEXEC);
+        let code = self.code.as_ref();
+        let code = code.map(|c| (c.restore.bus_addr(), c.microcode.bus_addr(), c.len));
         let page = PAGE as u64;
         let base = self.base;
         [
@@ -330,11 +408,11 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
                 READ.with(Prot::NOEXEC),
             ),
             (SHARED, self.shared.bus_addr(), page, DATA),
-            // The microcode takes a lock in it.
-            (RESTORE, self.restore.bus_addr(), page, DATA),
-            (UCODE, self.microcode.bus_addr(), self.microcode_len, READ),
         ]
         .into_iter()
+        // The microcode takes a lock in the list.
+        .chain(code.map(|(restore, ..)| (RESTORE, restore, page, DATA)))
+        .chain(code.map(|(_, body, len)| (UCODE, body, len, READ)))
         .map(move |(at, pa, len, prot)| Global {
             va: base + at,
             pa,
@@ -344,14 +422,33 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
     }
 
     /// Give the memory back. The GPU must be powered down.
+    ///
+    /// # Panics
+    ///
+    /// Never: a queue of one's own has all of it.
     #[must_use]
     pub fn into_buffers(self) -> Pages<D> {
+        let (ring, shared, code) = self.into_parts();
+        let code = code.expect("a queue has its microcode");
         Pages {
-            ring: self.ring.into_buffer(),
-            shared: self.shared,
-            restore: self.restore,
-            microcode: self.microcode,
+            ring,
+            shared,
+            restore: code.restore,
+            microcode: code.microcode,
         }
+    }
+    pub(crate) fn into_parts(self) -> (D, D, Option<Code<D>>) {
+        (self.ring.into_buffer(), self.shared, self.code)
+    }
+
+    /// Let the GPU put this ring aside in the memory at `record`, and run
+    /// the packets at `amble` afterwards.
+    pub(crate) const fn set_aside(&mut self, record: u64, amble: u64) {
+        self.aside = Some(Aside {
+            record,
+            amble,
+            told: false,
+        });
     }
 
     pub(crate) const fn ring_va(&self) -> u64 {
@@ -407,6 +504,18 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         table: Table,
         streams: &[Stream],
     ) -> Result<Submitted> {
+        self.submit_to(b, Some(bell), table, streams)
+    }
+    /// The same. Without `bell` the ring is not the one that runs, and the
+    /// core hears of it later.
+    #[inline]
+    pub(crate) fn submit_to<B: Barrier + ?Sized, M: Mmio>(
+        &mut self,
+        b: &B,
+        bell: Option<&Doorbell<M>>,
+        table: Table,
+        streams: &[Stream],
+    ) -> Result<Submitted> {
         if !self.live {
             return Err(Invalid::Asleep.into());
         }
@@ -415,11 +524,7 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             return Err(Invalid::Streams { have, max: S }.into());
         }
         for s in streams {
-            let end = s.va.checked_add(u64::from(s.dwords) * 4);
-            let fits = s.va.is_multiple_of(4) && end.is_some_and(|e| e <= 1 << self.chip.va_bits);
-            if s.dwords == 0 || s.dwords > pm4::IB_SIZE_MASK || !fits {
-                return Err(Invalid::Stream { va: s.va }.into());
-            }
+            s.check(self.chip)?;
         }
         if (0..self.len).any(|i| self.record(i).stage == Stage::Queued) {
             return Err(Invalid::Replay.into());
@@ -453,15 +558,27 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         let switch = r.table != self.current;
         let before = self.emitted;
         let seqno = <u32 as Counter>::truncate(r.seqno);
+        let table = self.shared_va(TABLE);
         let mut w = self
             .ring
             .batch(words(S) as u32)
             .expect("N submissions fit in the ring");
+        if let Some(a) = &mut self.aside {
+            if !a.told {
+                w.extend(pm4::threads(BR));
+                w.extend(pm4::save_to(a.record));
+                a.told = true;
+            }
+            w.extend(pm4::amble(a.amble));
+        }
         w.extend(pm4::threads(BOTH));
         w.extend(pm4::marker(pm4::MARK_BUSY));
         w.extend(pm4::threads(BR));
         if switch {
             w.extend(pm4::switch_table(fence, before, r.table.ttbr0, r.table.tag));
+            if self.aside.is_some() {
+                w.extend(pm4::store_table(table, r.table.ttbr0, r.table.tag));
+            }
         }
         w.extend(pm4::store(started, seqno));
         w.extend(pm4::threads(BV));
@@ -485,15 +602,25 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         w.extend(pm4::threads(BOTH));
         w.extend(pm4::marker(pm4::MARK_IDLE));
         w.extend(pm4::threads(BR));
+        if self.aside.is_some() {
+            w.extend(pm4::threads(BOTH));
+            w.extend(pm4::give_way());
+        }
         w.commit().expect("no more words than asked for");
         self.record_mut(i).stage = Stage::Emitted { end };
         self.current = r.table;
         self.emitted = seqno;
     }
 
-    fn publish<B: Barrier + ?Sized, M: Mmio>(&mut self, b: &B, bell: &Doorbell<M>) -> Result<bool> {
+    fn publish<B: Barrier + ?Sized, M: Mmio>(
+        &mut self,
+        b: &B,
+        bell: Option<&Doorbell<M>>,
+    ) -> Result<bool> {
         let mut sent = Ok(true);
-        self.ring.publish(b, |tail| sent = bell.ring(index(tail)));
+        self.ring.publish(b, |tail| {
+            sent = bell.map_or(Ok(false), |bell| bell.ring(index(tail)));
+        });
         self.undelivered = sent != Ok(true);
         sent
     }
@@ -643,6 +770,18 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         fault: Fault,
         ttbr0: Option<u64>,
     ) -> Result<Option<Point>> {
+        self.sort(b, Some((fault, ttbr0)))
+    }
+    /// The same for a ring that was not the one that failed: what had
+    /// started runs again.
+    pub(crate) fn spare<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<()> {
+        self.sort(b, None).map(|_| ())
+    }
+    fn sort<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        failed: Option<(Fault, Option<u64>)>,
+    ) -> Result<Option<Point>> {
         if self.live {
             return Err(Invalid::State.into());
         }
@@ -668,7 +807,10 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
             }
             r.stage = if r.seqno <= reached {
                 Stage::Settled(Outcome::Done)
-            } else if guilty.is_none() && r.seqno <= started {
+            } else if let Some((fault, ttbr0)) = failed
+                && guilty.is_none()
+                && r.seqno <= started
+            {
                 guilty = Some(r.seqno);
                 let fault = match ttbr0 {
                     Some(t) if t != r.table.ttbr0 => Fault {
@@ -694,6 +836,15 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         &mut self,
         b: &B,
         bell: &Doorbell<M>,
+        keep: impl FnMut(Point, Table) -> bool,
+    ) -> Result<bool> {
+        self.replay_to(b, Some(bell), keep)
+    }
+    /// The same, as [`submit_to`](Self::submit_to).
+    pub(crate) fn replay_to<B: Barrier + ?Sized, M: Mmio>(
+        &mut self,
+        b: &B,
+        bell: Option<&Doorbell<M>>,
         mut keep: impl FnMut(Point, Table) -> bool,
     ) -> Result<bool> {
         if !self.live {
@@ -739,10 +890,17 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         for word in [READ_BR, READ_BV, PROBE] {
             self.shared.write_u32_le(word, 0);
         }
+        self.shared.write_u64_le(TABLE, kernel.ttbr0);
+        self.shared.write_u32_le(TABLE + 8, kernel.tag);
+        if let Some(a) = &mut self.aside {
+            a.told = false;
+        }
         self.shared.sync_for_device(0, PAGE);
         // Nothing to restore before the list is made.
-        self.restore.zero(0, PAGE);
-        self.restore.sync_for_device(0, PAGE);
+        if let Some(c) = &mut self.code {
+            c.restore.zero(0, PAGE);
+            c.restore.sync_for_device(0, PAGE);
+        }
         (self.current, self.resident) = (kernel, kernel);
         Ok(())
     }
@@ -763,7 +921,36 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         let mut w = self.ring.batch(32).expect("the ring was just reset");
         w.extend(packets);
         w.commit().expect("kernel packets are short");
-        self.publish(b, bell)
+        self.publish(b, Some(bell))
+    }
+
+    /// Tell the microcode where to put this ring, and offer to stop here
+    /// (`a8xx_preempt_start()`): the GPU may leave the ring before anything
+    /// is submitted to it.
+    pub(crate) fn introduction(&mut self) -> impl Iterator<Item = u32> + use<D, N, S> {
+        let told = self.aside.as_mut().map(|a| {
+            a.told = true;
+            let first = pm4::threads(BR).into_iter().chain(pm4::save_to(a.record));
+            let then = pm4::amble(a.amble).into_iter().chain(pm4::threads(BOTH));
+            first.chain(then).chain(pm4::give_way())
+        });
+        told.into_iter().flatten()
+    }
+
+    /// The write pointer, and the table the ring was left in.
+    pub(crate) const fn tail(&self) -> u32 {
+        index(self.ring.published())
+    }
+    pub(crate) fn table_now(&self) -> Table {
+        self.shared.sync_for_cpu(TABLE, 12);
+        Table {
+            ttbr0: self.shared.read_u64_le(TABLE),
+            tag: self.shared.read_u32_le(TABLE + 8),
+        }
+    }
+    /// The core got the write pointer with the record.
+    pub(crate) const fn handed_over(&mut self) {
+        self.undelivered = false;
     }
 
     /// Has BR consumed the whole ring? Only true to say while the last thing
@@ -782,36 +969,44 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Queue<D, N, S> {
         self.word(PROBE)
     }
 
-    /// Fill the list of registers to restore with what they hold now
-    /// (`gen8_patch_pwrup_reglist()`). `read` gets a pipe and a register's
-    /// number.
-    pub(crate) fn remember(&mut self, mut read: impl FnMut(Pipe, u32) -> u32) {
-        let chip = self.chip;
-        let mut at = 16;
-        let mut put = |mem: &mut D, words: &[u32]| {
-            for w in words {
-                mem.write_u32_le(at, *w);
-                at += 4;
-            }
-        };
-        let mem = &mut self.restore;
-        let (mut early, mut late, mut banked) = (0u32, 0u32, 0u32);
-        for reg in chip.ifpc_list() {
-            put(mem, &[reg, read(Pipe::None, reg)]);
-            early += 1;
+    pub(crate) fn remember(&mut self, read: impl FnMut(Pipe, u32) -> u32) {
+        if let Some(c) = &mut self.code {
+            remember(self.chip, &mut c.restore, read);
         }
-        for reg in chip.restore_list() {
-            put(mem, &[reg, read(Pipe::None, reg)]);
-            late += 1;
-        }
-        for (pipe, reg) in chip.banked_list() {
-            put(mem, &[(pipe as u32) << 12, reg, read(pipe, reg)]);
-            banked += 1;
-        }
-        // Behind a lock of three words that nobody holds.
-        mem.write_u32_le(12, early | late << 8 | banked << 16);
-        mem.sync_for_device(0, PAGE);
     }
+}
+
+/// Fill the list of registers to restore with what they hold now
+/// (`gen8_patch_pwrup_reglist()`). `read` gets a pipe and a register's
+/// number.
+pub(crate) fn remember<D: DmaBuffer>(
+    chip: &Chip,
+    mem: &mut D,
+    mut read: impl FnMut(Pipe, u32) -> u32,
+) {
+    let mut at = 16;
+    let mut put = |mem: &mut D, words: &[u32]| {
+        for w in words {
+            mem.write_u32_le(at, *w);
+            at += 4;
+        }
+    };
+    let (mut early, mut late, mut banked) = (0u32, 0u32, 0u32);
+    for reg in chip.ifpc_list() {
+        put(mem, &[reg, read(Pipe::None, reg)]);
+        early += 1;
+    }
+    for reg in chip.restore_list() {
+        put(mem, &[reg, read(Pipe::None, reg)]);
+        late += 1;
+    }
+    for (pipe, reg) in chip.banked_list() {
+        put(mem, &[(pipe as u32) << 12, reg, read(pipe, reg)]);
+        banked += 1;
+    }
+    // Behind a lock of three words that nobody holds.
+    mem.write_u32_le(12, early | late << 8 | banked << 16);
+    mem.sync_for_device(0, PAGE);
 }
 
 /// The page holds the lists of every chip.

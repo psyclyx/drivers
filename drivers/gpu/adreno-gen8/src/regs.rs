@@ -230,7 +230,7 @@ hw::bitfield! {
 hw::bitfield! {
     /// `GMUCX_GMU2HOST_INTR_*` (`HFI_IRQ_*`).
     pub struct HostIntr(u32) {
-        /// A message or an acknowledgement. Polled, so never unmasked.
+        /// A message or an acknowledgement. Unmasked only for a scheduler.
         MSGQ: [0],
         SIDEMSGQ: [1],
         /// Something for the log.
@@ -385,6 +385,24 @@ hw::regs! {
         CP_RB_RPTR_ADDR_HI_BV: u32 = core(0x809), unordered;
         /// Read pointer of the BV thread.
         CP_RB_RPTR_BV: u32 = core(0x80a), unordered;
+        /// Change rings, and how.
+        CP_CONTEXT_SWITCH_CNTL: u32 = core(0x8c0);
+        /// Where the table of the ring to come is, low half.
+        CP_CONTEXT_SWITCH_SMMU_INFO_LO: u32 = core(0x8c1), unordered;
+        /// The high half.
+        CP_CONTEXT_SWITCH_SMMU_INFO_HI: u32 = core(0x8c2), unordered;
+        /// The record of the ring to come, low half.
+        CP_CONTEXT_SWITCH_PNSR_ADDR_LO: u32 = core(0x8c3);
+        /// The high half.
+        CP_CONTEXT_SWITCH_PNSR_ADDR_HI: u32 = core(0x8c4);
+        /// Its record of protected work, low half.
+        CP_CONTEXT_SWITCH_PSR_ADDR_LO: u32 = core(0x8c5);
+        /// The high half.
+        CP_CONTEXT_SWITCH_PSR_ADDR_HI: u32 = core(0x8c6);
+        /// The user's record, low half.
+        CP_CONTEXT_SWITCH_NPR_ADDR_LO: u32 = core(0x8c7);
+        /// The high half.
+        CP_CONTEXT_SWITCH_NPR_ADDR_HI: u32 = core(0x8c8);
         /// Stream id of the low-priority compute ring.
         CP_SMMU_STREAM_ID_LPAC: u32 = core(0x814), unordered;
         /// Starts the microcode.
@@ -631,6 +649,8 @@ hw::regs! {
         GMUCX_SYS_BUS_CONFIG: u32 = gmu(0x1f40f), unordered;
         /// Priority of the GMU's bus traffic.
         GMUCX_MRC_GBIF_QOS_CTRL: u32 = gmu(0x1f50b), unordered;
+        /// 1 keeps the core powered while it changes rings.
+        GMUCX_PWR_COL_PREEMPTION_KEEPALIVE: u32 = gmu(0x1f7e5), unordered;
         /// 1 keeps the core powered while the host looks at it.
         GMUCX_PWR_COL_KEEPALIVE: u32 = gmu(0x1f7e4), unordered;
         /// Whether the core has power and clocks.
@@ -673,7 +693,8 @@ hw::regs! {
         GMUCX_GMU2HOST_INTR_INFO: HostIntr = gmu(0x1f992), unordered;
         /// Causes that do not reach the line.
         GMUCX_GMU2HOST_INTR_MASK: HostIntr = gmu(0x1f993), unordered;
-        /// Bit 0 announces a message. Bits 16 and up are requests.
+        /// Bit 0 announces a message, bits 2 to 5 work for a ring. Bits 16
+        /// and up are requests.
         GMUCX_HOST2GMU_INTR_SET: u32 = gmu(0x1f994);
         /// Address and size of the log.
         GMUCX_GENERAL_8: u32 = gmu(0x1f9c8), unordered;
@@ -681,7 +702,7 @@ hw::regs! {
         GMUCX_GENERAL_9: u32 = gmu(0x1f9c9), unordered;
         /// Chip revision.
         GMUCX_GENERAL_10: u32 = gmu(0x1f9ca), unordered;
-        /// Address of the table of resource sizes.
+        /// Address of the scheduler's parameters (`GMU_VRB`).
         GMUCX_GENERAL_11: u32 = gmu(0x1f9cb), unordered;
         /// Clears causes.
         GMUAO_AO_HOST_INTERRUPT_CLR: AoIntr = gmu(0x23b04), unordered;

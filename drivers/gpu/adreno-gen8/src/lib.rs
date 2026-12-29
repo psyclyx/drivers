@@ -5,7 +5,8 @@
 //! clocks and votes when asked, and collapses the core whenever the ring
 //! runs dry. The host sets static registers, starts the command processor's
 //! microcode and then writes packets into one ring, which two threads read:
-//! BV sorts out what is visible, BR renders.
+//! BV sorts out what is visible, BR renders. Or it leaves the ring to the
+//! firmware and hands it work by context: see [`sched`].
 //!
 //! # Layers
 //!
@@ -20,6 +21,8 @@
 //! | [`Gmu`] | the memory and tables the GMU works with |
 //! | [`Controller`] | bring-up, levels, the way down |
 //! | [`Queue`] | the ring: submit, complete, replay |
+//! | [`rings`] | several rings that interrupt each other |
+//! | [`sched`] | the other way to submit: contexts that the firmware schedules |
 //! | [`irq`], [`fault`], [`watchdog`] | noticing that something is wrong |
 //!
 //! # Who owns what
@@ -29,7 +32,10 @@
 //! | [`Controller`] | control | four register windows and the [`State`] |
 //! | [`Gmu`] | control | firmware memory, message queues, log |
 //! | [`Queue`] | data | ring, fences, microcode, submissions in flight |
-//! | [`Doorbell`] | data | the write pointer register |
+//! | [`Rings`] | data | instead of the queue: one for each level of urgency |
+//! | [`Doorbell`], [`Switch`] | data | the registers for them |
+//! | [`Scheduler`] | data | instead of the queue: contexts and their queues, memory the firmware asked for |
+//! | [`sched::Bell`] | data | the register that wakes the firmware |
 //! | [`IrqHandle`] | interrupt | status and clear registers |
 //! | [`Watchdog`] | control | deadline of the submission at the head |
 //!
@@ -41,7 +47,8 @@
 //! # Concurrency contract
 //!
 //! Plain values: no lock, no atomic. [`Queue`] is borrowed by the
-//! controller only to start and stop.
+//! controller only to start and stop, and [`Scheduler`] also to register
+//! contexts.
 //!
 //! [`IrqHandle::take_irq`], [`Controller::progress`] and
 //! [`Controller::blame`] keep the core awake with one bit and share the
@@ -62,6 +69,10 @@
 //! | start | [`first_fence`](Controller::first_fence), or all of the above with [`start`](Controller::start) | [`State::Running`] |
 //! | stop | [`stop`](Controller::stop), [`slumber`](Controller::slumber), [`power_lost`](Controller::power_lost) | [`State::Asleep`] |
 //! | recover | [`abort`](Controller::abort), [`suspend`](Controller::suspend), [`sleep`](Controller::sleep), [`power_lost`](Controller::power_lost), [`Queue::settle`], start, [`Queue::replay`] | [`State::Running`] |
+//!
+//! With the scheduler: [`start_scheduled`](Controller::start_scheduled) or its
+//! steps, [`register`](Controller::register) for each context, and
+//! [`resume`](Controller::resume) for `replay`.
 //!
 //! # Wiring it into a kernel
 //!
@@ -89,15 +100,17 @@ pub mod pm4;
 mod proofs;
 mod queue;
 pub mod regs;
+pub mod rings;
 pub mod rpmh;
+pub mod sched;
 mod sqe;
 pub mod watchdog;
 
 pub use chip::{Chip, Memory, Ubwc};
-pub use config::{Config, Features, Timeouts};
+pub use config::{Config, Features, Preemption, Scheduling, Timeouts};
 pub use ctrl::{
     Controller, CorePower, LIMITS_ALWAYS, LIMITS_BATTERY, LIMITS_CURRENT, LIMITS_TEMPERATURE,
-    Level, Platform, Refused, SecureExit, StallsTerminated, State, Windows, ZAP_PAS,
+    Level, Platform, Refused, SecureExit, StallsTerminated, State, Windows, Work, ZAP_PAS,
 };
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use fault::{Capture, SmmuFault};
@@ -107,5 +120,7 @@ pub use queue::{
     Completion, Doorbell, Global, Outcome, PAGE, Pages, Queue, RING_WORDS, SPAN, Stream, Submitted,
     Table, words,
 };
-pub use sqe::Microcode;
+pub use rings::{RingPages, Rings, Switch};
+pub use sched::{Scheduler, SchedulerPages};
+pub use sqe::{Microcode, Record};
 pub use watchdog::{Patience, Verdict, Watchdog};
