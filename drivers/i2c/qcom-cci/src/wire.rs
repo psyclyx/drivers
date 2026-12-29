@@ -34,6 +34,8 @@ pub struct Revision(u32);
 impl Revision {
     /// The 1.2.9 controller has a smaller FIFO and lacks threshold support.
     pub const V1_2_9: u32 = 0x1002_0009;
+    /// The 1.10.0 controller has a 1024-word priority queue.
+    pub const V1_10_0: u32 = 0x100a_0000;
     /// The integrated sequencer encodes major in bits 31..28.
     pub const fn decode(raw: u32) -> core::result::Result<Self, Unsupported> {
         if raw >= Self::V1_2_9 && raw >> 28 <= 2 {
@@ -55,17 +57,33 @@ impl Revision {
     /// Size of a queue in words.
     #[must_use]
     pub const fn capacity(self, q: Queue) -> usize {
-        let n = match q {
-            Queue::Priority => 128,
-            Queue::Sync => 32,
-        };
-        if self.burst() { n } else { n / 2 }
+        match (q, self.0) {
+            (Queue::Priority, Self::V1_10_0) => 1024,
+            (Queue::Priority, Self::V1_2_9) => 64,
+            (Queue::Priority, _) => 128,
+            (Queue::Sync, Self::V1_2_9) => 16,
+            (Queue::Sync, _) => 32,
+        }
     }
     /// Largest read before a new address phase. Linux CCI_I2C_MAX_READ
-    /// and CCI_READ_MAX_V_1_2.
+    /// and CCI_READ_MAX_V_1_2. The 1.10.0 limit is the one of the OnePlus
+    /// SM8850 tree, which raises CCI_I2C_MAX_READ to 35840.
     #[must_use]
     pub const fn max_read(self) -> usize {
-        if self.burst() { 20480 } else { 14 }
+        match self.0 {
+            Self::V1_10_0 => 35840,
+            Self::V1_2_9 => 14,
+            _ => 20480,
+        }
+    }
+    /// Largest believable read FIFO level. The depth of 1.10.0 is not
+    /// published and Linux has no limit, so only the length bounds it.
+    pub(crate) const fn max_level(self) -> u32 {
+        if self.0 == Self::V1_10_0 {
+            u32::MAX
+        } else {
+            64
+        }
     }
 }
 

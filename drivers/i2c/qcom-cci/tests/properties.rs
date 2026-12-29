@@ -2,6 +2,9 @@
 use proptest::prelude::*;
 use qcom_cci::{Operation, Queue, Revision, Speed, Timing, wire};
 
+/// Short queues, the common sizes, and the long queue of CCI 1.10.0.
+const REVISIONS: [u32; 3] = [0x1002_0009, 0x2000_0000, 0x100a_0000];
+
 proptest! {
     #[test]
     fn packets_pack_exact_bytes(data in prop::collection::vec(any::<u8>(),0..16),more:bool){
@@ -26,9 +29,9 @@ proptest! {
     }
 
     #[test]
-    fn read_plan_keeps_tag_and_capacity(len:u16,prefix in 0..=5usize,small:bool){
-        let rev=Revision::decode(if small{Revision::V1_2_9}else{0x2000_0000}).unwrap();
-        let max=if small{14}else{20480};
+    fn read_plan_keeps_tag_and_capacity(len:u16,prefix in 0..=5usize,kind in 0..3usize){
+        let rev=Revision::decode(REVISIONS[kind]).unwrap();
+        let max=[14,20480,35840][kind];
         let plan=Operation::Read{prefix:&[0;5][..prefix],len:usize::from(len)}.plan(rev,19_200_000);
         prop_assert_eq!(plan.is_ok(),(1..=max).contains(&len)&&prefix<=3);
         if let Ok(p)=plan{
@@ -40,10 +43,10 @@ proptest! {
     }
 
     #[test]
-    fn write_plan_matches_sequencer(len in 0..=512usize,small:bool){
-        let rev=Revision::decode(if small{Revision::V1_2_9}else{0x2000_0000}).unwrap();
-        let bytes=&[1;512][..len];
-        let capacity=if small{64}else{128};
+    fn write_plan_matches_sequencer(len in 0..=4096usize,kind in 0..3usize){
+        let rev=Revision::decode(REVISIONS[kind]).unwrap();
+        let bytes=&[1;4096][..len];
+        let capacity=[64,128,1024][kind];
         let mut count=2;
         let mut valid=len>0;
         let mut chunks=bytes.chunks(11).peekable();

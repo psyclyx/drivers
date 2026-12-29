@@ -8,8 +8,10 @@ kernel services. Its only normal dependencies are `halos-hw` and
 ## Scope
 
 * Detect the CCI 1.2.9 short FIFO variant and the newer integrated
-  sequencer through major revision 2. Reset the shared controller, set
-  independent bus timings, mask and acknowledge both IRQ banks.
+  sequencer through major revision 2. CCI 1.10.0 (`Revision::V1_10_0`)
+  has a 1024-word priority queue and reads up to 35840 bytes. Reset the
+  shared controller, set independent bus timings, mask and acknowledge
+  both IRQ banks.
 * Send an I²C write or read, including a register-address write followed
   by a repeated START. Continue long writes without a STOP. Drain long
   reads over successive FIFO threshold interrupts.
@@ -29,6 +31,12 @@ kernel services. Its only normal dependencies are `halos-hw` and
 | `cam_cci_soc.c` | Master setup, global reset, FIFO threshold |
 | `cam_cci_core.c` | Combined read, write continuation, queue reports, waits and flush |
 | `cam_cci_dev.c` | Dual-bank interrupt handling and threshold rearming |
+
+The OnePlus 15 (SM8850) `camera-kernel` copy of `cam_cci` was compared
+with the SM4350 one. The registers and masks this crate uses, the reset
+values and the command words are the same. New are the 1.10.0 queue size
+and the queue threshold interrupts for streamed writes. The bus timings in
+the phone's device tree equal `Timing::linux` at 37.5 MHz.
 
 ## Layout and ownership
 
@@ -52,6 +60,8 @@ the generic `i2c::I2c` path.
    `Timing::linux` returns characterised standard and fast timings at
    both source rates, and fast-plus at 37.5 MHz. The caller chooses
    whether targets may stretch SCL and can provide its own counts.
+   `Timing::linux` allows stretching. The OnePlus 15 device tree turns it
+   off for standard, fast and fast-plus, so set `stretch` to false there.
 2. Call `Controller::new` then `start`. Use `port(Master::M0)` or
    `port(Master::M1)` with an I²C client. The adapter validates the entire
    message list, including explicit STOP boundaries, before loading RAM.
@@ -75,7 +85,7 @@ the generic `i2c::I2c` path.
 | Component | Tier | Evidence |
 | --- | --- | --- |
 | Wire arithmetic | T3 | Five properties plus five Kani harnesses for packet lanes, FIFO counts, status masks, timing fields and device delay rounding |
-| Controller and adapter | T2 | Sixteen scenarios over `halos-qcom-cci-model` and `halos-i2c-model`, including concurrent masters, 20 KiB reads, NACK, corrupt counts, dropped commands, timer conflicts, sequencer cancellation, halt and reset timeouts |
+| Controller and adapter | T2 | Seventeen scenarios over `halos-qcom-cci-model` and `halos-i2c-model`, including concurrent masters, 20 KiB reads, NACK, corrupt counts, dropped commands, timer conflicts, sequencer cancellation, halt and reset timeouts |
 | Audit and ownership | T2 | Three tests covering fence and sync audits, removal at every one of 401 accesses, and `Send` control futures |
 
 On x86-64 debug with `ZeroMmio` and `NopHal`, `start` uses 456 B,
@@ -90,7 +100,12 @@ Only seven-bit targets, fixed read lengths and zero to three prefix bytes
 are supported. More complex combined transactions require explicit STOP
 boundaries. Each write batch fits one hardware queue, with room for the
 continuation watermark and the report. Split longer register programs
-at legal transaction boundaries. GPIO event commands, ten-bit addressing
-and secure control are outside scope. The model checks packet handling
-and target bus events. There is no physical timing or trace-equivalence
-claim.
+at legal transaction boundaries. The SM8850 driver can also stream a write
+longer than the queue, refilled from the queue threshold interrupt
+(`cam_cci_data_queue_burst`). This crate returns `Invalid::Full` instead.
+The read FIFO depth of 1.10.0 is not published, so its level is bounded
+only by the words still expected. The device tree does not name the CCI
+revision of the OnePlus 15, which `start` reads from the hardware.
+GPIO event commands, ten-bit addressing and secure control are outside
+scope. The model checks packet handling and target bus events. There is no
+physical timing or trace-equivalence claim.

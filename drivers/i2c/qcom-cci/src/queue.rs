@@ -314,7 +314,8 @@ impl<M: Mmio> Controller<M> {
     fn drain(&mut self, m: Master, t: Transfer, output: &mut [u8], done: bool) -> Result<()> {
         let level = read(&self.regs, r::master(r::I2C_M0_READ_BUF_LEVEL, m))?;
         let remaining = read_words(t.receive) - t.drained;
-        if level > 64 || level > remaining || (done && level != remaining) {
+        let limit = self.running(m)?.max_level();
+        if level > limit || level > remaining || (done && level != remaining) {
             return Err(Fault::Fifo { remaining, level }.into());
         }
         let fifo = r::master(r::I2C_M0_READ_DATA, m);
