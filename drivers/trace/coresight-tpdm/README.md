@@ -27,13 +27,33 @@ with `sample` or emit a marker with `mark`. Stop before removing clocks.
 A failed start may leave earlier data sets active. Retry stop before
 releasing resources. Keep the program to restart after power loss.
 
-Eleven tests include T1 capability, edge and lane fields and T2
+## SM8850
+
+`Part::Second` (peripheral ID 0xf0e00) has discrete and continuous data
+sets only and no claim tags. Its MSR counts come from the firmware
+(`qcom,dsb-msrs-num`, `qcom,cmb-msrs-num`), so use
+`Controller::with_msrs`. `mark`, `sample` and the `Options` are refused.
+The reference is `drivers/hwtracing/coresight/coresight-tpdm.c` in the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850).
+
+## Checks
+
+Fourteen tests include T1 capability, edge and lane fields and T2
 counter rollover, saturation, APB snapshots, clock and MSR sequencing,
-partial launch, a 64-bit logical sample handed to a TPDA model and a
-510-access removal audit. The model accepts implementation-specific
+partial launch, a 64-bit logical sample handed to a TPDA model and
+removal audits of 510 accesses, 158 for the second part. The model accepts implementation-specific
 tenure shadow images and live signal levels from the test. It does
-not simulate the internal monitored hardware. Four T3 Kani harnesses
-check selectors and signal fields. A comparison with compiled kernel
+not simulate the internal monitored hardware. Five T3 Kani harnesses
+check selectors, signal fields and the parts. A comparison with compiled kernel
 code matched 16,384 discrete and 262,144 continuous control and
 timestamp register pairs. The WASI example compares shadow and live
-counts. All eleven tests passed under Miri. No control futures. Benchmarks compile without running.
+counts. The tests passed under Miri before the SM8850 additions.
+No control futures. Benchmarks compile without running.
+
+## Known gaps
+
+- Static monitors (`qcom,coresight-static-tpdm`) have no registers, only a
+  trace ID. The host reserves it.
+- Five nodes of the SM8850 have `qcom,hw-enable-check`. The host asks the
+  secure firmware whether they may be used.
+- The integration test registers are left out.

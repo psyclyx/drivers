@@ -1,19 +1,24 @@
 //! TPDM signals, counters and programmable data set limits.
-use coresight::TraceId;
+use coresight::{
+    TraceId,
+    regs::{CLAIMCLR, CLAIMSET},
+};
 use coresight_tpda::{Combined, Config, Controller as Aggregator, Format};
 use coresight_tpda_model::{Dataset, Model as Link};
 use coresight_tpdm::{
     Bank, Basic, Caps, Continuous, Controller, Counters, Datasets, Discrete, Fault, General,
-    Integration, Invalid, Lanes, Options, Program, Selector, State, Support, Tenure, Trigger,
-    Unsupported,
+    Integration, Invalid, Lanes, Msrs, Options, Part, Program, Selector, State, Support, Tenure,
+    Trigger, Unsupported,
     regs::{
-        TPDM_CLK_CTRL, TPDM_CMB_CR, TPDM_CMB_MSR, TPDM_CMB_XPR, TPDM_DSB_CA_SELECT, TPDM_DSB_CR,
-        TPDM_DSB_EDCR, TPDM_DSB_MSR, TPDM_DSB_TIER, TPDM_GPR_CR, TPDM_TC_TRIG_HI,
+        TPDM_CLK_CTRL, TPDM_CMB_CR, TPDM_CMB_MARKR, TPDM_CMB_MSR, TPDM_CMB_READCTL, TPDM_CMB_TIER,
+        TPDM_CMB_XPR, TPDM_DSB_CA_SELECT, TPDM_DSB_CR, TPDM_DSB_EDCR, TPDM_DSB_MSR, TPDM_DSB_TIER,
+        TPDM_GPR_CR, TPDM_TC_TRIG_HI,
     },
     wire,
 };
 use coresight_tpdm_model::{Fault as Event, Model, ModelConfig};
 use hw::AmbaId;
+use probe::query;
 use proptest::prelude::*;
 use sim::{DMA_BASE, Sim};
 
@@ -334,4 +339,151 @@ fn busy() {
     c.stop(&s).unwrap();
     assert_eq!(c.start(&s, &p), Err(Fault::Busy.into()));
     c.stop(&s).unwrap();
+}
+
+/// A monitor of SM8850: `arm,primecell-periphid = <0xf0e00>`, with the data
+/// sets in PIDR0. Claim tags read as set, since no driver touches them.
+fn second(sets: Datasets) -> Sim<Model> {
+    let mut cfg = ModelConfig::default();
+    cfg.management.pid = AmbaId(0x001f_0e00);
+    cfg.management.tags = 0xf;
+    Sim::new(Model::new(cfg.datasets(sets)), DMA_BASE)
+}
+const FIRMWARE: Integration = Integration {
+    identity: Some(AmbaId(0x000f_0e00)),
+    options: Options::NONE,
+};
+#[test]
+fn second_part() {
+    let s = second(Datasets::DSB | Datasets::CMB | Datasets::BC);
+    let mut c = Controller::new(s.mmio(), FIRMWARE)
+        .with_msrs(Msrs {
+            discrete: 16,
+            continuous: 7,
+        })
+        .unwrap();
+    let caps = c.identify().unwrap();
+    assert_eq!(caps.part, Part::Second);
+    assert_eq!(caps.datasets, Datasets::DSB | Datasets::CMB);
+    // Bits the driver does not own must survive.
+    s.with_device(|m, _| {
+        m.preset(TPDM_DSB_CR, 0x800);
+        m.preset(TPDM_CMB_CR, 0x304);
+    });
+    let mut d = Discrete {
+        cycle: 3,
+        byte: 5,
+        ..Discrete::default()
+    };
+    d.lines(0, 0, 1, true, false).unwrap();
+    d.msr[15] = 0xd5b;
+    let mut cmb = Continuous {
+        trace_mode: true,
+        all: true,
+        ..Continuous::default()
+    };
+    cmb.msr[6] = 0xcb;
+    let p = Program {
+        discrete: Some(&d),
+        continuous: Some(&cmb),
+        ..Program::default()
+    };
+    c.start(&s, &p).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.word(TPDM_DSB_CR), 0x800 | (3 << 9) | (5 << 2) | 1);
+        assert_eq!(m.word(TPDM_DSB_EDCR), 1);
+        assert_eq!(m.word(TPDM_DSB_MSR.at(15, 4)), 0xd5b);
+        assert_eq!(m.word(TPDM_CMB_CR), 0x307);
+        assert_eq!(m.word(TPDM_CMB_TIER), 6);
+        assert_eq!(m.word(TPDM_CMB_MSR.at(6, 4)), 0xcb);
+    });
+    assert_eq!(c.mark(&s, 1), Err(Unsupported::Register.into()));
+    assert_eq!(c.sample(&s, 0, false), Err(Unsupported::Register.into()));
+    c.stop(&s).unwrap();
+    s.with_device(|m, _| {
+        assert_eq!(m.word(TPDM_DSB_CR) & 1, 0);
+        assert_eq!(m.word(TPDM_CMB_CR) & 1, 0);
+        assert_eq!(m.block.tags(), 0xf);
+    });
+    let trace = s.trace();
+    let written = |o: usize| query::writes(&trace, o).count();
+    for (r, count) in [(TPDM_DSB_MSR, 16), (TPDM_CMB_MSR, 7)] {
+        for i in 0..32 {
+            assert_eq!(written(r.at(i, 4).offset), usize::from(i < count), "{i}");
+        }
+    }
+    for i in 0..8 {
+        assert_eq!(written(TPDM_DSB_CA_SELECT.at(i, 4).offset), 0);
+    }
+    for r in [CLAIMSET, CLAIMCLR, TPDM_CMB_MARKR, TPDM_CMB_READCTL] {
+        assert_eq!(written(r.offset), 0);
+        assert_eq!(query::reads(&trace, r.offset).count(), 0);
+    }
+}
+#[test]
+fn second_part_limits() {
+    let s = second(Datasets(0x7e));
+    let over = Msrs {
+        discrete: 33,
+        continuous: 0,
+    };
+    assert_eq!(
+        Controller::new(s.mmio(), FIRMWARE).with_msrs(over).err(),
+        Some(Invalid::Mode.into())
+    );
+    let mut c = Controller::new(s.mmio(), FIRMWARE);
+    let mut attempt = |discrete, continuous, basic| {
+        let r = c.start(
+            &s,
+            &Program {
+                discrete,
+                continuous,
+                basic,
+                ..Program::default()
+            },
+        );
+        c.stop(&s).unwrap();
+        r.map(|_| ())
+    };
+    let plain = Discrete::default();
+    let cmb = Continuous::default();
+    let basic = Basic::default();
+    // No register count in the firmware description means none exist.
+    let mut msr = plain;
+    msr.msr[0] = 1;
+    assert_eq!(
+        attempt(Some(&msr), None, None),
+        Err(Unsupported::Msr.into())
+    );
+    let mut select = plain;
+    select.select[7] = 1;
+    let test = Discrete { cycle: 4, ..plain };
+    for d in [&select, &test] {
+        assert_eq!(
+            attempt(Some(d), None, None),
+            Err(Unsupported::Register.into())
+        );
+    }
+    let cycle = Continuous { cycle: 1, ..cmb };
+    assert_eq!(
+        attempt(None, Some(&cycle), None),
+        Err(Unsupported::Register.into())
+    );
+    assert_eq!(
+        attempt(None, None, Some(&basic)),
+        Err(Unsupported::Dataset.into())
+    );
+    assert_eq!(attempt(Some(&plain), Some(&cmb), None), Ok(()));
+    let mut c = Controller::new(
+        s.mmio(),
+        Integration {
+            options: Options::CLOCK,
+            ..FIRMWARE
+        },
+    );
+    let p = Program {
+        discrete: Some(&plain),
+        ..Program::default()
+    };
+    assert_eq!(c.start(&s, &p), Err(Invalid::Mode.into()));
 }

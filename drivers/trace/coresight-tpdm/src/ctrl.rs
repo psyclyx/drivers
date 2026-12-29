@@ -1,7 +1,7 @@
 //! One TPDM, with a borrowed data set image.
 use crate::{
-    Basic, Caps, Continuous, Counters, Datasets, Discrete, Fault, Integration, Invalid, Options,
-    Program, Result, Support, Tenure, Unsupported,
+    Basic, Caps, Continuous, Counters, Datasets, Discrete, Fault, Integration, Invalid, Msrs,
+    Options, Part, Program, Result, Support, Tenure,
     error::access,
     regs::{
         APB, ENABLE, TPDM_BC_CNTENCLR, TPDM_BC_CNTENSET, TPDM_BC_CR, TPDM_BC_GANG,
@@ -47,6 +47,7 @@ hw::staged! {
 pub struct Controller<M> {
     pub(crate) block: Component<M>,
     integration: Integration,
+    msrs: Msrs,
     caps: Option<Caps>,
     datasets: Datasets,
     clock: bool,
@@ -58,11 +59,21 @@ impl<M: Mmio> Controller<M> {
         Self {
             block: Component::new(m),
             integration,
+            msrs: Msrs::default(),
             caps: None,
             datasets: Datasets::NONE,
             clock: false,
             state: State::Attached,
         }
+    }
+    /// Count of the mode-specific registers of a [`Part::Second`] monitor,
+    /// which has none by default. The first part ignores it.
+    pub fn with_msrs(mut self, msrs: Msrs) -> Result<Self> {
+        if !msrs.valid() {
+            return Err(Invalid::Mode.into());
+        }
+        self.msrs = msrs;
+        Ok(self)
     }
     /// Current lifecycle.
     pub const fn state(&self) -> State {
@@ -80,11 +91,12 @@ impl<M: Mmio> Controller<M> {
             Some(v) => v,
             None => AmbaId::identify(m)?,
         };
-        if !id.matches(0x0003_b968, 0x0003_ffff) {
-            return Err(Unsupported::Identity.into());
-        }
+        let part = Part::decode(id)?;
         let pid0 = read(m, PERIPH_ID).map_err(access)? as u8;
         let pid2 = read(m, PERIPH_ID.at(2, 4)).map_err(access)? as u8;
+        if part == Part::Second {
+            return Ok(Caps::second(pid0, pid2, self.msrs));
+        }
         let devid = read(m, DEVID).map_err(access)?;
         Ok(Caps::decode(pid0, pid2, devid))
     }
@@ -114,6 +126,9 @@ impl<M: Mmio> Controller<M> {
         let caps = self.identify()?;
         let options = self.integration.options;
         let selected = p.validate(caps, self.integration)?;
+        if caps.part == Part::Second {
+            self.block.exclusive().map_err(access)?;
+        }
         self.block.claim(h).map_err(access)?;
         let g = self.block.access(h).map_err(access)?;
         let m = g.regs();
@@ -306,17 +321,22 @@ fn discrete(m: &impl Mmio, caps: Caps, options: Options, d: &Discrete) -> Result
         m.write(TPDM_DSB_XPR.at(i, 4), d.trigger[i]);
         m.write(TPDM_DSB_XPMR.at(i, 4), d.trigger_mask[i]);
     }
-    bank(m, TPDM_DSB_CA_SELECT, &d.select);
+    let second = caps.part == Part::Second;
+    if !second {
+        bank(m, TPDM_DSB_CA_SELECT, &d.select);
+    }
+    let words = &d.msr[..usize::from(caps.msrs.discrete)];
     let ts = read(m, TPDM_DSB_TIER).map_err(access)?;
     checked(m, TPDM_DSB_TIER, d.timestamps(ts), 7).map_err(access)?;
     let late = options.contains(Options::DSB_LATE);
-    if caps.revision != 0 && !late {
-        bank(m, TPDM_DSB_MSR, &d.msr);
+    if !late {
+        bank(m, TPDM_DSB_MSR, words);
     }
     let cr = read(m, TPDM_DSB_CR).map_err(access)?;
-    start(m, TPDM_DSB_CR, d.control(cr)?, 0x1e7f)?;
-    if caps.revision != 0 && late {
-        bank(m, TPDM_DSB_MSR, &d.msr);
+    let mask = if second { 0x167f } else { 0x1e7f };
+    start(m, TPDM_DSB_CR, (d.control(cr)? & mask) | (cr & !mask), mask)?;
+    if late {
+        bank(m, TPDM_DSB_MSR, words);
     }
     Ok(())
 }
@@ -334,18 +354,18 @@ fn continuous(m: &impl Mmio, caps: Caps, options: Options, c: &Continuous) -> Re
     }
     let ts = read(m, TPDM_CMB_TIER).map_err(access)?;
     checked(m, TPDM_CMB_TIER, c.timestamps(ts), 7).map_err(access)?;
-    if caps.revision != 0 && (c.lanes.is_some() || !options.contains(Options::CMB_SKIP)) {
-        bank(m, TPDM_CMB_MSR, &c.msr);
+    if c.lanes.is_some() || !options.contains(Options::CMB_SKIP) {
+        bank(m, TPDM_CMB_MSR, &c.msr[..usize::from(caps.msrs.continuous)]);
     }
     let cr = read(m, TPDM_CMB_CR).map_err(access)?;
-    start(
-        m,
-        TPDM_CMB_CR,
-        c.control(cr)?,
-        if c.lanes.is_some() {
-            0x001f_ff07
-        } else {
-            0x307
-        },
-    )
+    let mut mask = if c.lanes.is_some() {
+        0x001f_ff07
+    } else {
+        0x307
+    };
+    if caps.part == Part::Second {
+        // linux: tpdm_enable_cmb of SM8850 leaves bits 2, 8 and 9 alone.
+        mask &= !0x304;
+    }
+    start(m, TPDM_CMB_CR, (c.control(cr)? & mask) | (cr & !mask), mask)
 }

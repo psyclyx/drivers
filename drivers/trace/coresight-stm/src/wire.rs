@@ -205,6 +205,38 @@ impl Metadata {
         bytes
     }
 }
+/// Producer of a version 0.3 record. linux: enum ost_entity_type in p_ost.c.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Producer<'a> {
+    /// Kernel trace events, preceded by the metadata without the task name.
+    Ftrace(&'a Metadata),
+    /// Diagnostic packets, which carry no metadata.
+    Diag,
+}
+
+impl Producer<'_> {
+    /// Entity number in the token.
+    #[must_use]
+    pub const fn entity(self) -> u8 {
+        match self {
+            Self::Ftrace(_) => 1,
+            Self::Diag => 0xee,
+        }
+    }
+    /// Data header, version 0.3 and magic 0x5953.
+    #[must_use]
+    pub fn bytes(self) -> Option<[u8; 24]> {
+        let Self::Ftrace(m) = self else {
+            return None;
+        };
+        let mut bytes = [0; 24];
+        bytes[..4].copy_from_slice(&[3, 0, 0x53, 0x59]);
+        bytes[4..8].copy_from_slice(&m.cpu.to_le_bytes());
+        bytes[8..16].copy_from_slice(&m.clock.to_le_bytes());
+        bytes[16..].copy_from_slice(&m.task.to_le_bytes());
+        Some(bytes)
+    }
+}
 /// linux: stm_trace_ost_header. Simple token with MIPI version 1.
 #[must_use]
 pub const fn header(entity: u8, protocol: u8) -> [u8; 4] {

@@ -19,12 +19,22 @@ interrupts. Bind one handle per connected line. Consume the reported
 status only in the same activation. After interrupt synchronization
 and suspend, release the claim and replay the image on resume.
 
-Nine tests include T1 dimension and nonaliasing properties, T2 removal
+The TGU of the SM8850 has seventeen words per priority group (`tgu-regs`).
+The driver accepts up to 24. The programming order in `coresight-tgu.c` of the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850) is the same,
+with the inclusive checks above corrected.
+
+Ten tests include T1 dimension and nonaliasing properties, T2 removal
 at 320 accesses, failed configuration and teardown, stale IRQs, ownership
 loss, power transitions and a trigger delivered to a CTI model. The
 model accepts logical matches from the fixture and reports comparator
 equality. It does not interpret SoC-specific input signals. All 256,896
-offsets across 2,304 shapes matched the compiled kernel address macros.
+offsets across 2,304 shapes with up to eight words matched the compiled kernel address macros.
 Three T3 Kani harnesses check shape, offsets and selector bounds. A WASI
 demo delivered a timer and counter status. No control futures. Criterion
-benchmarks compile without running. All nine tests passed under Miri. No hardware test.
+benchmarks compile without running. The tests passed under Miri before the SM8850 additions. No hardware test.
+
+## Known gaps
+
+`Controller` takes the claim tag. No Linux TGU driver does, and whether the
+SM8850 part implements the tag is not known.

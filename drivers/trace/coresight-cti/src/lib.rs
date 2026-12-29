@@ -48,6 +48,6 @@ pub mod regs;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
-pub use wire::{Caps, Direction, Drive, Routes, Status, Wiring};
+pub use wire::{Caps, Direction, Drive, Layout, Routes, Status, Wiring};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-cti";

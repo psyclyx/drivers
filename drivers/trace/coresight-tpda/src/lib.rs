@@ -47,6 +47,6 @@ pub mod regs;
 pub mod wire;
 pub use ctrl::{Controller, State};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
-pub use wire::{Combined, Config, Flush, Format, Mode, Status, Width};
+pub use wire::{Combined, Config, Flush, Format, Mode, Part, Status, Width};
 /// Diagnostic name.
 pub const DEVICE: &str = "coresight-tpda";

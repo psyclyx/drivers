@@ -25,6 +25,13 @@ quiescent link fails, retrying stop completes the claim cleanup without
 writing the route registers again. The host owns
 topology, authorization, clocks and power.
 
+On the SM8850, a node with `qcom,duplicate-funnel` names the registers of
+another funnel. Use one `Controller` with the ports of both. Replicators
+with `qcom,replicator-loses-context` need `suspend` and `resume` around a
+clock stop. The register sequences in `coresight-funnel.c` and
+`coresight-replicator.c` of the [SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850)
+match.
+
 Nine tests cover T1 register fields and path accounting, T2 arbitration,
 shared routes, count overflow, contention and power loss. Removal audits
 cover 122 funnel and 136 replicator accesses. All tests passed under

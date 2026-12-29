@@ -113,6 +113,47 @@ fn host_exclusive_platform() {
         0
     );
 }
+/// The claim registers of some Qualcomm components are never touched by
+/// Linux. A tag that reads as set there must not block the owner either.
+#[test]
+fn exclusive_component() {
+    use coresight::regs::{CLAIMCLR, CLAIMSET};
+    let h = Sim::new(Model::default(), DMA_BASE);
+    h.with_device(|d, _| d.inject(Inject::Tags(0xd)));
+    let mut c = Component::new(h.mmio());
+    assert_eq!(c.claim(&h), Err(Fault::Claimed(0xd).into()));
+    let before = h.trace().len();
+    c.exclusive().unwrap();
+    assert_eq!(c.verify(), Err(Invalid::Unclaimed.into()));
+    c.claim(&h).unwrap();
+    assert!(c.held() && c.confirmed());
+    assert_eq!(c.claim(&h), Err(Invalid::Held.into()));
+    assert_eq!(c.exclusive(), Err(Invalid::Held.into()));
+    {
+        let g = c.access(&h).unwrap();
+        g.verify().unwrap();
+        h.with_device(|d, _| assert!(!d.block.locked()));
+    }
+    c.release(&h).unwrap();
+    c.release(&h).unwrap();
+    assert!(!c.held());
+    h.with_device(|d, _| {
+        assert_eq!(d.block.tags(), 0xd);
+        assert!(d.block.locked());
+    });
+    let trace = &h.trace()[before..];
+    for r in [CLAIMSET, CLAIMCLR] {
+        assert_eq!(query::writes(trace, r.offset).count(), 0);
+        assert_eq!(query::reads(trace, r.offset).count(), 0);
+    }
+    h.with_device(|d, _| d.inject(Inject::StuckLock));
+    assert_eq!(c.claim(&h), Err(Fault::Locked.into()));
+    c.claim(&h).unwrap();
+    h.with_device(|d, _| d.vanish());
+    assert_eq!(c.verify(), Err(coresight::Error::Gone));
+    assert_eq!(c.release(&h), Err(coresight::Error::Gone));
+    assert!(c.held());
+}
 #[test]
 fn full_id_space() {
     let mut ids = Ids::default();

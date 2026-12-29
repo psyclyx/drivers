@@ -1,6 +1,6 @@
 //! Register ordering and surprise removal on every access boundary.
 use coresight::TraceId;
-use coresight_stm::{Config, Controller, Error, Events, Port, regs::MAP};
+use coresight_stm::{Config, Controller, Error, Events, Port, Producer, regs::MAP};
 use coresight_stm_model::{Model, STIMULUS};
 use hw::Window;
 use probe::{Faulty, Removal, audit};
@@ -22,6 +22,7 @@ fn run(plan: &Removal) -> (Sim<Model>, Result<(), Error>) {
             c.basic(Port::new(3), b"power on")?;
             c.ports(&s, 5)?;
             c.basic(Port::new(0), b"provision")?;
+            c.frame(Port::new(0), Producer::Diag, b"power off")?;
             c.stop(&s).await?;
             Ok(())
         })

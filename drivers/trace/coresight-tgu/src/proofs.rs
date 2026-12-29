@@ -1,7 +1,9 @@
 //! Trigger dimensions, programming addresses and selector bounds.
 use crate::{
     Limits, Program,
-    regs::{CONDITION_DECODE_STEP, CONDITION_SELECT_STEP, GROUPS, STRIDE, TIMER0_COMPARE_STEP},
+    regs::{
+        CONDITION_DECODE_STEP, CONDITION_SELECT_STEP, GROUPS, STRIDE, TIMER0_COMPARE_STEP, WORDS,
+    },
 };
 fn limits() -> Limits {
     Limits {
@@ -17,7 +19,7 @@ fn shape() {
     let l = limits();
     let want = (1..=8).contains(&l.steps)
         && (1..=4).contains(&l.conditions)
-        && (1..=8).contains(&l.registers)
+        && (1..=24).contains(&l.registers)
         && l.comparisons <= 8
         && l.lines <= 4;
     assert_eq!(l.valid(), want);
@@ -26,7 +28,8 @@ fn shape() {
 fn addresses() {
     let step = usize::from(kani::any::<u8>() & 7);
     let group = usize::from(kani::any::<u8>() & 3);
-    let index = usize::from(kani::any::<u8>() & 7);
+    let index = usize::from(kani::any::<u8>());
+    kani::assume(index < WORDS);
     let r = GROUPS[group].at(step, STRIDE).at(index, 4).offset;
     assert_eq!(r, 0x74 + step * 0x1d8 + group * 0x60 + index * 4);
     assert!(r < 0xf00);

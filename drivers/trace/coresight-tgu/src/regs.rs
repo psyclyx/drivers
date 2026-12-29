@@ -26,15 +26,17 @@ hw::regs! {
         /// Condition selection words.
         CONDITION_SELECT_STEP: u32 = 0x060, array(4,4), unordered;
         /// First input group.
-        GROUP0: u32 = 0x074, array(8,4), unordered;
+        GROUP0: u32 = 0x074, array(24,4), unordered;
         /// Second input group.
-        GROUP1: u32 = 0x0d4, array(8,4), unordered;
+        GROUP1: u32 = 0x0d4, array(24,4), unordered;
         /// Third input group.
-        GROUP2: u32 = 0x134, array(8,4), unordered;
+        GROUP2: u32 = 0x134, array(24,4), unordered;
         /// Fourth input group.
-        GROUP3: u32 = 0x194, array(8,4), unordered;
+        GROUP3: u32 = 0x194, array(24,4), unordered;
     }
 }
+/// Words between the starts of two groups, and so the most a group can hold.
+pub const WORDS: usize = 24;
 /// Distance between steps in bytes.
 pub const STRIDE: usize = 0x1d8;
 /// Maximum number of step or comparator slots within a 4 KiB aperture.

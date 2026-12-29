@@ -3,7 +3,7 @@ use crate::{
     Invalid, Result,
     regs::{
         CONDITION_DECODE_STEP, CONDITION_SELECT_STEP, COUNTER0_COMPARE_STEP, DEFAULT_DECODE,
-        GROUPS, SLOTS, STRIDE, TIMER0_COMPARE_STEP,
+        GROUPS, SLOTS, STRIDE, TIMER0_COMPARE_STEP, WORDS,
     },
 };
 use hw::Reg;
@@ -31,14 +31,14 @@ impl Limits {
             && self.conditions > 0
             && self.conditions <= 4
             && self.registers > 0
-            && self.registers <= 8
+            && self.registers as usize <= WORDS
             && self.comparisons as usize <= SLOTS
             && self.lines <= 4
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Step {
-    group: [[u32; 8]; 4],
+    group: [[u32; WORDS]; 4],
     decode: [u32; 4],
     select: [u32; 4],
 }
@@ -59,7 +59,7 @@ impl Program {
         Ok(Self {
             limits,
             step: [Step {
-                group: [[0; 8]; 4],
+                group: [[0; WORDS]; 4],
                 decode: [DEFAULT_DECODE; 4],
                 select: [0; 4],
             }; SLOTS],

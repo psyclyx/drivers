@@ -1,6 +1,6 @@
 //! STM control plane and write-only stimulus path.
 use crate::{
-    Caps, Config, Fault, Invalid, Metadata, Packet, Port, Result, Wait,
+    Caps, Config, Fault, Invalid, Metadata, Packet, Port, Producer, Result, Wait,
     error::access,
     regs::{
         BUSY, CONTROL, ENABLE, STMHEBSR, STMHEER, STMHEMCR, STMHETER, STMSPER, STMSPFEAT2R,
@@ -202,6 +202,33 @@ impl<M: Mmio, P: Mmio> Controller<M, P> {
         }
         self.ports
             .write8(port.offset(Packet::Flag { timestamped: false }), 0);
+        self.block.verify().map_err(access)
+    }
+    /// Write one record in version 0.3 of the format, for the decoders of
+    /// SM8850. linux: ost_write in drivers/hwtracing/stm/p_ost.c.
+    pub fn frame(&self, port: Port, producer: Producer<'_>, data: &[u8]) -> Result<()> {
+        self.check(port)?;
+        if data.is_empty() {
+            return Err(Invalid::Size.into());
+        }
+        let place = |marked| {
+            port.offset(Packet::Data {
+                timestamped: false,
+                marked,
+            })
+        };
+        let token = wire::header(producer.entity(), 0);
+        self.ports.write32(place(true), u32::from_le_bytes(token));
+        let metadata = producer.bytes();
+        for mut rest in [metadata.as_ref().map_or(&[][..], |b| &b[..]), data] {
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(wire::width(rest.len(), self.width));
+                emit(&self.ports, place(false), now);
+                rest = later;
+            }
+        }
+        self.ports
+            .write8(port.offset(Packet::Flag { timestamped: true }), 0);
         self.block.verify().map_err(access)
     }
     /// Send a Linux Open System Trace record. Uses a marked simple

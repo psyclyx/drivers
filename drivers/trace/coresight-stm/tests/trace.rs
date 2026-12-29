@@ -2,8 +2,8 @@
 use core::task::{Context, Waker};
 use coresight::TraceId;
 use coresight_stm::{
-    Caps, Config, Controller, Error, Events, Fault, Invalid, Metadata, Packet, Port, State, Timing,
-    Unsupported, Wait,
+    Caps, Config, Controller, Error, Events, Fault, Invalid, Metadata, Packet, Port, Producer,
+    State, Timing, Unsupported, Wait,
     regs::{STMHEER, STMHEMCR, STMSPER, STMTCSR},
     wire,
 };
@@ -141,6 +141,53 @@ fn headers() {
         assert_eq!(&raw[40..], b"0123456");
     });
     s.run(c.stop(&s)).unwrap();
+}
+/// Layout of ost_write in p_ost.c of SM8850: no task name, no metadata at all
+/// for the diagnostic entity, and a one-byte flag at the end.
+#[test]
+fn frames() {
+    for native64 in [false, true] {
+        let s = sink();
+        let cfg = Config {
+            native64,
+            ..config()
+        };
+        let mut c = Controller::new(s.mmio(), Window::new(s.mmio(), STIMULUS), cfg).unwrap();
+        let meta = Metadata {
+            cpu: 7,
+            clock: 0x1_0203_0405,
+            task: 0xbabe,
+            name: *b"never-in-record\0",
+        };
+        c.start(&s).unwrap();
+        for (producer, token, head) in [
+            (Producer::Ftrace(&meta), 0x0001_1010, 24),
+            (Producer::Diag, 0x00ee_1010, 0),
+        ] {
+            c.frame(Port::new(2), producer, b"0123456").unwrap();
+            let trace = s.with_device(|m, _| core::mem::take(&mut m.trace));
+            assert_eq!((trace[0].value, trace[0].width), (token, Width::W32));
+            assert_eq!(trace[0].packet, data(false, true));
+            let (last, body) = trace[1..].split_last().unwrap();
+            assert_eq!(last.packet, Packet::Flag { timestamped: true });
+            assert_eq!((last.width, last.value), (Width::W8, 0));
+            assert!(body.iter().all(|p| p.packet == data(false, false)));
+            let raw = payload(body);
+            assert_eq!(&raw[head..], b"0123456");
+            if head != 0 {
+                assert_eq!(
+                    &raw[..16],
+                    &[3, 0, 0x53, 0x59, 7, 0, 0, 0, 5, 4, 3, 2, 1, 0, 0, 0]
+                );
+                assert_eq!(&raw[16..24], &0xbabe_u64.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            c.frame(Port::new(2), Producer::Diag, &[]),
+            Err(Invalid::Size.into())
+        );
+        s.run(c.stop(&s)).unwrap();
+    }
 }
 #[test]
 fn events() {

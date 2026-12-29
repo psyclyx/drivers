@@ -35,6 +35,11 @@ fn check_tags(m: &impl Mmio, expected: u32) -> Result<()> {
     Ok(())
 }
 
+// Without tags only the disappearance of the component can be seen.
+fn present(m: &impl Mmio) -> Result<()> {
+    read(m, LSR).map(|_| ())
+}
+
 /// Verify the self-hosted tag from an interrupt handler with a cloned
 /// mapping. Only use while the owning [`Component`] holds a claim.
 pub fn verify_claim(m: &impl Mmio) -> Result<()> {
@@ -60,6 +65,8 @@ impl<M: Mmio, B: Barrier + ?Sized> ClaimPort for Registers<'_, M, B> {
 pub struct Component<M> {
     regs: M,
     claim: Claim,
+    tags: bool,
+    host: bool,
 }
 impl<M: Mmio> Component<M> {
     /// Attach without touching the register window.
@@ -67,7 +74,20 @@ impl<M: Mmio> Component<M> {
         Self {
             regs,
             claim: Claim::new(),
+            tags: true,
+            host: false,
         }
+    }
+    /// Own the component by its exclusive mapping alone, for a block whose
+    /// Linux driver never touches the claim registers. They may then be
+    /// absent, so this neither reads nor writes them. Call while no claim
+    /// is held.
+    pub fn exclusive(&mut self) -> Result<()> {
+        if self.held() {
+            return Err(Invalid::Held.into());
+        }
+        self.tags = false;
+        Ok(())
     }
     /// Mapping for identification and status reads.
     pub const fn regs(&self) -> &M {
@@ -75,13 +95,13 @@ impl<M: Mmio> Component<M> {
     }
     /// The local owner may still have a hardware claim.
     pub const fn held(&self) -> bool {
-        self.claim.held()
+        self.host || self.claim.held()
     }
     /// A claim was established and its release has yet to be written.
     /// After an ambiguous claim write, only [`Self::release`] can proceed.
     /// This local state never replaces the checks in [`Self::access`].
     pub const fn confirmed(&self) -> bool {
-        self.claim.confirmed()
+        self.host || self.claim.confirmed()
     }
     /// Claim an idle component. If an external agent races the claim,
     /// give back only the self-hosted bit.
@@ -89,11 +109,16 @@ impl<M: Mmio> Component<M> {
         if self.held() {
             return Err(Invalid::Held.into());
         }
+        if !self.tags {
+            drop(Access::open(&self.regs, h, None)?);
+            self.host = true;
+            return Ok(());
+        }
         let before = read(&self.regs, CLAIMCLR)?;
         if before != 0 {
             return Err(Fault::Claimed(before).into());
         }
-        let _g = Access::open(&self.regs, h, SELF_HOSTED)?;
+        let _g = Access::open(&self.regs, h, Some(SELF_HOSTED))?;
         self.claim.acquire(&mut Registers { m: &self.regs, h })
     }
     /// Check ownership without changing lock state.
@@ -101,12 +126,15 @@ impl<M: Mmio> Component<M> {
         if !self.held() {
             return Err(Invalid::Unclaimed.into());
         }
+        if self.host {
+            return present(&self.regs);
+        }
         self.claim.verify(read(&self.regs, CLAIMCLR)?)
     }
     /// Open a short programming window. Dropping the guard closes it.
     pub fn access<'a, B: Barrier + ?Sized>(&'a mut self, h: &'a B) -> Result<Access<'a, M, B>> {
         self.verify()?;
-        let g = Access::open(&self.regs, h, SELF_HOSTED)?;
+        let g = Access::open(&self.regs, h, self.tags.then_some(SELF_HOSTED))?;
         self.verify()?;
         Ok(g)
     }
@@ -116,10 +144,15 @@ impl<M: Mmio> Component<M> {
         if !self.held() {
             return Ok(());
         }
+        if self.host {
+            present(&self.regs)?;
+            self.host = false;
+            return Ok(());
+        }
         if !self.claim.needs_clear(read(&self.regs, CLAIMCLR)?)? {
             return Ok(());
         }
-        let _g = Access::open(&self.regs, h, SELF_HOSTED)?;
+        let _g = Access::open(&self.regs, h, Some(SELF_HOSTED))?;
         self.claim.release(&mut Registers { m: &self.regs, h })
     }
 }
@@ -129,7 +162,7 @@ impl<M: Mmio> Component<M> {
 pub struct Access<'a, M: Mmio, B: Barrier + ?Sized> {
     m: &'a M,
     h: &'a B,
-    expected: u32,
+    expected: Option<u32>,
 }
 impl<'a, M: Mmio, B: Barrier + ?Sized> Access<'a, M, B> {
     /// Open a host-exclusive platform window with a CoreSight software lock
@@ -141,11 +174,11 @@ impl<'a, M: Mmio, B: Barrier + ?Sized> Access<'a, M, B> {
         if tags != 0 {
             return Err(Fault::Claimed(tags).into());
         }
-        let g = Self::open(m, h, 0)?;
+        let g = Self::open(m, h, Some(0))?;
         g.verify()?;
         Ok(g)
     }
-    fn open(m: &'a M, h: &'a B, expected: u32) -> Result<Self> {
+    fn open(m: &'a M, h: &'a B, expected: Option<u32>) -> Result<Self> {
         m.write(LAR, ACCESS);
         h.fence(Fence::Full);
         let guard = Self { m, h, expected };
@@ -160,7 +193,10 @@ impl<'a, M: Mmio, B: Barrier + ?Sized> Access<'a, M, B> {
     }
     /// Confirm that ownership still holds after the control writes.
     pub fn verify(&self) -> Result<()> {
-        check_tags(self.m, self.expected)
+        match self.expected {
+            Some(tags) => check_tags(self.m, tags),
+            None => present(self.m),
+        }
     }
 }
 impl<M: Mmio, B: Barrier + ?Sized> Drop for Access<'_, M, B> {

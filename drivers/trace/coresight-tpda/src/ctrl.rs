@@ -1,6 +1,6 @@
 //! Reference-counted activation of a TPDA and its input formats.
 use crate::{
-    Config, Fault, Flush, Invalid, Mode, Result, Status, Unsupported,
+    Config, Fault, Flush, Invalid, Mode, Part, Result, Status, Unsupported,
     error::access,
     regs::{
         EN, FREQ_REQ, GLOBAL_FLUSH, PORT_FIELDS, SHARED, TPDA_CR, TPDA_FLUSH_CR, TPDA_FLUSH_ERR,
@@ -43,6 +43,7 @@ pub struct Controller<M> {
     cfg: Config,
     routes: Ports<32>,
     active: u32,
+    part: Part,
     state: State,
 }
 impl<M: Mmio> Controller<M> {
@@ -55,6 +56,7 @@ impl<M: Mmio> Controller<M> {
             cfg,
             routes,
             active: 0,
+            part: Part::First,
             state: State::Attached,
         })
     }
@@ -73,10 +75,10 @@ impl<M: Mmio> Controller<M> {
             Some(id) => id,
             None => AmbaId::identify(m)?,
         };
-        if !id.matches(0x0003_b969, 0x0003_ffff) {
-            return Err(Unsupported::Identity.into());
-        }
-        if !wire::authorized(read(m, AUTHSTATUS).map_err(access)?) {
+        // linux: only the driver of the first part reads AUTHSTATUS.
+        if Part::decode(id)? == Part::First
+            && !wire::authorized(read(m, AUTHSTATUS).map_err(access)?)
+        {
             return Err(Unsupported::Access.into());
         }
         Ok(id)
@@ -98,7 +100,11 @@ impl<M: Mmio> Controller<M> {
     fn activate(&mut self, h: &(impl Barrier + Diag + ?Sized)) -> Result<()> {
         enter(h, &mut self.state, State::Starting);
         let result = (|| {
-            self.identify()?;
+            self.part = Part::decode(self.identify()?)?;
+            self.cfg.check(self.part)?;
+            if self.part == Part::Second {
+                self.block.exclusive().map_err(access)?;
+            }
             self.block.claim(h).map_err(access)?;
             let m = self.block.regs();
             for port in 0..32 {
@@ -164,7 +170,10 @@ impl<M: Mmio> Controller<M> {
         } else if shared != current {
             return Err(Fault::Context.into());
         }
-        let value = format.control(old, false);
+        let value = match self.part {
+            Part::First => format.control(old, false),
+            Part::Second => format.sizes(old, false),
+        };
         checked(m, r, value, PORT_FIELDS).map_err(access)?;
         // A dropped readback after the enable write still requires a close.
         self.active |= 1 << port;
@@ -173,6 +182,9 @@ impl<M: Mmio> Controller<M> {
             // linux: __tpda_enable_post_port.
             let sync = read(m, TPDA_SYNCR).map_err(access)?;
             checked(m, TPDA_SYNCR, (sync & !0x1000) | 0xfff, 0x1fff).map_err(access)?;
+            if self.part == Part::Second {
+                return g.verify().map_err(access);
+            }
             m.write(TPDA_FREQREQ_VAL, self.cfg.frequency.unwrap_or(0));
             let request = if self.cfg.frequency.is_some() {
                 FREQ_REQ
