@@ -20,7 +20,7 @@
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
 //! | attach | `new` | qcom_glink_native_probe |
-//! | configure | `start_smem`, `start_rpm` | qcom_glink_smem_register, glink_rpm_probe |
+//! | configure | `start_smem`, `start_spss`, `start_rpm` | qcom_glink_smem_register, qcom_glink_spss_register, glink_rpm_probe |
 //! | handoff | `discover`, `request`, `connect` | qcom_glink_create_local |
 //! | run | `pump`, `port` | qcom_glink_native_intr, __qcom_glink_send |
 //! | stop | `close`, `stop` | qcom_glink_send_close_req |

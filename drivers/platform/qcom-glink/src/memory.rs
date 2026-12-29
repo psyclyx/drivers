@@ -1,8 +1,8 @@
 //! Storage for native FIFOs. linux: qcom_glink_smem.c and
-//! qcom_glink_rpm.c. SMEM is coherent DRAM, RPM uses aligned MMIO.
+//! qcom_glink_rpm.c, and qcom_glink_spss.c of SM8850. SMEM is coherent DRAM, RPM uses aligned MMIO.
 //! Neither transport owns the IPCC interrupt line.
-use crate::{Error, Fault, Invalid, Result, error::smem, fifo::Pipe, regs::RAM};
-use hw::{DmaBuffer, Hal, Mmio};
+use crate::{Error, Fault, Invalid, Result, error::smem, fifo::Pipe, regs};
+use hw::{Barrier, DmaBuffer, Fence, Hal, Mmio};
 use qcom_smem::{Controller as Smem, Item, Target};
 /// SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR.
 pub const DESCRIPTORS: u16 = 478;
@@ -12,6 +12,12 @@ pub const TX_FIFO: u16 = 479;
 pub const RX_FIFO: u16 = 480;
 /// Descriptor area includes four reserved dwords.
 pub const DESCRIPTOR_SIZE: usize = 32;
+/// Each FIFO of the secure processor. linux: SPSS_TX_FIFO_SIZE
+pub const SPSS_FIFO: usize = 2048;
+/// Tail, head and length of both, in front. linux: glink_spss_cfg
+pub const SPSS_HEADER: usize = 24;
+/// The one item with both FIFOs of the secure processor.
+pub const SPSS_SIZE: usize = SPSS_HEADER + 2 * SPSS_FIFO;
 /// linux: glink_rpm_parse_toc.
 pub const TOC_SIZE: usize = 256;
 /// RPM transport directory magic.
@@ -140,11 +146,14 @@ impl<M: Mmio> Memory for Rpm<M> {
         self.check(i, b.len());
         let (full, last) = b.as_chunks_mut::<4>();
         for (n, dst) in full.iter_mut().enumerate() {
-            *dst = self.m.read(RAM.at(i / 4 + n, 4)).to_le_bytes();
+            *dst = self.m.read(regs::RAM.at(i / 4 + n, 4)).to_le_bytes();
         }
         if !last.is_empty() {
             last.copy_from_slice(
-                &self.m.read(RAM.at(i / 4 + full.len(), 4)).to_le_bytes()[..last.len()],
+                &self
+                    .m
+                    .read(regs::RAM.at(i / 4 + full.len(), 4))
+                    .to_le_bytes()[..last.len()],
             );
         }
     }
@@ -152,25 +161,26 @@ impl<M: Mmio> Memory for Rpm<M> {
         self.check(i, b.len());
         let (full, last) = b.as_chunks::<4>();
         for (n, src) in full.iter().enumerate() {
-            self.m.write(RAM.at(i / 4 + n, 4), u32::from_le_bytes(*src));
+            self.m
+                .write(regs::RAM.at(i / 4 + n, 4), u32::from_le_bytes(*src));
         }
         if !last.is_empty() {
             // GLINK padding is zero up through the next word boundary.
             let mut v = [0; 4];
             v[..last.len()].copy_from_slice(last);
             self.m
-                .write(RAM.at(i / 4 + full.len(), 4), u32::from_le_bytes(v));
+                .write(regs::RAM.at(i / 4 + full.len(), 4), u32::from_le_bytes(v));
         }
     }
     #[inline]
     fn word(&self, i: usize) -> u32 {
         self.check(i, 4);
-        self.m.read(RAM.at(i / 4, 4))
+        self.m.read(regs::RAM.at(i / 4, 4))
     }
     #[inline]
     fn put(&mut self, i: usize, v: u32) {
         self.check(i, 4);
-        self.m.write(RAM.at(i / 4, 4), v);
+        self.m.write(regs::RAM.at(i / 4, 4), v);
     }
 }
 /// Discovered mapping and cursor locations.
@@ -224,6 +234,69 @@ impl Mapping {
             }),
             len,
         })
+    }
+    /// The secure processor takes a single item with both FIFOs in it.
+    /// linux: qcom_glink_spss_register
+    pub(crate) async fn spss<M: Mmio, B: DmaBuffer>(
+        h: &(impl Hal + ?Sized),
+        sm: &mut Smem<M, B>,
+        target: Target,
+    ) -> Result<Self> {
+        let item = sm
+            .ensure(h, target, DESCRIPTORS, SPSS_SIZE)
+            .await
+            .map_err(smem)?;
+        if item.len() != SPSS_SIZE {
+            return Err(BAD);
+        }
+        let start = item.offset();
+        let data = start + SPSS_HEADER;
+        Ok(Self {
+            tx: Pipe::shared(start, data, SPSS_FIFO)?,
+            rx: Some(Pipe::shared(start + 12, data + SPSS_FIFO, SPSS_FIFO)?),
+            smem: Some(Shared {
+                desc: item,
+                tx: item,
+                target,
+            }),
+            len: sm.memory().map_err(smem)?.len(),
+        })
+    }
+    /// Say where the FIFOs of the secure processor are.
+    pub(crate) fn place<N: Mmio>(
+        &self,
+        h: &(impl Barrier + ?Sized),
+        mem: &mut impl Memory,
+        at: &N,
+    ) -> Result<()> {
+        let item = self.smem.ok_or(BAD)?.desc;
+        for pipe in [Some(self.tx), self.rx].into_iter().flatten() {
+            mem.put(pipe.tail + 8, pipe.len as u32);
+        }
+        self.reset(mem);
+        h.fence(Fence::DmaWrite);
+        at.write(regs::ADDR, item.bus_addr().0);
+        at.write(regs::SIZE, item.len() as u32);
+        Ok(())
+    }
+    /// Every position of a secure processor that has gone.
+    /// linux: qcom_glink_spss_unregister
+    pub(crate) async fn rewind_spss<M: Mmio, B: DmaBuffer>(
+        h: &(impl Hal + ?Sized),
+        sm: &mut Smem<M, B>,
+        target: Target,
+    ) -> Result<()> {
+        let Some(item) = sm.get(h, target, DESCRIPTORS).await.map_err(smem)? else {
+            return Ok(());
+        };
+        if item.len() != SPSS_SIZE || !item.offset().is_multiple_of(4) {
+            return Err(BAD);
+        }
+        let mem = sm.memory().map_err(smem)?;
+        for word in [0, 4, 12, 16] {
+            Memory::put(mem, item.offset() + word, 0);
+        }
+        Ok(())
     }
     /// Both of our positions at the start, if there are any.
     pub(crate) async fn rewind<M: Mmio, B: DmaBuffer>(

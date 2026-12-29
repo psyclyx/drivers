@@ -11,9 +11,11 @@ use qcom_ipcc::{Route, regs::SEND_ID};
 use qcom_smem::Item;
 pub use qcom_smem_model::firmware;
 pub use shared::Shared;
-use sim::{Ctx, Device, Presence, Width};
+use sim::{Ctx, DMA_BASE, Device, Presence, Width};
 /// Fixture offset of the RPM aperture.
 pub const RPM_BASE: usize = 4096;
+/// Fixture offset of the location registers of a secure processor.
+pub const SPSS_BASE: usize = 0x8_0000;
 /// Injected transport behavior.
 #[derive(Debug, Clone, Copy)]
 pub enum Fault {
@@ -38,6 +40,7 @@ pub struct Model {
     rings: Option<(Ring, Ring)>,
     shared: Option<BusAddr>,
     route: Option<Route>,
+    location: u64,
 }
 impl Model {
     /// Construct without a bound mapping.
@@ -51,6 +54,7 @@ impl Model {
             rings: None,
             shared: None,
             route: None,
+            location: 0,
         }
     }
     /// Reset behavior.
@@ -80,6 +84,29 @@ impl Model {
             },
         ));
         self.shared = Some(base);
+    }
+    /// A secure processor finds both rings through its registers, and their
+    /// sizes in front of them.
+    fn bind_spss(&mut self, cx: &mut Ctx, size: usize) {
+        let start = (self.location - DMA_BASE.0) as usize;
+        let ram = cx.bus().region(DMA_BASE);
+        let word = |i| u32::from_le_bytes(ram[start + i..start + i + 4].try_into().unwrap());
+        assert_eq!([0, 4, 12, 16].map(word), [0; 4]);
+        let (tx, rx) = (word(8) as usize, word(20) as usize);
+        assert_eq!(size, 24 + tx + rx);
+        self.rings = Some((
+            Ring {
+                tail: start,
+                data: start + 24,
+                len: tx,
+            },
+            Ring {
+                tail: start + 12,
+                data: start + 24 + tx,
+                len: rx,
+            },
+        ));
+        self.shared = Some(DMA_BASE);
     }
     /// Create an RPM directory in the last 256 bytes of the window.
     pub fn bind_rpm(&mut self, capacity: usize) -> usize {
@@ -172,6 +199,11 @@ impl Device for Model {
                 self.service(cx);
             }
             return;
+        }
+        match (o, w) {
+            (SPSS_BASE, Width::W64) => return self.location = v,
+            (o, Width::W32) if o == SPSS_BASE + 8 => return self.bind_spss(cx, v as usize),
+            _ => (),
         }
         assert_eq!(w, Width::W32);
         let i = o - RPM_BASE;
