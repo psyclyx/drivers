@@ -93,9 +93,9 @@ endpoint and counter when retrying.
 
 ## Verification
 
-All 39 tests passed natively and under Miri with four cases per property.
+All 40 tests passed natively and under Miri with four cases per property.
 
-Nine endpoint tests cover datagram peer identity, backpressure, short
+Ten endpoint tests cover datagram peer identity, backpressure, short
 buffers, removal, boot identity, overflow, interrupted RPCs,
 arbitrary ring spans and Send futures. Both wait futures are
 304 bytes on a debug x86-64 build. Two T3 Kani harnesses prove boot

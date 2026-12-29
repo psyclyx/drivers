@@ -1,7 +1,8 @@
 //! Threshold conversions, asynchronous sequencing and reconnects.
 mod common;
 use common::{CONFIG, SAMPLE, TRIPS, client, cooling, ignore, millidegrees, sensors, world};
-use hw::{NopHal, time::us};
+use hw::{Kind, NopHal, time::us};
+use ipc::Packet;
 use ipc_model::Queue;
 use proptest::prelude::*;
 use qcom_qmi_thermal::{
@@ -73,6 +74,32 @@ fn version_two_lists_pages_and_has_millidegrees() {
     assert_eq!(seen, [Notice::Temperature(96, crossed, Some(Trip::High))]);
     s.run(c.release(&mut m, &s, &mut ignore)).unwrap();
     c.stop(&s).unwrap();
+}
+/// A peer that takes most of the time allowed for each reply.
+struct Slow(Model, u32);
+impl Packet for Slow {
+    type Error = Kind;
+    fn try_send(&mut self, bytes: &[u8]) -> Result<bool, Kind> {
+        self.1 = 40;
+        self.0.try_send(bytes)
+    }
+    fn try_recv(&mut self, dst: &mut [u8]) -> Result<Option<usize>, Kind> {
+        if self.1 > 0 {
+            self.1 -= 1;
+            return Ok(None);
+        }
+        self.0.try_recv(dst)
+    }
+}
+#[test]
+fn each_page_has_the_whole_timeout() {
+    let s = world();
+    let mut devices = [Device::EMPTY; 2];
+    let mut c = client(&mut devices, Service::SensorV2);
+    let mut p = Slow(millidegrees(), 0);
+    let start = s.now();
+    assert_eq!(s.run(c.start(&mut p, &s)), Ok(2));
+    assert!(s.now().since(start) > CONFIG.timeout.limit);
 }
 #[test]
 fn version_two_without_room_or_sensors() {

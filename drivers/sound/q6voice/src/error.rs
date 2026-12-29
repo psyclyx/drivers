@@ -78,8 +78,5 @@ pub(crate) fn payload(e: q6::Error) -> Error {
     Error::Device(Fault::Payload(e))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }

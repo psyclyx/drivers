@@ -79,8 +79,5 @@ pub(crate) fn header(e: apr::Error) -> Error {
     Error::Invalid(Invalid::Header(e))
 }
 pub(crate) fn transport(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    ipc::translate(e, Fault::Transport)
 }
