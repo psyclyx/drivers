@@ -35,6 +35,7 @@ fn bcd_roundtrip() {
 /// it, for every day from before year 0 to after 9999 (the widest range
 /// any RTC represents: `RTC_TIMESTAMP_BEGIN_0000..END_9999`).
 #[kani::proof]
+#[kani::solver(kissat)]
 fn civil_days_roundtrip() {
     let z: i64 = kani::any();
     kani::assume(z > -800_000 && z < 3_000_000);
@@ -46,6 +47,7 @@ fn civil_days_roundtrip() {
 
 /// Every valid civil date maps to a day count that maps back to it.
 #[kani::proof]
+#[kani::solver(kissat)]
 fn days_civil_roundtrip() {
     let y: i32 = kani::any();
     let m: u8 = kani::any();
