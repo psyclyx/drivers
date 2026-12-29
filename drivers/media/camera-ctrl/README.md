@@ -273,11 +273,15 @@ It shares the loader with `actuator::sem1215`. The application is 48 KiB
 instead of 32, registers are read a byte at a time, and the checksum is
 not read back, because the published driver never does so.
 
-**The part is not certain.** On the OnePlus 15 the only thing that names
-it is a line that is commented out, `ois,name="sem1217s"` on `ois_tele`
-in `infiniti-camera-sensor-mtp-T0.dtsi`. The live node says no more than
-`qcom,ois`. The main camera's node has `"bu63169";//??` in the same place
-and no source, so nothing here drives that one.
+**The OnePlus 15 probably does not have this chip.** The only thing that
+names it there is a commented-out line, `ois,name="sem1217s"` on
+`ois_tele` in `infiniti-camera-sensor-mtp-T0.dtsi`. The sensor
+configuration of the stock system (`infiniti_qrd_ois_system.json`,
+CPH2745_17.0.2.301) names `akm7323` for the telephoto camera and
+`dw9828c` for the main one, on buses of the sensor DSP, which runs the
+stabilization. The live `qcom,ois` nodes carry supplies and no name. The
+kernel sources have no driver for either chip, and neither has this
+crate. Use `sem1217` only on a board known to carry the part.
 
 **The chip has no published identity register.** Linux compares only the
 version of the application with its image, and so does this driver. Until
