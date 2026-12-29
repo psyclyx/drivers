@@ -48,6 +48,12 @@ covers register packing and resumption.
 
 ## Known gaps
 
+Compared for SM8850 with [qcom_scm-smc.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/firmware/qcom/qcom_scm-smc.c).
+Status 2 and 3 (sleep on and wake a wait queue) belong to `qcom,scm-v1.1`
+firmware, which takes several calls at once. The SM8850 phone has plain
+`qcom,scm`, so they are not handled and would surface as
+`Fault::Firmware`.
+
 The model consumes extended arguments and validates reentry. It cannot
 verify target firmware behavior or the kernel's exception entry.
 Legacy pre-SMCCC firmware and virtualized HAB conduits are outside this
