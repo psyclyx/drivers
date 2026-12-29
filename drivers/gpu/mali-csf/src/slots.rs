@@ -49,7 +49,7 @@ pub(crate) enum Acquire {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(crate) enum State {
     Vacant,
     Claimed,
     Live,
@@ -301,12 +301,63 @@ impl Slots<2> {
         let clears = |e: &Entry, other: &Entry| {
             e.state != Retiring || !matches!(other.state, Vacant | Retiring)
         };
-        (a.state == Vacant || b.state == Vacant || a.owner != b.owner)
+        self.one_each()
             && (a.pins, b.pins) == (pins(0), pins(1))
             && live(a)
             && live(b)
             && clears(a, b)
             && clears(b, a)
+    }
+
+    /// No owner has two slots.
+    pub(crate) fn one_each(&self) -> bool {
+        let [a, b] = &self.entries;
+        a.state == State::Vacant || b.state == State::Vacant || a.owner != b.owner
+    }
+
+    /// What holds between any steps of any caller: no owner has two slots
+    /// that are, or are about to be, programmed for it, and only a slot that
+    /// was programmed is pinned.
+    pub(crate) fn sound(&self) -> bool {
+        use State::{Claimed, Live, Retiring};
+        let [a, b] = &self.entries;
+        let used = |e: &Entry| matches!(e.state, Claimed | Live);
+        let pins = |e: &Entry| e.pins == 0 || matches!(e.state, Live | Retiring);
+        !(used(a) && used(b) && a.owner == b.owner) && pins(a) && pins(b)
+    }
+
+    /// Is `owner` in a slot that is to be cleared?
+    pub(crate) fn retiring(&self, owner: u64) -> bool {
+        let e = |e: &Entry| e.state == State::Retiring && e.owner == owner;
+        e(&self.entries[0]) || e(&self.entries[1])
+    }
+
+    /// State, owner and pins of a slot, if `slot` is current.
+    pub(crate) fn seen(&self, slot: Slot) -> Option<(State, u64, u32)> {
+        let e = &self.entries[usize::from(slot.index)];
+        (e.generation == slot.generation).then_some((e.state, e.owner, e.pins))
+    }
+
+    /// Is the slot at `index` as it was in `old`?
+    pub(crate) fn same(&self, old: &Self, index: u8) -> bool {
+        let e = |s: &Self| {
+            let e = s.entries[usize::from(index)];
+            (e.state, e.owner, e.pins, e.generation, e.used)
+        };
+        e(self) == e(old)
+    }
+}
+
+#[cfg(kani)]
+impl Slot {
+    /// One of two slots, now or from any time before.
+    pub(crate) fn any() -> Self {
+        let index = kani::any();
+        kani::assume(index < 2);
+        Self {
+            index,
+            generation: kani::any(),
+        }
     }
 }
 

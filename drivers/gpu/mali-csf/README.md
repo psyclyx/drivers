@@ -160,7 +160,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
   Reads of page tables are left out: only the CPU writes them.
 * **Random** (`tests/random.rs`): groups, faults, waits, heaps, power cycles and
   resets at once. 64 cases per run; 5,000 were run once, and as many hostile streams.
-* **Kani**: 16 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
+* **Kani**: 17 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
 * **Miri**: the 39 unit tests are clean (`MIRIFLAGS=-Zmiri-disable-isolation
   PROPTEST_CASES=4 miri test -p halos-mali-csf --lib`). The scenarios were not run
   under it.
@@ -290,5 +290,11 @@ bound. Keep DVFS at a low fixed step and do not suspend until the end works.
 * Page faults are only heard through the MMU interrupt. It is a level, so it is
   not lost, but if the line is dead the group runs into its progress timeout or
   the caller's deadline instead.
+* A space whose slot was retired by a fault can get a second slot if a group in it
+  runs again before the first is cleared. `Mmu::unmap` then flushes only the
+  lower of the two, and the GPU may keep using the pages. Nothing stops this if the
+  group was detached between the two halves of the interrupt: no report names the
+  space then. Until it is fixed, do not attach a group to a space again after a
+  page fault.
 * Above 8 group slots in use, two groups can share a priority for a moment during
   a rotation, as in Linux.
