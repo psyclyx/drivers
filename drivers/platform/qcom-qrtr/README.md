@@ -3,7 +3,10 @@
 QRTR end node for a Qualcomm IPCRTR message channel. See
 [net/qrtr](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/net/qrtr)
 and the QMI name service integration in `drivers/soc/qcom/qmi_interface.c`
-at that revision.
+at that revision. The same files of the OnePlus SM8850 tree
+(Linux 6.12) have the same frames, credit window and commands. There a
+remote processor can bridge others, so the peer also announces servers of
+other nodes. They are kept and used like its own, and go with its BYE.
 
 ## Integration
 
@@ -35,7 +38,7 @@ single-edge endpoint. The host is responsible for routing between edges.
 Native tests cover compact and v1 framing, initial announcements, QMI
 exchange through modeled GLINK, SMEM and IPCC, multiple peers, full
 queues, retry, per-destination credit, processor departure, stale boot rejection, malformed
-packets and shutdown. Property tests compare registrations against an
+packets, bridged nodes and shutdown. Property tests compare registrations against an
 ordered map. Kani checks flow arithmetic. The WASI demo exercises
 discovery through shutdown. Criterion covers credit and packet parsing.
 Client tests can use `qcom_qrtr_model::fixture::batch` for multiple
