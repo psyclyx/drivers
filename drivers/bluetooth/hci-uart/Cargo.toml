@@ -1,6 +1,6 @@
 [package]
 name = "halos-hci-uart"
-description = "Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990 bring-up"
+description = "Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990, WCN7850 and WCN786x bring-up"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -35,6 +35,11 @@ exynos-pinctrl-model.workspace = true
 qcom-geni-model.workspace = true
 exynos-usi.workspace = true
 exynos-usi-model.workspace = true
+qcom-wcn-power.workspace = true
+qcom-wcn-power-model.workspace = true
+btfm-swr.workspace = true
+btfm-swr-model.workspace = true
+soundwire.workspace = true
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]

@@ -29,13 +29,13 @@ pub const WLAN: [Rail; 7] = [
     wlan(1_328_000, 1_340_000, None),
     wlan(892_000, 1_000_000, None),
 ];
-/// Bluetooth supplies: vdd18-aon, vdd12-io, ant-ldo, dig, aon, rfa0p75,
-/// rfa1p8, rfa1p25. The ninth, wlan-aon, is voted only in the lost-phone
-/// beacon mode, which this crate leaves out.
-pub const BLUETOOTH: [Rail; 8] = [
+/// Bluetooth supplies: vdd18-aon, vdd12-io, dig, aon, rfa0p75, rfa1p8,
+/// rfa1p25. The node gives ant-ldo a voltage but no supply, so btpower
+/// skips it. wlan-aon is voted only in the lost-phone beacon mode, which
+/// this crate leaves out.
+pub const BLUETOOTH: [Rail; 7] = [
     bluetooth(1_800_000, 1_800_000, 30_000),
     bluetooth(1_200_000, 1_200_000, 30_000),
-    bluetooth(1_800_000, 1_860_000, 0),
     bluetooth(892_000, 1_036_000, 0),
     bluetooth(892_000, 1_036_000, 0),
     bluetooth(892_000, 1_036_000, 0),

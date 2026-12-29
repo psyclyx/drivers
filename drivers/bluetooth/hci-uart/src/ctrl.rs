@@ -6,6 +6,7 @@ use crate::{
     Error, Fault, Invalid, Result, Wait, bcm,
     error::serial,
     ibs,
+    qca::Chip,
     transport::{Power, Queue},
     wire::{Decoder, Frame, Protocol, qca::Version},
 };
@@ -44,6 +45,10 @@ pub struct Timeouts {
     /// Silence from a WCN3990 before its baud changes. Every setup command
     /// is answered by a vendor event and a completion after it.
     pub quiet: Duration,
+    /// WCN7850 pause between patch and NVM.
+    pub nvm: Duration,
+    /// WCN7850 pause between the shutdown command and power-off.
+    pub shutdown: Duration,
     /// Broadcom mini-driver startup.
     pub mini: Duration,
     /// Broadcom PatchRAM activation.
@@ -68,6 +73,8 @@ impl Timeouts {
         ibs_idle: ms(2000),
         speed_change: ms(1),
         quiet: ms(5),
+        nvm: ms(10),
+        shutdown: ms(8),
         mini: ms(50),
         patch: ms(250),
         reset: ms(100),
@@ -89,7 +96,9 @@ impl Retries {
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     /// Initial line for plain H:4 or Broadcom setup. WCN3990 has a
-    /// fixed boot line.
+    /// fixed boot line. The later Qualcomm radios take the handshake
+    /// from here and ignore the baud. Use [`uart::Flow::Ready`] if RTS and
+    /// CTS are not wired.
     pub line: Line,
     /// Deadlines and settle intervals.
     pub timeouts: Timeouts,
@@ -123,6 +132,8 @@ pub enum Identity {
     Broadcom(bcm::Identity),
     /// Qualcomm WCN3990.
     Qca(Version),
+    /// Qualcomm WCN7850 or WCN786x.
+    Wcn(Chip, Version),
 }
 /// Information for the host stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +396,7 @@ impl<'a> Controller<'a> {
         expected: Reply,
     ) -> Result<&[u8]> {
         let (label, bound) = match expected {
-            Reply::Complete(_) => (Wait::Command, self.cfg.timeouts.command),
+            Reply::Complete(_) | Reply::Edl(_) => (Wait::Command, self.cfg.timeouts.command),
             Reply::Vendor(_) => (Wait::Vendor, self.cfg.timeouts.command),
             Reply::Speed => (Wait::Speed, self.cfg.timeouts.speed),
         };
@@ -425,9 +436,19 @@ impl<'a> Controller<'a> {
                 if status != 0 {
                     return Err(Fault::Status(status).into());
                 }
-                Ok(matches!(expected, Reply::Complete(_)).then_some((frame, 5)))
+                Ok(match expected {
+                    Reply::Complete(_) => Some((frame, 5)),
+                    // Answers of one opcode differ in the echoed request.
+                    Reply::Edl(request) => {
+                        let echo = *params.get(1).ok_or(Fault::Reply)?;
+                        (echo == request).then_some((frame, 5))
+                    }
+                    Reply::Vendor(_) | Reply::Speed => None,
+                })
             }
-            Event::Other { code: 0xff, .. } if !matches!(expected, Reply::Complete(_)) => {
+            Event::Other { code: 0xff, .. }
+                if matches!(expected, Reply::Vendor(_) | Reply::Speed) =>
+            {
                 Ok(Some((frame, 2)))
             }
             _ => Ok(None),
@@ -461,12 +482,14 @@ pub(crate) enum Reply {
     Complete(Opcode),
     Vendor(Opcode),
     Speed,
+    Edl(u8),
 }
 impl Reply {
     const fn opcode(self) -> Opcode {
         match self {
             Self::Complete(op) | Self::Vendor(op) => op,
             Self::Speed => Opcode(0xfc48),
+            Self::Edl(_) => crate::qca::EDL,
         }
     }
 }

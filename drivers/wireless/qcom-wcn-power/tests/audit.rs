@@ -7,7 +7,7 @@ use hw::{Diag, Kind, Mmio, Sleep, error::BusError, time::ms};
 use probe::{Faulty, Removal, audit};
 use qcom_tlmm::{Controller as Tlmm, Mode, Pin, regs::TLMM};
 use qcom_tlmm_model::TlmmModel;
-use qcom_wcn_power::{Board, Controller, Line, Result, Side, State, canoe};
+use qcom_wcn_power::{Board, Client, Controller, Line, Result, Side, State, canoe};
 use qcom_wcn_power_model::{Injection, Model};
 use regulator::demand::Demand;
 use sim::{DMA_BASE, Sim};
@@ -101,12 +101,15 @@ async fn scenario<B: Board, H: Sleep + Diag>(
     c.retrain(b, h).await?;
     c.bandwidth(b, h, 7).await?;
     c.bluetooth_on(b, h).await?;
+    c.client_on(b, h, Client::Uwb).await?;
     c.wlan_ready(b, h).await?;
     c.bluetooth_retain(b, h, true).await?;
+    c.client_retain(b, h, Client::Uwb, true).await?;
     c.host_sol(b, h).await?;
     c.bluetooth_retain(b, h, false).await?;
     c.software_control(b, h).await?;
     c.device_sol(b, h).await?;
+    c.client_off(b, h, Client::Uwb).await?;
     c.bluetooth_off(b, h).await?;
     c.wlan_off(b, h).await
 }
@@ -191,6 +194,7 @@ fn removal_and_cancellation_at_every_operation() {
                 }
             }
             s.run_within(ms(1000), async {
+                c.client_off(&mut b, &s, Client::Uwb).await?;
                 c.bluetooth_off(&mut b, &s).await?;
                 c.wlan_off(&mut b, &s).await
             })

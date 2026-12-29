@@ -28,12 +28,12 @@
 //! | Stage | API | Linux |
 //! | --- | --- | --- |
 //! | attach | [`Controller::new`] | hci_uart_register_device |
-//! | power | [`bcm::Power`] or [`qca::Power`] | nitrous_rfkill_set_power or qca_regulator_init |
-//! | identify | [`Controller::probe_bcm`] or [`Controller::probe_qca`] | btbcm_initialize or qca_read_soc_version |
-//! | configure | [`Controller::load_bcm`], [`Controller::load_qca`] or [`Controller::start`] | bcm_setup, qca_setup or h4_open |
+//! | power | [`bcm::Power`], [`qca::Power`] or `qcom-wcn-power` | nitrous_rfkill_set_power or qca_regulator_init |
+//! | identify | [`Controller::probe_bcm`], [`Controller::probe_qca`] or [`Controller::probe_wcn`] | btbcm_initialize or qca_read_soc_version |
+//! | configure | [`Controller::load_bcm`], [`Controller::load_qca`], [`Controller::load_wcn`] or [`Controller::start`] | bcm_setup, qca_setup or h4_open |
 //! | start | [`Controller::port`] and [`bt_hci::Control::open`] | hci_uart_open |
 //! | suspend | [`Port::suspend`] and [`Port::resume`] | bcm_suspend_device or qca_suspend |
-//! | stop | [`bt_hci::Control::close`], power off | hci_uart_close |
+//! | stop | [`bt_hci::Control::close`], power off. [`Port::shutdown`] on WCN7850 and later | hci_uart_close, qca_hci_shutdown |
 //! | recover | [`Controller::after_reset`] | cold reset after transport failure |
 //!
 //! ## Wiring it into a kernel

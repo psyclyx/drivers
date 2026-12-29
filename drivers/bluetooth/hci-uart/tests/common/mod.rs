@@ -2,7 +2,7 @@
 use bt_hci::BdAddr;
 use hci_uart::{
     Config, Controller, Timeouts,
-    qca::Firmware,
+    qca::{Board, Carried, Chip, Files, Firmware, Versions, WCN786X},
     wire::{
         bcm::Hcd,
         qca::{Baud, Nvm, Patch},
@@ -106,4 +106,29 @@ pub(crate) fn ready_qca(c: &mut Controller<'_>, s: &World, u: &mut Model) {
     s.run(c.probe_qca(u, s)).unwrap();
     s.run(c.load_qca(u, s, files(&patch(74, 0), &mut nvm(), true), None))
         .unwrap();
+}
+/// Every step of the predecessor, listed revisions only.
+pub(crate) const PEACH: Chip = Chip::Wcn786x {
+    carried: Carried::WCN7850,
+    versions: Versions::Listed,
+};
+pub(crate) fn wcn(chip: Chip, width: usize) -> (World, Model) {
+    let mut cfg = ModelConfig::new(Profile::Wcn);
+    cfg.width = width;
+    if chip != Chip::Wcn7850 {
+        cfg.soc = WCN786X[1];
+    }
+    (Sim::new(FlatRegs::new(0), DMA_BASE), Model::new(cfg))
+}
+pub(crate) fn prepared(bytes: &mut [u8], ibs: bool) -> Nvm<'_> {
+    Nvm::prepare_wcn7850(bytes, Baud::new(HIGH).unwrap(), ibs).unwrap()
+}
+/// A patch with one default NVM and the board ID left to the radio.
+pub(crate) fn single<'a>(image: &'a [u8], nvm: &'a mut [u8], ibs: bool) -> Files<'a> {
+    Files {
+        patch: Patch::parse(image).unwrap(),
+        nvm: Some(prepared(nvm, ibs)),
+        boards: &[],
+        board: Board::Read,
+    }
 }
