@@ -47,7 +47,7 @@ fn immediate_lengths() {
 /// Lengths and placement for every remainder, with and without whole
 /// units. The GENI tests check the contents on the wire.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(3)]
 fn split_covers_the_payload() {
     use crate::gpi::{Split, Tx};
     let n = kani::any::<u8>() & 31;
@@ -58,18 +58,25 @@ fn split_covers_the_payload() {
         assert!(n == 0 || map.addr.0 & 15 != 0);
         return;
     };
+    assert!(n != 0 && map.addr.0 & 15 == 0);
+    // No loop over the parts: the solver would follow its iterator for most
+    // of the time.
+    let [unit, first, second] = Tx::Split(split).parts();
     let mut at = 0;
-    for part in Tx::Split(split).parts().into_iter().flatten() {
+    match unit {
+        Some(Tx::Buffer(s)) => {
+            assert_eq!(s.addr, map.addr);
+            assert!(s.len % 16 == 0);
+            at += s.len;
+        }
+        None => {}
+        _ => unreachable!(),
+    }
+    for part in [first, second] {
         match part {
-            Tx::Buffer(s) => {
-                assert_eq!((at, s.addr), (0, map.addr));
-                assert!(s.len % 16 == 0);
-                at += s.len;
-            }
-            Tx::Immediate(i) => {
-                at += u32::from(i.parts().1);
-            }
-            Tx::Split(_) => unreachable!(),
+            Some(Tx::Immediate(i)) => at += u32::from(i.parts().1),
+            None => {}
+            _ => unreachable!(),
         }
     }
     assert_eq!(at, u32::from(n));
