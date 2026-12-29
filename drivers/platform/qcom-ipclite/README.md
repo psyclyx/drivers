@@ -80,8 +80,8 @@ exchanges a message each way and survives a crash.
 
 ## Known gaps
 
-* synx itself: its table in the region (`Controller::region`), and what the
-  messages mean.
+* synx, whose table is in the region (`Controller::region`) and whose messages
+  these are, is a crate of its own: `pure-qcom-synx`.
 * That a processor adds one to the status and empties its own halves of the
   queues when it comes back is what `ipclite_recover_v0()` leaves for it to do;
   its firmware is not in the sources.

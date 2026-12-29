@@ -327,6 +327,8 @@ members = [
   "drivers/platform/qcom-hw-fence/model",
   "drivers/platform/qcom-ipclite",
   "drivers/platform/qcom-ipclite/model",
+  "drivers/platform/qcom-synx",
+  "drivers/platform/qcom-synx/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
   "drivers/platform/qcom-smp2p",
@@ -1092,6 +1094,8 @@ qcom-hw-fence = { package = "pure-qcom-hw-fence", path = "drivers/platform/qcom-
 qcom-hw-fence-model = { package = "pure-qcom-hw-fence-model", path = "drivers/platform/qcom-hw-fence/model" }
 qcom-ipclite = { package = "pure-qcom-ipclite", path = "drivers/platform/qcom-ipclite" }
 qcom-ipclite-model = { package = "pure-qcom-ipclite-model", path = "drivers/platform/qcom-ipclite/model" }
+qcom-synx = { package = "pure-qcom-synx", path = "drivers/platform/qcom-synx" }
+qcom-synx-model = { package = "pure-qcom-synx-model", path = "drivers/platform/qcom-synx/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
 qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }

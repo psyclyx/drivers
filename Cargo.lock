@@ -7948,6 +7948,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-synx"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-ipclite",
+ "pure-qcom-ipclite-model",
+ "pure-qcom-synx-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-synx-model"
+version = "0.1.0"
+dependencies = [
+ "pure-qcom-synx",
+]
+
+[[package]]
 name = "pure-qcom-tfe"
 version = "0.1.0"
 dependencies = [
