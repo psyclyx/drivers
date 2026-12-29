@@ -91,6 +91,12 @@ pub mod id {
     pub const POINTERS: u8 = 134;
     /// `F2H_MSG_CONTEXT_BAD`.
     pub const BAD: u8 = 150;
+    /// `H2F_MSG_HW_FENCE_INFO`.
+    pub const SIGNAL: u8 = 151;
+    /// `H2F_MSG_ISSUE_SYNCOBJ`.
+    pub const WAIT: u8 = 152;
+    /// `F2H_MSG_SYNCOBJ_QUERY`.
+    pub const QUESTION: u8 = 153;
     /// `F2H_MSG_PROCESS_TRACE`.
     pub const PROCESS_TRACE: u8 = 155;
     /// `F2H_MSG_PLATFORM_LA`.
@@ -115,6 +121,8 @@ pub const FEATURE_SCHEDULER: u32 = 1;
 pub const FEATURE_PREEMPTION: u32 = 2;
 /// `HFI_FEATURE_BAIL_OUT_TIMER`.
 pub const FEATURE_LONG_STREAMS: u32 = 17;
+/// `HFI_FEATURE_HW_FENCE`.
+pub const FEATURE_FENCES: u32 = 25;
 /// `HFI_VALUE_BIN_TIME`.
 pub const VALUE_BIN_TIME: u32 = 117;
 /// `HFI_VALUE_LOG_EVENT_ON`.
@@ -247,6 +255,23 @@ impl Message {
         Self::new(id::UNREGISTER).with(&[context, last])
     }
 
+    /// `struct hfi_hw_fence_info`: signal the fence `handle` when the work
+    /// numbered `ts` of a context has ended. `owner` is the context the
+    /// fence was made with.
+    #[must_use]
+    pub fn signal(context: u32, owner: u64, ts: u32, handle: u32) -> Self {
+        let [lo, hi] = halves(owner);
+        // No error, no flags.
+        Self::new(id::SIGNAL).with(&[0, context, 0, lo, hi, ts, 0, 0, 0, handle, 0])
+    }
+
+    /// `struct hfi_syncobj_query_cmd`: of what the context waits for under
+    /// this number, these are signalled.
+    #[must_use]
+    pub fn signalled(context: u32, wait: u32, which: u32) -> Self {
+        Self::new(id::QUESTION).with(&[0, context, wait, which, 0, 0, 0])
+    }
+
     /// `struct hfi_mem_alloc_reply_cmd`.
     #[must_use]
     pub fn memory(request: &MemoryRequest, gmu: u32, gpu: u64) -> Self {
@@ -358,6 +383,13 @@ impl Bad {
     pub const TOO_LONG: u32 = 603;
     /// `GMU_GPU_SW_FUSE_VIOLATION`.
     pub const FUSE: u32 = 621;
+    /// `GMU_SYNCOBJ_TIMEOUT_ERROR`: a wait for others does not end. The
+    /// number is that of the wait.
+    pub const WAIT: u32 = 630;
+
+    pub(crate) const fn is_wait(&self) -> bool {
+        self.error == Self::WAIT
+    }
 
     /// Does the GPU need a reset? The others are for the log
     /// (`adreno_hwsched_log_nonfatal_gpu_fault()`).
@@ -437,6 +469,15 @@ pub enum Incoming {
     },
     /// `F2H_MSG_CONTEXT_BAD`.
     Bad(Bad),
+    /// `F2H_MSG_SYNCOBJ_QUERY`: have these been signalled?
+    Question {
+        /// The context's number.
+        context: u32,
+        /// The wait's.
+        wait: u32,
+        /// A bit for each fence of it. No wait here has more than 32.
+        asked: u32,
+    },
     /// `F2H_MSG_PLATFORM_LA`.
     Platform {
         /// 0 asks for another clock of the GMU's.
@@ -484,9 +525,11 @@ pub struct Queues<D> {
     late: [Option<Incoming>; LATE],
 }
 
-/// The most requests whose answers nobody waits for, and one message about a
-/// bad context.
-pub(crate) const LATE: usize = 9;
+/// The most contexts that can be closing.
+pub(crate) const CLOSING: usize = 8;
+/// The most requests whose answers nobody waits for, one message about a
+/// bad context, and some questions.
+const LATE: usize = CLOSING + crate::sched::SIGNALS + 8;
 
 const fn field(queue: usize, word: usize) -> usize {
     (TABLE_WORDS + queue * HEADER_WORDS + word) * 4
@@ -703,6 +746,11 @@ impl<D: DmaBuffer> Queues<D> {
                 };
                 Incoming::Bad(bad.read(len, word))
             }
+            (_, id::QUESTION) => Incoming::Question {
+                context: word(2),
+                wait: word(3),
+                asked: word(4),
+            },
             (_, id::PLATFORM) => Incoming::Platform {
                 subtype: word(1),
                 value: word(2),

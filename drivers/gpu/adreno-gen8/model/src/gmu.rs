@@ -123,7 +123,7 @@ impl Model {
                 Event::Collapse,
                 Event::Patience,
             ];
-            let work = |e: &Event| matches!(e, Event::Work(_));
+            let work = |e: &Event| matches!(e, Event::Work(..) | Event::Look | Event::Doubt);
             self.events.retain(|(_, e)| !mine.contains(e) && !work(e));
             return;
         }
@@ -316,7 +316,12 @@ impl Model {
                 return self.sched_start(cx, head);
             }
             id::UNREGISTER if !refused => return self.sched_leaves(cx, head, body),
+            id::FEATURE if body[0] == hfi::FEATURE_FENCES && self.active(Injection::NoFences) => {
+                return self.gmu_acks(cx, head, (1, 8));
+            }
             id::FEATURE => self.sched_feature(cx, body[0], body[2]),
+            id::SIGNAL if !refused => self.fences_order(cx.now(), body),
+            id::QUESTION => self.fences_told(cx, body),
             _ => {}
         }
         let mut answer = self.gmu_obeys(cx, which, body);
@@ -373,11 +378,13 @@ impl Model {
                     hfi::FEATURE_MINBW => f.min_bandwidth = true,
                     _ => {}
                 }
-                // Preemption comes behind it.
-                f.core_start != (at(0) == hfi::FEATURE_PREEMPTION)
+                // These come behind it.
+                let late = [hfi::FEATURE_PREEMPTION, hfi::FEATURE_FENCES];
+                f.core_start != late.contains(&at(0))
             }
             id::SET_VALUE if at(0) == hfi::VALUE_BIN_TIME => !f.core_start || at(2) & 0xf != 0xf,
             id::ACD_TABLE | id::CLX_TABLE | id::SET_VALUE => f.core_start,
+            id::SIGNAL | id::QUESTION => !f.sched.fences,
             id::REGISTER if f.sched.on => !self.sched_registers(body),
             id::POINTERS if f.sched.on => !self.sched_points(cx, body),
             id::PACKETS if f.sched.on => {

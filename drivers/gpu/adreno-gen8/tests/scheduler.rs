@@ -3,7 +3,9 @@
 #![allow(clippy::many_single_char_names, reason = "as in the other test files")]
 mod common;
 use adreno_gen8::hfi::Bad;
-use adreno_gen8::sched::{Bell, Context, Event, Kind, Options, Settled};
+use adreno_gen8::sched::{
+    Bell, Context, Dependency, Event, Kind, Options, SIGNALS, Settled, Signal, Signalled,
+};
 use adreno_gen8::{
     Config, Controller, Error, Fault, Invalid, IrqHandle, Outcome, Result, Scheduling,
     StallsTerminated, State, Stream, Table, Taken, Wait,
@@ -28,6 +30,8 @@ struct Rig<'a> {
     find: Finder<'a>,
     done: Vec<(Point, Outcome)>,
     events: Vec<Event>,
+    /// Fences that came back: by number, and whether the firmware did it.
+    fences: Vec<(u32, bool)>,
 }
 
 fn cold_with<'a>(s: &'a World, cfg: &Config) -> Rig<'a> {
@@ -50,6 +54,7 @@ fn cold_with<'a>(s: &'a World, cfg: &Config) -> Rig<'a> {
         },
         done: Vec::new(),
         events: Vec::new(),
+        fences: Vec::new(),
     };
     r.power();
     r
@@ -104,6 +109,29 @@ impl Rig<'_> {
     fn submit(&mut self, c: Context, streams: &[Stream]) -> Point {
         self.w.submit(self.s, &self.bell, c, streams, true).unwrap()
     }
+    fn after(&mut self, c: Context, streams: &[Stream], after: &[Dependency]) -> Point {
+        let w = &mut self.w;
+        w.submit_after(self.s, &self.bell, c, streams, true, after)
+            .unwrap()
+    }
+    /// Have the firmware signal a fence.
+    fn signal(&mut self, c: Context, p: Point, handle: u32) -> Result<bool> {
+        let (s, w) = (self.s, &mut self.w);
+        let signal = Signal {
+            handle,
+            context: 77,
+        };
+        w.signal_at(s, &mut self.gmu, &self.bell, (c, p), signal, s.now())
+    }
+    /// Somebody else signals one.
+    fn signalled(&self, handle: u32) {
+        self.s.with_device(|m, cx| m.signal_fence(cx.now(), handle));
+    }
+    /// What the firmware has signalled.
+    fn fired(&self) -> Vec<u32> {
+        let fired = self.s.with_device(|m, _| m.take_fired());
+        fired.iter().map(|f| f.handle).collect()
+    }
     /// The interrupt handlers and what they wake.
     fn serve(&mut self) {
         while self.s.with_device(|m, _| m.core_line()) {
@@ -122,7 +150,22 @@ impl Rig<'_> {
     }
     fn look(&mut self) {
         while let Some(e) = self.w.service(self.s, &mut self.gmu).unwrap() {
+            if let Event::Asked(q) = &e {
+                let known = |d: &Dependency| {
+                    let Dependency::Fence { handle, .. } = d else {
+                        panic!("it knows that")
+                    };
+                    self.s.with_device(|m, _| m.is_signalled(*handle))
+                };
+                let w = &mut self.w;
+                w.answer(self.s, &mut self.gmu, &self.bell, q, known)
+                    .unwrap();
+            }
             self.events.push(e);
+        }
+        while let Some(Signalled { signal, done, .. }) = self.w.signalled(self.s) {
+            assert_eq!(signal.context, 77);
+            self.fences.push((signal.handle, done));
         }
         while let Some(c) = self.w.poll(self.s) {
             self.done.push((c.point, c.outcome));
@@ -873,4 +916,480 @@ fn the_order_in_memory() {
     assert!(r.w.poll(&s).is_some());
     let last = s.records()[before..].last().map(|r| r.record);
     assert!(matches!(last, Some(Record::Fence(hw::Fence::DmaRead))));
+}
+
+// ---- hardware fences ---------------------------------------------------------
+
+const fn fence(handle: u32) -> Dependency {
+    Dependency::Fence {
+        handle,
+        context: 1 << 40 | 3,
+        seqno: 9,
+        signalled: false,
+    }
+}
+
+/// A context waits for others while the GPU works for the rest.
+#[test]
+fn fences_in_and_out() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    assert!(r.w.has_fences());
+    let kinds: Vec<_> = r.find.asked.iter().map(|w| (w.kind, w.bytes)).collect();
+    assert!(kinds.contains(&(23, 3 * PAGE)), "{kinds:?}");
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let out = map(&s, a, DATA, &[]);
+    let jobs = [1, 2].map(|i: u32| {
+        let c = Commands::new().draw(DATA + u64::from(i) * 4, i);
+        r.code(a, CODE + u64::from(i) * 0x1000, &c)
+    });
+    let (ca, cb) = (r.open(a, 0, 1), r.open(b, 0, 2));
+    let first = r.after(ca, &[jobs[0]], &[fence(5), fence(6)]);
+    let second = r.submit(ca, &[jobs[1]]);
+    let other = r.submit(cb, &[]);
+    for (c, p, handle) in [(ca, first, 10), (cb, other, 20), (ca, second, 11)] {
+        assert_eq!(r.signal(c, p, handle), Ok(true));
+    }
+    assert_eq!(r.w.signalling(), 3);
+    s.advance(us(60));
+    r.serve();
+    r.look();
+    assert_eq!(r.outcomes(), [(2, 1, DONE)]);
+    assert_eq!(
+        (r.fired(), core::mem::take(&mut r.fences)),
+        (vec![20], vec![(20, true)])
+    );
+    r.signalled(5);
+    s.advance(us(20));
+    r.look();
+    assert_eq!((r.outcomes(), words(&out, 3)), (vec![], vec![0; 3]));
+    r.signalled(6);
+    assert_eq!(r.settle(), None);
+    s.advance(us(20));
+    r.look();
+    assert_eq!(r.outcomes(), [(1, 1, DONE), (1, 2, DONE)]);
+    assert_eq!(
+        (r.fired(), core::mem::take(&mut r.fences)),
+        (vec![10, 11], vec![(10, true), (11, true)])
+    );
+    assert_eq!((r.w.signalling(), words(&out, 3)), (0, vec![0, 1, 2]));
+    // One that was signalled before anybody asked, and one that the caller
+    // knows of.
+    let known = Dependency::Fence {
+        handle: 8,
+        context: 1,
+        seqno: 1,
+        signalled: true,
+    };
+    r.after(ca, &[], &[fence(5), known]);
+    assert_eq!(r.settle(), None);
+    r.down().unwrap();
+    clean(&s);
+}
+
+/// Work waits for work of another context, and says so by its number.
+#[test]
+fn one_context_waits_for_another() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let long = r.code(a, CODE, &Commands::new().work(100_000));
+    let (ca, cb) = (r.open(a, 15, 1), r.open(b, 0, 2));
+    let p = r.submit(ca, &[long]);
+    let done = r.submit(cb, &[]);
+    r.after(
+        cb,
+        &[],
+        &[Dependency::Point(ca, p), Dependency::Point(cb, done)],
+    );
+    s.advance(us(50));
+    r.look();
+    assert_eq!(r.outcomes(), [(2, 1, DONE)]);
+    assert_eq!(r.settle(), None);
+    assert_eq!(r.outcomes(), [(1, 1, DONE), (2, 2, DONE)]);
+    // What has ended or gone needs no wait.
+    r.close(ca).unwrap();
+    s.advance(us(50));
+    r.serve();
+    assert!(r.events.contains(&Event::Closed(ca)));
+    r.after(
+        cb,
+        &[],
+        &[Dependency::Point(ca, p), Dependency::Point(cb, done)],
+    );
+    assert_eq!(r.settle(), None);
+    clean(&s);
+}
+
+#[test]
+fn fences_that_are_refused() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let (ca, cb) = (r.open(a, 0, 1), r.open(b, 0, 2));
+    let long = r.code(a, CODE, &Commands::new().work(100_000));
+    let points: Vec<_> = (0..20).map(|_| r.submit(ca, &[long])).collect();
+    let refused = |r: &mut Rig<'_>, c, after: &[Dependency]| {
+        let e = r.w.submit_after(r.s, &r.bell, c, &[], false, after);
+        let Error::Invalid(e) = e.unwrap_err() else {
+            panic!()
+        };
+        e
+    };
+    let five = Invalid::Dependencies { have: 5, max: 4 };
+    assert_eq!(refused(&mut r, cb, &[fence(1); 5]), five);
+    let (p, next) = (points[0], |n| Point {
+        seqno: n,
+        ..points[0]
+    });
+    for (c, p) in [(ca, next(21)), (ca, next(0)), (cb, p)] {
+        assert_eq!(
+            refused(&mut r, cb, &[Dependency::Point(c, p)]),
+            Invalid::Point
+        );
+        assert_eq!(r.signal(c, p, 1), Err(Invalid::Point.into()));
+    }
+    assert_eq!(r.signal(ca, points[1], 1), Ok(true));
+    for p in &points[..2] {
+        assert_eq!(r.signal(ca, *p, 1), Err(Invalid::Order.into()));
+    }
+    for p in &points[2..=SIGNALS] {
+        assert_eq!(r.signal(ca, *p, 1), Ok(true));
+    }
+    assert_eq!(r.signal(ca, points[17], 1), Err(Invalid::Full.into()));
+    let quick = r.submit(cb, &[]);
+    s.advance(ms(3));
+    r.look();
+    assert_eq!((r.fired().len(), r.fences.len()), (SIGNALS, SIGNALS));
+    // Too late for the firmware.
+    assert_eq!(r.signal(cb, quick, 3), Ok(false));
+    assert_eq!(r.signal(ca, points[19], 3), Ok(false));
+    r.close(cb).unwrap();
+    assert_eq!(r.signal(cb, quick, 3), Ok(false));
+    clean(&s);
+}
+
+/// The firmware does not know them, or says so, or nobody has any.
+#[test]
+fn no_fences() {
+    let old = world();
+    let refuses = common::fenced();
+    refuses.with_device(|m, cx| m.inject(cx, Injection::NoFences));
+    for s in [old, refuses] {
+        let mut r = up(&s);
+        assert!(!r.w.has_fences());
+        let a = r.space(0x10, 7);
+        let c = r.open(a, 0, 1);
+        let p = r.submit(c, &[]);
+        let no = adreno_gen8::Unsupported::Fences;
+        assert_eq!(r.signal(c, p, 1), Err(no.into()));
+        let e = r.w.submit_after(&s, &r.bell, c, &[], false, &[fence(1)]);
+        assert_eq!(e.unwrap_err(), no.into());
+        assert_eq!(r.settle(), None);
+        clean(&s);
+    }
+}
+
+/// A signal has got lost, and the firmware asks.
+#[test]
+fn a_question() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let long = r.code(a, CODE, &Commands::new().work(400_000));
+    let (ca, cb) = (r.open(a, 0, 1), r.open(b, 0, 2));
+    let p = r.submit(ca, &[long]);
+    let all = [fence(5), Dependency::Point(ca, p), fence(6)];
+    r.after(cb, &[], &all);
+    let asked = |r: &Rig<'_>| {
+        let mut all = r.events.iter();
+        all.any(|e| matches!(e, Event::Asked(_)))
+    };
+    s.advance(us(120));
+    r.serve();
+    // It asked while someone waited for something else.
+    assert!(asked(&r));
+    r.events.clear();
+    s.advance(us(100));
+    let f = r.gpu.set_level(&s, &mut r.gmu, Some(0), None, None);
+    s.run_within(PATIENCE, f).unwrap().unwrap();
+    r.look();
+    assert!(asked(&r));
+    s.with_device(|m, _| m.signal_unnoticed(6));
+    s.with_device(|m, _| m.signal_unnoticed(5));
+    assert_eq!(r.settle(), None);
+    // An old question, after its wait has ended.
+    let q = r.events.iter().find_map(|e| match e {
+        Event::Asked(q) => Some(*q),
+        _ => None,
+    });
+    let q = q.unwrap();
+    let no = |_: &Dependency| panic!("nobody waits");
+    r.w.answer(&s, &mut r.gmu, &r.bell, &q, no).unwrap();
+    r.close(cb).unwrap();
+    s.advance(us(50));
+    r.serve();
+    r.w.answer(&s, &mut r.gmu, &r.bell, &q, no).unwrap();
+    // One about a wait that never was.
+    let d = r.open(b, 0, 3);
+    r.submit(d, &[]);
+    let e = r.w.answer(&s, &mut r.gmu, &r.bell, &q, no);
+    assert_eq!(e, Err(Fault::Wait { number: 1 }.into()));
+    clean(&s);
+}
+
+/// The other side never signals. The firmware names the wait, not the work.
+#[test]
+fn a_wait_without_end() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let (ca, cb) = (r.open(a, 0, 1), r.open(b, 0, 2));
+    r.submit(ca, &[]);
+    r.submit(ca, &[]);
+    assert_eq!(r.settle(), None);
+    let stuck = r.after(ca, &[], &[fence(5)]);
+    let next = r.after(ca, &[], &[fence(6)]);
+    let other = r.after(cb, &[], &[Dependency::Point(ca, next)]);
+    for (c, p, handle) in [(ca, stuck, 1), (ca, next, 2), (cb, other, 3)] {
+        assert_eq!(r.signal(c, p, handle), Ok(true));
+    }
+    let bad = r.settle().unwrap();
+    assert_eq!((bad.error, bad.graphics.ts), (Bad::WAIT, 1));
+    let settled = r.fall(None).unwrap();
+    assert_eq!((settled.context, settled.point), (ca, stuck));
+    r.look();
+    assert_eq!(core::mem::take(&mut r.fences), [(1, false)]);
+    r.rise(|_, _| true);
+    r.signalled(6);
+    r.outcomes();
+    assert_eq!(r.settle(), None);
+    s.advance(us(20));
+    r.look();
+    assert_eq!(r.outcomes(), [(1, 4, DONE), (2, 1, DONE)]);
+    assert_eq!(r.fences, [(2, true), (3, true)]);
+    clean(&s);
+}
+
+/// What had been waited for is not waited for again, and what will not run
+/// lets go of those behind it.
+#[test]
+fn fences_after_a_reset() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let (a, b) = (r.space(0x10, 7), r.space(0x11, 8));
+    let hang = r.code(a, CODE, &Commands::new().hang());
+    let (ca, cb) = (r.open(a, 0, 1), r.open(b, 0, 2));
+    r.signalled(5);
+    let good = r.after(ca, &[], &[fence(5)]);
+    let guilty = r.after(ca, &[hang], &[fence(5)]);
+    let dropped = r.submit(ca, &[]);
+    let mine = r.after(cb, &[], &[Dependency::Point(ca, dropped)]);
+    let last = r.submit(cb, &[]);
+    let all = [
+        (ca, good),
+        (ca, guilty),
+        (ca, dropped),
+        (cb, mine),
+        (cb, last),
+    ];
+    for (i, (c, p)) in all.into_iter().enumerate() {
+        assert_eq!(r.signal(c, p, i as u32), Ok(true));
+    }
+    r.settle().unwrap();
+    let settled = r.fall(None).unwrap();
+    assert_eq!(settled.point, guilty);
+    // The fence may have been used for something else since.
+    s.with_device(|m, _| m.forget_fence(5));
+    r.look();
+    assert_eq!(core::mem::take(&mut r.fences), [(0, true), (1, false)]);
+    r.rise(|c, _| c != ca);
+    assert_eq!(r.settle(), None);
+    s.advance(us(20));
+    r.look();
+    r.fences.sort_unstable();
+    assert_eq!(r.fences, [(2, false), (3, true), (4, true)]);
+    clean(&s);
+}
+
+/// The work that waited has started, so its wait is over; the reset is for
+/// something else.
+#[test]
+fn a_wait_that_is_over() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let long = r.code(a, CODE, &Commands::new().work(100_000));
+    let c = r.open(a, 0, 1);
+    r.signalled(5);
+    r.after(c, &[long], &[fence(5)]);
+    s.advance(us(100));
+    assert_eq!(r.fall(None), None);
+    s.with_device(|m, _| m.forget_fence(5));
+    r.rise(|_, _| true);
+    assert_eq!(r.settle(), None);
+    // Numbers go on.
+    r.signalled(6);
+    r.after(c, &[], &[fence(6)]);
+    assert_eq!(r.settle(), None);
+    clean(&s);
+}
+
+/// The firmware takes fences and does nothing.
+#[test]
+fn fences_that_stay() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let (c, d) = (r.open(a, 0, 1), r.open(a, 0, 2));
+    s.with_device(|m, cx| m.inject(cx, Injection::KeepsFences));
+    let (p, q) = (r.submit(c, &[]), r.submit(d, &[]));
+    assert_eq!(r.signal(c, p, 1), Ok(true));
+    assert_eq!(r.signal(d, q, 2), Ok(true));
+    assert_eq!(r.settle(), None);
+    r.look();
+    assert_eq!((r.fences.len(), r.w.signalling()), (0, 2));
+    // A context goes, or the power.
+    r.close(d).unwrap();
+    s.advance(us(50));
+    r.serve();
+    r.look();
+    assert_eq!(core::mem::take(&mut r.fences), [(2, false)]);
+    r.down().unwrap();
+    r.look();
+    assert_eq!(r.fences, [(1, false)]);
+    clean(&s);
+}
+
+/// Answers about fences arrive while someone waits for another answer, or
+/// are bad, or do not arrive.
+#[test]
+fn answers_about_fences() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let c = r.open(a, 0, 1);
+    let long = r.code(a, CODE, &Commands::new().work(20_000));
+    let points: Vec<_> = (0..20).map(|_| r.submit(c, &[long])).collect();
+    for p in &points[..SIGNALS] {
+        assert_eq!(r.signal(c, *p, 1), Ok(true));
+    }
+    let f = r.gpu.set_level(&s, &mut r.gmu, Some(0), None, None);
+    s.run_within(PATIENCE, f).unwrap().unwrap();
+    r.look();
+    assert!(!r.w.is_overdue(s.now() + ms(1000)));
+    assert_eq!(r.settle(), None);
+    s.advance(us(20));
+    r.look();
+    let mute = r.submit(c, &[long]);
+    s.with_device(|m, cx| m.inject(cx, Injection::Mute));
+    assert_eq!(r.signal(c, mute, 2), Ok(true));
+    r.look();
+    assert!(!r.w.is_overdue(s.now()));
+    assert!(r.w.is_overdue(s.now() + ms(200)));
+    s.with_device(|m, _| m.repair());
+    r.fall(None);
+    r.rise(|_, _| true);
+    r.settle();
+    let bad = r.submit(c, &[long]);
+    s.with_device(|m, cx| m.inject(cx, Injection::Refuse(151)));
+    assert_eq!(r.signal(c, bad, 3), Ok(true));
+    s.advance(us(50));
+    let e = r.w.service(&s, &mut r.gmu).unwrap_err();
+    assert!(
+        matches!(e, Error::Device(Fault::Refused { id: 151, .. })),
+        "{e}"
+    );
+}
+
+/// A context's queue has room for fewer of those that wait.
+#[test]
+fn room_for_waits() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let c = r.open(a, 0, 1);
+    let job = r.code(a, CODE, &Commands::new().work(10));
+    for round in 0..3 {
+        let mut n = 0;
+        while let Ok(p) =
+            r.w.submit_after(&s, &r.bell, c, &[job; 3], true, &[fence(round); 4])
+        {
+            n += 1;
+            assert_eq!(p.timeline, 1);
+        }
+        assert_eq!(n, 16, "{round}");
+        // They all fit when they are handed over again.
+        if round == 1 {
+            s.advance(us(20));
+            assert_eq!(r.fall(None), None);
+            r.rise(|_, _| true);
+        }
+        r.signalled(round);
+        assert_eq!(r.settle(), None);
+    }
+    assert_eq!(r.outcomes().len(), 48);
+    clean(&s);
+}
+
+/// Nobody gets the number of a context that others wait for.
+#[test]
+fn a_number_is_not_used_again() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let long = r.code(a, CODE, &Commands::new().work(50_000));
+    let (c, d) = (r.open(a, 0, 1), r.open(a, 0, 2));
+    let p = r.submit(c, &[long]);
+    r.after(d, &[], &[fence(5), Dependency::Point(c, p)]);
+    r.close(c).unwrap();
+    s.advance(us(200));
+    r.serve();
+    assert!(r.events.contains(&Event::Closed(c)));
+    let more: Vec<_> = (0..4)
+        .map(|i| r.w.open(a, Options::default(), 3 + i).unwrap())
+        .collect();
+    let e = r.w.open(a, Options::default(), 9);
+    assert_eq!(e, Err(Invalid::Contexts.into()));
+    r.signalled(5);
+    assert_eq!(r.settle(), None);
+    r.w.open(a, Options::default(), 9).unwrap();
+    assert_eq!(more.len(), 4);
+    clean(&s);
+}
+
+/// A context gets the place and the number of one that has left. Neither
+/// what that one waited for nor its work is mistaken for the new one's.
+#[test]
+fn a_place_that_was_somebody_elses() {
+    let s = common::fenced();
+    let mut r = up(&s);
+    let a = r.space(0x10, 7);
+    let old = r.open(a, 0, 1);
+    r.signalled(5);
+    let p = r.after(old, &[], &[fence(5)]);
+    assert_eq!(r.settle(), None);
+    r.close(old).unwrap();
+    s.advance(us(200));
+    r.serve();
+    assert!(r.events.contains(&Event::Closed(old)));
+    let new = r.open(a, 0, 2);
+    let waits = r.after(new, &[], &[fence(9)]);
+    assert_eq!((p.seqno, waits.seqno), (1, 1));
+    // The work of the old one is over, whatever the new one does.
+    let other = r.open(a, 0, 3);
+    let free = r.after(other, &[], &[Dependency::Point(old, p)]);
+    s.advance(us(50));
+    r.look();
+    assert_eq!(r.outcomes(), [(1, 1, DONE), (3, free.seqno, DONE)]);
+    // The first wait of the new one is not the first of the old one.
+    assert_eq!(r.fall(None), None);
+    r.rise(|_, _| true);
+    s.advance(us(50));
+    r.look();
+    assert_eq!(r.outcomes(), []);
+    r.signalled(9);
+    assert_eq!(r.settle(), None);
+    assert_eq!(r.outcomes(), [(2, 1, DONE)]);
+    clean(&s);
 }

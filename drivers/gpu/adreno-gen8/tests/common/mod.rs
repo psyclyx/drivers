@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "the test binaries use different subsets")]
 use adreno_gen8::regs::{GMU_BASE, MISC_BASE, RSCC_BASE};
 use adreno_gen8::rpmh::{Bcm, Buses, CoreLevel, HubLevel, Power, Rails, Tables};
-use adreno_gen8::sched::{MEMSTORE_BYTES, PARAMETER_BYTES, Provider, Source, Want};
+use adreno_gen8::sched::{FencePages, MEMSTORE_BYTES, PARAMETER_BYTES, Provider, Source, Want};
 use adreno_gen8::{
     Action, Capture, Completion, Config, Controller, Doorbell, Global, GmuPages, IrqHandle,
     LOG_BYTES, Level, Microcode, Outcome, Pages, Patience, Platform, Queue, Refused, Result,
@@ -507,7 +507,7 @@ impl Provider<Dma> for Finder<'_> {
         });
         let pa = match want.source {
             Source::New => mem.as_ref().unwrap().bus_addr(),
-            Source::Own(pa) => pa,
+            Source::Own(pa) | Source::Fences(pa) => pa,
             Source::Ipc => Model::ipc_registers(),
             Source::Protected => return Err(Refused),
         };
@@ -524,6 +524,14 @@ impl Provider<Dma> for Finder<'_> {
     }
 }
 
+/// A phone whose firmware knows hardware fences.
+pub(crate) fn fenced() -> World {
+    world_with(ModelConfig {
+        protocol: 7,
+        ..ModelConfig::canoe()
+    })
+}
+
 pub(crate) fn work(s: &World, gmu: &Gmu) -> Work {
     let file = adreno_gen8_model::microcode();
     let code = Microcode::parse(&file).unwrap();
@@ -534,6 +542,13 @@ pub(crate) fn work(s: &World, gmu: &Gmu) -> Work {
         microcode: page(code.body().len()),
         parameters: page(PARAMETER_BYTES),
         contexts: [(); 6].map(|()| page(PAGE)),
+        // What an old firmware is given anyway.
+        fences: Some(FencePages {
+            at: page(3 * PAGE).bus_addr(),
+            bytes: 3 * PAGE,
+            entries: 8192,
+            contexts: page(6 * PAGE),
+        }),
     };
     Work::new(config().chip, gmu, pages, &code, BASE, ROOM)
         .map_err(|e| e.0)

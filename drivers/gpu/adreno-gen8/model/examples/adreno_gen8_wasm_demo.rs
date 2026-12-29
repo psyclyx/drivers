@@ -210,6 +210,7 @@ fn main() {
         microcode: page(code.body().len()),
         parameters: page(PARAMETER_BYTES),
         contexts: [page(PAGE), page(PAGE)],
+        fences: None,
     };
     let (base, room) = (0x2_0000_0000, 128 << 20);
     let work = Scheduler::<_, 2, 8>::new(config.chip, &gmu, mem, &code, base, room);

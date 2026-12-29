@@ -153,24 +153,33 @@ mod scheduled {
     use super::{Dice, Kind};
     use crate::common::{
         BASE, CODE, DATA, Dma, Finder, HANG, LEVEL, PATIENCE, Rest, clean, code, config, gmu, map,
-        power_up, quick, space, windows, words, work,
+        power_up, space, windows, words, work,
     };
-    use adreno_gen8::sched::{Context, Event, Options};
+    use adreno_gen8::sched::{Context, Dependency, Event, Options, Signal};
     use adreno_gen8::{Controller, Outcome, StallsTerminated, Table};
-    use adreno_gen8_model::{Injection, Model, Stream};
+    use adreno_gen8_model::{Injection, Model, ModelConfig, Stream};
     use core::time::Duration;
+    use gpu::Point;
     use hw::time::us;
-    use std::collections::VecDeque;
+    use std::collections::{BTreeSet, VecDeque};
 
     struct Job {
         seqno: u64,
         slot: usize,
         value: u32,
         kind: Kind,
+        after: Vec<Point>,
     }
+    /// With fences: work waits for other work and for fences from outside,
+    /// and fences are signalled for some of it.
     #[allow(clippy::too_many_lines)]
-    fn day(seed: u64) -> [usize; 4] {
-        let s = quick();
+    fn day(seed: u64, fences: bool) -> [usize; 4] {
+        let s = adreno_gen8_model::coherent(ModelConfig {
+            protocol: if fences { 7 } else { 5 },
+            ..ModelConfig::canoe()
+        });
+        // Fences: of others that are not signalled, and of ours.
+        let (mut theirs, mut ours) = (Vec::new(), BTreeSet::new());
         let mut d = Dice(seed * 0x9e37_79b9 + 1);
         let mut gmu = gmu(&s);
         let mut w = work(&s, &gmu);
@@ -247,13 +256,47 @@ mod scheduled {
                     // Without a stream it neither works nor hangs.
                     let kind = if count == 0 { Kind::Fault } else { kind };
                     let streams = vec![job; count];
-                    let sent = w.submit(&s, &bell, contexts[i], &streams, false);
+                    let (mut after, mut points) = (Vec::new(), Vec::new());
+                    if fences && d.roll(2) == 0 {
+                        let o = d.roll(4) as usize;
+                        if let Some(j) = jobs[o].back() {
+                            let point = Point {
+                                timeline: o as u32,
+                                seqno: j.seqno,
+                            };
+                            points.push(point);
+                            after.push(Dependency::Point(contexts[o], point));
+                        }
+                    }
+                    if fences && d.roll(3) == 0 {
+                        theirs.push(1000 + n);
+                        after.push(Dependency::Fence {
+                            handle: 1000 + n,
+                            context: 1,
+                            seqno: 1,
+                            signalled: false,
+                        });
+                    }
+                    let c = contexts[i];
+                    let sent = w.submit_after(&s, &bell, c, &streams, false, &after);
+                    let point = sent.unwrap();
                     jobs[i].push_back(Job {
-                        seqno: sent.unwrap().seqno,
+                        seqno: point.seqno,
                         slot,
                         value,
                         kind,
+                        after: points,
                     });
+                    if fences && d.roll(2) == 0 && w.signalling() < 16 {
+                        let signal = Signal {
+                            handle: n,
+                            context: 9,
+                        };
+                        let (now, at) = (hw::Clock::now(&s), (c, point));
+                        if w.signal_at(&s, &mut gmu, &bell, at, signal, now).unwrap() {
+                            ours.insert(n);
+                        }
+                    }
                 }
                 5 | 6 => s.advance(Duration::from_nanos(d.roll(3000))),
                 7 => s.advance(us(d.roll(600))),
@@ -271,11 +314,17 @@ mod scheduled {
             let stop = d.roll(20) == 0;
             let wait = d.roll(4) == 0;
             let mut failed = false;
+            while let Some(f) = theirs.pop_if(|_| wait || d.roll(2) == 0) {
+                s.with_device(|m, cx| m.signal_fence(cx.now(), f));
+            }
             for _ in 0..2000 {
                 irq.take_irq().unwrap();
                 irq.take_gmu_irq().unwrap();
                 while let Some(e) = w.service(&s, &mut gmu).unwrap() {
                     failed |= matches!(e, Event::Failed(_));
+                    if let Event::Asked(q) = e {
+                        w.answer(&s, &mut gmu, &bell, &q, |_| false).unwrap();
+                    }
                 }
                 if failed || !wait || w.outstanding() == 0 {
                     break;
@@ -308,6 +357,11 @@ mod scheduled {
             }
             if w.outstanding() == 0 {
                 assert!(jobs.iter().all(VecDeque::is_empty));
+                s.advance(us(if fences { 20 } else { 0 }));
+                while let Some(f) = w.signalled(&s) {
+                    assert!(ours.remove(&f.signal.handle), "{seed} at {n}");
+                }
+                assert_eq!((ours.len(), w.signalling()), (0, 0), "{seed} at {n}");
                 for (mem, want) in out.iter().zip(&expect) {
                     assert_eq!(words(mem, 64), want, "{seed} at {n}");
                 }
@@ -327,6 +381,10 @@ mod scheduled {
         let i = c.point.timeline as usize;
         let job = jobs[i].pop_front().expect("a job");
         assert_eq!(job.seqno, c.point.seqno);
+        for p in job.after {
+            let mut left = jobs[p.timeline as usize].iter();
+            assert!(left.all(|j| j.seqno > p.seqno), "it did not wait");
+        }
         let places = [job.slot, job.slot + 32];
         match (job.kind, c.outcome) {
             (Kind::Fault, Outcome::Done) => count[0] += 1,
@@ -350,14 +408,14 @@ mod scheduled {
     #[test]
     fn random_contexts_match_the_oracle() {
         let mut sum = [0; 4];
-        for seed in 1..=16 {
-            for (s, n) in sum.iter_mut().zip(day(seed)) {
+        for seed in 1..=32 {
+            for (s, n) in sum.iter_mut().zip(day(seed, seed > 16)) {
                 *s += n;
             }
         }
         eprintln!("{sum:?} jobs done, jobs failed, recoveries, preemptions");
         assert!(
-            sum[0] > 400 && sum[1] > 10 && sum[2] > 30 && sum[3] > 5,
+            sum[0] > 800 && sum[1] > 20 && sum[2] > 60 && sum[3] > 10,
             "{sum:?}"
         );
     }

@@ -67,6 +67,7 @@ without, so no stream can forge a fence.
 | Core's interrupts | host | firmware, except bus and memory errors |
 | Hangs | `Watchdog` | the firmware reports them: `Event::Failed` |
 | Completion | fence in memory | number in memory, per context |
+| Hardware fences | none | `submit_after`, `signal_at` |
 | After recovery | `replay` | `resume` |
 
 Choose one per power-up: the steps of the two do not mix, and each refuses the
@@ -85,8 +86,33 @@ Setting up the scheduler:
 4. On a GMU interrupt with `GmuIrq::has_messages`: `service` until `None`,
    then `poll` until `None`. Do the same after every controller call that
    waits for the firmware, which may have taken the interrupt's cause.
-5. `close` a context and wait for `Event::Closed` before its space goes. If
+5. For hardware fences see below.
+6. `close` a context and wait for `Event::Closed` before its space goes. If
    `is_overdue` says so, recover.
+
+## Hardware fences
+
+With a `Scheduler` the firmware can wait for fences of `qcom,hw-fence` and
+signal them ([`pure-qcom-hw-fence`](../../platform/qcom-hw-fence)). The two
+crates share numbers only, so the caller sits between them:
+
+1. Register the GPU there, vote for the SoCCP before each start and take the
+   vote back after `power_lost`. Give the region, the number of table entries
+   and a page per context to `SchedulerPages::fences`, and map the region when
+   the `Provider` is asked for `Source::Fences`. If the vote fails, leave
+   `fences` out.
+2. After the start `Scheduler::has_fences` says whether the firmware knows them
+   (message protocol 7 and later).
+3. To wait: tell the fence driver that the GPU waits for the fence, then
+   `submit_after`. Keep the reference until the submission is done. Work of
+   other contexts can be waited for directly (`Dependency::Point`).
+4. To signal: `create` a fence whose number is the lower half of the point's,
+   then `signal_at` right after `submit`. The fence driver's transmit queue
+   (`room`) must have a place for each of `Scheduler::signalling`, and one more.
+5. `Scheduler::signalled` returns each of these fences once. If `done`, the
+   firmware has passed it on. If not (its work failed or was dropped, or the
+   GPU lost its power first), signal it with the fence driver. Then release it.
+6. Answer `Event::Asked` with `answer`.
 
 ## What the embedder does
 
@@ -168,6 +194,11 @@ table in the SMMU's record is only a hint.
 | All preemption records are allocated at the first start | vendor | Linux adds the part for on-chip memory when a second context appears |
 | `settle` believes the number in memory before the firmware's report | vendor | work that has ended is done, even if the firmware names it |
 | The firmware gets no performance counter | vendor | Linux reserves one of the ones user space shares; here there is no such pool |
+| Fences that a dead firmware owes are the caller's to signal | vendor | Linux hands those of failed work to the new firmware with `SKIP_MEMSTORE`, and signals by itself only on the way to sleep. One way for both |
+| At most 16 fences to signal at a time, and no throttle | vendor | Linux lets 20 go unanswered, then puts callers to sleep |
+| A wait belongs to a submission and is replayed with it, unless it was over | vendor | Linux has it as a drawing object of its own |
+| The work behind a wait that times out is the one that failed | vendor | Linux only logs which fence it was |
+| A closed context's number is not reused while a wait names it | vendor | Linux keeps a reference |
 | `close` does not wait | vendor | `Event::Closed` and a deadline of the same 30 seconds |
 | Each thread stores the number of a submission when it starts | both | without BV's, a fault in BV before BR arrives had no culprit, and replay repeated it for ever |
 | Fences are the kernel's ring packets only, in one page | vendor | no per-context memstore for user space |
@@ -180,8 +211,8 @@ table in the SMMU's record is only a hint.
 | Check | Evidence |
 | --- | --- |
 | T1 | 29 unit and property tests in `src/` |
-| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `scheduler` 21, `random` 2, `audit` 4 |
-| T3 Kani | 10 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap, memory for the firmware is never smaller than asked, a doorbell names the ring of the context's priority, submissions fit a context's queue |
+| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `scheduler` 34, `random` 2, `audit` 4 |
+| T3 Kani | 11 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap, memory for the firmware is never smaller than asked, a doorbell names the ring of the context's priority, submissions fit a context's queue, counters of the firmware's are believed only up to the last number given out |
 | Linux tables | `oracle` 7, with `GPU_REF_DIR` set: static registers, protection, filter weights and bus, restore lists, every register number, and the scheduler's message, feature, memory and error numbers and message lengths, against the vendor's sources. They skip, and say so, without it |
 | Surprise removal | in each mode, each register access of a path with work, a hang and its recovery ends in `Gone` |
 | Cancellation | every await of both ladders, of the way down and of recovery |
@@ -225,11 +256,20 @@ Each of these was taken out of the driver once, and at least one test failed:
 | Nothing is submitted before the rest is back, which keeps the old order; dropped numbers are stored | `the_firmware_names_the_culprit` |
 | The doorbell of the context's level | `preemption` and most others |
 | The fault goes to the most urgent one that had started in that space | `whose_fault_among_the_interrupted` |
+| Fences: a wait before its work, with the doorbell that says so, and not again once it is over | `fences_in_and_out`, `a_wait_that_is_over` |
+| Fences: in order, none for work that is done, none beyond the last number | `fences_that_are_refused` |
+| Fences: owed ones come back when the context, the work or the power goes, and the rest is handed over again | `fences_that_stay`, `fences_after_a_reset`, `a_wait_without_end` |
+| Fences: answers and questions that come while someone waits are kept; no answer is an error | `answers_about_fences`, `a_question` |
+| Fences: a wait's number is not taken for a submission's | `a_wait_without_end` |
+| Fences: a context's queue holds all its waits at once | `room_for_waits` |
+| Fences: a number that others wait for is not given away | `a_number_is_not_used_again` |
+| Fences: a place used again starts empty; a wait takes its turn; a finished point is signalled at once | `a_place_that_was_somebody_elses` |
 | The same memory at later starts | `memory_for_the_firmware` and all that recover |
 
 Clearing the message interrupt could be left out unnoticed: the driver polls
 the queue anyway. Linux clears it, and so does this.
-
+So could the check that the wait the firmware asks about is still under way: a
+wait that is over gets the same answer, and it is true.
 
 ## First run on silicon
 
@@ -250,9 +290,11 @@ with `Features::collapse` off, and stop at the first failure. After each one:
 
 ## Known gaps
 
-* Hardware fences: the firmware can wait for and signal those of
-  `qcom,hw-fence`. Until that is written its feature stays off, and
-  dependencies are the caller's.
+* Hardware fences: what the firmware does with the fence driver's memory is not
+  in the sources, so the model has a set of numbers in its place, and the two
+  crates have only been tested apart. If the firmware dies between passing a
+  fence on and saying so, the caller signals it a second time, as in Linux.
+  A fence cannot carry an error from the firmware (`hfi_hw_fence_info::error`).
 * With the scheduler: warm boot, soft reset, clock scaling by the firmware
   (`gmu_based_dcvs`; levels come from `set_level`), changing the priority of an
   open context, a list of streams longer than a message (`big_ib`), profiling,

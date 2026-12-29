@@ -137,3 +137,17 @@ fn submissions_fit_a_contexts_queue() {
     // The header's length has eight bits, and a full queue is not an empty one.
     assert!(8 + 3 * s <= 0xff && (n * one) % crate::sched::DEPTH as usize != 0);
 }
+
+/// A counter has come to a number exactly if it is one of those from there to
+/// the last one given out, and a number not given out is never reached.
+#[kani::proof]
+fn counters_are_believed_up_to_the_last() {
+    let (number, last): (u32, u32) = (kani::any(), kani::any());
+    let raw: u32 = kani::any();
+    let given = last.wrapping_sub(number) < 1 << 31;
+    if crate::sched::passed(number, raw, last) {
+        assert!(given && last.wrapping_sub(raw) <= last.wrapping_sub(number));
+    } else {
+        assert!(!given || last.wrapping_sub(raw) > last.wrapping_sub(number));
+    }
+}

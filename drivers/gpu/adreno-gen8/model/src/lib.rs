@@ -42,12 +42,14 @@
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 mod cp;
+mod fences;
 mod gmu;
 mod maps;
 mod sched;
 mod stream;
 mod violation;
 
+pub use fences::Fired;
 pub use gmu::firmware;
 pub use maps::{Client, Fault};
 pub use stream::Stream;
@@ -63,7 +65,7 @@ use hw::{BusAddr, Reg};
 use maps::Maps;
 use sched::Granted;
 use sim::{Ctx, Device, Presence, Sim, Width, catch_up};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// What a register without power reads as.
@@ -172,7 +174,11 @@ enum Event {
     Gating,
     CountersClear,
     /// The contexts of a level have work.
-    Work(u8),
+    Work(u8, bool),
+    /// The firmware looks for fences to signal, and signalled ones.
+    Look,
+    /// It asks about those it waits for.
+    Doubt,
     /// The firmware looks how long something has run.
     Patience,
 }
@@ -203,6 +209,11 @@ pub struct Model {
     busy: (Duration, Instant),
     injected: Vec<Injection>,
     violations: Vec<Violation>,
+    /// Fences of the table that are signalled, and those of them that the
+    /// firmware has not heard of.
+    signalled: BTreeSet<u32>,
+    unnoticed: BTreeSet<u32>,
+    fired: Vec<Fired>,
 }
 
 /// A powered-off GPU whose CPU keeps each written word to itself until it is
@@ -248,6 +259,9 @@ impl Model {
             gx: false,
             gmu: Firmware::default(),
             granted: Granted::new(),
+            signalled: BTreeSet::new(),
+            unnoticed: BTreeSet::new(),
+            fired: Vec::new(),
             cp: Cp::default(),
             events: Vec::new(),
             int_status: 0,
@@ -719,8 +733,10 @@ impl Model {
             }
             Event::Reinit => self.reinit = true,
             Event::Gating => self.set(regs::RBBM_CGC_P2S_STATUS.offset, 1),
-            Event::Work(level) => {
-                self.sched_reads(cx, Some(usize::from(level)));
+            Event::Look => self.fences_fire(cx),
+            Event::Doubt => self.fences_doubt(cx),
+            Event::Work(level, waits) => {
+                self.sched_reads(cx, Some(usize::from(level)), waits);
             }
             // `tick` looks.
             Event::Patience => {}

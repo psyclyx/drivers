@@ -62,6 +62,12 @@ hw::errors! {
         Context => "no such context",
         /// The firmware does not know the context (yet), or is to forget it.
         Unregistered => "the context is not registered",
+        /// Too many things to wait for.
+        Dependencies { have: usize, max: usize } => "waits for {have} others, at most {max}",
+        /// Work that was never submitted, or is another context's.
+        Point => "no such point",
+        /// A context's fences have to be for later and later points.
+        Order => "the context has a fence for this point or a later one",
         /// More than 15.
         Priority(u8) => "no priority {}",
         /// More streams than a submission may have.
@@ -91,6 +97,9 @@ hw::errors! {
     pub enum Unsupported {
         /// The firmware does not know a message this driver needs.
         Message { id: u8 } => "the GMU firmware does not know message {id}",
+        /// There was no memory for hardware fences, or the firmware does not
+        /// know them.
+        Fences => "no hardware fences",
     }
     /// Device faults.
     pub enum Fault {
@@ -117,6 +126,8 @@ hw::errors! {
         Demands => "the GMU does not stop asking",
         /// A context broke the GPU (`F2H_MSG_CONTEXT_BAD`).
         Context { error: u32 } => "GMU reports error {error} of a context",
+        /// The firmware asks about a wait that never was.
+        Wait { number: u32 } => "GMU asks about unknown wait {number}",
         /// A message queue holds something impossible, or is full.
         MessageQueue { index: u32 } => "GMU message queue is broken at {index:#x}",
         /// The core has no power where the ladder left it on.

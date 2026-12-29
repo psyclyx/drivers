@@ -665,7 +665,11 @@ impl<M: Mmio> Controller<M> {
                     Incoming::Ack(ack) if ack.answers(header) => return Ok(waiting.ready(ack)),
                     Incoming::Error { code } => return Err(Fault::GmuError { code }.into()),
                     // For the scheduler, which looks later.
-                    Incoming::Ack(ack) if ack.request as u8 == id::UNREGISTER => queues.keep(m),
+                    Incoming::Ack(ack)
+                        if matches!(ack.request as u8, id::UNREGISTER | id::SIGNAL) =>
+                    {
+                        queues.keep(m);
+                    }
                     Incoming::Bad(bad) => {
                         queues.keep(m);
                         // Then nothing is answered any more.
@@ -673,7 +677,7 @@ impl<M: Mmio> Controller<M> {
                             return Err(Fault::Context { error: bad.error }.into());
                         }
                     }
-                    Incoming::Platform { .. } => queues.keep(m),
+                    Incoming::Platform { .. } | Incoming::Question { .. } => queues.keep(m),
                     _ => {}
                 }
             }
@@ -696,7 +700,7 @@ impl<M: Mmio> Controller<M> {
         let Level { core, memory } = self.level;
         self.vote(&gmu.tables, Some(core), Some(memory), None)?;
         self.begin(hal, State::Listening)?;
-        self.tell(hal, gmu, false).await?;
+        self.tell(hal, gmu, None).await?;
         self.first_votes(hal, gmu).await?;
         self.enter(hal, State::Managed);
         Ok(())
@@ -708,7 +712,7 @@ impl<M: Mmio> Controller<M> {
         &self,
         hal: &H,
         gmu: &mut Gmu<'_, D, R>,
-        scheduled: bool,
+        scheduled: Option<&mut bool>,
     ) -> Result<()>
     where
         H: Hal + ?Sized,
@@ -758,7 +762,7 @@ impl<M: Mmio> Controller<M> {
             let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_IFPC, after))?;
             self.answer(hal, q, sent).await?.value(minor)?;
         }
-        if scheduled {
+        if scheduled.is_some() {
             // linux: gen8_hwsched_feature_ctrl()
             let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_SCHEDULER, 0))?;
             self.answer(hal, q, sent).await?.value(minor)?;
@@ -769,7 +773,18 @@ impl<M: Mmio> Controller<M> {
         }
         let sent = self.post(hal, q, &Message::new(id::CORE_START).with(&[0]))?;
         self.answer(hal, q, sent).await?.done()?;
-        if let (true, Some(p)) = (scheduled, self.cfg.scheduling.preemption) {
+        let Some(fences) = scheduled else {
+            return Ok(());
+        };
+        if *fences {
+            // linux: gen8_hfi_send_hw_fence_feature_ctrl()
+            let sent = self.post(hal, q, &Message::feature(hfi::FEATURE_FENCES, 0))?;
+            match self.answer(hal, q, sent).await?.value(minor) {
+                Err(Error::Unsupported(_)) => *fences = false,
+                other => drop(other?),
+            }
+        }
+        if let Some(p) = self.cfg.scheduling.preemption {
             // linux: enable_preemption()
             let how = Message::feature(hfi::FEATURE_PREEMPTION, p.data());
             let sent = self.post(hal, q, &how)?;
@@ -1396,6 +1411,8 @@ impl<M: Mmio> Controller<M> {
         // linux: gen8_get_gmem_size()
         work.prepare(chip.gmem / u32::from(chip.slices) * self.slices.count_ones());
         work.preempts = self.cfg.scheduling.preemption.is_some();
+        // linux: gen8_hwsched_gmu_first_boot()
+        work.fences_on = work.wants_fences() && gmu.versions().hfi_minor() >= 7;
         let va = work.parameters_va();
         self.io.gmu.write(regs::GMUCX_GENERAL_11, va);
         Ok(())
@@ -1432,7 +1449,7 @@ impl<M: Mmio> Controller<M> {
         let Level { core, memory: bus } = self.level;
         self.vote(&gmu.tables, Some(core), Some(bus), None)?;
         self.begin(hal, State::Listening)?;
-        self.tell(hal, gmu, true).await?;
+        self.tell(hal, gmu, Some(&mut work.fences_on)).await?;
         self.settle_in(hal, gmu, work, memory).await?;
         // linux: gen8_hwsched_enable_async_hfi()
         let mask = HostIntr(!SCHEDULED_GMU_TAKEN.0);
@@ -1699,8 +1716,10 @@ impl<M: Mmio> Controller<M> {
         while let Some(context) = work.unregistered() {
             self.register(hal, gmu, work, context).await?;
         }
-        work.hand_over(hal, &self.bell());
-        Ok(())
+        let bell = self.bell();
+        work.hand_over(hal, &bell);
+        // Behind the work, as Linux has it (`gen8_hwsched_reset_replay()`).
+        work.hand_over_signals(hal, gmu, &bell, hal.now())
     }
 
     // ---- down ------------------------------------------------------------

@@ -26,6 +26,9 @@ pub enum Violation {
     Memory(u32),
     /// A context's queue holds something else than work of that context.
     ContextQueue,
+    /// Fences without the feature, out of order, or of a context that the
+    /// firmware does not have.
+    Fences,
     /// The ring was started with the bus halted.
     StartedWhileHalted,
     /// The GPU was started before this was set.
@@ -96,6 +99,10 @@ pub enum Injection {
     StaleAnswer,
     /// It writes something for the log, now.
     Trace(u32),
+    /// It does not know hardware fences.
+    NoFences,
+    /// It takes fences and never signals them.
+    KeepsFences,
     /// The core does not come on.
     CoreStuck,
     /// The same, but the firmware says that it did.

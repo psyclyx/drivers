@@ -6,6 +6,7 @@
 //! work at any packet, how often memory is asked for and in what order, and
 //! that a failure ends all dispatching until the reset, are choices.
 use crate::cp::Thread;
+use crate::fences::{Order, Wait};
 use crate::{Event, Injection, Model, Violation, g};
 use adreno_gen8::hfi::{self, id};
 use adreno_gen8::regs::{self, CpPipeInt, RbbmInt0};
@@ -32,12 +33,14 @@ const SCRATCH: u32 = 2;
 const RECORDS: u32 = 4;
 const IPC: u32 = 19;
 const MEMSTORE: u32 = 22;
+const FENCES: u32 = 23;
+const SHADOW: u32 = 26;
 const RING_BYTES: u32 = RING_WORDS * 4;
 
 /// What it wants: kind, handle, bytes, flags, alignment.
 type Demand = (u32, u32, u32, u32, u32);
 
-fn demands(preempts: bool, record: u32) -> Vec<Demand> {
+fn demands(preempts: bool, record: u32, fences: u32) -> Vec<Demand> {
     let both = GPU | GPU_PRIV | GPU_WRITE | GMU | GMU_PRIV | GMU_WRITE;
     let mut all: Vec<Demand> = (0..RINGS as u32)
         .map(|i| (RING, i, RING_BYTES, both | CLEARED, 0))
@@ -49,6 +52,12 @@ fn demands(preempts: bool, record: u32) -> Vec<Demand> {
         (0, 11, 0x1800, GMU | GMU_PRIV | GMU_WRITE | CACHED, 0x0014),
         (IPC, 12, 0x1000, GMU | GMU_PRIV | GMU_WRITE, 0),
     ]);
+    if fences > 0 {
+        let flags = GMU | GMU_PRIV | GMU_WRITE;
+        // It does not know how large the first is.
+        all.push((FENCES, 14, 0x1000, flags, 0));
+        all.push((SHADOW, 15, fences * 8, flags | CACHED | CLEARED, 0));
+    }
     if preempts {
         let flags = GPU | GPU_PRIV | GPU_WRITE;
         // A byte per KiB, or the tests would do nothing but clear it.
@@ -58,23 +67,30 @@ fn demands(preempts: bool, record: u32) -> Vec<Demand> {
 }
 
 #[derive(Debug, Clone)]
-struct Submission {
+pub(crate) struct Submission {
     context: u32,
     ts: u32,
     streams: Vec<(u64, u32)>,
+    /// What it waits for.
+    pub(crate) wait: Option<Wait>,
 }
 
 #[derive(Debug, Clone, Default)]
-struct Context {
+pub(crate) struct Context {
     flags: u32,
     ttbr0: u64,
     tag: u32,
     /// Where the started and ended numbers go, and its queue, once told.
-    words: Option<(u64, u64, u32)>,
+    pub(crate) words: Option<(u64, u64, u32)>,
     read: u32,
-    waiting: VecDeque<Submission>,
+    /// A wait whose submission has not been read.
+    wait: Option<Wait>,
+    pub(crate) waiting: VecDeque<Submission>,
+    /// Fences to signal, and the last number of one.
+    pub(crate) orders: VecDeque<Order>,
+    pub(crate) ordered: Option<u32>,
     /// The request to forget it, and the last number to wait for.
-    leaving: Option<(u32, u32)>,
+    pub(crate) leaving: Option<(u32, u32)>,
 }
 
 /// What one ring was doing when it was interrupted.
@@ -94,6 +110,7 @@ pub(crate) struct Scheduling {
     pub(crate) on: bool,
     bail_out: bool,
     preempts: bool,
+    pub(crate) fences: bool,
     /// The start message, unanswered.
     start: Option<u32>,
     demands: VecDeque<Demand>,
@@ -102,11 +119,11 @@ pub(crate) struct Scheduling {
     rings: [u64; RINGS],
     /// Where each ring goes on.
     at: [u32; RINGS],
-    contexts: BTreeMap<u32, Context>,
+    pub(crate) contexts: BTreeMap<u32, Context>,
     /// What the command processor has, on which ring, and since when.
     active: Option<(usize, Submission, Instant)>,
     parked: Vec<Parked>,
-    failed: bool,
+    pub(crate) failed: bool,
     /// Causes of the core that the firmware has not looked at.
     causes: u32,
     /// Numbers of preemptions.
@@ -158,6 +175,12 @@ impl Model {
                     self.complain(Violation::Parameters);
                 }
             }
+            hfi::FEATURE_FENCES => {
+                self.gmu.sched.fences = true;
+                if !self.vrb(cx, 3).is_power_of_two() {
+                    self.complain(Violation::Parameters);
+                }
+            }
             hfi::FEATURE_LONG_STREAMS => self.gmu.sched.bail_out = true,
             hfi::FEATURE_PREEMPTION => self.gmu.sched.preempts = data & 3 != 0,
             _ => {}
@@ -166,9 +189,11 @@ impl Model {
     /// The start message: ask for memory first, then answer.
     pub(crate) fn sched_start(&mut self, cx: &mut Ctx, head: u32) {
         let record = self.vrb(cx, 10);
+        let fences = self.vrb(cx, 3);
         let s = &mut self.gmu.sched;
+        let fences = if s.fences { fences } else { 0 };
         s.start = Some(head);
-        s.demands = demands(s.preempts, record).into();
+        s.demands = demands(s.preempts, record, fences).into();
         let trace = 5 << 8 | u32::from(id::PROCESS_TRACE);
         self.gmu_sends(cx, 1, &[trace, 1, 0, 0, 0]);
         self.sched_asks(cx);
@@ -249,19 +274,27 @@ impl Model {
         let wide = |i: usize| u64::from(at(i + 1)) << 32 | u64::from(at(i));
         let queue = at(8);
         let head: Vec<_> = (0..12).map(|i| self.gmu_word(cx, queue + i * 4)).collect();
-        // Version, start, size, two numbers, empty.
+        // Version, start, size, two numbers, empty. The numbers go on where
+        // they were.
         let mut want = [Some(0); 12];
+        want[3..5].copy_from_slice(&head[3..5]);
+        if head[7] != Some(0) {
+            (want[7], want[8]) = (head[7], Some(0x1000));
+        }
+        let theirs = head[7].unwrap_or(0);
+        let buffered = theirs == 0 || self.gmu_at(theirs).is_some() && theirs != queue;
+        let buffered = buffered && (theirs != 0 || !self.gmu.sched.fences);
         (want[1], want[2]) = (Some(queue + 48), Some(1012));
         let Some(c) = self.gmu.sched.contexts.get_mut(&at(0)) else {
             return false;
         };
         c.words = Some((wide(1), wide(3), queue));
-        head == want && at(7) == 1 && body.len() == 10
+        buffered && head == want && at(7) == 1 && body.len() == 10
     }
     pub(crate) fn sched_leaves(&mut self, cx: &mut Ctx, head: u32, body: &[u32]) {
         let (context, ts) = (body[0], body[1]);
         // All that is in its queue goes first.
-        self.sched_reads(cx, None);
+        self.sched_reads(cx, None, true);
         let Some(c) = self.gmu.sched.contexts.get_mut(&context) else {
             self.complain(Violation::Early(id::UNREGISTER));
             self.gmu_acks(cx, head, (3, 3));
@@ -321,13 +354,17 @@ impl Model {
     /// A doorbell for the contexts of a level.
     pub(crate) fn sched_doorbell(&mut self, now: Instant, bits: u32) {
         for level in 0..RINGS {
-            if bits & 4 << level != 0 {
-                self.later(now, us(5), Event::Work(level as u8));
+            for waits in [false, true] {
+                let first = if waits { 7 } else { 2 };
+                if bits >> (first + level) & 1 != 0 {
+                    self.later(now, us(5), Event::Work(level as u8, waits));
+                }
             }
         }
     }
-    /// Take what is in the queues of a level, or of all.
-    pub(crate) fn sched_reads(&mut self, cx: &mut Ctx, level: Option<usize>) {
+    /// Take what is in the queues of a level, or of all. It gets past a wait
+    /// only if it was told that there is one.
+    pub(crate) fn sched_reads(&mut self, cx: &mut Ctx, level: Option<usize>, waits: bool) {
         if !self.gmu.running() || self.active(Injection::Mute) {
             return;
         }
@@ -349,6 +386,34 @@ impl Model {
                 let count = word(self, cx, 6);
                 let whole = len.next_multiple_of(4);
                 let there = (write + 1012 - c.read) % 1012;
+                if head as u8 == id::WAIT && c.wait.is_none() && self.gmu.sched.fences {
+                    if !waits {
+                        break;
+                    }
+                    let count = word(self, cx, 4);
+                    if len != 5 + 8 * count || whole > there || count == 0 {
+                        self.complain(Violation::ContextQueue);
+                        return;
+                    }
+                    let wide = |m: &Self, cx: &mut Ctx, i| {
+                        u64::from(word(m, cx, i + 1)) << 32 | u64::from(word(m, cx, i))
+                    };
+                    let mut fences = Vec::new();
+                    for at in (0..count).map(|i| 5 + 8 * i) {
+                        if word(self, cx, at) != 8 {
+                            self.complain(Violation::ContextQueue);
+                        }
+                        let handle = u64::from(word(self, cx, at + 1));
+                        let rest = [2, 4, 6].map(|i| wide(self, cx, at + i));
+                        fences.push([handle, rest[0], rest[1], rest[2]]);
+                    }
+                    c.wait = Some(Wait::new(word(self, cx, 3), fences));
+                    c.read = (c.read + whole) % 1012;
+                    if let Some(pa) = self.gmu_at(queue + 20) {
+                        cx.write_u32_le(pa, c.read);
+                    }
+                    continue;
+                }
                 let fine = head as u8 == id::SUBMIT
                     && len == 8 + 3 * count
                     && whole <= there
@@ -370,6 +435,7 @@ impl Model {
                     context: n,
                     ts,
                     streams,
+                    wait: c.wait.take(),
                 });
                 c.read = (c.read + whole) % 1012;
                 if let Some(pa) = self.gmu_at(queue + 20) {
@@ -433,6 +499,7 @@ impl Model {
             return;
         }
         self.gmu.sched.active = None;
+        self.later(cx.now(), us(1), Event::Look);
         let len = 15 << 8;
         let mut words = [0; 15];
         (words[0], words[1], words[2]) = (len | u32::from(id::RETIRED), work.context, work.ts);
@@ -450,8 +517,14 @@ impl Model {
         }
     }
     fn sched_dispatches(&mut self, cx: &mut Ctx) {
+        let ids: Vec<u32> = self.gmu.sched.contexts.keys().copied().collect();
+        let free: Vec<u32> = ids
+            .into_iter()
+            .filter(|n| self.fences_let(cx, *n))
+            .collect();
         let s = &self.gmu.sched;
         let ready = s.contexts.iter().filter(|(_, c)| !c.waiting.is_empty());
+        let ready = ready.filter(|(n, _)| free.contains(n));
         let best = ready
             .map(|(n, c)| (self.ring_of(c), c.waiting[0].ts, *n))
             .min();
@@ -557,10 +630,19 @@ impl Model {
     /// Tell the host of an error of what runs, and stop for good if it is
     /// one of those.
     pub(crate) fn sched_fails(&mut self, cx: &mut Ctx, error: u32, pairs: &[(u32, u32)]) {
-        let (context, ts) = match &self.gmu.sched.active {
+        let who = match &self.gmu.sched.active {
             Some((_, work, _)) => (work.context, work.ts),
             None => (0, 0),
         };
+        self.sched_fails_for(cx, who, error, pairs);
+    }
+    pub(crate) fn sched_fails_for(
+        &mut self,
+        cx: &mut Ctx,
+        (context, ts): (u32, u32),
+        error: u32,
+        pairs: &[(u32, u32)],
+    ) {
         let mut words = vec![0, 1, context, 0, ts, 0, 0, 0, error];
         words.push((pairs.len() as u32 * 2) << 16 | 1);
         words.extend(pairs.iter().flat_map(|(k, v)| [*k, *v]));

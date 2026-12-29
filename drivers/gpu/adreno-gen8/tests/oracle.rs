@@ -231,7 +231,7 @@ fn block<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
 #[test]
 fn message_numbers() {
     use adreno_gen8::hfi::{self, Bad, id};
-    use adreno_gen8::sched::{KIND_IPC, KIND_MEMSTORE};
+    use adreno_gen8::sched::{KIND_FENCES, KIND_IPC, KIND_MEMSTORE};
     let Some((names, text)) = Vendor::hfi() else {
         return;
     };
@@ -250,6 +250,9 @@ fn message_numbers() {
         (id::BAD, "F2H_MSG_CONTEXT_BAD"),
         (id::PROCESS_TRACE, "F2H_MSG_PROCESS_TRACE"),
         (id::PLATFORM, "F2H_MSG_PLATFORM_LA"),
+        (id::SIGNAL, "H2F_MSG_HW_FENCE_INFO"),
+        (id::WAIT, "H2F_MSG_ISSUE_SYNCOBJ"),
+        (id::QUESTION, "F2H_MSG_SYNCOBJ_QUERY"),
     ] {
         assert_eq!(u32::from(ours), names[name], "{name}");
     }
@@ -257,6 +260,8 @@ fn message_numbers() {
         (hfi::FEATURE_SCHEDULER, "HFI_FEATURE_HWSCHED"),
         (hfi::FEATURE_PREEMPTION, "HFI_FEATURE_PREEMPTION"),
         (hfi::FEATURE_LONG_STREAMS, "HFI_FEATURE_BAIL_OUT_TIMER"),
+        (hfi::FEATURE_FENCES, "HFI_FEATURE_HW_FENCE"),
+        (Bad::WAIT, "GMU_SYNCOBJ_TIMEOUT_ERROR"),
         (hfi::VALUE_BIN_TIME, "HFI_VALUE_BIN_TIME"),
         (Bad::TOO_LONG, "GMU_GPU_SW_HANG"),
         (Bad::FUSE, "GMU_GPU_SW_FUSE_VIOLATION"),
@@ -267,6 +272,7 @@ fn message_numbers() {
     let kind = |name: &str| kinds.iter().position(|k| k.starts_with(name)).unwrap() as u32;
     assert_eq!(KIND_IPC, kind("HFI_MEMKIND_MMIO_IPC_CORE"));
     assert_eq!(KIND_MEMSTORE, kind("HFI_MEMKIND_MEMSTORE"));
+    assert_eq!(KIND_FENCES, kind("HFI_MEMKIND_HW_FENCE"));
 }
 
 /// Each message has the words that the vendor's structure has.
@@ -283,6 +289,8 @@ fn message_layouts() {
             match kind {
                 "u32" => 1,
                 "u64" => 2,
+                // MAX_SYNCOBJ_QUERY_DWORDS
+                _ if f.contains("queries[") => 4,
                 // struct hfi_mem_alloc_desc
                 _ => 9,
             }
@@ -302,10 +310,14 @@ fn message_layouts() {
         (Message::pointers(1, 0, 0, 0), "hfi_context_pointers_cmd"),
         (Message::unregister(1, 0), "hfi_unregister_ctxt_cmd"),
         (Message::memory(&request, 0, 0), "hfi_mem_alloc_reply_cmd"),
+        (Message::signal(1, 0, 0, 0), "hfi_hw_fence_info"),
+        (Message::signalled(1, 0, 0), "hfi_syncobj_query_cmd"),
     ] {
         assert_eq!(m.body().len() + 1, size(name), "{name}");
     }
     assert_eq!(size("hfi_mem_alloc_desc"), 9);
     assert_eq!(size("hfi_submit_cmd"), 8);
     assert_eq!(size("hfi_issue_ib"), 3);
+    assert_eq!(size("hfi_submit_syncobj"), 5);
+    assert_eq!(size("hfi_syncobj"), 8);
 }

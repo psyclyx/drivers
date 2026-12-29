@@ -338,6 +338,7 @@ fn futures_are_send_and_small() {
         microcode: mem(PAGE),
         parameters: mem(PARAMETER_BYTES),
         contexts: [mem(PAGE), mem(PAGE)],
+        fences: None,
     };
     let w = Scheduler::<_, 2, 8, 4>::new(config().chip, &gmu, pages, &code, BASE, ROOM);
     let mut w = w.map_err(|e| e.0).unwrap();
