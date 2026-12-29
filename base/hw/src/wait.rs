@@ -146,6 +146,7 @@ impl Delay {
 /// including durations larger than the clock range.
 #[cfg(kani)]
 #[kani::proof]
+#[kani::solver(kissat)]
 fn delay_retains_longer_interval() {
     let prior = Instant::from_nanos(kani::any());
     let now = Instant::from_nanos(kani::any());
