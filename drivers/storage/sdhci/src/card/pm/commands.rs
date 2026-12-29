@@ -152,6 +152,7 @@ pub(super) async fn settings<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
 mod proofs {
     use super::*;
     #[kani::proof]
+    #[kani::stub(u32::div_ceil, hw::stubs::div_ceil_u32)]
     fn sleep_fields_and_timeout() {
         let rca: u16 = kani::any();
         let enter: bool = kani::any();
