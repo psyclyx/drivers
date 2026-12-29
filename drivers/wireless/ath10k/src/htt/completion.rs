@@ -203,3 +203,53 @@ impl<'a> Completions<'a> {
             })
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // The records of any report of up to 16 bytes, in two parts. The parser
+    // returns as many IDs as the count says, all inside the report, and
+    // ACK RSSI values for each of them exactly when the flag says so. The
+    // second part lists the records of any such IDs and values.
+    #[kani::proof]
+    #[kani::unwind(3)] // two retry words fill the 16 bytes
+    fn completions_are_contained() {
+        let mut b: [u8; 16] = kani::any();
+        b[0] = 7;
+        let len: usize = kani::any();
+        kani::assume(len <= 16);
+        if let Ok(events) = Completions::parse(&b[..len]) {
+            let n = usize::from(b[2]);
+            assert_eq!(events.ids.len(), n);
+            assert!(4 + 2 * n <= len);
+            assert_eq!(events.rssi.is_some(), b[3] & 8 != 0);
+            assert!(events.rssi.is_none_or(|v| v.len() == n));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn completion_records_match_the_ids() {
+        let ids: [[u8; 2]; 6] = kani::any();
+        let values: [[u8; 2]; 6] = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= 6);
+        let events = Completions {
+            ids: &ids[..n],
+            retries: &[],
+            time: None,
+            rssi: kani::any::<bool>().then_some(&values[..n]),
+            tsf: None,
+            header: None,
+            status: Status::Ack,
+            tid: None,
+        };
+        let mut count = 0;
+        for c in events.records() {
+            count += 1;
+            assert_eq!(c.ack_rssi.is_some(), events.rssi.is_some());
+        }
+        assert_eq!(count, n);
+    }
+}

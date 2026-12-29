@@ -113,6 +113,11 @@ Deviations from Linux, each deliberate:
 * **Ignored failures stay ignored but a gone device is not**: ath11k's
   regdb download, ath12k's `PHY_CAP` and calibration download go through
   `hw::ignore`, except a `Gone` result, which ends the boot.
+* **Bad packets are dropped, as Linux drops them**: a wrong QRTR header or
+  length, a QMI message too short or, when it is one we handle, not
+  decodable. The first is logged, all are counted (`QmiLink::dropped`), and
+  the wait goes on under its own deadline. Messages without a handler are
+  skipped by their header. An answer that does not decode fails its request.
 * **`RESUME_TX` comes from the address the packet was sent to** (as
   `qrtr_node_rx_work()` does); the previous version built it from the
   control port and then dropped it, which stalls a firmware that asks for
@@ -163,9 +168,9 @@ and schedules a tasklet): their owner just polls the pipes
 | `fwmem` | T3 | Kani: for any ≤ 3-segment request over two buffers, every placed segment is inside a buffer, aligned for its family, disjoint from the others; unprovided ath12k types get address zero. Proptest of the same over 20 segments and 3 buffers; unit tests of the delayed rule per family |
 | `boot` (`host_cap`, `num_radios`, `mlo_capable`) | T1 | unit tests against Linux's `HOST_CAP` per chip (QCA6390 `nm_modem` 0x1e, QCN9074 mode 2 without `nm_modem`, WCN7850 feature list and MLO over two links, QCN9274 low-memory mode and firmware-feature MLO) |
 | `quirks`, `hal`, `mhi_cfg` | T1 | unit tests against Linux counts and addresses (shadow plan indices, ring programs, service pipes, identification ladder, MHI tables validate) |
-| `ce`, `htc`, `link`, `qmi`, `qmi_link`, `boot`, `ctrl` | T2 | scenarios against a model whose firmware refuses to come up without the boot exchange (host caps with memory indications registered, memory it can reach and stamps, the board data/regdb/caldata byte for byte, the M3 image it reads back, `RESUME_TX` for every `confirm_rx`; `WLAN_CFG`/`WLAN_MODE` refused before `FW_READY`; HTC silent before `WLAN_MODE`): QCA6390, QCN9074, WCN6855 hw2.1, WCN7850 (over its shadow registers), QCN9274 to WMI ready; the QMI sequence in Linux's order; the name ladder's fallback, `board.bin`/`regdb.bin`, a board-2.bin for another board, a missing regdb (ignored on ath11k, so the firmware stays down; fatal on ath12k), calibration data and the EEPROM form, a wrong or missing M3, the delayed-memory fallback on QCA6390 and WCN7850 (64 KiB), a pool too small, the same grants after a restart, removal mid board download; WMI echo, HTT echo; faults (crash → RDDM dump → restart, refused QMI, refused HTC connect, silent target, zero-length receive, bad device pointer, BHI image mismatch, removal mid-flight); fence and sync audits clean over the whole QCA6390, QCN9074, WCN7850 and Peach bring-ups; surprise removal at each of the 909 register accesses of the QCA6390 bring-up and the 715 of Peach's ends `Gone` (or `Ok` only after the last read) |
+| `ce`, `htc`, `link`, `qmi`, `qmi_link`, `boot`, `ctrl` | T2 | scenarios against a model whose firmware refuses to come up without the boot exchange (host caps with memory indications registered, memory it can reach and stamps, the board data/regdb/caldata byte for byte, the M3 image it reads back, `RESUME_TX` for every `confirm_rx`; `WLAN_CFG`/`WLAN_MODE` refused before `FW_READY`; HTC silent before `WLAN_MODE`): QCA6390, QCN9074, WCN6855 hw2.1, WCN7850 (over its shadow registers), QCN9274 to WMI ready; the QMI sequence in Linux's order; the name ladder's fallback, `board.bin`/`regdb.bin`, a board-2.bin for another board, a missing regdb (ignored on ath11k, so the firmware stays down; fatal on ath12k), calibration data and the EEPROM form, a wrong or missing M3, the delayed-memory fallback on QCA6390 and WCN7850 (64 KiB), a pool too small, the same grants after a restart, removal mid board download; WMI echo, HTT echo; faults (crash → RDDM dump → restart, refused QMI, an answer that does not decode, every kind of bad packet before every message, a flood of them, refused HTC connect, silent target, zero-length receive, bad device pointer, BHI image mismatch, removal mid-flight); fence and sync audits clean over the whole QCA6390, QCN9074, WCN7850 and Peach bring-ups; surprise removal at each of the 909 register accesses of the QCA6390 bring-up and the 715 of Peach's ends `Gone` (or `Ok` only after the last read) |
 
-Counts: 68 unit tests, 44 integration tests, 9 Kani harnesses
+Counts: 68 unit tests, 56 integration tests, 12 Kani harnesses
 (`scripts/kani.sh -p ath11k`), wasm demo under wasmtime.
 
 Control-future sizes (`tests/send.rs`, `NopHal`, `ZeroMmio`, `HostDma`):
@@ -205,13 +210,12 @@ Nothing here is 802.11 framing; what a `spec/ieee80211` would take from
 this crate is nothing yet. Candidates for other shared layers:
 
 * `spec/qrtr` supplies the QRTR packets (both header versions; what the
-  host sends is v1). A packet whose size disagrees with its length is an
-  error; an unknown type, or control traffic for a port other than the
-  control port, is skipped. The name-service exchange and the one-request
+  host sends is v1). What `qrtr_endpoint_post()` refuses is dropped, not an error. The name-service exchange and the one-request
   tracker in `qmi.rs` could move to a `subsys/qrtr`.
-* `spec/qmi` supplies the QMI header, the TLV walk and the builder. The
-  whole message is checked before any of it is used: the length must match,
-  every TLV must fit, and a TLV read must not be repeated. The WLFW messages
+* `spec/qmi` supplies the QMI header, the TLV walk and the builder. A
+  message that is handled is checked whole before any of it is used: the
+  length must match and every TLV must fit. Of a repeated TLV the last
+  counts, as in `qmi_decode()`. The WLFW messages
   stay here: `qmi::wlfw` has the ones the integrated chips use, with other
   fields.
 * `spec/qca-fw` now supplies HTC framing, WMI-TLV codecs and the aligned

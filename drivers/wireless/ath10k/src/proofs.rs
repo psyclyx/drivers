@@ -138,25 +138,6 @@ fn transmit_prefix_and_length() {
 }
 
 #[kani::proof]
-#[kani::unwind(10)]
-fn completions_are_contained() {
-    use crate::htt::wire::Completions;
-    let mut b: [u8; 16] = kani::any();
-    b[0] = 7;
-    let len: u8 = kani::any();
-    kani::assume(len <= 16);
-    if let Ok(events) = Completions::parse(&b[..len as usize]) {
-        let mut count = 0u8;
-        for c in events.records() {
-            count += 1;
-            assert_eq!(c.ack_rssi.is_some(), b[3] & 8 != 0);
-        }
-        assert_eq!(count, b[2]);
-        assert!(4 + 2 * count <= len);
-    }
-}
-
-#[kani::proof]
 fn table_chunk_rounding() {
     use crate::wmi::init::chunk_bytes;
     let size: u32 = kani::any();
