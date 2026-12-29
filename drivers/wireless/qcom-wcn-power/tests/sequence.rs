@@ -7,16 +7,18 @@ use hw::{
 };
 use proptest::prelude::*;
 use qcom_wcn_power::{
-    Config, Controller, Error, Fault, Invalid, Line, Message, PmuPin, Rail, Side, Sol, State,
-    Unsupported,
+    Client, Config, Controller, Error, Fault, Invalid, Line, Message, Need, PmuPin, Rail, Side,
+    Sol, State, Unsupported,
     aop::{Margins, Sequence},
-    canoe,
+    canoe, wcn7850,
 };
 use qcom_wcn_power_model::{Injection, Model, ModelConfig, Op};
 use regulator::demand::Demand;
 
 const W: Side = Side::Wlan;
 const B: Side = Side::Bluetooth;
+const BT: Client = Client::Bluetooth;
+const UWB: Client = Client::Uwb;
 
 #[test]
 fn wlan_starts_in_table_order_and_stops_in_reverse() {
@@ -84,7 +86,7 @@ fn bluetooth_waits_for_discharge_only_without_wlan() {
         let took = hw::Clock::now(&s).since(begin);
         assert_eq!(took, if wlan { ms(100) } else { ms(200) });
         assert_eq!(
-            b.ops()[8..],
+            b.ops()[7..],
             [
                 Op::Drive(Line::BluetoothEnable, false),
                 Op::Drive(Line::BluetoothEnable, true)
@@ -336,9 +338,9 @@ fn a_refused_step_withdraws_everything_before_it() {
     let line = |l| Error::from(Fault::Line(l, Kind::Device));
     assert_eq!(refused(W, 7), line(Line::WlanEnable));
     assert_eq!(refused(W, 8), line(Line::HostSol));
-    assert_eq!(refused(B, 8), line(Line::BluetoothEnable));
-    assert_eq!(refused(B, 9), line(Line::WlanEnable));
-    assert_eq!(refused(B, 10), line(Line::BluetoothEnable));
+    assert_eq!(refused(B, 7), line(Line::BluetoothEnable));
+    assert_eq!(refused(B, 8), line(Line::WlanEnable));
+    assert_eq!(refused(B, 9), line(Line::BluetoothEnable));
 }
 
 #[test]
@@ -368,9 +370,137 @@ fn radios_left_on_by_firmware_are_shut_down() {
     for side in [W, B] {
         c.reclaim(&s, side);
     }
-    assert_eq!((c.held(W), c.held(B)), (0x7f, 0xff));
+    assert_eq!((c.held(W), c.held(B)), (0x7f, 0x7f));
     s.run(c.bluetooth_off(&mut b, &s)).unwrap();
     s.run(c.wlan_off(&mut b, &s)).unwrap();
+    assert!(b.dark() && b.violations.is_empty());
+}
+
+#[test]
+fn uwb_shares_supplies_and_enable_with_bluetooth() {
+    let (s, mut b, mut c) = world();
+    s.run(c.client_on(&mut b, &s, UWB)).unwrap();
+    assert!(b.line(Line::BluetoothEnable));
+    let before = b.log.len();
+    // Joining and leaving cause no edge and no vote.
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    assert_eq!(
+        s.run(c.bluetooth_on(&mut b, &s)),
+        Err(Invalid::State.into())
+    );
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert_eq!(b.log.len(), before);
+    assert_eq!((c.need(BT), c.need(UWB)), (Need::Off, Need::On));
+
+    // One sleeper keeps full supplies, two do not.
+    let floor = |b: &Model<'_>| b.demand_of(B, 0).voltage.unwrap().0;
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    s.run(c.bluetooth_retain(&mut b, &s, true)).unwrap();
+    assert_eq!((c.state(B), floor(&b)), (State::On, 1_800_000));
+    s.run(c.client_retain(&mut b, &s, UWB, true)).unwrap();
+    assert_eq!((c.state(B), floor(&b)), (State::Relaxed, 0));
+    s.run(c.bluetooth_retain(&mut b, &s, false)).unwrap();
+    assert_eq!((c.state(B), floor(&b)), (State::On, 1_800_000));
+    // The one that is awake leaves.
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert_eq!((c.state(B), floor(&b)), (State::Relaxed, 0));
+    // A newcomer ends the retention.
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    assert_eq!((c.state(B), floor(&b)), (State::On, 1_800_000));
+    s.run(c.client_off(&mut b, &s, UWB)).unwrap();
+    assert!(b.line(Line::BluetoothEnable));
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert!(b.dark() && b.violations.is_empty());
+}
+
+#[test]
+fn chip_access_passes_between_subsystems() {
+    let (s, mut b, mut c) = world();
+    let stage = Err(Invalid::State.into());
+    assert_eq!(c.request(BT), stage);
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    s.run(c.client_on(&mut b, &s, UWB)).unwrap();
+    assert_eq!(c.request(BT), Ok(true));
+    assert_eq!(c.request(BT), stage);
+    assert_eq!(c.request(UWB), Ok(false));
+    assert_eq!(c.release(UWB), Err(Invalid::State.into()));
+    assert_eq!(c.release(BT), Ok(Some(UWB)));
+    assert_eq!(c.release(UWB), Ok(None));
+    // Power-off of the holder hands over, of a waiter forgets it.
+    assert_eq!((c.request(BT), c.request(UWB)), (Ok(true), Ok(false)));
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert_eq!(c.access(), Some(UWB));
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    assert_eq!(c.request(BT), Ok(false));
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert_eq!(c.release(UWB), Ok(None));
+}
+
+#[test]
+fn a_crash_ends_with_both_subsystems_off() {
+    let (s, mut b, mut c) = world();
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    s.run(c.client_on(&mut b, &s, UWB)).unwrap();
+    assert_eq!(c.crashed(UWB), Ok(Some(BT)));
+    assert_eq!(c.crashed(BT), Err(Invalid::State.into()));
+    assert_eq!(c.request(BT), Err(Invalid::State.into()));
+    s.run(c.client_off(&mut b, &s, UWB)).unwrap();
+    assert_eq!(
+        s.run(c.client_on(&mut b, &s, UWB)),
+        Err(Invalid::State.into())
+    );
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    assert!(b.dark());
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    assert_eq!(c.crashed(BT), Ok(None));
+}
+
+#[test]
+fn a_wlan_recovery_resets_both_subsystems() {
+    let (s, mut b, mut c) = world();
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    s.run(c.client_on(&mut b, &s, UWB)).unwrap();
+    s.run(c.wlan_on(&mut b, &s)).unwrap();
+    for _ in 0..4 {
+        s.run(c.retrain(&mut b, &s)).unwrap();
+    }
+    assert_eq!(c.state(B), State::Reset);
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
+    // No restart on the lowered line while the other holds the supplies.
+    assert_eq!(
+        s.run(c.bluetooth_on(&mut b, &s)),
+        Err(Invalid::State.into())
+    );
+    s.run(c.client_off(&mut b, &s, UWB)).unwrap();
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    assert!(b.line(Line::BluetoothEnable) && b.violations.is_empty());
+}
+
+#[test]
+fn wcn7850_votes_loads_and_pulses_the_enable() {
+    let (s, _, _) = world();
+    let mut b = Model::new(ModelConfig::new(&[], &wcn7850::BLUETOOTH));
+    let mut c = Controller::new(wcn7850::CONFIG).unwrap();
+    s.run(c.bluetooth_on(&mut b, &s)).unwrap();
+    let mut want: Vec<Op> = [5_000, 26_000, 126_000, 102_000, 257_000, 302_000]
+        .iter()
+        .enumerate()
+        .map(|(i, &load)| {
+            Op::Rail(
+                B,
+                i,
+                Demand {
+                    enabled: true,
+                    voltage: None,
+                    load_ua: Some(load),
+                },
+            )
+        })
+        .collect();
+    want.push(Op::Drive(Line::BluetoothEnable, false));
+    want.push(Op::Drive(Line::BluetoothEnable, true));
+    assert_eq!(b.ops(), want);
+    s.run(c.bluetooth_off(&mut b, &s)).unwrap();
     assert!(b.dark() && b.violations.is_empty());
 }
 
@@ -386,7 +516,7 @@ proptest! {
     }
     #[test]
     fn any_order_of_operations_keeps_the_rules(
-        ops in proptest::collection::vec(0_u8..8, 1..24),
+        ops in proptest::collection::vec(0_u8..12, 1..24),
         fault in proptest::option::of(0_usize..200),
     ) {
         let (s, mut b, mut c) = world();
@@ -404,7 +534,11 @@ proptest! {
                     4 => c.bluetooth_on(&mut b, &s).await,
                     5 => c.bluetooth_off(&mut b, &s).await,
                     6 => c.bluetooth_retain(&mut b, &s, true).await,
-                    _ => c.bluetooth_retain(&mut b, &s, false).await,
+                    7 => c.bluetooth_retain(&mut b, &s, false).await,
+                    8 => c.client_on(&mut b, &s, UWB).await,
+                    9 => c.client_off(&mut b, &s, UWB).await,
+                    10 => c.client_retain(&mut b, &s, UWB, true).await,
+                    _ => c.crashed(UWB).map(|_| ()),
                 };
             }
         });
@@ -413,7 +547,12 @@ proptest! {
         if fault.is_none() {
             prop_assert_eq!(&b.violations, &[""; 0]);
         }
+        // Supplies relax only when nobody needs them in full.
+        if c.state(B) == State::Relaxed {
+            prop_assert!([BT, UWB].iter().all(|&k| c.need(k) != Need::On));
+        }
         b.restore();
+        s.run(c.client_off(&mut b, &s, UWB)).unwrap();
         s.run(c.wlan_off(&mut b, &s)).unwrap();
         s.run(c.bluetooth_off(&mut b, &s)).unwrap();
         prop_assert!(b.dark());

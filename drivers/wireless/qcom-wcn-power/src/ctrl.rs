@@ -2,7 +2,8 @@
 //!
 //! linux: cnss2/power.c cnss_power_on_device_host,
 //! cnss_power_off_device_host, cnss_select_pinctrl_state;
-//! btpower.c platform_regulators_pwr, bt_configure_gpios.
+//! btpower.c platform_regulators_pwr, bt_configure_gpios,
+//! power_enable, power_disable, btpower_access_ctrl.
 use crate::{
     Board, Error, Fault, Invalid, Line, Message, PmuPin, Rail, Regulators, Result, Side,
     Unsupported, Wait,
@@ -115,6 +116,34 @@ impl State {
     }
 }
 
+/// Subsystem that runs behind BT_EN on the shared half of the chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Client {
+    /// Bluetooth over UART.
+    Bluetooth,
+    /// Ultra-wideband. Not present on every board.
+    Uwb,
+}
+impl Client {
+    const fn other(self) -> Self {
+        match self {
+            Self::Bluetooth => Self::Uwb,
+            Self::Uwb => Self::Bluetooth,
+        }
+    }
+}
+/// What one subsystem asks of the shared half.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Nothing.
+    Off,
+    /// Full supplies.
+    On,
+    /// Its firmware sleeps, retention is enough.
+    Retained,
+}
+
 /// Outcome of a host sign-of-life request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sol {
@@ -139,6 +168,10 @@ pub struct Controller<'a> {
     attempts: u8,
     trimmed: bool,
     signs: u32,
+    needs: [Need; 2],
+    access: Option<Client>,
+    waiting: bool,
+    crashed: Option<Client>,
 }
 
 fn fault(e: impl BusError, wrap: impl FnOnce(Kind) -> Fault) -> Error {
@@ -177,6 +210,10 @@ impl<'a> Controller<'a> {
             attempts: 0,
             trimmed: false,
             signs: 0,
+            needs: [Need::Off; 2],
+            access: None,
+            waiting: false,
+            crashed: None,
         })
     }
     /// Stage of one radio.
@@ -543,9 +580,47 @@ impl<'a> Controller<'a> {
         delay(h, self.config.timeouts.bluetooth_off).await;
         line.and(self.bluetooth_rails.off(b, h).await)
     }
+    /// Need of one subsystem behind BT_EN.
+    #[must_use]
+    pub const fn need(&self, client: Client) -> Need {
+        self.needs[client as usize]
+    }
     /// Supplies, then a clean BT_EN edge. Afterwards open the UART and
     /// download firmware. Failure handling matches [`Self::wlan_on`].
+    /// Next to a running UWB this only joins its votes, see
+    /// [`Self::client_on`].
     pub async fn bluetooth_on<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+    ) -> Result<()> {
+        self.client_on(b, h, Client::Bluetooth).await
+    }
+    /// Power one subsystem of the shared half. The first one brings up
+    /// supplies and BT_EN. The second ends a retention and joins, without
+    /// an edge on BT_EN, so its firmware does not start afresh. Refused
+    /// from a reported crash until both are off.
+    /// linux: btpower.c btpower_on, power_enable.
+    pub async fn client_on<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+        client: Client,
+    ) -> Result<()> {
+        if self.need(client) != Need::Off || self.crashed.is_some() {
+            return Err(Invalid::State.into());
+        }
+        if self.need(client.other()) == Need::Off {
+            self.shared_on(b, h).await?;
+        } else if !self.bluetooth.enabled() {
+            return Err(Invalid::State.into());
+        } else if self.bluetooth != State::On {
+            self.shared_retain(b, h, false).await?;
+        }
+        self.needs[client as usize] = Need::On;
+        Ok(())
+    }
+    async fn shared_on<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         b: &mut B,
         h: &H,
@@ -572,6 +647,7 @@ impl<'a> Controller<'a> {
     }
     /// Release or restore the retention supplies' floors and loads. Enter
     /// only while the Bluetooth firmware sleeps, leave before waking it.
+    /// A UWB that is on keeps them up.
     /// linux: vreg_enable_retention, vreg_disable_retention.
     pub async fn bluetooth_retain<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -579,9 +655,31 @@ impl<'a> Controller<'a> {
         h: &H,
         retain: bool,
     ) -> Result<()> {
-        if !self.bluetooth.enabled() {
+        self.client_retain(b, h, Client::Bluetooth, retain).await
+    }
+    /// The same for either subsystem. Supplies relax once no subsystem
+    /// needs them in full. linux: btpower.c btpower_retenion.
+    pub async fn client_retain<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+        client: Client,
+        retain: bool,
+    ) -> Result<()> {
+        if self.need(client) == Need::Off || !self.bluetooth.enabled() {
             return Err(Invalid::State.into());
         }
+        let relax = retain && self.need(client.other()) != Need::On;
+        self.shared_retain(b, h, relax).await?;
+        self.needs[client as usize] = if retain { Need::Retained } else { Need::On };
+        Ok(())
+    }
+    async fn shared_retain<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+        retain: bool,
+    ) -> Result<()> {
         enter(h, &mut self.bluetooth, State::Changing);
         self.bluetooth_rails.relax(b, h, retain).await?;
         let next = if retain { State::Relaxed } else { State::On };
@@ -589,8 +687,86 @@ impl<'a> Controller<'a> {
         Ok(())
     }
     /// Remove Bluetooth power. No effect while off. Repeat after a
-    /// failure.
+    /// failure. A UWB still in use keeps supplies and BT_EN.
     pub async fn bluetooth_off<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+    ) -> Result<()> {
+        self.client_off(b, h, Client::Bluetooth).await
+    }
+    /// The same for either subsystem. The last one removes the power.
+    /// An access grant passes to the other subsystem if that waits for
+    /// it, see [`Self::access`]. linux: btpower.c power_disable.
+    pub async fn client_off<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        b: &mut B,
+        h: &H,
+        client: Client,
+    ) -> Result<()> {
+        self.needs[client as usize] = Need::Off;
+        let rest = self.need(client.other());
+        if rest == Need::Off {
+            self.shared_off(b, h).await?;
+            self.access = None;
+            self.waiting = false;
+            self.crashed = None;
+            return Ok(());
+        }
+        if self.access == Some(client) {
+            self.access = self.waiting.then_some(client.other());
+        }
+        self.waiting = false;
+        if rest == Need::Retained && self.bluetooth.enabled() && self.bluetooth != State::Relaxed {
+            self.shared_retain(b, h, true).await?;
+        }
+        Ok(())
+    }
+    /// Ask for sole use of the part of the chip both subsystems share.
+    /// False means the other one has it. The request then stays queued
+    /// and [`Self::release`] or [`Self::client_off`] of the holder hands
+    /// it over. The vendor's user space brackets its use of the chip with
+    /// this, the kernel only arbitrates. No I/O.
+    /// linux: btpower.c btpower_access_ctrl.
+    pub fn request(&mut self, client: Client) -> Result<bool> {
+        let idle = self.need(client) == Need::Off || self.crashed.is_some();
+        if idle || self.access == Some(client) {
+            return Err(Invalid::State.into());
+        }
+        if self.access.is_some() {
+            self.waiting = true;
+            return Ok(false);
+        }
+        self.access = Some(client);
+        Ok(true)
+    }
+    /// End sole use. Returns the subsystem that has it now, to be told.
+    pub fn release(&mut self, client: Client) -> Result<Option<Client>> {
+        if self.access != Some(client) {
+            return Err(Invalid::State.into());
+        }
+        self.access = self.waiting.then_some(client.other());
+        self.waiting = false;
+        Ok(self.access)
+    }
+    /// Holder of the sole use.
+    #[must_use]
+    pub const fn access(&self) -> Option<Client> {
+        self.access
+    }
+    /// One subsystem's firmware failed. Power-on and access requests are
+    /// refused until both subsystems are off. Returns the other one if it
+    /// runs, since it has to be told and stopped.
+    /// linux: btpower.c client_state_notified.
+    pub fn crashed(&mut self, client: Client) -> Result<Option<Client>> {
+        if self.need(client) == Need::Off || self.crashed.is_some() {
+            return Err(Invalid::State.into());
+        }
+        self.crashed = Some(client);
+        let other = client.other();
+        Ok((self.need(other) != Need::Off).then_some(other))
+    }
+    async fn shared_off<B: Board + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         b: &mut B,
         h: &H,

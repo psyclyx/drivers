@@ -9,7 +9,7 @@ use regulator::demand::Demand;
 pub enum Side {
     /// WLAN over PCIe.
     Wlan,
-    /// Bluetooth over UART.
+    /// Bluetooth over UART, with UWB behind the same enable.
     Bluetooth,
 }
 

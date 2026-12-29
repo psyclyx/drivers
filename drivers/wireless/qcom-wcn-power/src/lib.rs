@@ -10,12 +10,14 @@
 //! [`board`] is what the platform provides: supply consumers, lines, the
 //! AOP channel and the interconnect. [`aop`] formats AOP requests and
 //! turns firmware voltage needs into them. [`ctrl`] owns the order.
-//! [`canoe`] holds the published values for one phone.
+//! [`canoe`] holds the published values for one phone, [`wcn7850`] those
+//! mainline has for the predecessor.
 //!
 //! ## Who owns what
 //!
 //! One [`Controller`] owns both radios, because either enable line
-//! constrains the other. The host owns the regulators, pin mux, wake
+//! constrains the other. Behind BT_EN sit two subsystems, Bluetooth and
+//! UWB. Each has its own [`Need`], and the controller joins them. The host owns the regulators, pin mux, wake
 //! routing, interrupt delivery, the PCIe link and both firmware loads.
 //!
 //! ## Concurrency contract
@@ -35,6 +37,7 @@
 //! | start | [`Controller::wlan_on`], [`Controller::bluetooth_on`] | cnss_power_on_device, platform_regulators_pwr |
 //! | run | [`Controller::wlan_ready`], [`Controller::trim`], [`Controller::bandwidth`] | cnss_vreg_unvote_type, cnss_aop_ol_cpr_cfg_setup, cnss_setup_bus_bandwidth |
 //! | idle | [`Controller::bluetooth_retain`] | btpower_retenion |
+//! | share | [`Controller::client_on`], [`Controller::request`], [`Controller::crashed`] | power_enable, btpower_access_ctrl, client_state_notified |
 //! | stop | [`Controller::wlan_off`], [`Controller::bluetooth_off`] | cnss_power_off_device, platform_regulators_pwr |
 //! | recover | [`Controller::retrain`], [`Controller::host_sol`] | cnss_qca6290_powerup, cnss_pci_assert_host_sol |
 //!
@@ -61,10 +64,11 @@ pub mod ctrl;
 #[cfg(kani)]
 mod proofs;
 mod rails;
+pub mod wcn7850;
 
 pub use aop::{Message, PmuPin, Regulators};
 pub use board::{Board, Line, Rail, Side};
-pub use ctrl::{Config, Controller, Retries, Sol, State, Timeouts};
+pub use ctrl::{Client, Config, Controller, Need, Retries, Sol, State, Timeouts};
 
 hw::errors! {
     /// Steps whose failure does not stop the sequence.
