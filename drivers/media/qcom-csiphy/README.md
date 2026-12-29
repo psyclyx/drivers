@@ -101,7 +101,7 @@ Protection of downstream routes, memory and consumers is separate.
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Lane and rate planning | T3 | Four properties and six Kani proofs covering assignment, split clocks, tuning, counter truncation and diagnostic merging |
+| Lane and rate planning | T3 | Four properties and nine Kani proofs covering assignment, split clocks, tuning, counter truncation and diagnostic merging |
 | Control | T2 | Nine model scenarios for ordinary and split links, per-trio bands, delays, interrupts, dropped writes, recovery and cancellation |
 | Protection | T2 | Nine tests cover split and mixed-policy sources, cancellation, unavailable monitors, failed disable, retry, isolation and removal at all eight simulated SMCCC accesses |
 | Revision 2.4.0 | T3 | Twelve tests against its own model: start order and power-up delays, split D-PHY without a reset, rate rows, dead reference generator, cancellation, status, `Send`, clean audits and removal at every access. Two Kani proofs and one property |
