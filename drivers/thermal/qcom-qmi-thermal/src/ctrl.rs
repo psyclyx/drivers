@@ -1,7 +1,7 @@
 //! Independent QMI transaction and temperature report completion.
 //!
-//! linux: qmi_sensors.c qmi_ts_request, qmi_ts_ind_cb and
-//! qmi_cooling.c qmi_tmd_send_state_request.
+//! linux: qmi_sensors.c qmi_ts_request, qmi_ts_ind_cb,
+//! qmi_sensors_v2.c verify_sensor_and_register and qmi_cooling.c qmi_tmd_send_state_request.
 use crate::{
     Action, Cause, Command, Config, Device, Error, Fault, Invalid, Levels, Name, Notice, Reading,
     Result, Service, State, Wait,
@@ -78,12 +78,16 @@ fn accept(status: Status) -> Result<()> {
         Err(Error::Device(Fault::Status(status)))
     }
 }
-fn install(devices: &mut [Device], list: &thermal::Inventory<'_>) -> Result<usize> {
+/// Append what is on one list to the devices before it.
+fn install(
+    devices: &mut [Device],
+    mut count: usize,
+    list: &thermal::Inventory<'_>,
+) -> Result<usize> {
     accept(list.status)?;
     if !list.present {
         return Err(INVENTORY);
     }
-    let mut count = 0;
     for item in list.devices() {
         if count == devices.len() {
             return Err(STORAGE);
@@ -101,6 +105,7 @@ fn temperature(
     pending: Option<&mut Pending>,
     report: sensor::Report<'_>,
     unnumbered: bool,
+    v2: bool,
 ) -> Result<Option<Notice>> {
     let Some(index) = devices.iter().position(|d| d.name.matches(report.name)) else {
         return Ok(None);
@@ -114,8 +119,9 @@ fn temperature(
     if report.cause == Cause::Current && report.sequence.is_some() && matched.is_none() {
         return Ok(None);
     }
+    let raw = report.temperature.ok_or(TEMPERATURE)?;
     let sample = Reading {
-        milli_celsius: decode(report.temperature.ok_or(TEMPERATURE)?)?,
+        milli_celsius: if v2 { raw.cast_signed() } else { decode(raw)? },
         cause: report.cause,
         sequence: report.sequence,
     };
@@ -182,6 +188,9 @@ pub struct Controller<'a, R> {
     config: Config,
     devices: &'a mut [Device],
     count: usize,
+    /// Pages of the inventory of version two, and the next one. The number
+    /// of sensors comes before the first.
+    pages: Option<(u32, u32)>,
     pending: Option<Pending>,
     sequence: u32,
     state: State,
@@ -204,6 +213,7 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
             config,
             devices,
             count: 0,
+            pages: None,
             pending: None,
             sequence: 0,
             state: State::Attached,
@@ -275,7 +285,14 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
         }
         match command {
             Command::List => {
-                self.link.begin(h, Service::list).map_err(channel)?;
+                self.count = 0;
+                self.pages = None;
+                if self.v2() {
+                    self.link.begin(h, sensor::v2::count)
+                } else {
+                    self.link.begin(h, Service::list)
+                }
+                .map_err(channel)?;
                 enter(h, &mut self.state, State::Attached);
             }
             Command::Read(i) => {
@@ -289,17 +306,13 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
                     high: None,
                     sequence: Some(self.sequence),
                 };
-                self.link
-                    .begin(h, |b, t| req.write(b, t))
-                    .map_err(channel)?;
+                self.register(h, req)?;
             }
             Command::Trip(i, limits) => {
                 let d = self.device(i)?;
                 d.thermal.ok_or(DEVICE)?;
-                let req = limits.registration(d.name.bytes())?;
-                self.link
-                    .begin(h, |b, t| req.write(b, t))
-                    .map_err(channel)?;
+                let req = limits.registration(d.name.bytes(), self.v2())?;
+                self.register(h, req)?;
             }
             Command::Cool(i, action) => {
                 let d = self.device(i)?;
@@ -319,12 +332,54 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
         self.pending = Some(Pending::new(command, self.sequence));
         Ok(())
     }
+    fn v2(&self) -> bool {
+        self.service == Service::SensorV2
+    }
+    fn register(&mut self, h: &(impl Diag + ?Sized), req: sensor::Registration<'_>) -> Result<()> {
+        let v2 = self.v2();
+        self.link
+            .begin(h, |b, t| {
+                if v2 {
+                    req.write_v2(b, t)
+                } else {
+                    req.write(b, t)
+                }
+            })
+            .map_err(channel)?;
+        Ok(())
+    }
+    /// Version two gives the number of sensors, then so many pages. Ask for
+    /// the next, or say that all are in.
+    fn page(&mut self, h: &(impl Diag + ?Sized)) -> Result<bool> {
+        let (next, pages) = self.pages.unwrap_or((0, 0));
+        if next >= pages {
+            return Ok(true);
+        }
+        self.pages = Some((next + 1, pages));
+        self.link
+            .begin(h, |b, t| sensor::v2::list(b, t, next))
+            .map_err(channel)?;
+        Ok(false)
+    }
     fn reply(&mut self, h: &(impl Diag + ?Sized)) -> Result<Event> {
         let p = self.pending.as_mut().ok_or(STATE)?;
         let msg = self.link.complete(h).map_err(channel)?;
         let result = match p.command {
             Command::List => {
-                self.count = install(self.devices, &self.service.parse(msg).map_err(frame)?)?;
+                if self.service == Service::SensorV2 && self.pages.is_none() {
+                    let (status, total) = sensor::v2::total(msg).map_err(frame)?;
+                    accept(status)?;
+                    if total as usize > self.devices.len() {
+                        return Err(STORAGE);
+                    }
+                    self.pages = Some((0, total.div_ceil(sensor::v2::PAGE as u32)));
+                } else {
+                    let list = self.service.parse(msg).map_err(frame)?;
+                    self.count = install(self.devices, self.count, &list)?;
+                }
+                if !self.page(h)? {
+                    return Ok(Event::Progress);
+                }
                 enter(h, &mut self.state, State::Online);
                 Outcome::List(self.count)
             }
@@ -366,9 +421,11 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
                     return;
                 }
                 update = match (self.service, msg.header.id) {
-                    (Service::Sensor, sensor::REPORT) => {
+                    (Service::Sensor, sensor::REPORT) | (Service::SensorV2, sensor::v2::REPORT) => {
+                        let v2 = self.service == Service::SensorV2;
+                        let unnumbered = self.config.unnumbered;
                         sensor::Report::parse(msg).map_err(frame).and_then(|r| {
-                            temperature(devices, self.pending.as_mut(), r, self.config.unnumbered)
+                            temperature(devices, self.pending.as_mut(), r, unnumbered, v2)
                         })
                     }
                     (Service::Cooling, cooling::REPORT) => cooling::Report::parse(msg)
@@ -429,8 +486,15 @@ impl<'a, R: AsMut<[u8]>> Controller<'a, R> {
             return Err(STATE);
         }
         let mut wait = Paced::start(h, Wait::Exchange, self.config.timeout);
+        let mut pages = self.pages;
         loop {
-            match self.step(p, h, handle)? {
+            let event = self.step(p, h, handle)?;
+            if self.pages != pages {
+                // Each part of a list is an exchange of its own.
+                pages = self.pages;
+                wait = Paced::start(h, Wait::Exchange, self.config.timeout);
+            }
+            match event {
                 Event::Complete(v) => return wait.ready(Ok(v)),
                 Event::Idle | Event::Progress => wait.not_yet_unread().await?,
             }

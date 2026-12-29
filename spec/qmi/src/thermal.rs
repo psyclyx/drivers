@@ -4,19 +4,23 @@
 //! TS threshold values and temperatures carry raw binary32 Celsius bits.
 //! The firmware defines the meaning of each mitigation level.
 //!
-//! linux: drivers/thermal/qcom/thermal_{sensor,mitigation_device}_service_v01.c.
+//! Version two of TS numbers its messages anew, lists sensors in pages and
+//! has signed millidegrees in the same fields. SM8850 uses it.
+//!
+//! linux: drivers/thermal/qcom/thermal_{sensor,mitigation_device}_service_v01.c,
+//! thermal_sensor_service_v02.c.
 use crate::{
     Builder, Error, Header, Kind, Message, RESPONSE, ServiceError, ServiceResult, Status, service,
 };
 pub mod cooling;
 pub mod sensor;
-/// QMI service major version.
+/// QMI service major version of all but [`Service::SensorV2`].
 pub const VERSION: u8 = 1;
 /// Maximum nested name length.
 pub const NAME: usize = 32;
 /// Number of names in the base list.
 pub const BASE: usize = 32;
-/// Additional sensor names in the optional extension.
+/// Additional names in the optional extension.
 pub const EXT: usize = 64;
 /// Enumerate devices.
 pub const LIST: u16 = 0x20;
@@ -27,28 +31,50 @@ pub enum Service {
     Sensor,
     /// TMD cooling devices with maximum mitigation levels.
     Cooling,
+    /// TS version two.
+    SensorV2,
 }
 impl Service {
     /// QRTR service number.
     pub const fn id(self) -> u32 {
         match self {
-            Self::Sensor => sensor::SERVICE,
+            Self::Sensor | Self::SensorV2 => sensor::SERVICE,
             Self::Cooling => cooling::SERVICE,
         }
     }
+    /// Major version for the QRTR lookup.
+    pub const fn version(self) -> u8 {
+        match self {
+            Self::SensorV2 => sensor::v2::VERSION,
+            Self::Sensor | Self::Cooling => VERSION,
+        }
+    }
+    /// Message ID of the device list.
+    pub const fn list_id(self) -> u16 {
+        match self {
+            Self::SensorV2 => sensor::v2::LIST,
+            Self::Sensor | Self::Cooling => LIST,
+        }
+    }
     /// Largest legal response or indication for this service including
-    /// the seven-byte QMI header.
+    /// the seven-byte QMI header. For cooling this is the list without its
+    /// extension. With one it takes [`cooling::MAX_EXTENDED`].
     pub const fn receive(self) -> usize {
         match self {
             Self::Sensor => sensor::MAX_RECEIVE,
             Self::Cooling => cooling::MAX_RECEIVE,
+            Self::SensorV2 => sensor::v2::MAX_RECEIVE,
         }
     }
-    /// Total addressable devices, including the extension array.
+    /// Devices in one reply, including the extension array.
     pub const fn capacity(self) -> usize {
+        BASE + EXT
+    }
+    /// Devices in the first array.
+    const fn base(self) -> usize {
         match self {
-            Self::Sensor => BASE + EXT,
-            Self::Cooling => BASE,
+            Self::SensorV2 => sensor::v2::PAGE,
+            Self::Sensor | Self::Cooling => BASE,
         }
     }
     /// Encode the common device list request.
@@ -69,7 +95,7 @@ impl Service {
         status: Status,
         entries: Option<&[Device<'_>]>,
     ) -> ServiceResult<usize> {
-        if request.kind != Kind::Request || request.id != LIST {
+        if request.kind != Kind::Request || request.id != self.list_id() {
             return Err(ServiceError::Unexpected(request));
         }
         let mut w = Builder::new(dst, request.response())?;
@@ -78,7 +104,7 @@ impl Service {
             if devices.len() > self.capacity() {
                 return Err(ServiceError::Value(0x10));
             }
-            let (base, ext) = devices.split_at(BASE.min(devices.len()));
+            let (base, ext) = devices.split_at(self.base().min(devices.len()));
             self.encode(&mut w, 0x10, base)?;
             if !ext.is_empty() {
                 self.encode(&mut w, 0x11, ext)?;
@@ -113,13 +139,14 @@ impl Service {
     }
     /// Validate both arrays completely before exposing an iterator.
     pub fn parse(self, msg: Message<'_>) -> ServiceResult<Inventory<'_>> {
-        service::expect(msg, Kind::Response, LIST)?;
-        let sensor = self == Self::Sensor;
-        msg.validate(&[RESPONSE], if sensor { &[0x10, 0x11] } else { &[0x10] })?;
+        service::expect(msg, Kind::Response, self.list_id())?;
+        let cooling = self == Self::Cooling;
+        let extended = self != Self::SensorV2;
+        msg.validate(&[RESPONSE], if extended { &[0x10, 0x11] } else { &[0x10] })?;
         let a = msg.get(0x10)?;
-        let b = if sensor { msg.get(0x11)? } else { None };
-        let base = page(a, 0x10, BASE, !sensor)?;
-        let extension = page(b, 0x11, EXT, false)?;
+        let b = if extended { msg.get(0x11)? } else { None };
+        let base = page(a, 0x10, self.base(), cooling)?;
+        let extension = page(b, 0x11, EXT, cooling)?;
         Ok(Inventory {
             status: msg.status()?,
             present: a.is_some() || b.is_some(),

@@ -1,6 +1,6 @@
 //! Threshold conversions, asynchronous sequencing and reconnects.
 mod common;
-use common::{CONFIG, SAMPLE, TRIPS, client, cooling, ignore, sensors, world};
+use common::{CONFIG, SAMPLE, TRIPS, client, cooling, ignore, millidegrees, sensors, world};
 use hw::{NopHal, time::us};
 use ipc_model::Queue;
 use proptest::prelude::*;
@@ -33,6 +33,84 @@ fn discover_all_names() {
     );
     c.stop(&s).unwrap();
     assert_eq!(c.devices().len(), 0);
+}
+#[test]
+fn version_two_lists_pages_and_has_millidegrees() {
+    let s = world();
+    let mut m = millidegrees();
+    for i in 2..97 {
+        m.sensor(format!("T{i}").as_bytes(), (-2501i32).cast_unsigned());
+    }
+    let mut devices = [Device::EMPTY; 97];
+    let mut c = client(&mut devices, Service::SensorV2);
+    assert_eq!(s.run(c.start(&mut m, &s)), Ok(97));
+    let ids = m.history.iter().map(|h| h.id).collect::<Vec<_>>();
+    assert_eq!(ids, [0x30, 0x31, 0x31]);
+    assert_eq!(c.find(b"t96"), Some(96));
+    let out = s.run(c.execute(&mut m, &s, Command::Read(96), &mut ignore));
+    let sample = Reading {
+        milli_celsius: -2501,
+        cause: Cause::Current,
+        sequence: Some(1),
+    };
+    assert_eq!(out, Ok(Outcome::Temperature(sample)));
+    let limits = Limits {
+        low: Some(-10_001),
+        high: Some(40_001),
+    };
+    s.run(c.execute(&mut m, &s, Command::Trip(96, limits), &mut ignore))
+        .unwrap();
+    assert_eq!(m.devices[96].high, Some(40_001));
+    assert_eq!(m.devices[96].low, Some((-10_001i32).cast_unsigned()));
+    m.temperature(96, 41_000);
+    let mut seen = Vec::new();
+    c.step(&mut m, &s, &mut |n| seen.push(n)).unwrap();
+    let crossed = Reading {
+        milli_celsius: 41_000,
+        cause: Cause::High,
+        sequence: None,
+    };
+    assert_eq!(seen, [Notice::Temperature(96, crossed, Some(Trip::High))]);
+    s.run(c.release(&mut m, &s, &mut ignore)).unwrap();
+    c.stop(&s).unwrap();
+}
+#[test]
+fn version_two_without_room_or_sensors() {
+    for (n, room, want) in [
+        (0, 1, Ok(0)),
+        (1, 1, Ok(1)),
+        (2, 1, Err(Error::Invalid(Invalid::Storage))),
+    ] {
+        let s = world();
+        let mut m = Model::new(ModelConfig {
+            service: Service::SensorV2,
+            ..ModelConfig::default()
+        });
+        for i in 0..n {
+            m.sensor(&[b'a' + i], 0);
+        }
+        let mut d = [Device::EMPTY; 1];
+        let mut c = client(&mut d[..room], Service::SensorV2);
+        assert_eq!(s.run(c.start(&mut m, &s)), want);
+    }
+}
+#[test]
+fn coolers_in_the_extension() {
+    let s = world();
+    let mut m = Model::new(ModelConfig {
+        service: Service::Cooling,
+        ..ModelConfig::default()
+    });
+    for i in 0..96 {
+        m.cooler(format!("c{i}").as_bytes(), 3);
+    }
+    let mut d = [Device::EMPTY; 96];
+    let rx = [0; qmi::thermal::cooling::MAX_EXTENDED];
+    let mut c = Controller::new(Service::Cooling, rx, &mut d, CONFIG).unwrap();
+    assert_eq!(s.run(c.start(&mut m, &s)), Ok(96));
+    s.run(c.execute(&mut m, &s, Command::Cool(95, Action::Set(2)), &mut ignore))
+        .unwrap();
+    assert_eq!(m.devices[95].vote, 2);
 }
 #[test]
 fn invalid_or_missing_inventory() {
@@ -521,7 +599,7 @@ fn replacement_reports_never_refresh_the_old_inventory() {
         let mut c = client(&mut d, service);
         let (make, old, fresh): (fn() -> Model, _, _) = match service {
             Service::Cooling => (cooling, level(b"pa", 1), level(b"pa", 3)),
-            Service::Sensor => (
+            Service::Sensor | Service::SensorV2 => (
                 sensors,
                 sample(b"bb", Cause::High, Some(SAMPLE), None),
                 sample(b"bb", Cause::Low, Some(0xc020_0000), None),

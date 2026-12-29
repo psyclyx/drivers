@@ -150,6 +150,8 @@ events, shutdown requests, shutdown-ready indications and counted
 failure reasons. The references are [sysmon-qmi.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/sysmon-qmi.c)
 and [sysmon.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/include/soc/qcom/sysmon.h). The host
 waits for shutdown readiness independently of the ordinary response.
+`drivers/remoteproc/qcom_sysmon.c` of the OnePlus SM8850 tree (Linux 6.12)
+adds the event with a count of stops, `SUBSYS_EVENT_COUNTED`.
 
 ## Service discovery and ADSP voting
 
@@ -184,7 +186,10 @@ one for the original power transaction and one for the status query.
 Enumeration validates all nested names and the optional sensor
 extension list before providing an iterator. The TS codec preserves
 binary32 bits and sequence numbers. TMD covers setting, querying,
-subscribing and reporting mitigation levels.
+subscribing and reporting mitigation levels. For the OnePlus 15,
+`Service::SensorV2` has version two of the sensor service
+(`thermal_sensor_service_v02.c` of its SM8850 tree) and the cooling list
+its extension of 64 more devices.
 
 ## Dynamic heap sharing
 
