@@ -61,6 +61,42 @@ fn endpoints() {
         assert_eq!(d.block.tags(), 0);
     });
 }
+/// `tgu@11301000` of SM8850 has 17 words in each group (`tgu-regs = <0x11>`),
+/// with three steps of four conditions and no comparators.
+#[test]
+fn wide_groups() {
+    let limits = Limits {
+        registers: 17,
+        comparisons: 0,
+        ..LIMITS
+    };
+    let mut p = Program::new(limits).unwrap();
+    assert_eq!(p.group(0, 0, 17, 1), Err(Invalid::Group.into()));
+    p.group(2, 3, 16, 0x5a).unwrap();
+    p.group(1, 0, 16, 0xa5).unwrap();
+    let h = Sim::new(Model::default(), DMA_BASE);
+    let mut c = Controller::new(h.mmio(), &p);
+    c.start(&h).unwrap();
+    h.with_device(|d, _| {
+        assert_eq!(d.word(hw::Reg::new(0x194 + 2 * 0x1d8 + 16 * 4)), 0x5a);
+        assert_eq!(d.word(hw::Reg::new(0x74 + 0x1d8 + 16 * 4)), 0xa5);
+        assert_eq!(
+            d.word(CONDITION_DECODE_STEP.at(2, STRIDE).at(3, 4)),
+            DEFAULT_DECODE
+        );
+    });
+    c.stop(&h).unwrap();
+    let most = Limits {
+        registers: 24,
+        ..LIMITS
+    };
+    assert!(most.valid());
+    let over = Limits {
+        registers: 25,
+        ..LIMITS
+    };
+    assert_eq!(Program::new(over).err(), Some(Invalid::Shape.into()));
+}
 #[test]
 fn unprogrammed_fields() {
     let mut p = Program::new(LIMITS).unwrap();
@@ -209,7 +245,7 @@ fn cross_trigger() {
 }
 proptest! {
     #[test]
-    fn no_alias(steps in 1u8..=8,conditions in 1u8..=4,registers in 1u8..=8,comparisons in 0u8..=8){
+    fn no_alias(steps in 1u8..=8,conditions in 1u8..=4,registers in 1u8..=24,comparisons in 0u8..=8){
         let p=Program::new(Limits{steps,conditions,registers,comparisons,lines:0}).unwrap();
         let mut offsets=std::collections::BTreeSet::new();
         p.visit(|r,_|{
@@ -218,6 +254,6 @@ proptest! {
             prop_assert!(hw::regmap::lookup(&MAP,r.offset).is_some());
             Ok(())
         })?;
-        prop_assert_eq!(offsets.len(),usize::from(steps)*usize::from(4*registers+2*conditions)+2*usize::from(comparisons));
+        prop_assert_eq!(offsets.len(),usize::from(steps)*(4*usize::from(registers)+2*usize::from(conditions))+2*usize::from(comparisons));
     }
 }
