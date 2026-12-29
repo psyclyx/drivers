@@ -1,5 +1,3 @@
-| media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
-| display | [`pure-qcom-cesta`](drivers/display/qcom-cesta/) | Qualcomm display side of the CESTA hardware voter (SM8850) + [`pure-qcom-cesta-model`](drivers/display/qcom-cesta/model/) |
 # drivers
 
 Pure, verified, high-performance Rust reimplementations of Linux device
@@ -37,7 +35,7 @@ Each row links to a driver or family crate and its model where available.
 | Class | Crate | Role |
 |-------|-------|------|
 | sound | [`pure-aoc-audio`](drivers/sound/aoc-audio/) | AoC PCM, compressed audio, microphones, call and media control over service IPC + [`pure-aoc-audio-model`](drivers/sound/aoc-audio/model/) |
-| sound | [`pure-bolero`](drivers/sound/bolero/) | Qualcomm Bolero 2.x LPASS receive, transmit and voice-activation macros + [`pure-bolero-model`](drivers/sound/bolero/model/) |
+| sound | [`pure-bolero`](drivers/sound/bolero/) | Qualcomm Bolero 2.x and LPASS CDC 2.8 receive, transmit and voice-activation macros + [`pure-bolero-model`](drivers/sound/bolero/model/) |
 | sound | [`pure-cirrus-dsp`](drivers/sound/cirrus-dsp/) | Family crate for Cirrus HALO DSP register protocol, firmware and coefficient loader + [`pure-cirrus-dsp-model`](drivers/sound/cirrus-dsp/model/) |
 | sound | [`pure-cs35l41`](drivers/sound/cs35l41/) | Cirrus Logic CS35L41 smart amplifier with SPI and HALO speaker protection + [`pure-cs35l41-model`](drivers/sound/cs35l41/model/) |
 | sound | [`pure-hda`](drivers/sound/hda/) | Intel HD Audio controller and codecs with the scoped generic parser; sync verb submit/poll, `Escalation` command-mode ladder (`sound/hda/{core,common,controllers/intel.c,codecs/generic.c}`) + [`pure-hda-model`](drivers/sound/hda/model/) (controller, virtual codec, stream DMA) |
@@ -115,7 +113,7 @@ Each row links to a driver or family crate and its model where available.
 | watchdog | [`pure-qcom-core-hang`](drivers/watchdog/qcom-core-hang/) | Qualcomm secure per-CPU stall detector + [`pure-qcom-core-hang-model`](drivers/watchdog/qcom-core-hang/model/) |
 | watchdog | [`pure-qcom-wdt`](drivers/watchdog/qcom-wdt/) | Qualcomm MSM APSS watchdog + [`pure-qcom-wdt-model`](drivers/watchdog/qcom-wdt/model/) |
 
-#### Displays, GPUs, accelerators and LEDs (25)
+#### Displays, GPUs, accelerators and LEDs (26)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -136,11 +134,12 @@ Each row links to a driver or family crate and its model where available.
 | display | [`pure-qcom-dsi`](drivers/display/qcom-dsi/) | Qualcomm 6G DSI v2.4 and v2.10 hosts, v3 and v7.2 D-PHY + [`pure-qcom-dsi-model`](drivers/display/qcom-dsi/model/) |
 | display | [`pure-qcom-rotator`](drivers/display/qcom-rotator/) | Qualcomm SDE R3 rotator, downscaler and register DMA queues + [`pure-qcom-rotator-model`](drivers/display/qcom-rotator/model/) |
 | display | [`pure-qcom-sde`](drivers/display/qcom-sde/) | Qualcomm Snapdragon Display Engine 6.6 + [`pure-qcom-sde-model`](drivers/display/qcom-sde/model/) |
+| display | [`pure-qcom-cesta`](drivers/display/qcom-cesta/) | Qualcomm display side of the CESTA hardware voter (SM8850) + [`pure-qcom-cesta-model`](drivers/display/qcom-cesta/model/) |
 | display | [`pure-qcom-sde13`](drivers/display/qcom-sde13/) | Qualcomm Snapdragon Display Engine 13.0 (SM8850) + [`pure-qcom-sde13-model`](drivers/display/qcom-sde13/model/) |
 | display | [`pure-qcom-wled`](drivers/display/qcom-wled/) | Qualcomm WLED5 SPMI backlight, torch and flash + [`pure-qcom-wled-model`](drivers/display/qcom-wled/model/) |
 | display | [`pure-simplefb`](drivers/display/simplefb/) | Firmware framebuffer: `screen_info`/EFI GOP/`simple-framebuffer` validation, formats, BAR relocation (`simplefb.c`, `sysfb/{simpledrm,efidrm}.c`, `firmware/sysfb*.c`) + [`pure-simplefb-model`](drivers/display/simplefb/model/) |
 | gpu | [`pure-adreno`](drivers/gpu/adreno/) | Qualcomm Adreno 619 "holi" GPU: power, command processor, per-process address spaces, recovery (`drivers/gpu/drm/msm/adreno/a6xx_{gpu,gmu}.c`) + [`pure-adreno-model`](drivers/gpu/adreno/model/) |
-| gpu | [`pure-adreno-gen8`](drivers/gpu/adreno-gen8/) | Qualcomm Adreno 840 (gen8.2.1) GPU behind its GMU: firmware start, power votes, one ring with two threads, per-process address spaces, recovery + [`pure-adreno-gen8-model`](drivers/gpu/adreno-gen8/model/) |
+| gpu | [`pure-adreno-gen8`](drivers/gpu/adreno-gen8/) | Qualcomm Adreno 840 (gen8.2.1) GPU behind its GMU: firmware start, power votes, one ring, several that preempt each other, or the firmware's scheduler, per-process address spaces, recovery + [`pure-adreno-gen8-model`](drivers/gpu/adreno-gen8/model/) |
 | gpu | [`pure-mali-csf`](drivers/gpu/mali-csf/) | Arm Mali CSF GPU, architecture 11 (tTUx, Mali-G715): reset, firmware, address spaces, queue groups, tiler heap and recovery ([design](docs/gpu-design.md)) + [`pure-mali-csf-model`](drivers/gpu/mali-csf/model/) |
 | leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel and PMH0101 four-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
@@ -191,7 +190,7 @@ Each row links to a driver or family crate and its model where available.
 | sensors | [`pure-oplus-sensors`](drivers/sensors/oplus-sensors/) | Oplus SSC sensor configuration and shared memory feedback + [`pure-oplus-sensors-model`](drivers/sensors/oplus-sensors/model/) |
 | sensors | [`pure-qcom-see`](drivers/sensors/qcom-see/) | Qualcomm SEE sensor client over QMI, GLINK and RPMsg + [`pure-qcom-see-model`](drivers/sensors/qcom-see/model/) |
 
-#### Media · cameras, image processing and video (31)
+#### Media · cameras, image processing and video (32)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -217,6 +216,7 @@ Each row links to a driver or family crate and its model where available.
 | media | [`pure-qcom-csiphy`](drivers/media/qcom-csiphy/) | Qualcomm CSI PHY 1.2.5 and 2.4.0 D-PHY and C-PHY camera receiver + [`pure-qcom-csiphy-model`](drivers/media/qcom-csiphy/model/) |
 | media | [`pure-qcom-icp`](drivers/media/qcom-icp/) | Qualcomm camera ICP v2.1 host interface with IPE and OFE sessions + [`pure-qcom-icp-model`](drivers/media/qcom-icp/model/) |
 | media | [`pure-qcom-jpeg`](drivers/media/qcom-jpeg/) | Qualcomm camera JPEG encoder and scaler DMA 780 + [`pure-qcom-jpeg-model`](drivers/media/qcom-jpeg/model/) |
+| media | [`pure-qcom-eva`](drivers/media/qcom-eva/) | Qualcomm EVA (canoe) computer vision engine + [`pure-qcom-eva-model`](drivers/media/qcom-eva/model/) |
 | media | [`pure-qcom-iris`](drivers/media/qcom-iris/) | Qualcomm Iris VPU 4 (canoe v2) HFI gen 2 video decoder and encoder + [`pure-qcom-iris-model`](drivers/media/qcom-iris/model/) |
 | media | [`pure-qcom-ope`](drivers/media/qcom-ope/) | Qualcomm OPE offline image processing engine + [`pure-qcom-ope-model`](drivers/media/qcom-ope/model/) |
 | media | [`pure-qcom-ppi`](drivers/media/qcom-ppi/) | Qualcomm PPI 1.0 bridge for CSI-2 camera decoders + [`pure-qcom-ppi-model`](drivers/media/qcom-ppi/model/) |
@@ -279,7 +279,7 @@ Each row links to a driver or family crate and its model where available.
 | trace | [`pure-qcom-dcc`](drivers/trace/qcom-dcc/) | Qualcomm DCC v2 read-only register snapshots into SRAM + [`pure-qcom-dcc-model`](drivers/trace/qcom-dcc/model/) |
 | trace | [`pure-qcom-qdss`](drivers/trace/qcom-qdss/) | Qualcomm QDSS control, event routing, byte counter and timestamp latch + [`pure-qcom-qdss-model`](drivers/trace/qcom-qdss/model/) |
 
-#### Platform controllers, BMCs and miscellaneous devices (61)
+#### Platform controllers, BMCs and miscellaneous devices (63)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -315,6 +315,8 @@ Each row links to a driver or family crate and its model where available.
 | platform | [`pure-qcom-pmic-glink`](drivers/platform/qcom-pmic-glink/) | Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client + [`pure-qcom-pmic-glink-model`](drivers/platform/qcom-pmic-glink/model/) |
 | platform | [`pure-qcom-ipcc`](drivers/platform/qcom-ipcc/) | Family crate for Qualcomm IPCC mailbox, signals and interrupt domain + [`pure-qcom-ipcc-model`](drivers/platform/qcom-ipcc/model/) |
 | platform | [`pure-qcom-ipclite`](drivers/platform/qcom-ipclite/) | Qualcomm IPCLite shared memory between fence processors: messages, global locks, crash recovery + [`pure-qcom-ipclite-model`](drivers/platform/qcom-ipclite/model/) |
+| platform | [`pure-qcom-synx`](drivers/platform/qcom-synx/) | Qualcomm synx fences in the IPCLite region, their joins and crash handling + [`pure-qcom-synx-model`](drivers/platform/qcom-synx/model/) |
+| platform | [`pure-qcom-hw-fence`](drivers/platform/qcom-hw-fence/) | Qualcomm hardware fences: shared fence table, client queues, SoCCP power and crash recovery + [`pure-qcom-hw-fence-model`](drivers/platform/qcom-hw-fence/model/) |
 | platform | [`pure-qcom-llcc`](drivers/platform/qcom-llcc/) | Qualcomm last level cache controller v6: slices, ECC errors and read counters + [`pure-qcom-llcc-model`](drivers/platform/qcom-llcc/model/) |
 | platform | [`pure-qcom-cpucp`](drivers/platform/qcom-cpucp/) | Qualcomm CPU control processors of the SM8850: mailbox, SCMI performance domains, memory latency governor, logs + [`pure-qcom-cpucp-model`](drivers/platform/qcom-cpucp/model/) |
 | platform | [`pure-gunyah`](drivers/platform/gunyah/) | Gunyah hypervisor: doorbells, message queues, resource manager and mem-buf + [`pure-gunyah-model`](drivers/platform/gunyah/model/) |
