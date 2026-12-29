@@ -208,9 +208,11 @@ impl<'a> Image<'a> {
         self.programs().filter(|p| p.loadable())
     }
     /// True if at least one program's file range is outside the ELF file.
+    /// Records without bytes do not count, as an MDT is not padded up to one
+    /// at its end. linux: qcom_mdt_bins_are_split in 6.12
     /// The caller can also select split storage explicitly.
     pub fn split(self) -> bool {
-        self.programs().any(|p| {
+        self.programs().filter(|p| p.file_size != 0).any(|p| {
             p.offset
                 .checked_add(p.file_size)
                 .is_none_or(|end| end > self.bytes.len() as u64)

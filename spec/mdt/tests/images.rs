@@ -266,6 +266,31 @@ fn metadata_requires_complete_table_and_one_hash() {
     );
 }
 #[test]
+fn hash_record_of_any_type() {
+    for class in [Class::Elf32, Class::Elf64] {
+        let mut bytes = paired(class);
+        record(&mut bytes, 1, PT_LOAD, TYPE_HASH, 4, 0, 0);
+        let image = Image::parse(&bytes).unwrap();
+        let metadata = image.metadata(Storage::Split(&PARTS)).unwrap();
+        assert_eq!(metadata.hash(), b"sign");
+        assert_eq!(image.loads().count(), 2);
+    }
+}
+#[test]
+fn empty_record_at_the_end_is_not_a_split_file() {
+    for class in [Class::Elf32, Class::Elf64] {
+        let mut bytes = paired(class);
+        bytes.resize(0x6002, 0);
+        assert!(!Image::parse(&bytes).unwrap().split());
+        // The last record is at 0x6000.
+        record(&mut bytes, 3, PT_LOAD, 0, 0, 8, 0x4_0000);
+        bytes.truncate(0x5000);
+        assert!(!Image::parse(&bytes).unwrap().split());
+        record(&mut bytes, 3, PT_LOAD, 0, 1, 8, 0x4_0000);
+        assert!(Image::parse(&bytes).unwrap().split());
+    }
+}
+#[test]
 fn bad_elf_and_section_boundaries() {
     let bytes = paired(Class::Elf32);
     for n in 0..bytes.len() {
