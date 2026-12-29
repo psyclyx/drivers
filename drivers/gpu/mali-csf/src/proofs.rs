@@ -7,7 +7,7 @@ use crate::mmu::encode::{Attributes, MemoryType, lock_region, transcfg};
 use crate::request::{Level, Toggle};
 use crate::sched::plan::{Candidate, Class, MAX_PRIORITY, priorities};
 use crate::sched::{Condition, SyncWait};
-use crate::slots::{Acquire, Slots};
+use crate::slots::{Acquire, Slot, Slots};
 use crate::wire::image;
 use crate::wire::instr::{Job, NOP, PER_LINE, mov32, mov48};
 
@@ -301,6 +301,117 @@ fn slots() {
         assert_eq!(s.held_by(owner), Some(slot));
     }
     assert!(s.valid(pinned.map(|(slot, _)| slot)));
+}
+
+/// Every step of any caller, from any state that such steps lead to, with any
+/// number of pins. What a step may do depends on the slot alone, a stale or
+/// wrong name does nothing, and the other slot is as before. By induction:
+///
+/// * an owner is in one slot at most, whatever the state of the slot;
+/// * a pinned slot is neither offered nor cleared, only a reset clears it;
+/// * an owner whose slot is being cleared is offered that slot or none.
+#[kani::proof]
+#[kani::unwind(3)]
+fn slots_any_step() {
+    use crate::slots::State::{Claimed, Live, Retiring, Vacant};
+    let new = Slots::<2>::new(0b11);
+    assert!(new.sound());
+
+    let mut s = Slots::<2>::any();
+    kani::assume(s.sound());
+    let old = s.clone();
+    let (slot, owner) = (Slot::any(), kani::any());
+    let was = old.seen(slot);
+    // More pins than there can be groups.
+    kani::assume(was.is_none_or(|(.., pins)| pins < u32::MAX));
+
+    let mut touched = Some(slot.index());
+    let step: u8 = kani::any();
+    match step {
+        0 => {
+            let mine = old.held_by(owner);
+            let retiring = mine.filter(|x| matches!(old.seen(*x), Some((Retiring, ..))));
+            touched = match s.acquire(owner) {
+                Acquire::Hit(x) => {
+                    assert!(matches!(old.seen(x), Some((Live, o, _)) if o == owner));
+                    None
+                }
+                Acquire::Vacant(x) => {
+                    let before = old.seen(x);
+                    assert!(
+                        matches!(before, Some((Vacant, ..))) || before == Some((Claimed, owner, 0))
+                    );
+                    assert_eq!(s.seen(x), Some((Claimed, owner, 0)));
+                    Some(x.index())
+                }
+                Acquire::Evict(x) => {
+                    let Some((state, whose, 0)) = old.seen(x) else {
+                        panic!("a pinned slot was offered")
+                    };
+                    assert!(state != Vacant && (mine.is_none() || retiring == Some(x)));
+                    assert_eq!(s.seen(x), Some((Retiring, whose, 0)));
+                    Some(x.index())
+                }
+                Acquire::Busy => {
+                    let pinned = |x| old.pins(x) > 0;
+                    assert!(match mine {
+                        Some(x) => retiring == mine && pinned(x),
+                        None => old.all_pinned(),
+                    });
+                    None
+                }
+            };
+        }
+        1 => {
+            let ok = matches!(was, Some((Claimed, ..)));
+            assert_eq!(s.programmed(slot), ok);
+            let now = was.map(|(state, o, n)| (if ok { Live } else { state }, o, n));
+            assert_eq!(s.seen(slot), now);
+        }
+        2 => {
+            let ok = matches!(was, Some((Live, ..)));
+            assert_eq!(s.pin(slot), ok);
+            let now = was.map(|(state, o, n)| (state, o, n + u32::from(ok)));
+            assert_eq!(s.seen(slot), now);
+        }
+        3 => {
+            let ok = matches!(was, Some((.., n)) if n > 0);
+            assert_eq!(s.unpin(slot), ok);
+            let now = was.map(|(state, o, n)| (state, o, n - u32::from(ok)));
+            assert_eq!(s.seen(slot), now);
+        }
+        4 => {
+            let ok = was.is_some_and(|(state, ..)| state != Vacant);
+            assert_eq!(s.retire(slot), ok);
+            let now = was.map(|(state, o, n)| (if ok { Retiring } else { state }, o, n));
+            assert_eq!(s.seen(slot), now);
+        }
+        5 => {
+            let ok = matches!(was, Some((Retiring, _, 0)));
+            assert_eq!(s.vacated(slot), ok);
+            assert_eq!(s.seen(slot), if ok { None } else { was });
+        }
+        _ => {
+            s.reset();
+            assert!(was.is_none() || s.seen(slot).is_none());
+            assert!(s.held_by(owner).is_none());
+            touched = None;
+        }
+    }
+    if step <= 5 {
+        for i in 0..2 {
+            assert!(touched == Some(i) || s.same(&old, i));
+        }
+    }
+    assert!(s.sound());
+
+    // Whoever is in a slot is found there, and nowhere else.
+    if let Some((state, owner, _)) = s.seen(slot)
+        && state != Vacant
+    {
+        assert_eq!(s.held_by(owner), Some(slot));
+        assert_eq!(s.lookup(owner).is_some(), state == Live);
+    }
 }
 
 /// The name of a cleared slot stays refused after the slot is in use again.

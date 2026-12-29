@@ -148,7 +148,7 @@ Tiers as in `ARCHITECTURE.md`. T0 holds for the whole crate.
 
 T4 (equivalence of register traces with Linux) is not claimed.
 
-* **Scenarios**: 126 tests here, 96 of the model. Every scenario ends
+* **Scenarios**: 128 tests here, 96 of the model. Every scenario ends
   by checking that the model saw no violation.
 * **Interruption** (`tests/recovery.rs`): start, tick, attach, detach, map,
   unmap, suspend, resume and recover, each dropped at every await and then
@@ -160,7 +160,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
   Reads of page tables are left out: only the CPU writes them.
 * **Random** (`tests/random.rs`): groups, faults, waits, heaps, power cycles and
   resets at once. 64 cases per run; 5,000 were run once, and as many hostile streams.
-* **Kani**: 16 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
+* **Kani**: 17 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
 * **Miri**: the 39 unit tests are clean (`MIRIFLAGS=-Zmiri-disable-isolation
   PROPTEST_CASES=4 miri test -p halos-mali-csf --lib`). The scenarios were not run
   under it.
@@ -170,7 +170,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
 ### Hazards, seen failing
 
 Each line was checked by removing the fix and watching a test fail
-(74 mutations).
+(75 mutations).
 
 * Memory: firmware sections or interface words not cleaned; interface words or
   `EXTRACT` read from a stale CPU cache; slot 0 not enabled.
@@ -181,9 +181,10 @@ Each line was checked by removing the fix and watching a test fail
   the firmware is dead; a stale flush id; pages reused before the edit is over.
 * MMU: `FLUSH_MEM`; no lock; lock region of 4 KiB, or off by one; no flush on
   unmap; no invalidation on map; no wait for the cores; an interrupted edit
-  forgotten; 2 MiB blocks; a retired slot given away while pinned; a faulted
-  space not shut; a detached group's memory left mapped for the firmware; cached
-  memory private to each core.
+  forgotten; 2 MiB blocks; a retired slot given away while pinned; a second slot
+  for a space whose first is not cleared yet; a faulted space not shut; a
+  detached group's memory left mapped for the firmware; cached memory private to
+  each core.
 * Power: MCU off before L2; L2 hash not enabled, or written once only; reset
   interrupt masked; no hard reset; registers or interrupts handled without
   power; protected mode not refused.

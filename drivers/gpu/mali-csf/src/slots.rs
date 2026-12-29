@@ -41,15 +41,16 @@ pub(crate) enum Acquire {
     Hit(Slot),
     /// Reserved for the owner. Program it, then call [`Slots::programmed`].
     Vacant(Slot),
-    /// Every slot is taken. Clear this one, call [`Slots::vacated`], and
-    /// acquire again.
+    /// Clear this one, call [`Slots::vacated`], and acquire again. Every slot
+    /// is taken, or this one still holds the owner's old state.
     Evict(Slot),
-    /// Every slot is pinned.
+    /// Every slot is pinned, or the owner's own was retired and is still
+    /// pinned. Try again when a pin is gone.
     Busy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(crate) enum State {
     Vacant,
     Claimed,
     Live,
@@ -117,6 +118,12 @@ impl<const N: usize> Slots<N> {
     /// Find `owner` a slot. An interrupted clear comes first, because until
     /// it is finished that slot serves nobody. A pinned slot is never
     /// offered, whatever its state.
+    ///
+    /// An owner whose slot was retired gets no other one before that is
+    /// cleared: [`held_by`](Self::held_by) could name only one of the two.
+    ///
+    /// linux: `panthor_vm_active()`, where a space keeps its `as.id`
+    /// through a fault
     pub(crate) fn acquire(&mut self, owner: u64) -> Acquire {
         let mine = |s: State| move |e: &Entry| e.state == s && e.owner == owner;
         if let Some(i) = self.find(mine(State::Live)) {
@@ -124,6 +131,13 @@ impl<const N: usize> Slots<N> {
         }
         if let Some(i) = self.find(mine(State::Claimed)) {
             return Acquire::Vacant(self.slot(i));
+        }
+        if let Some(i) = self.find(mine(State::Retiring)) {
+            return if self.entries[i].pins == 0 {
+                Acquire::Evict(self.slot(i))
+            } else {
+                Acquire::Busy
+            };
         }
         if let Some(i) = self.find(|e| e.state == State::Vacant) {
             let e = &mut self.entries[i];
@@ -301,12 +315,59 @@ impl Slots<2> {
         let clears = |e: &Entry, other: &Entry| {
             e.state != Retiring || !matches!(other.state, Vacant | Retiring)
         };
-        (a.state == Vacant || b.state == Vacant || a.owner != b.owner)
+        self.one_each()
             && (a.pins, b.pins) == (pins(0), pins(1))
             && live(a)
             && live(b)
             && clears(a, b)
             && clears(b, a)
+    }
+
+    /// No owner has two slots.
+    pub(crate) fn one_each(&self) -> bool {
+        let [a, b] = &self.entries;
+        a.state == State::Vacant || b.state == State::Vacant || a.owner != b.owner
+    }
+
+    /// What holds between any steps of any caller: no owner has two slots,
+    /// and only a slot that was programmed is pinned.
+    pub(crate) fn sound(&self) -> bool {
+        let [a, b] = &self.entries;
+        let pins = |e: &Entry| e.pins == 0 || matches!(e.state, State::Live | State::Retiring);
+        self.one_each() && pins(a) && pins(b)
+    }
+
+    /// Is no slot without a pin?
+    pub(crate) fn all_pinned(&self) -> bool {
+        self.entries[0].pins > 0 && self.entries[1].pins > 0
+    }
+
+    /// State, owner and pins of a slot, if `slot` is current.
+    pub(crate) fn seen(&self, slot: Slot) -> Option<(State, u64, u32)> {
+        let e = &self.entries[usize::from(slot.index)];
+        (e.generation == slot.generation).then_some((e.state, e.owner, e.pins))
+    }
+
+    /// Is the slot at `index` as it was in `old`?
+    pub(crate) fn same(&self, old: &Self, index: u8) -> bool {
+        let e = |s: &Self| {
+            let e = s.entries[usize::from(index)];
+            (e.state, e.owner, e.pins, e.generation, e.used)
+        };
+        e(self) == e(old)
+    }
+}
+
+#[cfg(kani)]
+impl Slot {
+    /// One of two slots, now or from any time before.
+    pub(crate) fn any() -> Self {
+        let index = kani::any();
+        kani::assume(index < 2);
+        Self {
+            index,
+            generation: kani::any(),
+        }
     }
 }
 
@@ -367,64 +428,90 @@ mod tests {
     }
 
     proptest! {
-        /// Against a list: no two owners share a slot, a hit is always the
-        /// last thing programmed there, pinned slots stay, and whatever the
-        /// hardware may hold is found by its owner.
+        /// Against a list of who is in which slot and how far along. The list
+        /// says who gets what: an owner has one slot, and gets that one or
+        /// none until it is cleared. Others get an empty slot, then one that
+        /// nobody has pinned. Pinned slots stay, and whatever the hardware
+        /// may hold is found by its owner.
         #[test]
         fn agrees_with_a_list(ops in prop::collection::vec((0u8..7, 0u64..7), 1..200)) {
+            #[derive(Clone, Copy, PartialEq, Debug)]
+            enum Is { Claimed, Programmed, Leaving }
+            const PRESENT: [usize; 3] = [1, 2, 4];
             let mut s = Slots::<5>::new(0b1_0110);
             // Hardware contents by index, and pins.
-            let mut hw = [None::<u64>; 5];
+            let mut hw = [None::<(u64, Is)>; 5];
             let mut pins = [0u32; 5];
             let mut slots = [None::<Slot>; 5];
             for (op, owner) in ops {
                 match op {
-                    0..=2 => match s.acquire(owner) {
-                        Acquire::Hit(x) => prop_assert_eq!(hw[x.index() as usize], Some(owner)),
-                        Acquire::Vacant(x) => {
-                            // An interrupted attempt left our own state at most.
-                            let i = x.index() as usize;
-                            prop_assert!(hw[i].is_none_or(|o| o == owner));
-                            hw[i] = Some(owner);
-                            slots[i] = Some(x);
-                            if op != 2 { prop_assert!(s.programmed(x)); }
-                        }
-                        Acquire::Evict(x) => {
-                            let i = x.index() as usize;
-                            prop_assert_eq!(pins[i], 0);
-                            if op != 2 {
-                                hw[i] = None;
-                                prop_assert!(s.vacated(x));
+                    0..=2 => {
+                        let mine = PRESENT.into_iter().find(|&i| hw[i].is_some_and(|h| h.0 == owner));
+                        let how = mine.and_then(|i| hw[i]).map(|h| h.1);
+                        let empty = PRESENT.into_iter().any(|i| hw[i].is_none());
+                        match s.acquire(owner) {
+                            Acquire::Hit(x) => {
+                                prop_assert_eq!(mine, Some(x.index() as usize));
+                                prop_assert_eq!(how, Some(Is::Programmed));
                             }
+                            Acquire::Vacant(x) => {
+                                let i = x.index() as usize;
+                                // An interrupted attempt left our own state at most.
+                                if let Some(m) = mine {
+                                    prop_assert_eq!((m, how), (i, Some(Is::Claimed)));
+                                } else {
+                                    prop_assert_eq!(hw[i], None);
+                                }
+                                hw[i] = Some((owner, Is::Claimed));
+                                slots[i] = Some(x);
+                                if op != 2 {
+                                    prop_assert!(s.programmed(x));
+                                    hw[i] = Some((owner, Is::Programmed));
+                                }
+                            }
+                            Acquire::Evict(x) => {
+                                let i = x.index() as usize;
+                                prop_assert_eq!(pins[i], 0);
+                                if let Some(m) = mine {
+                                    prop_assert_eq!((m, how), (i, Some(Is::Leaving)));
+                                } else {
+                                    prop_assert!(!empty);
+                                }
+                                hw[i] = hw[i].map(|h| (h.0, Is::Leaving));
+                                if op != 2 {
+                                    hw[i] = None;
+                                    prop_assert!(s.vacated(x));
+                                }
+                            }
+                            Acquire::Busy => match mine {
+                                Some(m) => prop_assert!(how == Some(Is::Leaving) && pins[m] > 0),
+                                None => prop_assert!(PRESENT.into_iter().all(|i| pins[i] > 0)),
+                            },
                         }
-                        Acquire::Busy => {
-                            for i in [1, 2, 4] { prop_assert!(pins[i] > 0); }
-                        }
-                    },
+                    }
                     3 => if let Some(x) = s.lookup(owner) {
                         prop_assert!(s.pin(x));
                         pins[x.index() as usize] += 1;
                     },
                     4 => if let Some(x) = s.lookup(owner) {
                         prop_assert!(s.retire(x));
+                        hw[x.index() as usize] = Some((owner, Is::Leaving));
                     },
                     _ => for i in 0..5 {
-                        if let Some(x) = slots[i].filter(|_| hw[i] == Some(owner)) {
+                        if let Some(x) = slots[i].filter(|_| hw[i].is_some_and(|h| h.0 == owner)) {
                             prop_assert_eq!(s.unpin(x), pins[i] > 0);
                             pins[i] = pins[i].saturating_sub(1);
                         }
                     },
                 }
                 for i in 0..5u8 {
-                    if let Some((o, _)) = s.owner(i) {
-                        prop_assert_eq!(hw[i as usize], Some(o));
-                    }
-                    if let Some(o) = hw[i as usize] {
-                        prop_assert!(s.held_by(o).is_some());
-                    }
+                    let programmed = hw[i as usize].filter(|h| h.1 == Is::Programmed);
+                    prop_assert_eq!(s.owner(i).map(|o| o.0), programmed.map(|h| h.0));
                 }
                 for o in 0..7 {
-                    prop_assert!((0..5u8).filter(|i| s.owner(*i).is_some_and(|x| x.0 == o)).count() < 2);
+                    let mut held = (0..5u8).filter(|&i| hw[i as usize].is_some_and(|h| h.0 == o));
+                    prop_assert_eq!(s.held_by(o).map(Slot::index), held.next());
+                    prop_assert_eq!(held.next(), None);
                 }
             }
         }
