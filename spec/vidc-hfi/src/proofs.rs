@@ -117,18 +117,61 @@ fn decoder_submission() {
     }
 }
 
+/// A timestamp record as it is in memory. Each half of the round trip is
+/// proved against it: [`metadata_timestamp_write`] makes exactly these
+/// bytes, [`metadata_timestamp_split`] finds the time in them and
+/// [`metadata_timestamp_content`] decodes it.
+fn timestamp_record(time: u64) -> [u8; 28] {
+    let mut record = [0; 28];
+    for (at, v) in [(0, 28), (4, 1), (8, 2), (12, 5), (16, 8)] {
+        record[at] = v;
+    }
+    let t = time.to_le_bytes();
+    for i in 0..8 {
+        record[20 + i] = t[i];
+    }
+    record
+}
+
 #[kani::proof]
 #[kani::unwind(9)]
-fn metadata_timestamp() {
-    use crate::extra::{Content, Record};
+fn metadata_timestamp_write() {
+    use crate::extra::Content;
     let time: u64 = kani::any();
     let mut dest = [0; 28];
     let n = Content::Timestamp(time).write(&mut dest, 1, 2).unwrap();
     assert_eq!(n, 28);
-    let (r, end) = Record::split(&dest).unwrap();
+    let i: usize = kani::any();
+    kani::assume(i < n);
+    assert_eq!(dest[i], timestamp_record(time)[i]);
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+fn metadata_timestamp_split() {
+    use crate::extra::Record;
+    let time: u64 = kani::any();
+    let bytes = timestamp_record(time);
+    let (r, end) = Record::split(&bytes).unwrap();
     assert!(end.is_empty());
-    assert_eq!(r.kind, 5);
+    assert_eq!((r.version, r.port, r.kind), (1, 2, 5));
     assert_eq!(r.data.len(), 8);
+    let i: usize = kani::any();
+    kani::assume(i < 8);
+    assert_eq!(r.data[i], time.to_le_bytes()[i]);
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn metadata_timestamp_content() {
+    use crate::extra::{Content, Record};
+    let time: u64 = kani::any();
+    let r = Record {
+        version: 1,
+        port: 2,
+        kind: 5,
+        data: &time.to_le_bytes(),
+    };
     let Content::Timestamp(t) = r.content().unwrap() else {
         panic!("timestamp changed type")
     };

@@ -68,7 +68,7 @@ a final `Content::End` when requested.
 | Ring and metadata | T3 | Split copies, empty-slot rule, short records, padding and generated round trips |
 | Queues | T3 | Literal table, damaged headers, batches, oversized entries and generated traffic over the wrap against a separate firmware side |
 | Second generation | T3 | Literal messages, every payload form, malformed sizes and counts, generated sequences and arbitrary words |
-| Invariants | T3 | Twelve Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions, the firmware's consumer index and second-generation messages |
+| Invariants | T3 | Fourteen Kani harnesses for lengths, indices, wrap, address bounds, metadata, decoder submissions, the firmware's consumer index and second-generation messages |
 
 Thirty-nine tests include nine generated properties. The Criterion target
 covers frame commands, completions and ring wrap. No measurements were run.
