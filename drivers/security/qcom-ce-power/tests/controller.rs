@@ -177,6 +177,26 @@ fn release_timer_renews_and_quiesce_cancels() {
     h.run(m.apply(&h, &mut c)).unwrap();
     assert!(m.idle());
 }
+/// linux: qcedev_control_clocks with `qcom,no-clock-support`.
+#[test]
+fn canoe_votes_only_for_the_path() {
+    let h = Sim::new(FlatRegs::new(4), DMA_BASE);
+    let mut c = Controller::new(Config::<u16>::SM8850).unwrap();
+    let mut m = Model::default();
+    let client = Client::new(0).unwrap();
+    c.acquire(&h, client).unwrap();
+    h.run(m.apply(&h, &mut c)).unwrap();
+    assert!(c.ready(client));
+    c.release(&h, client).unwrap();
+    h.run(m.apply(&h, &mut c)).unwrap();
+    assert_eq!(
+        m.trace,
+        [
+            Vote::Path(Bandwidth::kbps(384, 384)),
+            Vote::Path(Bandwidth::ZERO)
+        ]
+    );
+}
 #[test]
 fn invalid_bindings_and_operations_do_not_touch_providers() {
     let empty = Config::secure(Clocks::<u16>::NONE);

@@ -9,6 +9,10 @@ release sequences follow [qce50.c](https://github.com/LineageOS/android_kernel_o
 [qce.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/crypto/msm/qce.h) and
 [qseecom.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/misc/qseecom.c).
 
+SM8850 uses `Config::SM8850`. Firmware owns the clocks of `qcedev@1de0000`,
+and [qce.h](https://github.com/LineageOS/android_kernel_oneplus_sm8850-modules/blob/68e2422e0ef71e3938f5b545256b53e4807093de/qcom/opensource/securemsm-kernel/crypto-qti/qce.h)
+asks for 384 kB/s on the data path where the older kernel asked for 393600.
+
 ## Use
 
 1. Give each engine role its own controller and provider slots. Use
