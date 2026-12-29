@@ -97,6 +97,28 @@ fn sleep_resume_and_power_loss() {
         );
     }
 }
+/// linux: qcom_wdt_pet_suspend stops the counter of a wake-capable
+/// watchdog as well, so a phone that sleeps for minutes does not reset.
+#[test]
+fn canoe_sleeps_without_a_deadline() {
+    let h = Sim::new(Model::default(), DMA_BASE);
+    let mut c = Controller::new(h.mmio(), Config::SM8850).unwrap();
+    c.start(&h).unwrap();
+    let running = c.snapshot().unwrap();
+    assert!(running.enabled() && running.control & UNMASKED_INT_EN != 0);
+    c.suspend(&h).unwrap();
+    assert!(!c.snapshot().unwrap().enabled());
+    h.advance(s(600));
+    assert!(!h.irq_asserted());
+    assert!(!c.snapshot().unwrap().reset_cause());
+    c.resume(&h).unwrap();
+    let sample = c.snapshot().unwrap();
+    assert_eq!(sample.control, running.control);
+    assert_eq!(sample.limits, Config::APSS.limits().unwrap());
+    assert_eq!(sample.elapsed(), 0);
+    h.advance(s(11));
+    assert!(h.irq_asserted());
+}
 #[test]
 fn reset_paths() {
     let h = Sim::new(Model::default(), DMA_BASE);

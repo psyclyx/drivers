@@ -46,6 +46,9 @@ pub enum Suspend {
     Pause,
     /// Keep counting and route bark as a wake interrupt.
     Wake,
+    /// Let bark wake a CPU from idle, but stop counting over system
+    /// sleep. linux: qcom_wdt_pet_suspend with wakeup_irq_enable.
+    WakePause,
 }
 
 /// Explicit action after a verified warning.
@@ -77,6 +80,12 @@ impl Config {
         suspend: Suspend::Pause,
         timeouts: Timeouts::LINUX,
     };
+    /// `qcom,wdt@17600000` of SM8850. linux: configs/canoe_perf.bzl sets
+    /// CONFIG_QCOM_WATCHDOG_WAKEUP_ENABLE and the timing of [`Self::APSS`].
+    pub const SM8850: Self = Self {
+        suspend: Suspend::WakePause,
+        ..Self::APSS
+    };
     /// Check all service and reset deadlines before touching hardware.
     pub fn limits(self) -> Result<Limits> {
         let t = self.timeouts;
@@ -90,7 +99,7 @@ impl Config {
     const fn control(self) -> u32 {
         match self.suspend {
             Suspend::Pause => EN,
-            Suspend::Wake => EN | UNMASKED_INT_EN,
+            Suspend::Wake | Suspend::WakePause => EN | UNMASKED_INT_EN,
         }
     }
 }
@@ -300,7 +309,7 @@ impl<M: Mmio> Controller<M> {
     /// linux: qcom_wdt_suspend. Refresh first, then optionally stop counting.
     pub fn suspend(&mut self, h: &(impl Barrier + Diag + ?Sized)) -> Result<()> {
         self.ping(h)?;
-        if self.cfg.suspend == Suspend::Pause {
+        if self.cfg.suspend != Suspend::Wake {
             enter(h, &mut self.state, State::Changing);
             self.control(h, 0)?;
         }
