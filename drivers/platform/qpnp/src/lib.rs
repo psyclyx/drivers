@@ -9,7 +9,8 @@
 //! the PMK8350 RTC and alarm, [`vibrator`] the PM7250B LDO, and
 //! [`monitor`] the temperature stages and SDAM windows. [`alarm`] tracks
 //! PMIC thermal thresholds, sampling and stage changes, [`stages`] the
-//! alarms with a threshold per stage. [`ident`] reads the die identity.
+//! alarms with a threshold per stage. [`ident`] reads the die identity,
+//! [`voltage`] the voltage adjustment record for the next boot.
 //! [`wire`] packs
 //! register fields. Each block owns a page address and borrows [`spmi::Spmi`].
 //!
@@ -60,6 +61,7 @@ pub mod pins;
 mod proofs;
 pub mod stages;
 pub mod vibrator;
+pub mod voltage;
 pub mod wire;
 pub use alarm::TempAlarm;
 pub use clock::{Alarm, Clock};

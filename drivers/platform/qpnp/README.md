@@ -15,6 +15,7 @@ All references below are in the
 | Temperature | [qcom-spmi-temp-alarm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qcom-spmi-temp-alarm.c) | Gen1 and Gen2 comparators, hysteresis, ADC acquisition and critical trips |
 | SDAM | `nvmem/qcom-spmi-sdam.c` | byte windows, block sizing and protected metadata |
 | SM8850 PMICs | `thermal/qcom/qcom-spmi-temp-alarm.c`, `pinctrl/qcom/pinctrl-spmi-gpio.c`, `soc/qcom/pmic-ecid.c` in the SM8850 vendor kernel | GPIO banks, independent temperature stages, die identity |
+| Voltage adjustment | `soc/qcom/qcom_voltage_adj.c` in the SM8850 vendor kernel | rail voltage indices for the next boot |
 
 Supply the slave IDs, peripheral pages, interrupt routes, key mapping,
 RTC write permission and voltage limit from platform data. Keep the
@@ -110,9 +111,36 @@ two thresholds of four steps each and its middle stage has no comparator.
 `TempAlarm` rejects both blocks, as its single threshold field is at a
 different register there. `ident::Ecid` reads the 12-byte die identity.
 
+## Voltage adjustment
+
+`voltage::VoltageAdjust` reads and writes the SDAM byte of PMK8850 that asks
+the boot firmware for other rail voltages. It has one index for the CPU rails
+and one for the other rails, each 0 to 7 with a valid bit.
+
+The caller must name the `Row`. The OnePlus 15 node only says `qcom,vadj`.
+Linux has no register for that entry and returns `-ENODEV`, so its driver
+does nothing on the phone. The register for SM8850 comes from the
+`qcom,vadj-canoe` entry: 0x7151. Do not try another row. The one of Malabar,
+0x7176, is the `alarm-log` cell in the phone's device tree.
+
+`set_next_boot` is the only call that writes. **It changes rail voltages at
+the next boot and may keep the phone from booting.** Nothing in the source
+says:
+
+- which voltage or offset an index stands for, or whether index 0 is the
+  normal voltage
+- which rails belong to the global index
+- whether the firmware of this phone reads the record, checks it against the
+  chip, or clears it after use
+- how to take a request back. Linux always sets both valid bits
+
+After a write `read` returns the request, not the voltages in force. Unlike
+Linux, `set_next_boot` reads the byte back, and `read` tells an index without
+its valid bit apart from index 0.
+
 ## Verification
 
-49 native tests and nine Kani harnesses. The SM8850 parts are model-only:
+55 native tests and ten Kani harnesses. The SM8850 parts are model-only:
 nothing here ran on the phone. T1 and T3 cover addressing,
 ranges, stage bounds, threshold selection, hysteresis, key timing and
 motor rounding. GPIO tests cover mux encoding, open-drain release,
@@ -128,6 +156,9 @@ delay replies past the deadline and simulate ignored writes. Key tests
 reject ignored pull and debounce settings before reporting any input.
 The two arbiter audits check ordering and removal at 312 PMIC accesses
 and 84 accesses through the combined alarm and ADC drivers.
+The voltage record is tested with every pair of indices, each row, a lost
+write, bus errors, a drop after both transfers and removal at 23 accesses
+through the v8 arbiter.
 A differential run matched the linked Linux thermal functions for
 3,200,160 threshold settings and 15,728,640 temperature readings.
 
@@ -138,11 +169,17 @@ A differential run matched the linked Linux thermal functions for
 | RTC set, alarm set, enable and acknowledge | 768, 784, 752, 752 |
 | Alarm start, critical trip, stop | 880, 888, 744 |
 | Stage estimate, ADC-backed sample | 656, 1,072 |
+| Voltage record write, read | 632, 608 |
 
 Criterion builds LDO and thermal benchmarks. `qpnp_wasm_demo`
 reads a power key and observes a temperature transition.
 
 ## Known gaps
+
+The PMIC watchdog node of the OnePlus 15 (`pon_pmicwd`) is not driven. No
+published driver binds `oplus,pmicwd_qpnp-power-on`. `qpnp-power-on.c` only
+prints the two timer registers in the bark interrupt and then panics, the
+node has no interrupt, and `qpnp_pon_wd_config` refuses Gen3 blocks.
 
 See [qcom-pshold](../../power/qcom-pshold) for watchdog routing and
 reset programming. PBS triggers and motor overdrive are outside this driver.

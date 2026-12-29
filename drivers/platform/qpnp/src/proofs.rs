@@ -154,3 +154,25 @@ fn stage_thresholds() {
         assert!(stage < 3 && (kind == Kind::Dac || (stage != 1 && code & !0x0c == 0)));
     }
 }
+
+/// Only indices up to 7 are written, they read back unchanged, and no byte
+/// decodes to a larger one.
+#[kani::proof]
+fn voltage_indices() {
+    use crate::voltage::{MAX_INDEX, Overrides, encode};
+    let (global, cpu, raw): (u8, u8, u8) = kani::any();
+    let byte = encode(global, cpu);
+    assert_eq!(byte.is_some(), global <= MAX_INDEX && cpu <= MAX_INDEX);
+    if let Some(byte) = byte {
+        let want = Overrides {
+            global: Some(global),
+            cpu: Some(cpu),
+        };
+        assert_eq!(Overrides::decode(byte), want);
+    }
+    let got = Overrides::decode(raw);
+    assert!(got.global.is_none_or(|i| i <= MAX_INDEX));
+    assert!(got.cpu.is_none_or(|i| i <= MAX_INDEX));
+    assert_eq!(got.global.is_some(), raw & 8 != 0);
+    assert_eq!(got.cpu.is_some(), raw & 0x80 != 0);
+}

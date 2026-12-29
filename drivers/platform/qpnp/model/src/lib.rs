@@ -32,6 +32,8 @@ pub const MOTOR: Peripheral = Peripheral::new(3, 0x53).unwrap();
 pub const THERMAL: Peripheral = Peripheral::new(0, 0x24).unwrap();
 /// First PMK8350 SDAM.
 pub const SDAM: Peripheral = Peripheral::new(6, 0x71).unwrap();
+/// Second PMK8850 SDAM, with the voltage adjustment record.
+pub const SDAM2: Peripheral = Peripheral::new(0, 0x71).unwrap();
 /// Pages in the test fixture.
 pub const PAGES: [Peripheral; 7] = [PON, KEY, RTC, ALARM, MOTOR, THERMAL, SDAM];
 
@@ -258,4 +260,9 @@ pub fn bus() -> TargetBus {
         }
     }
     bus
+}
+/// PMK8850 of SM8850 phones with an empty second SDAM. The model does not
+/// act on the voltage record: no source says what the firmware does.
+pub fn pmk8850() -> TargetBus {
+    TargetBus::default().with(SDAM2, Registers::default())
 }

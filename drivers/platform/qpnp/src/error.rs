@@ -23,6 +23,8 @@ hw::errors! {
         Trip => "Temperature trips out of range or order",
         /// Invalid SDAM range.
         Range => "Invalid SDAM range",
+        /// Voltage adjustment index of the global or CPU rails above 7.
+        Index(u8, u8) => "voltage index {} or {} above 7",
     }
     /// Unsupported hardware.
     pub enum Unsupported {
@@ -53,6 +55,8 @@ hw::errors! {
         Sensor(hw::error::Kind) => "temperature acquisition {:?}",
         /// Unusable SDAM size.
         Size(u8) => "SDAM blocks {}",
+        /// The voltage adjustment record did not take its value.
+        Voltage(u8) => "voltage adjustment record {:#x}",
     }
 }
 pub(crate) fn bus(e: impl spmi::BusError) -> Error {
