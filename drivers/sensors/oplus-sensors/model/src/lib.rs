@@ -5,6 +5,7 @@ use hw::{BusAddr, DmaBuffer};
 use oplus_sensors::{
     feedback::Event,
     layout::{Algorithm, Hardware, Sensor, Source, Virtual},
+    sm8850,
 };
 pub use qcom_smem_model::{ModelConfig, firmware};
 use rpmh_stats::Record;
@@ -94,6 +95,26 @@ impl Model {
             bus.write_u32_le(BusAddr(at + 4), event.count);
             for (j, n) in event.details.iter().enumerate() {
                 bus.write_u32_le(BusAddr(at + 8 + 4 * j as u64), n.cast_unsigned());
+            }
+        }
+        self.count.take().unwrap_or(events.len())
+    }
+    /// The same with the records of SM8850.
+    pub fn feedback_sm8850(
+        &mut self,
+        cx: &mut Ctx,
+        base: BusAddr,
+        events: &[sm8850::Event],
+    ) -> usize {
+        assert!(events.len() <= 109);
+        let bus = cx.bus();
+        for (i, event) in events.iter().enumerate() {
+            let at = base.0 + 32 * i as u64;
+            bus.write_u32_le(BusAddr(at), 0x55aa_0000 | u32::from(event.id));
+            bus.write_u32_le(BusAddr(at + 4), event.count);
+            bus.write_u32_le(BusAddr(at + 8), event.name);
+            for (j, n) in event.details.iter().enumerate() {
+                bus.write_u32_le(BusAddr(at + 12 + 4 * j as u64), n.cast_unsigned());
             }
         }
         self.count.take().unwrap_or(events.len())

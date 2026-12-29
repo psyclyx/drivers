@@ -2,8 +2,9 @@
 use crate::{
     Error, Fault, Invalid, Result, Wait,
     error::{MEMORY, STATE},
-    feedback::{self, Event},
+    feedback::{self, Record as Entry},
     layout::{self, Profile},
+    sm8850,
 };
 use hw::{
     Barrier, Bound, Diag, DmaBuffer, DmaBytes, Fence, Hal,
@@ -126,6 +127,20 @@ impl Controller {
         self.commit(h, generation);
         Ok(())
     }
+    /// The same with the table of SM8850.
+    pub fn start_sm8850<H: Barrier + Diag + ?Sized, D: DmaBuffer + ?Sized>(
+        &mut self,
+        h: &H,
+        item: &mut D,
+        profile: sm8850::Profile<'_>,
+    ) -> Result<()> {
+        let generation = self.next()?;
+        profile.write(item)?;
+        item.sync_for_device(0, sm8850::BYTES);
+        h.fence(Fence::DmaWrite);
+        self.commit(h, generation);
+        Ok(())
+    }
     /// Attach to an already configured service. No memory is modified.
     pub fn listen<H: Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         let generation = self.next()?;
@@ -147,33 +162,35 @@ impl Controller {
     /// Copy a queued delivery after verifying that it belongs to this
     /// live session. Stale work fails without synchronizing the item.
     #[inline]
-    pub fn receive_checked<'a, B: Barrier + ?Sized, D: DmaBuffer + ?Sized>(
+    pub fn receive_checked<'a, B: Barrier + ?Sized, D: DmaBuffer + ?Sized, E: Entry>(
         &self,
         h: &B,
         item: &D,
         notice: Notification,
-        out: &'a mut [Event],
-    ) -> Result<&'a [Event]> {
+        out: &'a mut [E],
+    ) -> Result<&'a [E]> {
         if self.state != State::Running || notice.generation != self.generation {
             return Err(Error::Gone);
         }
         self.receive(h, item, notice.count, out)
     }
     /// Copy the published prefix of the feedback item to host-owned
-    /// storage. The count comes from an out-of-band notification.
+    /// storage. The count comes from an out-of-band notification. The type
+    /// of `out` selects the record, [`feedback::Event`] or [`sm8850::Event`].
     /// linux: adsp_notify_store, read_data_from_share_mem.
     #[inline]
-    pub fn receive<'a, B: Barrier + ?Sized, D: DmaBuffer + ?Sized>(
+    pub fn receive<'a, B: Barrier + ?Sized, D: DmaBuffer + ?Sized, E: Entry>(
         &self,
         h: &B,
         item: &D,
         count: usize,
-        out: &'a mut [Event],
-    ) -> Result<&'a [Event]> {
+        out: &'a mut [E],
+    ) -> Result<&'a [E]> {
         if self.state != State::Running {
             return Err(STATE);
         }
-        let bytes = feedback::span(count)?;
+        feedback::span(count)?;
+        let bytes = count * E::BYTES;
         if item.len() < bytes {
             return Err(MEMORY);
         }
@@ -185,7 +202,7 @@ impl Controller {
             h.fence(Fence::DmaRead);
             let src = DmaBytes(item);
             for (index, event) in events.iter_mut().enumerate() {
-                *event = Event::parse(&src, index).ok_or(Error::Device(Fault::Length))?;
+                *event = E::read(&src, index).ok_or(Error::Device(Fault::Length))?;
             }
         }
         Ok(events)

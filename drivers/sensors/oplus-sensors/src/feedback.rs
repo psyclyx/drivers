@@ -18,6 +18,20 @@ pub const fn span(count: usize) -> Result<usize> {
         Ok(count * EVENT_BYTES)
     }
 }
+/// Feedback record of either chip.
+pub trait Record: Copy {
+    /// Bytes in the item, with padding.
+    const BYTES: usize;
+    /// Read an entry from an already synchronized feedback image.
+    fn read<B: ByteSource + ?Sized>(src: &B, index: usize) -> Option<Self>;
+}
+impl Record for Event {
+    const BYTES: usize = EVENT_BYTES;
+    #[inline]
+    fn read<B: ByteSource + ?Sized>(src: &B, index: usize) -> Option<Self> {
+        Self::parse(src, index)
+    }
+}
 /// One feedback observation with signed detail fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Event {
@@ -132,6 +146,27 @@ pub struct Client {
     pub delivery: Delivery,
 }
 
+impl Client {
+    pub(crate) const fn unpack(processors: u32, delivery: u32, shift: usize) -> Self {
+        let processor = match ((processors >> shift) & 7) as u8 {
+            0 => Processor::Sensor,
+            1 => Processor::Apps,
+            2 => Processor::Audio,
+            3 => Processor::Modem,
+            4 => Processor::Compute,
+            other => Processor::Other(other),
+        };
+        let delivery = match ((delivery >> shift) & 7) as u8 {
+            0 => Delivery::Wake,
+            1 => Delivery::Defer,
+            other => Delivery::Other(other),
+        };
+        Self {
+            processor,
+            delivery,
+        }
+    }
+}
 hw::flags! {
     /// Sensor power state bitmap.
     pub struct Active(u32) {
@@ -180,23 +215,7 @@ impl Power {
             return None;
         }
         let shift = index * 3;
-        let processor = match ((self.processors >> shift) & 7) as u8 {
-            0 => Processor::Sensor,
-            1 => Processor::Apps,
-            2 => Processor::Audio,
-            3 => Processor::Modem,
-            4 => Processor::Compute,
-            other => Processor::Other(other),
-        };
-        let delivery = match ((self.delivery >> shift) & 7) as u8 {
-            0 => Delivery::Wake,
-            1 => Delivery::Defer,
-            other => Delivery::Other(other),
-        };
-        Some(Client {
-            processor,
-            delivery,
-        })
+        Some(Client::unpack(self.processors, self.delivery, shift))
     }
 }
 /// Event meaning. The raw record always remains available.
@@ -222,6 +241,48 @@ pub enum Report {
     Other(u16),
 }
 
+/// The device of a hundred of IDs.
+pub(crate) const fn origin(id: u16) -> Device {
+    match id / 100 {
+        0 => Device::Proximity,
+        1 => Device::Light,
+        2 => Device::Accelerometer,
+        3 => Device::Gyroscope,
+        4 => Device::Magnetic,
+        _ => Device::Sar,
+    }
+}
+/// The first eight conditions of each device.
+pub(crate) const fn condition(id: u16) -> (Device, Reason) {
+    let index = if id < 100 { id - 1 } else { id % 100 };
+    let reason = match index {
+        0 => Reason::Initialization,
+        1 => Reason::Bus,
+        2 => Reason::Memory,
+        3 => Reason::Reset,
+        4 => Reason::Interrupt,
+        5 => Reason::Delay,
+        6 => Reason::Zero,
+        _ => Reason::Calibration,
+    };
+    (origin(id), reason)
+}
+pub(crate) const fn gesture(index: u16) -> Gesture {
+    match index {
+        0 => Gesture::Reported,
+        1 => Gesture::Near,
+        2 => Gesture::Attitude,
+        3 => Gesture::FreeFall,
+        _ => Gesture::Slope,
+    }
+}
+pub(crate) const fn host(id: u16) -> Host {
+    match id {
+        10000 => Host::Missing,
+        10001 => Host::Qmi,
+        _ => Host::Timestamp,
+    }
+}
 impl Event {
     /// Read an entry from an already synchronized feedback image.
     #[inline]
@@ -248,29 +309,7 @@ impl Event {
         let [a, b, c] = self.details;
         match self.id {
             1..=8 | 100..=107 | 200..=207 | 300..=307 | 400..=407 | 500..=507 => {
-                let dev = match self.id / 100 {
-                    0 => Device::Proximity,
-                    1 => Device::Light,
-                    2 => Device::Accelerometer,
-                    3 => Device::Gyroscope,
-                    4 => Device::Magnetic,
-                    _ => Device::Sar,
-                };
-                let index = if self.id < 100 {
-                    self.id - 1
-                } else {
-                    self.id % 100
-                };
-                let reason = match index {
-                    0 => Reason::Initialization,
-                    1 => Reason::Bus,
-                    2 => Reason::Memory,
-                    3 => Reason::Reset,
-                    4 => Reason::Interrupt,
-                    5 => Reason::Delay,
-                    6 => Reason::Zero,
-                    _ => Reason::Calibration,
-                };
+                let (dev, reason) = condition(self.id);
                 Report::Device(dev, reason)
             }
             600 => Report::Active(Active(b.cast_unsigned())),
@@ -292,22 +331,12 @@ impl Event {
             }
             607 => Report::Rates(a, b),
             608 => Report::SleepRatio,
-            701..=705 => Report::Gesture(match self.id {
-                701 => Gesture::Reported,
-                702 => Gesture::Near,
-                703 => Gesture::Attitude,
-                704 => Gesture::FreeFall,
-                _ => Gesture::Slope,
-            }),
+            701..=705 => Report::Gesture(gesture(self.id - 701)),
             1000 => Report::Available(List {
                 virtuals: a.cast_unsigned(),
                 physical: b.cast_unsigned(),
             }),
-            10000..=10002 => Report::Host(match self.id {
-                10000 => Host::Missing,
-                10001 => Host::Qmi,
-                _ => Host::Timestamp,
-            }),
+            10000..=10002 => Report::Host(host(self.id)),
             other => Report::Other(other),
         }
     }

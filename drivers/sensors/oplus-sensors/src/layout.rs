@@ -3,7 +3,7 @@
 mod fields;
 use crate::{
     Result,
-    error::{MEMORY, REGISTER, SLOT},
+    error::{CATEGORY, MEMORY, REGISTER, SLOT},
 };
 pub use fields::{
     ColorFeature, ColorParameter, LightFeature, ProximityFeature, ProximityParameter,
@@ -67,6 +67,10 @@ pub enum Sensor {
     SecondSar = 9,
     /// Rear ambient light.
     RearLight = 10,
+    /// Light sensor of a tablet. Not on SM4350.
+    PadLight = 11,
+    /// Flicker. Not on SM4350.
+    Flicker = 12,
 }
 
 /// Alternative hardware source.
@@ -77,6 +81,8 @@ pub enum Source {
     First = 0,
     /// Second source.
     Second = 1,
+    /// Third source. Not on SM4350.
+    Third = 2,
 }
 
 /// Virtual sensor slot.
@@ -97,6 +103,12 @@ pub enum Algorithm {
     Camera = 5,
     /// Magnetic fusion.
     Fusion = 6,
+    /// Measurement. Not on SM4350.
+    Measurement = 7,
+    /// GPIO expander. Not on SM4350.
+    ExpandGpio = 8,
+    /// Data log. Not on SM4350.
+    DataLog = 9,
 }
 
 impl Sensor {
@@ -198,7 +210,7 @@ impl Hardware {
         words(dst, off, &self.features);
     }
 }
-fn words(dst: &mut (impl DmaBuffer + ?Sized), mut at: usize, values: &[i32]) -> usize {
+pub(crate) fn words(dst: &mut (impl DmaBuffer + ?Sized), mut at: usize, values: &[i32]) -> usize {
     for n in values {
         dst.write_u32_le(at, n.cast_unsigned());
         at += 4;
@@ -228,6 +240,11 @@ pub struct Virtual {
 }
 
 impl Virtual {
+    pub(crate) fn write(&self, dst: &mut (impl DmaBuffer + ?Sized), at: usize) {
+        dst.write_u32_le(at, self.algorithm as u32);
+        let off = words(dst, at + 4, &self.parameters);
+        words(dst, off, &self.features);
+    }
     /// Clear optional words.
     pub const fn new(algorithm: Algorithm) -> Self {
         Self {
@@ -278,21 +295,16 @@ impl Profile<'_> {
     pub fn validate(self) -> Result<()> {
         let mut hardware = 0u32;
         for d in self.devices {
+            if d.sensor as usize >= SENSORS || d.source as usize >= SOURCES {
+                return Err(CATEGORY);
+            }
             let bit = 1u32 << (d.sensor as usize * SOURCES + d.source as usize);
             if hardware & bit != 0 {
                 return Err(SLOT);
             }
             hardware |= bit;
         }
-        let mut virtuals = 0u32;
-        for a in self.algorithms {
-            let bit = 1u32 << (a.algorithm as usize);
-            if virtuals & bit != 0 {
-                return Err(SLOT);
-            }
-            virtuals |= bit;
-        }
-        Ok(())
+        distinct(self.algorithms, ALGORITHMS)
     }
     pub(crate) fn write(self, dst: &mut (impl DmaBuffer + ?Sized)) -> Result<()> {
         self.validate()?;
@@ -306,11 +318,23 @@ impl Profile<'_> {
             d.hardware.write(dst, d.sensor.source(d.source));
         }
         for a in self.algorithms {
-            let offset = a.algorithm.offset();
-            dst.write_u32_le(offset, a.algorithm as u32);
-            let off = words(dst, offset + 4, &a.parameters);
-            words(dst, off, &a.features);
+            a.write(dst, a.algorithm.offset());
         }
         Ok(())
     }
+}
+/// Each virtual sensor at most once, and only those the table has.
+pub(crate) fn distinct(list: &[Virtual], limit: usize) -> Result<()> {
+    let mut seen = 0u32;
+    for a in list {
+        let bit = 1u32 << (a.algorithm as usize);
+        if a.algorithm as usize >= limit {
+            return Err(CATEGORY);
+        }
+        if seen & bit != 0 {
+            return Err(SLOT);
+        }
+        seen |= bit;
+    }
+    Ok(())
 }
