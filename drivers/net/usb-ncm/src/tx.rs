@@ -89,10 +89,10 @@ pub enum Push {
         /// The NTB is full by count.
         ready: bool,
     },
-    /// No room in this NTB: finish it, then push the frame again into the
-    /// next one (Linux keeps it as `tx_rem_skb`; `tx_reason_ntb_full`).
+    /// No room in this NTB, which is unchanged: finish it, then push the
+    /// frame again into the next one (Linux keeps it as `tx_rem_skb`; `tx_reason_ntb_full`).
     Full,
-    /// The frame cannot fit even an empty NTB ("won't fit, MTU problem?",
+    /// The frame cannot fit even an empty NTB, and is gone ("won't fit, MTU problem?",
     /// `tx_dropped`).
     Dropped,
     /// The buffer is shorter than `tx_max`.
@@ -231,15 +231,26 @@ impl TxAggregator {
     #[inline(always)]
     fn pad<D: DmaBuffer>(&mut self, buf: &mut D, modulus: u16, remainder: u16, max: u32) {
         let pad = align_pad(self.len, u32::from(modulus), u32::from(remainder), max);
-        if pad != 0 {
-            buf.zero(self.len as usize, pad as usize);
-            self.len += pad;
+        self.zero(buf, pad);
+    }
+
+    /// Append `n` zero bytes.
+    #[inline(always)]
+    fn zero<D: DmaBuffer>(&mut self, buf: &mut D, n: u32) {
+        if n != 0 {
+            buf.zero(self.len as usize, n as usize);
+            self.len += n;
         }
     }
 
     /// Copy `frame` into the NTB in `buf` (`cdc_ncm_fill_tx_frame` for one
     /// skb). `buf` must be the same buffer for every push of one NTB and
     /// at least [`buffer_len`](Self::buffer_len) bytes.
+    ///
+    /// A frame that is not queued leaves no trace in the NTB. Linux aligns
+    /// the end of the NTB before it looks for room, and keeps the padding.
+    /// It then sends the NTB in the same call, but here the caller may push
+    /// again, and the padding of many refused frames would add up.
     #[inline]
     pub fn push<D: DmaBuffer>(&mut self, buf: &mut D, frame: &[u8]) -> Push {
         let p = self.p;
@@ -273,24 +284,26 @@ impl TxAggregator {
         } else {
             0
         };
-        // cdc_ncm_ndp16/32: find or create the one NDP.
-        if !self.ndp {
+        // cdc_ncm_ndp16/32: find or create the one NDP. Nothing is changed
+        // until the frame is known to fit.
+        let (mut ndp, mut ndp_at, mut ndp_pad, mut at) = (self.ndp, self.ndp_at, 0, self.len);
+        if !ndp {
             if !p.ndp_to_end {
-                self.pad(buf, p.ndp_modulus, 0, max);
+                ndp_pad = align_pad(at, u32::from(p.ndp_modulus), 0, max);
+                at += ndp_pad;
             }
             let reserve = u64::from(flen) + u64::from(p.modulus) + u64::from(p.remainder);
-            if u64::from(self.len) + reserve + u64::from(p.max_ndp_size) <= u64::from(max) {
-                self.ndp = true;
+            if u64::from(at) + reserve + u64::from(p.max_ndp_size) <= u64::from(max) {
+                ndp = true;
                 if !p.ndp_to_end {
-                    self.ndp_at = self.len;
-                    self.len += p.max_ndp_size;
+                    ndp_at = at;
+                    at += p.max_ndp_size;
                 }
             }
         }
         // Align the beginning of the frame.
-        self.pad(buf, p.modulus, p.remainder, max);
-        if !self.ndp || u64::from(self.len) + u64::from(flen) + u64::from(delayed) > u64::from(max)
-        {
+        let pad = align_pad(at, u32::from(p.modulus), u32::from(p.remainder), max);
+        if !ndp || u64::from(at + pad) + u64::from(flen) + u64::from(delayed) > u64::from(max) {
             if self.n == 0 {
                 self.stats.dropped += 1;
                 return Push::Dropped;
@@ -298,6 +311,9 @@ impl TxAggregator {
             self.stats.reason_ntb_full += 1;
             return Push::Full;
         }
+        self.zero(buf, ndp_pad);
+        (self.ndp, self.ndp_at, self.len) = (ndp, ndp_at, at);
+        self.zero(buf, pad);
         self.dpe[usize::from(self.n)] = Dpe {
             index: self.len,
             length: flen,
@@ -413,22 +429,11 @@ impl TxAggregator {
         tx
     }
 
-    /// What holds before each push. There is room for the NDP and all
+    /// What holds between two calls. There is room for the NDP and all
     /// padding before it.
     pub(crate) fn is_valid(&self) -> bool {
-        let p = &self.p;
-        let pad = p.ndp_modulus.max(p.modulus + p.remainder) - 1;
-        self.has_room(u32::from(pad))
-    }
-
-    /// What holds before [`Self::finish`]. The push that did not fit may have
-    /// used the room for the padding.
-    pub(crate) fn is_finishable(&self) -> bool {
-        self.has_room(0)
-    }
-
-    fn has_room(&self, pad: u32) -> bool {
         let (p, nth) = (&self.p, self.p.format.nth_size() as u32);
+        let pad = u32::from(p.ndp_modulus.max(p.modulus + p.remainder)) - 1;
         let end = |at: u32, len: u32| u64::from(at) + u64::from(len);
         !self.open
             || end(self.payload, nth) <= self.len.into()
@@ -441,6 +446,13 @@ impl TxAggregator {
                     !self.ndp
                         || self.ndp_at >= nth && end(self.ndp_at, p.max_ndp_size) <= self.len.into()
                 }
+    }
+
+    /// Is the same NTB open as in `old`, with nothing changed? There are two
+    /// entries at most, as in [`Self::any`].
+    pub(crate) fn same_ntb(&self, old: &Self) -> bool {
+        let ntb = |t: &Self| (t.open, t.cur_seq, t.len, t.n, t.ndp, t.ndp_at, t.payload);
+        self.open && ntb(self) == ntb(old) && (self.dpe[0], self.dpe[1]) == (old.dpe[0], old.dpe[1])
     }
 }
 
@@ -570,6 +582,31 @@ mod tests {
         let mut bad = params();
         bad.modulus = 6;
         assert_eq!(TxAggregator::new(bad, &Limits::LINUX), Err(Invalid::Params));
+    }
+
+    /// Padding for each refused frame used to use up the room for the NDP.
+    #[test]
+    fn a_refused_frame_changes_nothing() {
+        for ndp_to_end in [false, true] {
+            let mut p = params();
+            p.ndp_to_end = ndp_to_end;
+            let mut buf = HostDma::new(vec![0xaau8; 16385], BusAddr(0));
+            let mut tx = TxAggregator::new(p, &Limits::LINUX).unwrap();
+            // Dropped frames take no room either.
+            for _ in 0..5000 {
+                assert_eq!(tx.push(&mut buf, &[0u8; 16384]), Push::Dropped);
+            }
+            assert_eq!(tx.len(), 12);
+            while tx.push(&mut buf, &[7u8; 1514]) != Push::Full {}
+            assert_eq!(tx.pending(), 10);
+            let (len, bytes) = (tx.len(), buf.bytes().to_vec());
+            for _ in 0..5000 {
+                assert_eq!(tx.push(&mut buf, &[7u8; 1514]), Push::Full);
+            }
+            assert_eq!((tx.len(), buf.bytes()), (len, &bytes[..]));
+            let ntb = tx.finish(&mut buf).unwrap();
+            assert_eq!((ntb.segment.len, ntb.datagrams), (16385, 10));
+        }
     }
 
     #[test]

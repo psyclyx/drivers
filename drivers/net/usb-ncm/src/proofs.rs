@@ -368,13 +368,18 @@ fn any_tx_params(lim: &Limits) -> TxParams {
 struct TxMax {
     tx_max: usize,
     len: usize,
+    written: bool,
 }
 
 impl TxMax {
     fn new(p: &TxParams) -> Self {
         let (tx_max, len) = (p.tx_max as usize, kani::any());
         kani::assume(len >= tx_max);
-        Self { tx_max, len }
+        Self {
+            tx_max,
+            len,
+            written: false,
+        }
     }
 }
 
@@ -393,34 +398,57 @@ impl DmaBuffer for TxMax {
     }
     fn zero(&mut self, offset: usize, len: usize) {
         assert!(offset <= self.tx_max && len <= self.tx_max - offset);
+        self.written = true;
     }
 }
 
-/// A push of a frame of any length up to 64 KiB, in any state between two
-/// calls: every write stays inside `tx_max` and the state stays valid. A push
-/// that found the NTB full still leaves one to finish. With
-/// [`tx_finish_in_bounds`] this covers any number of frames, as long as the
-/// caller finishes a full NTB as [`Push`] says.
-#[kani::proof]
-#[kani::unwind(3)]
-fn tx_push_in_bounds() {
+/// Any state between two calls, before and after the push of a frame of any
+/// length up to 64 KiB, and whether anything was written.
+fn any_tx_push() -> (TxAggregator, Push, TxAggregator, bool) {
     static FRAME: [u8; 1 << 16] = [0; 1 << 16];
     let lim = Limits::LINUX;
     let p = any_tx_params(&lim);
     let mut buf = TxMax::new(&p);
     let mut tx = TxAggregator::any(p, &lim);
     kani::assume(tx.is_valid());
+    let old = tx;
     let len: usize = kani::any();
     kani::assume(len <= FRAME.len());
-    match tx.push(&mut buf, &FRAME[..len]) {
-        Push::Queued { ready: false } | Push::Dropped => assert!(tx.is_valid()),
-        Push::Queued { ready: true } | Push::Full => assert!(tx.is_finishable()),
-        Push::BufferTooSmall => unreachable!(),
-    }
-    assert!(tx.len() <= p.tx_max);
+    let push = tx.push(&mut buf, &FRAME[..len]);
+    (old, push, tx, buf.written)
 }
 
-/// From any state that a push leaves, a finished NTB is at most `tx_max`
+/// In any state between two calls, every write of a push stays inside
+/// `tx_max`, the state stays valid, and a push tells when the count is
+/// full. With [`tx_finish_in_bounds`] this covers any calls in any order.
+#[kani::proof]
+#[kani::unwind(3)]
+fn tx_push_in_bounds() {
+    let (_, push, tx, _) = any_tx_push();
+    if let Push::Queued { ready } = push {
+        assert_eq!(ready, tx.pending() == tx.params().max_datagrams);
+    }
+    assert!(tx.is_valid() && tx.len() <= tx.params().tx_max);
+}
+
+/// A frame that is not queued changes nothing in the open NTB.
+#[kani::proof]
+#[kani::unwind(3)]
+fn tx_refused_push_changes_nothing() {
+    let (old, push, tx, written) = any_tx_push();
+    match push {
+        Push::Queued { .. } => {}
+        Push::Full => assert!(tx.same_ntb(&old) && !tx.is_empty() && !written),
+        // The first push opens an NTB, even if its frame is dropped.
+        Push::Dropped => {
+            assert!(tx.same_ntb(&old) || old.len() == 0);
+            assert!(tx.is_empty() && !written);
+        }
+        Push::BufferTooSmall => unreachable!(),
+    }
+}
+
+/// From any state between two calls, a finished NTB is at most `tx_max`
 /// long, holds between 1 and `max_datagrams` datagrams and was written inside
 /// of `tx_max`. The next push starts in a valid state.
 #[kani::proof]
@@ -430,7 +458,7 @@ fn tx_finish_in_bounds() {
     let p = any_tx_params(&lim);
     let mut buf = TxMax::new(&p);
     let mut tx = TxAggregator::any(p, &lim);
-    kani::assume(tx.is_finishable());
+    kani::assume(tx.is_valid());
     let queued = if tx.len() == 0 { 0 } else { tx.pending() };
     let ntb = tx.finish(&mut buf);
     assert_eq!(ntb.is_some(), queued > 0);
