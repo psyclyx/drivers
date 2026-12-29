@@ -76,7 +76,8 @@ vendor modules, `qcom/opensource/wlan`:
 | window register 0x3278, SoC version at BAR 0x224 | `cnss2/reg.h`, `cnss2/pci.c` |
 | Copy Engine block, UMAC ring pointers and shadow block where WCN7850 has them | `fw-api/hw/peach/v2`, `hal/wifi3.0/peach/hal_peach.c` |
 | CE pipes: WCN7850's with 3520-byte WMI buffers | `hif/src/ce/ce_assignment.h` `*_ce_config_wlan_kiwi`, without `FEATURE_PKTLOG` and `WLAN_FEATURE_WMI_DIAG_OVER_CE7` |
-| MHI: 32 channels, 10 s, QRTR pair, unmoderated data ring | `cnss2/pci.c` `cnss_mhi_config_no_diag` without `CONFIG_MHI_SATELLITE` |
+| MHI: 32 channels, 10 s, QRTR pair, unmoderated data ring, doorbells held in M2 (`m2_no_db`) | `cnss2/pci.c` `cnss_mhi_config_no_diag` without `CONFIG_MHI_SATELLITE` |
+| AMSS starts at `sbl_size` in the file, whatever is there (`mhi_cfg::fw_split`) | `cnss2/pci.c` `cnss_is_tme_supported()`, `mhi/host/boot.c` |
 | no software reset: WLAN_EN is dropped between boots (`Chip::power_cycled`) | `cnss_qca6290_powerup()`, `cnss_power_off_device_host()` |
 | `IND_REGISTER` without `FW_READY`; no `PHY_CAP`; `HOST_CAP` with one chip of two links in group 0, the wake MSI, platform name and build type (`Config::platform`) | `cnss2/qmi.c` |
 | every requested memory type provided, no "delayed" answer | `cnss_pci_alloc_fw_mem()` |
@@ -182,7 +183,7 @@ numbers recorded.
 cfg  = Config::for_pci(PciKey::read_from(&pci))?          // None: not ours
 ctrl = Controller::new(bar0, ctx, cmd, [er0, er1], cfg)?
 ctrl.init_pci(&pci); chip = ctrl.identify(hal)?
-// the firmware file in DMA memory: SBL (first 512 KiB) + BHIe segments + vector table
+// the firmware file in DMA memory, cut by mhi_cfg::fw_split(): SBL (first 512 KiB) + BHIe segments + vector table
 ctrl.power_up(hal, &mut Image { sbl, amss: Some(Bhie { segments, vector }) }).await?
 qmi  = QmiLink::new(mhi_cfg::table(chip.mhi), ul_ring, dl_ring, ul_pool, dl_pool, SLOT, chip.qmi_service_ins_id)?
 // the files from /lib/firmware/ath11k/<chip.fw_dir>/ (the caller reads them), m3.bin copied into DMA memory,
