@@ -15,12 +15,13 @@
 use hw::wait::{Bound, Paced};
 use hw::{Barrier, DmaBuffer, Hal, Mmio, Segment};
 use mhi::{Channel, Host, TreFlags};
+use qmi::{Message, ServiceResult};
+use qrtr::Address;
 
-use crate::error::{Fault, Invalid, Result, Wait, from_mhi};
+use crate::error::{Fault, Invalid, Result, Wait, from_mhi, from_qmi};
 use crate::mhi_cfg::{IPCR_DL, IPCR_UL};
 use crate::qmi::{QmiClient, QmiRx};
-use crate::wire::qmi::{Indication, MemRequest, Message, QmiError};
-use crate::wire::qrtr::Addr;
+use crate::wire::qmi::{Indication, MemRequest};
 
 /// One slot holds a whole QRTR packet: the largest request is a
 /// `BDF_DOWNLOAD` (6189 bytes of QMI and a 32-byte QRTR header), the
@@ -151,7 +152,7 @@ impl<D: DmaBuffer> QmiLink<D> {
     }
 
     /// The WLFW server, once announced.
-    pub const fn server(&self) -> Option<Addr> {
+    pub const fn server(&self) -> Option<Address> {
         self.client.server()
     }
 
@@ -304,8 +305,8 @@ impl<D: DmaBuffer> QmiLink<D> {
             if ind == Indication::RequestMem {
                 // ath11k_qmi_msg_mem_request_cb(): decoded now, acted on
                 // by whoever waits for it.
-                let m = Message::parse(&pkt[msg_at.0..msg_at.1])?;
-                self.latch.mem = Some(MemRequest::decode(&m)?);
+                let m = Message::parse(&pkt[msg_at.0..msg_at.1]).map_err(from_qmi)?;
+                self.latch.mem = Some(MemRequest::decode(&m).map_err(from_qmi)?);
             }
             self.latch.set(ind);
         }
@@ -343,7 +344,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         host: &mut Host<M, D2, E>,
         bound: Bound,
         scratch: &mut [u8],
-    ) -> Result<Addr> {
+    ) -> Result<Address> {
         if let Some(a) = self.client.server() {
             return Ok(a);
         }
@@ -370,7 +371,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         hal: &H,
         host: &mut Host<M, D2, E>,
         msg: u16,
-        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, QmiError>,
+        encode: impl FnOnce(&mut [u8], u16) -> ServiceResult<usize>,
         bound: Bound,
         scratch: &mut [u8],
     ) -> Result<(core::result::Result<(), (u16, u16)>, (usize, usize))> {
@@ -406,7 +407,7 @@ impl<D: DmaBuffer> QmiLink<D> {
         hal: &H,
         host: &mut Host<M, D2, E>,
         msg: u16,
-        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, QmiError>,
+        encode: impl FnOnce(&mut [u8], u16) -> ServiceResult<usize>,
         bound: Bound,
         scratch: &mut [u8],
     ) -> Result<(usize, usize)> {

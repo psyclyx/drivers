@@ -125,6 +125,51 @@ impl Header {
         }
         Ok(())
     }
+    /// Write this header, without options, in front of a payload of
+    /// `len` bytes already at `version.size()`, and zero its padding.
+    /// Nothing is written on an error.
+    pub fn write(self, dst: &mut [u8], len: usize) -> Result<usize> {
+        self.put(dst, &[], len)
+    }
+    /// Everything but the payload. Validate lengths and addresses before
+    /// touching the output, then zero padding to avoid leaking stale data.
+    fn put(self, dst: &mut [u8], options: &[u8], len: usize) -> Result<usize> {
+        self.validate()?;
+        let opt = u8::try_from(options.len()).map_err(|_| Error::Length)?;
+        if opt & 3 != 0 || (self.version == Version::V1 && opt != 0) {
+            return Err(Error::Length);
+        }
+        let off = self.version.size() + options.len();
+        let total = off.checked_add(padded(len)?).ok_or(Error::Length)?;
+        let count = u32::try_from(len).map_err(|_| Error::Length)?;
+        let b = dst.get_mut(..total).ok_or(Error::Short)?;
+        match self.version {
+            Version::V1 => {
+                if self.source.port == LEGACY || self.destination.port == LEGACY {
+                    return Err(Error::Address);
+                }
+                write(b, 0, 1);
+                write(b, 4, self.kind as u32);
+                write(b, 8, self.source.node);
+                write(b, 12, self.source.port);
+                write(b, 16, u32::from(self.confirm));
+                write(b, 20, count);
+                write(b, 24, self.destination.node);
+                write(b, 28, self.destination.port);
+            }
+            Version::V2 => {
+                let source = compact(self.source)?;
+                let dest = compact(self.destination)?;
+                b[..4].copy_from_slice(&[3, self.kind as u8, u8::from(self.confirm), opt]);
+                write(b, 4, count);
+                b[8..12].copy_from_slice(&source);
+                b[12..16].copy_from_slice(&dest);
+                b[16..off].copy_from_slice(options);
+            }
+        }
+        b[off + len..].fill(0);
+        Ok(total)
+    }
     /// Encode a complete frame without extended header words.
     pub fn encode(self, b: &mut [u8], payload: &[u8]) -> Result<usize> {
         Frame {
@@ -173,46 +218,11 @@ impl<'a> Frame<'a> {
             payload: &b[off..off + len],
         })
     }
-    /// Write the full datagram. Validate lengths and addresses before
-    /// touching the output, then zero padding to avoid leaking stale data.
+    /// Write the full datagram. Nothing is written on an error.
     pub fn encode(self, dst: &mut [u8]) -> Result<usize> {
-        let h = self.header;
-        h.validate()?;
-        let len = self.payload.len();
-        let opt = u8::try_from(self.options.len()).map_err(|_| Error::Length)?;
-        if opt & 3 != 0 || (h.version == Version::V1 && opt != 0) {
-            return Err(Error::Length);
-        }
-        let off = h.version.size() + self.options.len();
-        let total = off.checked_add(padded(len)?).ok_or(Error::Length)?;
-        let count = u32::try_from(len).map_err(|_| Error::Length)?;
-        let b = dst.get_mut(..total).ok_or(Error::Short)?;
-        match h.version {
-            Version::V1 => {
-                if h.source.port == LEGACY || h.destination.port == LEGACY {
-                    return Err(Error::Address);
-                }
-                write(b, 0, 1);
-                write(b, 4, h.kind as u32);
-                write(b, 8, h.source.node);
-                write(b, 12, h.source.port);
-                write(b, 16, u32::from(h.confirm));
-                write(b, 20, count);
-                write(b, 24, h.destination.node);
-                write(b, 28, h.destination.port);
-            }
-            Version::V2 => {
-                let source = compact(h.source)?;
-                let dest = compact(h.destination)?;
-                b[..4].copy_from_slice(&[3, h.kind as u8, u8::from(h.confirm), opt]);
-                write(b, 4, count);
-                b[8..12].copy_from_slice(&source);
-                b[12..16].copy_from_slice(&dest);
-                b[16..off].copy_from_slice(self.options);
-            }
-        }
-        b[off..off + len].copy_from_slice(self.payload);
-        b[off + len..].fill(0);
+        let total = self.header.put(dst, self.options, self.payload.len())?;
+        let off = self.header.version.size() + self.options.len();
+        dst[off..off + self.payload.len()].copy_from_slice(self.payload);
         Ok(total)
     }
 }

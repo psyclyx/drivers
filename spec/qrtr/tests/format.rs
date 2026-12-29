@@ -102,6 +102,12 @@ proptest! {
         prop_assert_eq!(peek_size(&buf),Ok(total));
         prop_assert!(buf[off+p.len()..total].iter().all(|b|*b==0));
         prop_assert_eq!(buf[total],0xcc);
+        if words==0||!compact{
+            let mut inplace=[0xcc;160];
+            inplace[off..off+p.len()].copy_from_slice(&p);
+            prop_assert_eq!(h.write(&mut inplace,p.len()),Ok(total));
+            prop_assert_eq!(inplace,buf);
+        }
         prop_assert_eq!(Frame::parse(&buf[..total]),Ok(frame));
         prop_assert!(Frame::parse(&buf[..total-1]).is_err());
     }
