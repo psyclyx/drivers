@@ -68,9 +68,9 @@ pub struct Layout<const N: usize, const Q: usize> {
 }
 
 /// Bytes of each block this driver touches.
-const GLB: (u32, u32) = (0x98, 0x28);
-const CSG: (u32, u32) = (0x68, 0x20);
-const CS: (u32, u32) = (0x58, 0xd8);
+pub(crate) const GLB: (u32, u32) = (0x98, 0x28);
+pub(crate) const CSG: (u32, u32) = (0x68, 0x20);
+pub(crate) const CS: (u32, u32) = (0x58, 0xd8);
 /// More than any plausible saved state, and small enough that every group
 /// slot's fits the shared range.
 const MAX_SUSPEND: u32 = 8 << 20;
