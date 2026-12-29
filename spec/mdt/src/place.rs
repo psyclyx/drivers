@@ -75,6 +75,8 @@ impl<'a> Metadata<'a> {
 impl<'a> Image<'a> {
     /// Borrow the secure monitor metadata, including the packed MDT case
     /// where the hash follows the header irrespective of its ELF offset.
+    /// The flags alone tell the hash record, whatever its type is.
+    /// linux: qcom_mdt_read_metadata in 6.12
     pub fn metadata(self, storage: Storage<'a>) -> Result<Metadata<'a>> {
         let mut programs = self.programs();
         let prefix = programs.next().ok_or(Error::Metadata)?;
@@ -83,7 +85,7 @@ impl<'a> Image<'a> {
             return Err(Error::Metadata);
         }
         let header = self.bytes.get(..n).ok_or(Error::Metadata)?;
-        let mut candidates = programs.filter(|p| p.hash() && p.kind != PT_LOAD);
+        let mut candidates = programs.filter(|p| p.hash());
         let hash = candidates.next().ok_or(Error::Metadata)?;
         if candidates.next().is_some() || hash.file_size == 0 {
             return Err(Error::Metadata);

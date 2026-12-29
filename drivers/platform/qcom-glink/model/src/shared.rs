@@ -1,6 +1,6 @@
 //! A simulated edge for testing GLINK service clients. Uses synthetic
 //! host, route and item IDs and independently supplied FIFO sizes.
-use super::{Message, Model, ModelConfig, RPM_BASE, firmware};
+use super::{Message, Model, ModelConfig, RPM_BASE, SPSS_BASE, firmware};
 use hw::Window;
 use qcom_glink::{Channel, Config, Controller, Event, Rpm};
 use qcom_ipcc::{Config as Protocol, Controller as Ipcc, Doorbell, Route};
@@ -8,6 +8,8 @@ use qcom_smem::{Config as SmemConfig, Controller as Smem, Item, Target};
 use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 /// Fixture SMEM host.
 pub const TARGET: Target = Target::Remote(2);
+/// Fixture SMEM host of the secure processor.
+pub const SPSS_TARGET: Target = Target::Remote(8);
 /// Fixture mailbox route.
 pub const ROUTE: Route = Route::new(3, 0);
 /// Host and device resources on one simulated edge.
@@ -29,10 +31,18 @@ pub struct Shared {
 impl Shared {
     /// Prepare resources before the host starts the protocol.
     pub fn new(cfg: ModelConfig, link: Config) -> Self {
-        let s = Sim::new(Model::new(cfg), DMA_BASE);
         let len = (16384 + link.fifo * 4).next_multiple_of(4096);
+        Self::build(cfg, link, len, &[2])
+    }
+    /// The same with room for a secure processor at [`SPSS_TARGET`]. Start
+    /// it with [`Self::begin_spss`].
+    pub fn with_spss(cfg: ModelConfig, link: Config) -> Self {
+        Self::build(cfg, link, 0x1_0000, &[2, 8])
+    }
+    fn build(cfg: ModelConfig, link: Config, len: usize, hosts: &[u16]) -> Self {
+        let s = Sim::new(Model::new(cfg), DMA_BASE);
         let mut memory = Smem::new(s.mmio(), s.alloc(len, 4096), SmemConfig::APPS).unwrap();
-        s.with_bus(|bus| firmware::partitioned(bus.region_mut(DMA_BASE), &[2], 512));
+        s.with_bus(|bus| firmware::partitioned(bus.region_mut(DMA_BASE), hosts, 512));
         s.run(memory.start(&s)).unwrap();
         let mut ipcc = Ipcc::new(s.mmio(), Protocol::MPROC).unwrap();
         ipcc.start(&s).unwrap();
@@ -65,6 +75,19 @@ impl Shared {
             .run(c.start_smem(&self.s, &mut self.memory, TARGET))
             .unwrap();
         self.s.run(c.wait_fifo(&self.s, &mut self.memory)).unwrap();
+        c
+    }
+    /// Start as with a secure processor. It finds its FIFOs through its
+    /// location registers, not through [`Self::tx`] and [`Self::rx`].
+    pub fn begin_spss<'a, const R: usize>(
+        &mut self,
+        channels: &'a mut [Channel<'a, R>],
+    ) -> Controller<'a, SimMmio<Model>, R> {
+        let mut c = Controller::new(self.bell(), self.cfg, channels).unwrap();
+        let at = Window::new(self.s.mmio(), SPSS_BASE);
+        self.s
+            .run(c.start_spss(&self.s, &mut self.memory, SPSS_TARGET, &at))
+            .unwrap();
         c
     }
     /// Open a channel and finish exchanging initial buffers.

@@ -283,6 +283,63 @@ fn timeouts_and_faults() {
     assert_eq!(ctrl.pump(&s, &mut m), Ok(Event::Ignored));
 }
 #[test]
+fn servers_of_bridged_nodes() {
+    with_router!(ctrl, m, s, config());
+    s.run(ctrl.start(&s, &mut m)).unwrap();
+    let far = qrtr::Server {
+        service: QUERY,
+        address: Address::new(4, 7),
+    };
+    let near = qrtr::Server {
+        service: Service { id: 9, instance: 0 },
+        address: PEER,
+    };
+    let mut ends = [
+        Command::DelServer(far),
+        Command::DelProc(far.address.node),
+        Command::Bye,
+    ]
+    .into_iter();
+    m.control(Command::NewServer(near));
+    ctrl.pump(&s, &mut m).unwrap();
+    for _ in 0..3 {
+        m.control(Command::NewServer(far));
+        assert_eq!(
+            ctrl.pump(&s, &mut m),
+            Ok(Event::Received(Command::NewServer(far)))
+        );
+        assert_eq!(ctrl.lookup(QUERY), Some(far.address));
+        ctrl.bind(0, far.address).unwrap();
+        assert!(ctrl.send_to(&mut m, 0, far.address, b"ask").unwrap());
+        let sent = Frame::parse(m.received.last().unwrap()).unwrap();
+        assert_eq!(sent.header.destination, far.address);
+        m.data(far.address, CLIENT, false, b"answer");
+        assert_eq!(ctrl.pump(&s, &mut m), Ok(Event::Data(0)));
+        let mut b = [0; 8];
+        assert_eq!(ctrl.recv_from(0, &mut b), Ok(Some((far.address, 6))));
+        m.control(ends.next().unwrap());
+        ctrl.pump(&s, &mut m).unwrap();
+        assert_eq!(ctrl.lookup(QUERY), None);
+        assert_eq!(ctrl.outstanding(far.address), 0);
+        assert_eq!(ctrl.endpoint(0).unwrap().peer(), None);
+    }
+    // Everything behind the peer goes with it.
+    assert_eq!(ctrl.servers().count(), 0);
+}
+#[test]
+fn servers_cannot_claim_our_node() {
+    for node in [1, qrtr::BROADCAST] {
+        with_router!(ctrl, m, s, config());
+        s.run(ctrl.start(&s, &mut m)).unwrap();
+        m.control(Command::NewServer(qrtr::Server {
+            service: QUERY,
+            address: Address::new(node, 7),
+        }));
+        assert_eq!(ctrl.pump(&s, &mut m), Err(Error::Device(Fault::Route)));
+        assert_eq!(ctrl.servers().count(), 0);
+    }
+}
+#[test]
 fn capacity_and_replacement() {
     with_router!(ctrl, m, s, config());
     s.run(ctrl.start(&s, &mut m)).unwrap();

@@ -32,6 +32,17 @@ fn low_word_and_mask() {
     }
 }
 #[kani::proof]
+fn wide_bank() {
+    let bank: u8 = kani::any();
+    let base: u32 = kani::any();
+    let bytes: u64 = kani::any();
+    let w = Window::fastrpc_wide(0, 1 << 32, bank).unwrap();
+    if let Ok(a) = w.address(base, bytes) {
+        assert_eq!(a.0, u64::from(bank) << 56 | u64::from(base));
+        assert_eq!((a.0 + (bytes - 1)) >> 32, u64::from(bank) << 24);
+    }
+}
+#[kani::proof]
 fn subrange() {
     let base: u32 = kani::any();
     let bytes: u64 = kani::any();

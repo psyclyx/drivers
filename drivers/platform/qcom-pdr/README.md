@@ -5,6 +5,11 @@ two independent QRTR endpoints. See the downstream
 [service locator](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/service-locator.c),
 [notifier](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/service-notifier.c) and
 [FastRPC consumer](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/char/adsprpc.c).
+On SM8850 (Linux 6.12) `drivers/soc/qcom/pdr_interface.c` has taken the
+place of the first two, with the same services and messages. It waits
+longer (`Timeouts::SM8850`) and does not wait for the reply to an
+acknowledgement (`Notifier::without_ack_replies`). Its database query for
+the reason of a failure (`SERVREG_LOC_PFR_REQ`) is not implemented.
 
 ## Ownership and behavior
 
@@ -36,7 +41,7 @@ driver does not infer these from the text of a domain path.
 | --- | --- | --- |
 | Discovery progress and event ordering | Service changes and acknowledgements | Queue indices and revision tracking |
 
-All 24 tests passed natively and under Miri with four property cases.
+All 25 tests passed natively and under Miri with four property cases.
 They cover property checks, message-order faults, cancellation,
 root loss, a boot change before sending a pending receipt and surprise removal at eight lookup and 17 restart packet
 accesses. Separate QRTR tests exercise the GLINK, SMEM and IPCC

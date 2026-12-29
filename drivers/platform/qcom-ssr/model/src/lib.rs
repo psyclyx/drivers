@@ -39,6 +39,8 @@ pub enum Command {
     Reason,
     /// Peer lifecycle transition.
     Event(Vec<u8>, Stage, Option<Driven>),
+    /// The same with the count of stops.
+    Counted(Vec<u8>, Stage, Option<Driven>, u32),
     /// GLINK cleanup, including its sequence.
     Cleanup(Vec<u8>, u32),
 }
@@ -89,6 +91,7 @@ impl Model {
             Request::Shutdown => Command::Shutdown,
             Request::FailureReason => Command::Reason,
             Request::Event(e) => Command::Event(e.name.to_vec(), e.stage, e.driven),
+            Request::Counted(e, n) => Command::Counted(e.name.to_vec(), e.stage, e.driven, n),
         });
     }
     fn ssctl(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Kind> {

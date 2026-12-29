@@ -8,6 +8,23 @@ cleanup. The protocol and transition order follow the Linux
 [GLINK SSR notifier](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/msm_glink_ssr.c)
 and [peripheral loader](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/subsys-pil-tz.c).
 
+On SM8850 (Linux 6.12) remoteproc has taken the place of the restart
+controller, and `drivers/remoteproc/qcom_sysmon.c` with
+`drivers/rpmsg/qcom_glink_ssr.c` that of the monitors. The GLINK message
+and its wait are the same. Use there:
+
+- `Timeouts::SM8850`: SSCTL requests have five seconds, not 0.5.
+- `Protocol::Acknowledged`: the shutdown-ack IRQ or the indication decides,
+  even after a rejection.
+- `Request::Counted` for lifecycle events, with the number of times the
+  receiving processor was stopped. On a rejection with result 1, send
+  `Request::Event`.
+
+Its loader has no restart groups and no votes. A processor that starts is
+told only about those that run. Before a shutdown it waits up to half a
+second for the SSCTL service. The modem can offer version 1 of it with
+instance 0, which takes only shutdowns. The host has to do these.
+
 ## Integration
 
 1. Register a caller-owned ordered list of unique `Node` names with the
@@ -97,7 +114,7 @@ accesses. Cancelling authenticated startup before readiness and losing
 the VM reclaim response keep the restart domain blocked until PAS
 confirms exclusive host ownership and synchronizes the image.
 
-All 34 tests passed natively and under Miri with four randomized
+All 35 tests passed natively and under Miri with four randomized
 cases per property. They cover shared references, confirmed power recovery,
 both readiness orders, late replies, cancellation,
 malformed packets, phase ordering, failure cleanup and recovery. The

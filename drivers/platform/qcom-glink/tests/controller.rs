@@ -127,6 +127,37 @@ fn fragmented_messages_wrap_across_both_fifos() {
     });
 }
 #[test]
+fn intents_of_no_bytes_are_for_zero_copy() {
+    let mut w = world_with(ModelConfig {
+        offer: 0,
+        ..ModelConfig::default()
+    });
+    let mut storage = [0; 64];
+    let mut slots = [Slot::new(&mut storage)];
+    let mut channels = [channel(b"flow", &mut slots)];
+    let mut c = w.begin(&mut channels);
+    w.connect(&mut c, 0);
+    // The order in which 6.12 offers its own.
+    w.post(&Message::intents(
+        49,
+        &[(0, 1), (0, 2), (1024, 3), (1024, 4), (1024, 5)],
+    ));
+    w.drain(&mut c);
+    assert_eq!(c.channel(0).unwrap().credits(), 3);
+    w.post(&Message::control(Command::IntentRequest, 49, 0));
+    w.drain(&mut c);
+    w.s.with_device(|m, _| {
+        assert_eq!(
+            m.peer.log.last(),
+            Some(&Message::control(Command::IntentRequestAck, 1, 0))
+        );
+    });
+    let mut p = c.port(&w.s, w.memory.memory().unwrap(), 0).unwrap();
+    let bound = fast().timeouts.send;
+    w.s.run(ipc::send(&mut p, &w.s, b"hello", bound)).unwrap();
+    assert_eq!(w.s.run(ipc::recv(&mut p, &w.s, &mut [0; 20], bound)), Ok(5));
+}
+#[test]
 fn single_use_intent_requests_grant_and_deny() {
     let mut w = world_with(ModelConfig {
         reuse: false,

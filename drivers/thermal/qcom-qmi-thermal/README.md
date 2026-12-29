@@ -5,15 +5,18 @@ The reference drivers are
 [qmi_sensors.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qmi_sensors.c) and
 [qmi_cooling.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qmi_cooling.c). The
 [QMI codec](../../../spec/qmi/src/thermal.rs) implements both v1
-services. Supply the QRTR instance and thermal policy in the host.
+services. The OnePlus 15 (SM8850, Linux 6.12) builds `qmi_sensors_v2.c` in
+place of the first: `Service::SensorV2` counts the sensors, lists them in
+pages of 96 and has integer millidegrees. Look services up with
+`Service::version()`. Its `qmi_cooling.c` also takes 64 more coolers. Supply the QRTR instance and thermal policy in the host.
 
 ## Operation
 
 Bind one connected packet endpoint per controller. Provide a receive
-array of `Service::receive()` bytes, 3190 for sensors and 1106 for
-cooling, plus one `Device` per remote entry. Size the lower QRTR and
+array of `Service::receive()` bytes, 3190 for sensors (3186 for version two) and 1106 for
+cooling (`cooling::MAX_EXTENDED`, 3286, for more than 32 coolers), plus one `Device` per remote entry. Size the lower QRTR and
 GLINK buffers for the same payload plus routing headers. A sensor
-inventory can span 96 entries and a cooler inventory 32. Matching is
+or cooler inventory can span 96 entries, one of version two any number. Matching is
 case-insensitive. Duplicates, short storage and invalid names prevent
 publication of a partial inventory.
 
@@ -52,11 +55,11 @@ saved. Replay only those authorized for the new endpoint.
 | --- | --- | --- |
 | Temperature encoding and trip order | Remote monitoring and service loss | Trip windows and level limits |
 
-26 tests include binary32 round trips, both reply orders, stale and
+29 tests include binary32 round trips, both reply orders, stale and
 missing data, cancellation, level bounds, cross-client constraints,
 replacement notifications, reordered limits, reset and replay. Miri
 covered both new lease checks for stale samples and mitigation limits.
-Packet removal covers nine TS and eleven TMD operations. Real QRTR, GLINK, SMEM and IPCC integration audits
+Packet removal covers nine TS, eleven TS version two and eleven TMD operations. Real QRTR, GLINK, SMEM and IPCC integration audits
 synchronization and removal at 71 sensor and 74 mitigation accesses.
 A further 83 service-withdrawal and 116 GLINK-restart boundaries cover
 an unanswered threshold or vote, reordered devices and profile recovery.

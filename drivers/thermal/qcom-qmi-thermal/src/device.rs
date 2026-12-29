@@ -85,7 +85,9 @@ impl Limits {
             None
         }
     }
-    pub(crate) fn registration(self, name: &[u8]) -> Result<sensor::Registration<'_>> {
+    /// Version two of the service has millidegrees, version one binary32.
+    pub(crate) fn registration(self, name: &[u8], v2: bool) -> Result<sensor::Registration<'_>> {
+        let encode = |v: i32| if v2 { Ok(v.cast_unsigned()) } else { encode(v) };
         if matches!((self.low,self.high),(Some(l),Some(h)) if l>=h) {
             return Err(LIMITS);
         }
@@ -239,7 +241,7 @@ impl Profile {
         match self {
             Self::Sensor(_, t) => {
                 devices[i].thermal.ok_or(DEVICE)?;
-                t.registration(name.bytes())?;
+                t.registration(name.bytes(), false)?;
                 Ok([Some(Command::Trip(i, t)), None])
             }
             Self::Cooling(_, vote, on) => {

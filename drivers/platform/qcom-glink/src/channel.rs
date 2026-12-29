@@ -290,11 +290,15 @@ impl<'a, const R: usize> Channel<'a, R> {
         Ok(())
     }
     pub(crate) fn advertise(&mut self, m: &impl Memory, f: Frame) -> Result<()> {
-        let n = f.len / 8;
+        // Intents of no bytes are for zero copy, which is never agreed. The
+        // peer may offer some all the same. linux: qcom_glink_native_probe
+        // with GLINK_FEATURE_ZERO_COPY in 6.12
+        let real = |i: &usize| f.intent(m, *i).0 != 0;
+        let n = (0..f.len / 8).filter(real).count();
         if n > self.intents.iter().filter(|v| v.len == 0).count() {
             return Err(Error::Device(Fault::Capacity));
         }
-        for i in 0..n {
+        for i in (0..f.len / 8).filter(real) {
             let (len, id) = f.intent(m, i);
             if len == 0 || self.intents.iter().any(|v| v.len != 0 && v.id == id) {
                 return Err(INTENT);
@@ -333,8 +337,13 @@ impl<'a, const R: usize> Channel<'a, R> {
         Ok(())
     }
     pub(crate) fn grant(&mut self, size: u32, reuse: bool) -> Result<()> {
-        if size == 0 || self.grant != Grant::None {
+        if self.grant != Grant::None {
             return Err(INTENT);
+        }
+        if size == 0 {
+            // Only of use for zero copy. Declining one is no fault.
+            self.grant = Grant::Ack(false);
+            return Ok(());
         }
         let enough = |s: &Slot<'_>| s.bytes.len() >= size as usize;
         self.grant = if self

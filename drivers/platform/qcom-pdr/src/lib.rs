@@ -98,4 +98,10 @@ impl Timeouts {
         lookup: Bound::new(ms(2000), us(100)),
         notify: Bound::new(ms(500), us(100)),
     };
+    /// Linux 6.12 with the firmware of SM8850: five seconds for each.
+    /// linux: pdr_get_domain_list, pdr_register_listener and pdr_restart_pd
+    pub const SM8850: Self = Self {
+        lookup: Bound::new(ms(5000), us(100)),
+        notify: Bound::new(ms(5000), us(100)),
+    };
 }

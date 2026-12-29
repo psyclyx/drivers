@@ -56,7 +56,7 @@ pub enum Fault {
 pub struct Device {
     /// Device identifier.
     pub name: Vec<u8>,
-    /// Raw binary32 temperature.
+    /// Raw binary32 temperature, or millidegrees for version two.
     pub temperature: u32,
     /// Low threshold bits.
     pub low: Option<u32>,
@@ -144,9 +144,10 @@ impl Model {
         }
     }
 
-    /// Add a synthetic sensor. Temperature is given as binary32 Celsius.
+    /// Add a synthetic sensor. Temperature is given as binary32 Celsius, or
+    /// in millidegrees for version two.
     pub fn sensor(&mut self, name: &[u8], temperature: u32) {
-        assert_eq!(self.config.service, Service::Sensor);
+        assert_ne!(self.config.service, Service::Cooling);
         self.devices.push(Device {
             name: name.to_vec(),
             temperature,
@@ -164,8 +165,15 @@ impl Model {
     }
     /// Change a temperature and signal a threshold crossing.
     pub fn temperature(&mut self, index: usize, temperature: u32) {
+        let v2 = self.config.service == Service::SensorV2;
         let dev = &mut self.devices[index];
-        let scaled = |v| Binary32::from_bits(v).scaled(1000).unwrap();
+        let scaled = |v: u32| {
+            if v2 {
+                i64::from(v.cast_signed())
+            } else {
+                Binary32::from_bits(v).scaled(1000).unwrap()
+            }
+        };
         let old = scaled(dev.temperature);
         let new = scaled(temperature);
         dev.temperature = temperature;
@@ -176,8 +184,8 @@ impl Model {
         } else {
             return;
         };
-        self.queue
-            .push_back(sample(&dev.name, cause, Some(temperature), None));
+        let report = report(v2, &dev.name, cause, Some(temperature), None);
+        self.queue.push_back(report);
     }
     /// Adjust the applied minimum from another thermal client.
     pub fn floor(&mut self, index: usize, value: u8) {
@@ -202,6 +210,7 @@ impl Model {
     ) -> Result<Option<Vec<u8>>, Kind> {
         let req = sensor::Registration::parse(msg).map_err(|_| Kind::Invalid)?;
         let index = self.index(req.name)?;
+        let v2 = self.config.service == Service::SensorV2;
         let dev = &mut self.devices[index];
         if req.current {
             if fault == Some(Fault::NoReading) {
@@ -214,7 +223,8 @@ impl Model {
             } else {
                 req.sequence
             };
-            Ok(Some(sample(
+            Ok(Some(report(
+                v2,
                 &dev.name,
                 Cause::Current,
                 Some(dev.temperature),
@@ -267,13 +277,23 @@ impl Model {
             Status::OK
         };
         let service = self.config.service;
-        let mut bytes = vec![0; service.receive()];
+        let mut bytes = vec![0; cooling::MAX_EXTENDED];
         let mut notice = None;
-        let n = if header.id == thermal::LIST {
-            Service::query(msg).map_err(|_| Kind::Invalid)?;
+        let n = if service == Service::SensorV2 && header.id == sensor::v2::TOTAL {
+            sensor::v2::counted(&mut bytes, header, status, self.devices.len() as u32)
+        } else if header.id == service.list_id() {
+            let skip = if service == Service::SensorV2 {
+                let page = sensor::v2::page(msg).map_err(|_| Kind::Invalid)?;
+                page as usize * sensor::v2::PAGE
+            } else {
+                Service::query(msg).map_err(|_| Kind::Invalid)?;
+                0
+            };
             let entries = self
                 .devices
                 .iter()
+                .skip(skip)
+                .take(service.capacity())
                 .map(|d| thermal::Device {
                     name: &d.name,
                     maximum: d.maximum,
@@ -282,7 +302,10 @@ impl Model {
             let list =
                 (status.is_ok() && fault != Some(Fault::NoList)).then_some(entries.as_slice());
             service.write(&mut bytes, header, status, list)
-        } else if service == Service::Sensor {
+        } else if service != Service::Cooling {
+            if (header.id == sensor::v2::REGISTER) != (service == Service::SensorV2) {
+                return Err(Kind::Invalid);
+            }
             if status.is_ok() {
                 notice = self.register(msg, fault)?;
             }
@@ -326,14 +349,27 @@ pub fn sample(
     temperature: Option<u32>,
     sequence: Option<u32>,
 ) -> Vec<u8> {
+    report(false, name, cause, temperature, sequence)
+}
+fn report(
+    v2: bool,
+    name: &[u8],
+    cause: Cause,
+    temperature: Option<u32>,
+    sequence: Option<u32>,
+) -> Vec<u8> {
     let mut bytes = vec![0; 64];
-    let n = sensor::Report {
+    let report = sensor::Report {
         name,
         cause,
         temperature,
         sequence,
+    };
+    let n = if v2 {
+        report.write_v2(&mut bytes, 9)
+    } else {
+        report.write(&mut bytes, 9)
     }
-    .write(&mut bytes, 9)
     .unwrap();
     bytes.truncate(n);
     bytes

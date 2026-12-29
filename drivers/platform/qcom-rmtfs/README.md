@@ -40,6 +40,12 @@ while retaining the grant for restart. After the volumes close, `stop`
 restores exclusive HLOS access and clears the payload. `into_buffer`
 returns the buffers only under confirmed host ownership.
 
+The OnePlus 15 (SM8850) has the same grant. Its `msm_sharedmem.c` assigns
+the window to HLOS and the modem as SM4350 does and adds only a restore from
+hibernation. The device tree node `qcom,rmtfs_sharedmem@0` has 4 MiB, client
+ID 1, no guard memory and no navigation VM, so use the unguarded modem
+profile. Its userspace server was not available to compare.
+
 ## Serving storage
 
 Construct `Slot`s in the order the backing `Storage` adapter expects.

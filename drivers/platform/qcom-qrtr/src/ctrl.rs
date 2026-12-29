@@ -455,7 +455,15 @@ impl<'a, const S: usize, const F: usize> Controller<'a, S, F> {
         }
         match cmd {
             Command::NewServer(s) | Command::DelServer(s) => {
-                if s.service.id == 0 || !s.address.is_data() || s.address.node != node {
+                // A remote processor can bridge others, and announces their
+                // servers from its own node.
+                // linux: ctrl_cmd_new_server, qrtr_endpoint_post in 6.12
+                let far = s.address.node;
+                if s.service.id == 0
+                    || !s.address.is_data()
+                    || far == BROADCAST
+                    || far == self.cfg.local
+                {
                     return Err(ROUTE);
                 }
                 if let Command::NewServer(_) = cmd {

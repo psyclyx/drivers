@@ -261,7 +261,7 @@ impl Sysmon {
         Ok(())
     }
     fn waiting_for_ack(&self) -> bool {
-        self.protocol == Protocol::Confirmed
+        matches!(self.protocol, Protocol::Confirmed | Protocol::Acknowledged)
             && self.id == ssctl::SHUTDOWN
             && matches!(self.state, Exchange::Waiting | Exchange::Ack)
     }
@@ -287,8 +287,12 @@ impl Sysmon {
         let message = self.channel.complete(h).map_err(transport)?;
         let response = Response::parse(message).map_err(|e| Error::Device(Fault::Service(e)))?;
         if !response.status.is_ok() {
+            let status = response.status;
+            if self.protocol == Protocol::Acknowledged && self.waiting_for_ack() {
+                return Ok(self.accepted(h, Outcome::Ack));
+            }
             enter(h, &mut self.state, Exchange::Idle);
-            return Err(Error::Device(Fault::Status(response.status)));
+            return Err(Error::Device(Fault::Status(status)));
         }
         let out = if self.id == ssctl::GET_FAILURE_REASON {
             Outcome::Failure(response.reason.map(Reason::from_bytes).transpose()?)

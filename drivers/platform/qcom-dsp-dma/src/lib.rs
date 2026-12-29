@@ -38,7 +38,8 @@
 //!
 //! Use [`Window::audio`] and [`Port::tagged`] for AVS. With
 //! [`Window::fastrpc`] use [`Port::iova`] and the matching client context
-//! bank, or [`Port::tagged`] and a client using direct addresses. Never
+//! bank, or [`Port::tagged`] and a client using direct addresses. The DSPs
+//! of SM8850 need [`Window::fastrpc_wide`] and a wide bank for that. Never
 //! tag twice. Platforms without SMMU translation supply their original
 //! bus buffers directly to the service clients.
 #![no_std]

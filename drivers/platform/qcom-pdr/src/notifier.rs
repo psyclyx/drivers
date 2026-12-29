@@ -96,7 +96,8 @@ pub enum Event {
     Update(u16),
     /// Acknowledgement published.
     Sent(u16),
-    /// Acknowledgement accepted by the notifier.
+    /// Acknowledgement accepted by the notifier. Never comes with
+    /// [`Notifier::without_ack_replies`].
     Confirmed(u16),
     /// Primary command reply received.
     Replied,
@@ -220,6 +221,7 @@ pub struct Notifier<'a> {
     pending: Option<Pending>,
     result: Option<Result<Outcome>>,
     timeout: Bound,
+    confirm: bool,
 }
 impl<'a> Notifier<'a> {
     /// Bind a previously resolved domain and caller-owned receipt queue.
@@ -247,7 +249,16 @@ impl<'a> Notifier<'a> {
             pending: None,
             result: None,
             timeout,
+            confirm: true,
         })
+    }
+    /// Take an update for acknowledged once the acknowledgement is sent, as
+    /// Linux 6.12 does for the firmware of SM8850. The reply to it is dropped
+    /// when it comes, a rejection too. SM4350 waits for each.
+    /// linux: pdr_send_indack_msg
+    pub fn without_ack_replies(mut self) -> Self {
+        self.confirm = false;
+        self
     }
     /// Connected target.
     pub const fn domain(&self) -> Domain {
@@ -398,6 +409,9 @@ impl<'a> Notifier<'a> {
             return Ok(None);
         }
         flight.sent = true;
+        if !self.confirm {
+            self.queue.pop()?;
+        }
         Ok(Some(Event::Sent(first.transaction)))
     }
     fn advance(

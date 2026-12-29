@@ -39,12 +39,13 @@
 //! ## Wiring it into a kernel
 //!
 //! Resolve service [`Service::Sensor`] or [`Service::Cooling`] on the
-//! desired remote. Use the discovered names as thermal-zone and cooling
+//! desired remote, with [`Service::version`]. SM8850 has
+//! [`Service::SensorV2`] in place of the first. Use the discovered names as thermal-zone and cooling
 //! device keys. Save any desired [`Profile`] values before resetting a
 //! connection. On remote shutdown invalidate callbacks, call
 //! [`Controller::disconnect`], reconnect and enumerate again. Resolve
 //! profiles by name before replay. Linux references are
-//! drivers/thermal/qcom/qmi_sensors.c and qmi_cooling.c.
+//! drivers/thermal/qcom/qmi_sensors.c, qmi_sensors_v2.c and qmi_cooling.c.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

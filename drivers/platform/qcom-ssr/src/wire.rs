@@ -95,7 +95,15 @@ pub fn legacy(dst: &mut [u8], request: Request<'_>) -> Result<usize> {
             stage: Stage::BeforeShutdown,
             name,
             ..
-        }) => {
+        })
+        | Request::Counted(
+            Event {
+                stage: Stage::BeforeShutdown,
+                name,
+                ..
+            },
+            _,
+        ) => {
             if !legacy_name(name) {
                 return Err(NAME);
             }

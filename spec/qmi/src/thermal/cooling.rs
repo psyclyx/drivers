@@ -19,6 +19,9 @@ pub const REPORT: u16 = 0x25;
 pub const MAX_REQUEST: usize = crate::HEADER + 40;
 /// Largest TMD response including QMI header.
 pub const MAX_RECEIVE: usize = crate::HEADER + 1099;
+/// The same for the list with its extension, which a 6.12 host knows.
+/// linux: TMD_GET_MITIGATION_DEVICE_LIST_RESP_MSG_V01_MAX_MSG_LEN
+pub const MAX_EXTENDED: usize = crate::HEADER + 3279;
 /// Operation on one mitigation device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

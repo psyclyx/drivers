@@ -8,6 +8,7 @@
 //!
 //! [`layout`] writes physical and virtual sensor tables, [`feedback`]
 //! reads firmware event lists and [`panel`] encodes display changes.
+//! [`sm8850`] has the later form of all three.
 //! [`Controller`] implements publication, receipt and RPMh snapshots.
 //!
 //! ## Who owns what
@@ -50,5 +51,6 @@ pub mod layout;
 pub mod panel;
 #[cfg(kani)]
 mod proofs;
+pub mod sm8850;
 pub use ctrl::{Config, Controller, Notification, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};

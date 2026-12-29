@@ -19,6 +19,15 @@ pub(crate) fn sensors() -> Model {
     m.sensor(b"bb", 0xc020_0000);
     m
 }
+pub(crate) fn millidegrees() -> Model {
+    let mut m = Model::new(ModelConfig {
+        service: Service::SensorV2,
+        ..ModelConfig::default()
+    });
+    m.sensor(b"aa", 20_250);
+    m.sensor(b"bb", (-2501i32).cast_unsigned());
+    m
+}
 pub(crate) fn cooling() -> Model {
     let mut m = Model::new(ModelConfig {
         service: Service::Cooling,

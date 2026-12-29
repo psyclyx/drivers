@@ -16,12 +16,16 @@ pub const SHUTDOWN: u16 = 0x21;
 pub const GET_FAILURE_REASON: u16 = 0x22;
 /// Peer subsystem lifecycle notification.
 pub const SUBSYS_EVENT: u16 = 0x23;
+/// The same with the count of stops of the processor it goes to. Linux 6.12
+/// sends it to SM8850 and goes back to [`SUBSYS_EVENT`] on a rejection.
+/// linux: SSCTL_SUBSYS_EVENT_WITH_TID_REQ in drivers/remoteproc/qcom_sysmon.c
+pub const SUBSYS_EVENT_COUNTED: u16 = 0x25;
 /// Maximum subsystem name length in bytes.
 pub const MAX_NAME: u8 = 15;
 /// Maximum failure reason length in bytes.
 pub const MAX_REASON: u8 = 90;
 /// Largest request including its QMI header.
-pub const MAX_REQUEST: usize = crate::HEADER + 4 + MAX_NAME as usize + 7 + 7;
+pub const MAX_REQUEST: usize = crate::HEADER + 4 + MAX_NAME as usize + 7 + 7 + 7;
 /// Largest response including its QMI header.
 pub const MAX_RESPONSE: usize = crate::HEADER + 7 + 4 + MAX_REASON as usize;
 
@@ -97,6 +101,9 @@ pub enum Request<'a> {
     FailureReason,
     /// Report an external processor transition.
     Event(Event<'a>),
+    /// The same with how often the receiver has been stopped.
+    /// linux: ssctl_send_event, whose count sysmon_stop raises
+    Counted(Event<'a>, u32),
 }
 
 impl<'a> Request<'a> {
@@ -106,15 +113,19 @@ impl<'a> Request<'a> {
             Self::Shutdown => SHUTDOWN,
             Self::FailureReason => GET_FAILURE_REASON,
             Self::Event(_) => SUBSYS_EVENT,
+            Self::Counted(..) => SUBSYS_EVENT_COUNTED,
         }
     }
     /// Encode a complete request using a client transaction ID.
     pub fn write(self, dst: &mut [u8], transaction: u16) -> ServiceResult<usize> {
         let mut w = Builder::new(dst, Header::request(transaction, self.id()))?;
-        if let Self::Event(event) = self {
+        if let Self::Event(event) | Self::Counted(event, _) = self {
             let label = name(event.name)?;
             service::reserve_array(&mut w, 1, MAX_NAME, 1, label.len())?.copy_from_slice(label);
             w.u32(2, event.stage as u32)?;
+            if let Self::Counted(_, count) = self {
+                w.u32(3, count)?;
+            }
             if let Some(value) = event.driven {
                 w.u32(0x10, value as u32)?;
             }
@@ -133,19 +144,26 @@ impl<'a> Request<'a> {
                     Self::FailureReason
                 })
             }
-            SUBSYS_EVENT => {
-                message.validate(&[1, 2], &[0x10])?;
+            id @ (SUBSYS_EVENT | SUBSYS_EVENT_COUNTED) => {
+                let counted = id == SUBSYS_EVENT_COUNTED;
+                let needed: &[u8] = if counted { &[1, 2, 3] } else { &[1, 2] };
+                message.validate(needed, &[0x10])?;
                 let label = service::counted(message.bytes(1)?, 1, MAX_NAME, 1)?;
                 let driven = if message.get(0x10)?.is_some() {
                     Some(Driven::parse(message.u32(0x10)?)?)
                 } else {
                     None
                 };
-                Ok(Self::Event(Event {
+                let event = Event {
                     name: name(label)?,
                     stage: Stage::parse(message.u32(2)?)?,
                     driven,
-                }))
+                };
+                Ok(if counted {
+                    Self::Counted(event, message.u32(3)?)
+                } else {
+                    Self::Event(event)
+                })
             }
             _ => Err(ServiceError::Unexpected(message.header)),
         }
@@ -161,7 +179,10 @@ pub struct Response<'a> {
 }
 
 fn supported(header: Header) -> ServiceResult<()> {
-    if matches!(header.id, SHUTDOWN | GET_FAILURE_REASON | SUBSYS_EVENT) {
+    if matches!(
+        header.id,
+        SHUTDOWN | GET_FAILURE_REASON | SUBSYS_EVENT | SUBSYS_EVENT_COUNTED
+    ) {
         Ok(())
     } else {
         Err(ServiceError::Unexpected(header))

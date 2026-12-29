@@ -84,6 +84,82 @@ fn exact_capacity() {
     );
 }
 #[test]
+fn cooling_extension() {
+    let mut out = [0; cooling::MAX_EXTENDED];
+    let input = [Device {
+        name: &[b't'; 32],
+        maximum: Some(7),
+    }; 97];
+    let write =
+        |out: &mut [u8], n: usize| Service::Cooling.write(out, LIST, Status::OK, Some(&input[..n]));
+    assert!(write(&mut out, 97).is_err());
+    assert_eq!(write(&mut out, 96), Ok(out.len()));
+    let list = Service::Cooling
+        .parse(Message::parse(&out).unwrap())
+        .unwrap();
+    assert!(list.devices().eq(input[..96].iter().copied()));
+}
+#[test]
+fn sensors_of_version_two() {
+    let service = Service::SensorV2;
+    assert_eq!((service.id(), service.version()), (0x17, 2));
+    let mut bytes = [0; sensor::v2::MAX_RECEIVE];
+    let n = sensor::v2::count(&mut bytes, 1).unwrap();
+    assert_eq!(bytes[..n], [0, 1, 0, 0x30, 0, 0, 0]);
+    let request = Message::parse(&bytes[..n]).unwrap().header;
+    let n = sensor::v2::counted(&mut bytes, request, Status::OK, 97).unwrap();
+    assert_eq!(
+        bytes[..n],
+        [
+            2, 1, 0, 0x30, 0, 14, 0, 2, 4, 0, 0, 0, 0, 0, 3, 4, 0, 97, 0, 0, 0
+        ]
+    );
+    let msg = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(sensor::v2::total(msg), Ok((Status::OK, 97)));
+    let n = sensor::v2::list(&mut bytes, 2, 1).unwrap();
+    assert_eq!(bytes[..n], [0, 2, 0, 0x31, 0, 7, 0, 1, 4, 0, 1, 0, 0, 0]);
+    let msg = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(sensor::v2::page(msg), Ok(1));
+    let request = msg.header;
+    // A whole page is in one array.
+    let input = [Device {
+        name: &[b'p'; 32],
+        maximum: None,
+    }; 96];
+    let n = service.write(&mut bytes, request, Status::OK, Some(&input));
+    assert_eq!(n, Ok(bytes.len()));
+    assert_eq!(bytes[14..18], [0x10, 0x61, 0x0c, 96]);
+    let msg = Message::parse(&bytes).unwrap();
+    assert!(service.parse(msg).unwrap().devices().eq(input));
+    assert!(Service::Sensor.parse(msg).is_err());
+    // The same fields under other numbers.
+    let req = sensor::Registration {
+        name: b"pa",
+        current: false,
+        high: Some(40000),
+        low: Some((-2500i32).cast_unsigned()),
+        sequence: None,
+    };
+    let n = req.write_v2(&mut bytes, 3).unwrap();
+    assert_eq!(bytes[3], 0x32);
+    let msg = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(sensor::Registration::parse(msg), Ok(req));
+    let request = msg.header;
+    let n = sensor::reply(&mut bytes, request, Status::OK).unwrap();
+    let msg = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(sensor::status(msg), Ok(Status::OK));
+    let report = sensor::Report {
+        name: b"pa",
+        cause: Cause::High,
+        temperature: Some(40000),
+        sequence: None,
+    };
+    let n = report.write_v2(&mut bytes, 4).unwrap();
+    assert_eq!(bytes[3], 0x33);
+    let msg = Message::parse(&bytes[..n]).unwrap();
+    assert_eq!(sensor::Report::parse(msg), Ok(report));
+}
+#[test]
 fn optional_base_and_extension() {
     let mut bytes = [0; 64];
     for (entries, present) in [(None, false), (Some(&[][..]), true)] {

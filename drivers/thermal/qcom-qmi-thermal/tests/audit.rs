@@ -8,6 +8,7 @@ use qcom_qrtr_model::fixture::{self, kind, sweep};
 fn peer(service: Service) -> qcom_qmi_thermal_model::Model {
     match service {
         Service::Sensor => sensors(),
+        Service::SensorV2 => common::millidegrees(),
         Service::Cooling => cooling(),
     }
 }
@@ -21,7 +22,7 @@ fn direct(service: Service, k: usize) -> (usize, Result<(), Error>) {
             let mut c = client(&mut devices, service);
             c.start(&mut m, &s).await?;
             let commands = match service {
-                Service::Sensor => [Command::Trip(1, TRIPS), Command::Read(1)],
+                Service::Sensor | Service::SensorV2 => [Command::Trip(1, TRIPS), Command::Read(1)],
                 Service::Cooling => [
                     Command::Cool(1, Action::Subscribe(true)),
                     Command::Cool(1, Action::Set(3)),
@@ -38,7 +39,7 @@ fn direct(service: Service, k: usize) -> (usize, Result<(), Error>) {
 }
 #[test]
 fn packet_removal() {
-    for service in [Service::Sensor, Service::Cooling] {
+    for service in [Service::Sensor, Service::SensorV2, Service::Cooling] {
         let (n, result) = direct(service, usize::MAX);
         result.unwrap();
         println!("{service:?} packets {n}");
@@ -71,7 +72,7 @@ fn remote(service: Service) -> u64 {
                 .unwrap();
                 c.start(port, s).await.map_err(kind)?;
                 match service {
-                    Service::Sensor => {
+                    Service::Sensor | Service::SensorV2 => {
                         c.execute(port, s, Command::Trip(0, TRIPS), &mut ignore)
                             .await
                             .map_err(kind)?;
@@ -125,7 +126,7 @@ fn recover(service: Service, mode: fixture::Restart) -> u64 {
         let target = qrtr::Service::qmi(service.id(), VERSION, 1).unwrap();
         let mut saved = None;
         let interrupted = match service {
-            Service::Sensor => Command::Trip(0, Limits::OFF),
+            Service::Sensor | Service::SensorV2 => Command::Trip(0, Limits::OFF),
             Service::Cooling => Command::Cool(0, Action::Set(8)),
         };
         fixture::restart(
@@ -170,7 +171,7 @@ fn recover(service: Service, mode: fixture::Restart) -> u64 {
                     }
                     assert_eq!(c.checked(p, s).map_err(kind)?[1].profile(), saved);
                     match service {
-                        Service::Sensor => {
+                        Service::Sensor | Service::SensorV2 => {
                             assert_eq!(c.devices()[1].thermal.unwrap().limits, TRIPS);
                         }
                         Service::Cooling => {
@@ -181,7 +182,9 @@ fn recover(service: Service, mode: fixture::Restart) -> u64 {
                     c.stop(s).map_err(kind)
                 } else {
                     let commands = match service {
-                        Service::Sensor => [Some(Command::Trip(0, TRIPS)), None],
+                        Service::Sensor | Service::SensorV2 => {
+                            [Some(Command::Trip(0, TRIPS)), None]
+                        }
                         Service::Cooling => [
                             Some(Command::Cool(0, Action::Set(3))),
                             Some(Command::Cool(0, Action::Subscribe(true))),

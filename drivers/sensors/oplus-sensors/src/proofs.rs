@@ -3,6 +3,7 @@ use crate::{
     feedback::{self, Device, Power},
     layout::{self, Algorithm, Sensor, Source},
     panel::{Bands, Frame},
+    sm8850,
 };
 
 #[kani::proof]
@@ -18,6 +19,34 @@ fn dimensions() {
         layout::BYTES
     );
     assert_eq!(feedback::BYTES, 2180);
+}
+#[kani::proof]
+fn dimensions_sm8850() {
+    assert_eq!(sm8850::HARDWARE_BYTES, 232);
+    assert_eq!(sm8850::BYTES, 9944);
+    assert_eq!(
+        sm8850::offset(Sensor::Flicker, Source::Third) + sm8850::HARDWARE_BYTES,
+        sm8850::ALGORITHM_BASE
+    );
+    assert_eq!(
+        sm8850::algorithm(Algorithm::DataLog) + layout::ALGORITHM_BYTES,
+        sm8850::BYTES
+    );
+    assert_eq!(sm8850::FEEDBACK_BYTES, 3488);
+}
+#[kani::proof]
+fn packed_clients_sm8850() {
+    let index: usize = kani::any();
+    let value = sm8850::Power {
+        sensor: 0,
+        processors: kani::any(),
+        delivery: kani::any(),
+        messages: kani::any(),
+        wake_rate: 0,
+        count: kani::any(),
+    };
+    let some = value.client(index).is_some();
+    assert_eq!(some, index < 10 && (index as i64) < i64::from(value.count));
 }
 #[kani::proof]
 fn feedback_extent() {

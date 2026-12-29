@@ -13,6 +13,8 @@ hw::errors! {
         Generation => "Sensor notification generation exhausted",
         /// Duplicate sensor or algorithm slot.
         Slot => "Duplicate sensor or algorithm slot",
+        /// Sensor, source or algorithm that this chip has no slot for.
+        Category => "No slot for this sensor, source or algorithm",
         /// Register list exceeds protocol capacity.
         Register => "Register list exceeds protocol capacity",
         /// Shared item too short.
@@ -41,4 +43,5 @@ hw::errors! {
 pub(crate) const STATE: Error = Error::Invalid(Invalid::State);
 pub(crate) const MEMORY: Error = Error::Invalid(Invalid::Memory);
 pub(crate) const SLOT: Error = Error::Invalid(Invalid::Slot);
+pub(crate) const CATEGORY: Error = Error::Invalid(Invalid::Category);
 pub(crate) const REGISTER: Error = Error::Invalid(Invalid::Register);

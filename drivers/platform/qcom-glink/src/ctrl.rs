@@ -61,7 +61,7 @@ impl Timeouts {
 /// Edge parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// AP transmit FIFO allocation in SMEM.
+    /// AP transmit FIFO allocation in SMEM. The secure processor has its own.
     pub fifo: usize,
     /// Maximum bytes in one TX_DATA frame.
     pub fragment: usize,
@@ -271,7 +271,36 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.inactive()?;
         Mapping::rewind(h, memory, target).await
     }
-    /// Probe the remote-owned FIFO. No action is needed for RPM.
+    /// Set up both FIFOs of the secure processor, tell it where they are and
+    /// offer the protocol. `location` maps [`regs::SPSS`](crate::regs::SPSS).
+    /// It needs no [`Self::wait_fifo`].
+    /// linux: qcom_glink_spss_register
+    pub async fn start_spss<L: Mmio, B: DmaBuffer, N: Mmio>(
+        &mut self,
+        h: &(impl Hal + ?Sized),
+        memory: &mut Smem<L, B>,
+        target: Target,
+        location: &N,
+    ) -> Result<()> {
+        self.inactive()?;
+        let map = Mapping::spss(h, memory, target).await?;
+        let m = memory.memory().map_err(smem)?;
+        map.place(h, m, location)?;
+        self.begin(h, m, map)
+    }
+    /// Like [`Self::rewind_smem`] for the secure processor. It must be off:
+    /// this clears its positions as well.
+    pub async fn rewind_spss<L: Mmio, B: DmaBuffer>(
+        &mut self,
+        h: &(impl Hal + ?Sized),
+        memory: &mut Smem<L, B>,
+        target: Target,
+    ) -> Result<()> {
+        self.inactive()?;
+        Mapping::rewind_spss(h, memory, target).await
+    }
+    /// Probe the remote-owned FIFO. No action is needed for RPM or
+    /// the secure processor.
     pub async fn discover<L: Mmio, B: DmaBuffer>(
         &mut self,
         h: &(impl Hal + ?Sized),
