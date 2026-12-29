@@ -53,6 +53,17 @@ pub enum QmiRx {
         /// Where the QMI message is in the packet.
         msg_at: (usize, usize),
     },
+    /// The answer to the outstanding request does not decode: the request
+    /// failed.
+    BadResponse {
+        /// Message id.
+        msg: u16,
+        /// What is wrong with it.
+        why: Fault,
+    },
+    /// Linux drops this packet, and so did the client: a QRTR header or
+    /// length that is wrong, or a QMI message that does not decode.
+    Dropped(Fault),
     /// Nothing for the caller.
     Nothing,
 }
@@ -149,16 +160,14 @@ impl QmiClient {
     }
 
     /// Digest one packet from the firmware; a reply the host must send
-    /// (before acting on the packet) goes into `reply`.
+    /// (before acting on the packet) goes into `reply`. Nothing the
+    /// firmware sends is an error here, only a `reply` that is too small.
     pub fn on_packet(&mut self, pkt: &[u8], reply: &mut [u8]) -> Result<Digest> {
         let f = match Frame::parse(pkt) {
             Ok(f) => f,
-            // A type nobody knows, or control traffic for another port:
-            // Linux drops or ignores these.
-            Err(qrtr::Error::Kind | qrtr::Error::Address) => {
-                return Ok(Digest::rx(QmiRx::Nothing));
-            }
-            Err(e) => return Err(from_qrtr(e)),
+            // A type nobody knows is queued for a reader that ignores it.
+            Err(qrtr::Error::Kind) => return Ok(Digest::rx(QmiRx::Nothing)),
+            Err(e) => return Ok(Digest::rx(QmiRx::Dropped(Fault::Qrtr(e)))),
         };
         let (h, payload) = (f.header, f.payload);
         match h.kind {
@@ -208,45 +217,54 @@ impl QmiClient {
                 } else {
                     0
                 };
-                let m = match Message::parse(payload) {
-                    Ok(m) => m,
-                    // Linux has no handler for such a type.
-                    Err(::qmi::Error::Type(_)) => {
-                        return Ok(Digest {
-                            rx: QmiRx::Nothing,
-                            reply,
-                        });
-                    }
-                    Err(e) => return Err(from_qmi(e)),
-                };
                 let at = h.version.size() + f.options.len();
-                let msg_at = (at, at + payload.len());
-                let rx = match m.header.kind {
-                    ::qmi::Kind::Response
-                        if self.pending.is_some_and(|req| m.header.matches(req)) =>
-                    {
-                        self.pending = None;
-                        let s = m.status().map_err(from_qmi)?;
-                        QmiRx::Response {
-                            msg: m.header.id,
-                            result: if s.is_ok() {
-                                Ok(())
-                            } else {
-                                Err((s.result, s.error))
-                            },
-                            msg_at,
-                        }
-                    }
-                    ::qmi::Kind::Indication => QmiRx::Indication {
-                        ind: Indication::of(m.header.id),
-                        msg_at,
-                    },
-                    // A request, or a late answer to an abandoned one.
-                    _ => QmiRx::Nothing,
-                };
+                let rx = self.on_message(payload, (at, at + payload.len()));
                 Ok(Digest { rx, reply })
             }
             _ => Ok(Digest::rx(QmiRx::Nothing)),
+        }
+    }
+
+    /// Only a message somebody waits for or handles is decoded
+    /// (`qmi_handle_message()`); the others are known by their header.
+    fn on_message(&mut self, b: &[u8], msg_at: (usize, usize)) -> QmiRx {
+        let h = match ::qmi::Header::parse(b) {
+            Ok((h, _)) => h,
+            // Linux has no handler for such a type.
+            Err(::qmi::Error::Type(_)) => return QmiRx::Nothing,
+            Err(e) => return QmiRx::Dropped(Fault::Qmi(e.into())),
+        };
+        match h.kind {
+            ::qmi::Kind::Response if self.pending.is_some_and(|req| h.matches(req)) => {
+                self.pending = None;
+                let m = Message::parse(b).map_err(Into::into);
+                match m.and_then(|m| qmi::status(&m)) {
+                    Ok(s) => QmiRx::Response {
+                        msg: h.id,
+                        result: if s.is_ok() {
+                            Ok(())
+                        } else {
+                            Err((s.result, s.error))
+                        },
+                        msg_at,
+                    },
+                    Err(e) => QmiRx::BadResponse {
+                        msg: h.id,
+                        why: Fault::Qmi(e),
+                    },
+                }
+            }
+            ::qmi::Kind::Indication => {
+                let ind = Indication::of(h.id);
+                match Message::parse(b) {
+                    Err(e) if !matches!(ind, Indication::Other(_)) => {
+                        QmiRx::Dropped(Fault::Qmi(e.into()))
+                    }
+                    _ => QmiRx::Indication { ind, msg_at },
+                }
+            }
+            // A request, or a late answer to an abandoned one.
+            _ => QmiRx::Nothing,
         }
     }
 
@@ -337,7 +355,7 @@ mod tests {
 
     /// The compact header (v2) carries the same conversation, its answers
     /// in v1 as Linux writes them; a packet whose size disagrees with its
-    /// length is refused, control traffic for another port skipped
+    /// length is dropped, as is control traffic for another port
     /// (`qrtr_endpoint_post()`).
     #[test]
     fn compact_and_malformed_packets() {
@@ -367,9 +385,10 @@ mod tests {
         let from = Address::control(3);
         let mut stray = pkt(Kind::Data, from, &s.bytes());
         stray[4] = Kind::NewServer as u8;
+        let dropped = |e| Ok(Digest::rx(QmiRx::Dropped(Fault::Qrtr(e))));
         assert_eq!(
             c.on_packet(&stray, &mut reply),
-            Ok(Digest::rx(QmiRx::Nothing))
+            dropped(qrtr::Error::Address)
         );
         let up = v2(Kind::NewServer, from, Address::control(1), &[], &s.bytes());
         assert_eq!(
@@ -397,10 +416,8 @@ mod tests {
 
         let good = pkt(Kind::Data, server, &ready);
         assert!(c.on_packet(&good, &mut reply).is_ok());
-        assert!(c.on_packet(&good[..good.len() - 1], &mut reply).is_err());
-        assert!(
-            c.on_packet(&[&good[..], &[0; 4]].concat(), &mut reply)
-                .is_err()
-        );
+        for bad in [&good[..good.len() - 1], &[&good[..], &[0; 4]].concat()] {
+            assert_eq!(c.on_packet(bad, &mut reply), dropped(qrtr::Error::Length));
+        }
     }
 }

@@ -44,6 +44,8 @@ fn mandatory_optional_and_ambiguous_fields() {
     assert_eq!(msg.validate(&[1], &[]), Ok(()));
     assert_eq!(msg.validate(&[1], &[0xff]), Err(Error::Duplicate(0xff)));
     assert_eq!(msg.get(0xff), Err(Error::Duplicate(0xff)));
+    assert_eq!(msg.last(0xff), Ok(Some(&[9, 0][..])));
+    assert_eq!(msg.last(0x12), Ok(None));
     assert_eq!(msg.tlvs().count(), 4);
 }
 #[test]

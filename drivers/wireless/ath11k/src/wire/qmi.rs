@@ -197,6 +197,22 @@ fn array<'a>(w: &'a mut Builder<'_>, ty: u8, n: usize, size: usize) -> ServiceRe
     Ok(&mut v[1..])
 }
 
+/// A fixed-size TLV from the firmware, the last of repeated ones as in
+/// `qmi_decode()`.
+fn last<const N: usize>(m: &Message<'_>, ty: u8) -> ServiceResult<Option<[u8; N]>> {
+    let v = m.last(ty)?.map(<[u8; N]>::try_from).transpose();
+    Ok(v.map_err(|_| Error::Width(ty))?)
+}
+
+/// `qmi_response_type_v01`, which every answer carries.
+pub fn status(m: &Message<'_>) -> ServiceResult<Status> {
+    let [r0, r1, e0, e1] = last(m, qmi::RESPONSE)?.ok_or(Error::Missing(qmi::RESPONSE))?;
+    Ok(Status {
+        result: u16::from_le_bytes([r0, r1]),
+        error: u16::from_le_bytes([e0, e1]),
+    })
+}
+
 fn le32(v: &[u8], at: usize, ty: u8) -> ServiceResult<u32> {
     let b = v.get(at..at + 4).and_then(|b| b.first_chunk());
     Ok(u32::from_le_bytes(*b.ok_or(Error::Width(ty))?))
@@ -493,10 +509,10 @@ impl PhyCap {
     /// Decode a response.
     pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
         Ok(Self {
-            num_phy: m.optional_u8(0x10)?,
-            board_id: m.optional_u32(0x11)?,
-            single_chip_mlo_support: m.optional_u8(0x13)?,
-            dynamic_ddr_support: m.optional_u8(0x17)?,
+            num_phy: last(m, 0x10)?.map(u8::from_le_bytes),
+            board_id: last(m, 0x11)?.map(u32::from_le_bytes),
+            single_chip_mlo_support: last(m, 0x13)?.map(u8::from_le_bytes),
+            dynamic_ddr_support: last(m, 0x17)?.map(u8::from_le_bytes),
         })
     }
     /// Encode the response (the firmware's side).
@@ -597,7 +613,7 @@ impl MemRequest {
     /// TLV 0x01, a count byte, then per segment `size`, `type`, a count
     /// byte and that many `mem_cfg` records.
     pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
-        let v = m.bytes(0x01)?;
+        let v = m.last(0x01)?.ok_or(Error::Missing(0x01))?;
         let (&count, mut rest) = v.split_first().ok_or(Error::Width(0x01))?;
         let count = count as usize;
         if count > MAX_NUM_MEM_SEG {
@@ -738,27 +754,27 @@ impl TargetCap {
     /// Decode a response (the fields Linux reads; the rest skipped).
     pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
         let mut t = Self::default();
-        if let Some(v) = m.get(0x10)? {
+        if let Some(v) = m.last(0x10)? {
             t.chip_id = le32(v, 0, 0x10)?;
             t.chip_family = le32(v, 4, 0x10)?;
         }
-        if let Some(v) = m.optional_u32(0x11)? {
+        if let Some(v) = last(m, 0x11)?.map(u32::from_le_bytes) {
             t.board_id = v;
         }
-        if let Some(v) = m.optional_u32(0x12)? {
+        if let Some(v) = last(m, 0x12)?.map(u32::from_le_bytes) {
             t.soc_id = v;
         }
-        if let Some(v) = m.get(0x13)? {
+        if let Some(v) = m.last(0x13)? {
             t.fw_version = le32(v, 0, 0x13)?;
             // A nested string: a length byte, then the bytes.
             let n = *v.get(4).ok_or(Error::Width(0x13))? as usize;
             let s = v.get(5..5 + n).ok_or(Error::Width(0x13))?;
             t.fw_build_timestamp = QmiStr::new(s);
         }
-        if let Some(v) = m.get(0x14)? {
+        if let Some(v) = m.last(0x14)? {
             t.fw_build_id = QmiStr::new(v);
         }
-        if let Some(v) = m.optional_u32(0x19)? {
+        if let Some(v) = last(m, 0x19)?.map(u32::from_le_bytes) {
             t.eeprom_caldata = v;
         }
         Ok(t)
@@ -945,7 +961,7 @@ pub const FW_CAP_AUX_UC: u64 = 1 << 2;
 
 /// `fw_caps` (0x1A) of a `CAP` response, zero when absent.
 pub fn fw_caps(m: &Message<'_>) -> ServiceResult<u64> {
-    Ok(m.optional_u64(0x1a)?.unwrap_or(0))
+    Ok(last(m, 0x1a)?.map_or(0, u64::from_le_bytes))
 }
 
 /// `qmi_wlanfw_wlan_ini_req_msg_v01` (`enablefwlog`, 0x10).
@@ -1120,6 +1136,65 @@ mod tests {
                 0x1c, 1, 0, 0, // mem_cfg_mode
             ][..]
         );
+    }
+
+    /// A repeated TLV counts as `qmi_decode()` counts it: the last one.
+    #[test]
+    fn repeated_tlvs_take_the_last() {
+        let mut b = [0u8; 256];
+        let mut w = Builder::new(&mut b, Header::request(1, msg::CAP).response()).unwrap();
+        w.status(Status::failure(3)).unwrap();
+        w.status(Status::OK).unwrap();
+        for n in [1u8, 2] {
+            w.bytes(0x10, &[n, 0, 0, 0, n, 0, 0, 0]).unwrap();
+            w.u32(0x11, u32::from(n)).unwrap();
+            w.u32(0x12, u32::from(n)).unwrap();
+            w.bytes(0x13, &[n, 0, 0, 0, 1, b'0' + n]).unwrap();
+            w.bytes(0x14, &[b'0' + n]).unwrap();
+            w.u32(0x19, u32::from(n)).unwrap();
+            w.u64(0x1a, u64::from(n)).unwrap();
+        }
+        let n = w.finish().unwrap();
+        let m = Message::parse(&b[..n]).unwrap();
+        assert_eq!(status(&m), Ok(Status::OK));
+        let two = TargetCap {
+            chip_id: 2,
+            chip_family: 2,
+            board_id: 2,
+            soc_id: 2,
+            fw_version: 2,
+            fw_build_timestamp: QmiStr::new(b"2"),
+            fw_build_id: QmiStr::new(b"2"),
+            eeprom_caldata: 2,
+        };
+        assert_eq!(TargetCap::decode(&m), Ok(two));
+        assert_eq!(fw_caps(&m), Ok(2));
+
+        let mut w = Builder::new(&mut b, Header::indication(msg::REQUEST_MEM_IND)).unwrap();
+        for n in [1u8, 2] {
+            w.bytes(0x01, &[1, n, 0, 0, 0, n, 0, 0, 0, 0]).unwrap();
+        }
+        let n = w.finish().unwrap();
+        let m = Message::parse(&b[..n]).unwrap();
+        let want = MemRequest::new(&[MemSeg { size: 2, ty: 2 }]);
+        assert_eq!(MemRequest::decode(&m), want);
+
+        let mut w = Builder::new(&mut b, Header::request(1, msg::PHY_CAP).response()).unwrap();
+        for n in [1u8, 2] {
+            w.u8(0x10, n).unwrap();
+            w.u32(0x11, u32::from(n)).unwrap();
+            w.u8(0x13, n).unwrap();
+            w.u8(0x17, n).unwrap();
+        }
+        let n = w.finish().unwrap();
+        let m = Message::parse(&b[..n]).unwrap();
+        let two = PhyCap {
+            num_phy: Some(2),
+            board_id: Some(2),
+            single_chip_mlo_support: Some(2),
+            dynamic_ddr_support: Some(2),
+        };
+        assert_eq!(PhyCap::decode(&m), Ok(two));
     }
 
     #[test]
