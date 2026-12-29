@@ -321,3 +321,41 @@ fn message_layouts() {
     assert_eq!(size("hfi_submit_syncobj"), 5);
     assert_eq!(size("hfi_syncobj"), 8);
 }
+
+/// Packets and marks for changing rings.
+#[test]
+fn numbers_of_a_change() {
+    use adreno_gen8::pm4;
+    let Some(root) = std::env::var_os("GPU_REF_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: GPU_REF_DIR is not set");
+        return;
+    };
+    let dir = "android_kernel_oneplus_sm8850-modules/qcom/opensource/graphics-kernel";
+    let read = |f: &str| fs::read_to_string(root.join(dir).join(f)).expect(f);
+    let text = ["adreno_pm4types.h", "adreno.h", "adreno_gen8.h"].map(read);
+    let find = |name: &str| {
+        let lines = text.iter().flat_map(|t| t.lines());
+        let mut words = lines.map(|l| l.split_whitespace().collect::<Vec<_>>());
+        let line = words.find(|w| w.first() == Some(&"#define") && w.get(1) == Some(&name));
+        number(line.expect(name)[2].trim_end_matches("UL")).unwrap()
+    };
+    let packet = |name, len| pm4::type7(find(name) as u8, len);
+    let save = pm4::save_to(0x12_3456_7000);
+    let (record, user) = (
+        find("SET_PSEUDO_PRIV_NON_SECURE_SAVE_ADDR"),
+        find("SET_PSEUDO_NON_PRIV_SAVE_ADDR"),
+    );
+    assert_eq!(save[0], packet("CP_SET_PSEUDO_REGISTER", 12));
+    assert_eq!(save[1..4], [find("SET_PSEUDO_SMMU_INFO"), 0, 0]);
+    assert_eq!(save[4..7], [record, 0x3456_7000, 0x12]);
+    assert_eq!(save[7..10], [user, 0, 0]);
+    assert_eq!(save[10..], [find("SET_PSEUDO_COUNTER"), 0, 0]);
+    let amble = pm4::amble(0x12_3456_7000);
+    let kind = find("CP_KMD_AMBLE_TYPE") << 20 | pm4::CLEAR as u32;
+    let want = [packet("CP_SET_AMBLE", 3), 0x3456_7000, 0x12, kind];
+    assert_eq!(amble, want);
+    let offer = pm4::give_way();
+    assert_eq!(offer, [packet("CP_CONTEXT_SWITCH_YIELD", 4), 0, 0, 1, 0]);
+    let magics = ["GEN8_CP_CTXRECORD_MAGIC_REF", "GEN8_CP_SMMU_INFO_MAGIC_REF"];
+    assert_eq!(magics.map(find), [0xae39_9d6e, 0x2413_50d5]);
+}

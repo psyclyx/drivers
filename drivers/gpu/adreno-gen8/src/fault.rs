@@ -158,6 +158,8 @@ pub struct Capture {
     pub status: u32,
     /// `CP_RB_RPTR_BR`, `CP_RB_RPTR_BV` and `CP_RB_WPTR`.
     pub ring: (u32, u32, u32),
+    /// `CP_RB_BASE`: which ring, for [`Rings::settle`](crate::Rings::settle).
+    pub base: u64,
     /// Where the streams were.
     pub progress: Progress,
 }

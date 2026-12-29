@@ -2,6 +2,7 @@
 //! own pace, and run streams without privilege.
 use crate::maps::Client;
 use crate::stream::{BIN, BINNING, DRAW, HANG, SPIN, WORK};
+use crate::switch::{Aside, Habits};
 use crate::{Event, Injection, MAGIC, Model, Violation, is_banked};
 use adreno_gen8::fault::SmmuFault;
 use adreno_gen8::regs::{self, CpPipeInt, RbbmInt0, number};
@@ -53,7 +54,11 @@ pub(crate) struct Thread {
     pub(crate) last: Vec<(u64, u32)>,
     /// Which threads take packets, and whether BR takes all.
     takes: u32,
-    free: Instant,
+    pub(crate) free: Instant,
+    /// It is at a place that the kernel offers.
+    pub(crate) offers: bool,
+    /// In a draw that never ends.
+    hangs: bool,
     blocked: bool,
     pub(crate) spins: bool,
     /// What was drawn and not written back.
@@ -71,6 +76,8 @@ impl Thread {
             last: Vec::new(),
             takes: pm4::SERIAL,
             free: Instant::ZERO,
+            offers: false,
+            hangs: false,
             blocked: false,
             spins: false,
             cache: BTreeMap::new(),
@@ -80,6 +87,10 @@ impl Thread {
     /// Its place in the program, to compare with the other's.
     fn place(&self) -> Vec<u64> {
         self.frames.iter().map(|f| f.at).collect()
+    }
+    /// In a stream, with nothing half done.
+    pub(crate) fn between_bins(&self) -> bool {
+        self.frames.len() > 1 && !self.hangs && !self.spins
     }
     fn mine(&self) -> bool {
         if self.takes & pm4::SERIAL != 0 {
@@ -102,6 +113,11 @@ pub(crate) struct Cp {
     /// Address of the list of registers to restore.
     pub(crate) restore: Option<u64>,
     pub(crate) hang_seen: bool,
+    /// The rings that are not in it, by the address of their record.
+    pub(crate) aside: BTreeMap<u64, Aside>,
+    pub(crate) habits: Habits,
+    pub(crate) changing: bool,
+    pub(crate) changes: u32,
     /// When something last moved.
     moved: Instant,
 }
@@ -117,6 +133,10 @@ impl Default for Cp {
             idle_marked: false,
             restore: None,
             hang_seen: false,
+            aside: BTreeMap::new(),
+            habits: Habits::default(),
+            changing: false,
+            changes: 0,
             moved: Instant::ZERO,
         }
     }
@@ -225,7 +245,7 @@ impl Model {
         self.cp.engine = if fine { Engine::Running } else { Engine::Dead };
         self.cp.wake(cx.now());
     }
-    fn wide(&self, lo: usize) -> u64 {
+    pub(crate) fn wide(&self, lo: usize) -> u64 {
         u64::from(self.get(lo + 4)) << 32 | u64::from(self.get(lo))
     }
 
@@ -234,6 +254,7 @@ impl Model {
     fn moves(&self) -> bool {
         self.gx
             && self.cp.engine == Engine::Running
+            && !self.cp.changing
             && !self.maps.stalled
             && self.halt_ack.trailing_zeros() >= 2
             && self.presence.is_present()
@@ -249,7 +270,7 @@ impl Model {
         let control = self.get(regs::RBBM_INTERFACE_HANG_INT_CNTL.offset);
         let watching = self.gx && self.cp.busy() && control & 1 << 30 != 0;
         let spins = self.cp.threads.iter().any(|t| t.spins);
-        if !watching || self.cp.hang_seen || spins || self.cp_next().is_some() {
+        if !watching || self.cp.changing || self.cp.hang_seen || spins || self.cp_next().is_some() {
             return None;
         }
         let cycles = u64::from(control & 0x0fff_ffff);
@@ -262,7 +283,11 @@ impl Model {
         for t in &mut self.cp.threads {
             t.blocked = false;
         }
-        while self.moves() {
+        loop {
+            self.switch_begins(cx);
+            if !self.moves() {
+                return;
+            }
             let ready = |i: &usize| {
                 let t = &self.cp.threads[*i];
                 t.read != self.cp.write && !t.blocked && !t.spins && t.free <= now
@@ -340,6 +365,7 @@ impl Model {
     fn step(&mut self, cx: &mut Ctx, i: usize) -> bool {
         self.traffic = true;
         let start = self.cp.threads[i].free;
+        self.cp.threads[i].offers = false;
         let cost = self.cfg.packet[i];
         let f = *self.cp.threads[i].frames.last().expect("the ring");
         if f.at >= f.size {
@@ -474,6 +500,9 @@ impl Model {
             pm4::CP_SMMU_TABLE_UPDATE,
             pm4::CP_SET_SECURE_MODE,
             pm4::CP_RESET_CONTEXT_STATE,
+            pm4::CP_SET_PSEUDO_REGISTER,
+            pm4::CP_SET_AMBLE,
+            pm4::CP_CONTEXT_SWITCH_YIELD,
         ];
         if user && kernels.contains(&opcode) {
             self.refuse(i, CpPipeInt::OPCODE_ERROR, u32::from(opcode));
@@ -563,6 +592,28 @@ impl Model {
                     self.complain(Violation::SecureExitWithoutZap);
                 }
             }
+            // Which address, and where to: the record's is 1.
+            pm4::CP_SET_PSEUDO_REGISTER => {
+                for n in (0..words.len()).step_by(3) {
+                    if at(n) == 1 {
+                        self.cp.habits.record = Some(wide(n + 1));
+                    }
+                }
+            }
+            pm4::CP_SET_AMBLE => {
+                if at(2) >> 20 != 3 {
+                    self.complain(Violation::UnknownPacket(at(2)));
+                }
+                self.cp.habits.amble = Some((wide(0), at(2) & 0xf_ffff));
+            }
+            // Both threads meet here.
+            pm4::CP_CONTEXT_SWITCH_YIELD => {
+                self.cp.threads[i].offers = true;
+                let (me, other) = (&self.cp.threads[i], &self.cp.threads[1 - i]);
+                if other.place() < me.place() {
+                    return Step::Wait;
+                }
+            }
             pm4::CP_INDIRECT_BUFFER => return self.call(i, wide(0), at(2), words.len() as u64),
             _ if user => self.refuse(i, CpPipeInt::OPCODE_ERROR, u32::from(opcode)),
             _ => self.complain(Violation::UnknownPacket(u32::from(opcode))),
@@ -623,7 +674,10 @@ impl Model {
             BIN if !br => self.draw(i, u64::from(at(2)) << 32 | u64::from(at(1)), at(3)),
             WORK if br => return Step::Next(nanos),
             BINNING if !br => return Step::Next(nanos),
-            HANG if br => return Step::Wait,
+            HANG if br => {
+                self.cp.threads[i].hangs = true;
+                return Step::Wait;
+            }
             SPIN if br => {
                 self.cp.threads[i].spins = true;
                 return Step::Wait;

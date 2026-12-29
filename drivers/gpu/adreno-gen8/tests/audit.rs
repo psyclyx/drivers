@@ -5,8 +5,8 @@ use adreno_gen8::regs::{CORE, GMU, GMU_BASE, MISC, MISC_BASE, RSCC, RSCC_BASE};
 use adreno_gen8::sched::{Event, MEMSTORE_BYTES, Options, PARAMETER_BYTES, Provider, Want};
 use adreno_gen8::{
     Controller, CorePower, Error, GmuPages, LOG_BYTES, Microcode, Outcome, Pages, Platform, Queue,
-    Refused, Result, Scheduler, SchedulerPages, SecureExit, StallsTerminated, Taken, Verdict,
-    Watchdog, fw, hfi,
+    Refused, Result, RingPages, Rings, Scheduler, SchedulerPages, SecureExit, StallsTerminated,
+    Taken, Verdict, Watchdog, fw, hfi,
 };
 use adreno_gen8_model::{Model, Stream};
 use common::*;
@@ -217,14 +217,84 @@ async fn scheduled_path(s: &World, m: impl Mmio + Clone) -> Result<()> {
     Ok(())
 }
 
-fn run(k: u64, scheduled: bool) -> u64 {
+/// The same with rings that interrupt each other: out of a collapse, a
+/// change in the middle of a stream, a hang in the urgent one.
+async fn rings_path(s: &World, m: impl Mmio + Clone) -> Result<()> {
+    let (mut q, mut firmware) = (rings(s, HOW), gmu(s));
+    let kernel = space(s, q.globals(), 1, 0);
+    let (a, b) = (
+        space(s, q.globals(), 0x10, 7),
+        space(s, q.globals(), 0x11, 8),
+    );
+    let out = map(s, a, DATA, &[]);
+    let bins = Stream::new().work(20_000).work(20_000).work(20_000);
+    let slow = code(s, a, CODE, &bins.draw(DATA, 0x77));
+    let hang = code(s, b, CODE, &Stream::new().hang());
+    let mut gpu = Controller::new(windows(&m), config(), LEVEL);
+    let (switch, irq) = (gpu.switch(), gpu.irq_handle());
+    let mut rest = Rest { s, refuse: None };
+    power_up(s, &firmware, kernel);
+    gpu.start_rings(s, &mut firmware, &mut q, kernel, &mut rest)
+        .await?;
+    irq.take_irq()?;
+    s.sleep(ms(1)).await;
+    q.submit(s, &switch, 2, a, &[slow])?;
+    q.drive(s, &switch).await?;
+    s.sleep(us(30)).await;
+    q.submit(s, &switch, 0, b, &[hang])?;
+    let mut dog = Watchdog::new(config().patience);
+    let mut seen = Vec::new();
+    for recovered in [false, true] {
+        loop {
+            irq.take_irq()?;
+            irq.take_gmu_irq()?;
+            let change = q.drive(s, &switch).await?;
+            while let Some(done) = q.poll(s) {
+                seen.push(done.outcome);
+            }
+            if change.is_none() && q.outstanding() == 0 {
+                break;
+            }
+            if let Verdict::Hung(_) = dog.look(s.now(), q.running(s), || gpu.progress())? {
+                assert!(!recovered);
+                break;
+            }
+            s.sleep(us(20)).await;
+        }
+        if recovered {
+            gpu.stop(s, &mut q).await?;
+            gpu.slumber(s, &mut firmware).await?;
+            s.with_device(Model::power_down);
+            gpu.power_lost(s, &mut q);
+            break;
+        }
+        let capture = gpu.abort(s, &mut q)?;
+        let core = gpu.suspend(s, StallsTerminated).await?;
+        if core.is_on() {
+            s.with_device(Model::cut_core);
+        }
+        gpu.sleep(s, core).await?;
+        s.with_device(Model::power_down);
+        gpu.power_lost(s, &mut q);
+        q.settle(s, HANG, None, capture.map(|c| c.base))?;
+        power_up(s, &firmware, kernel);
+        gpu.start_rings(s, &mut firmware, &mut q, kernel, &mut rest)
+            .await?;
+        q.replay(s, &switch, |_, _| true)?;
+    }
+    assert_eq!(seen, [Outcome::Failed(HANG), Outcome::Done]);
+    assert_eq!(words(&out, 1), [0x77]);
+    Ok(())
+}
+
+fn run(k: u64, mode: usize) -> u64 {
     let s = if k == u64::MAX { world() } else { quick() };
     let plan = Removal::after(k);
     let regs = Faulty::new(s.mmio(), &plan);
-    let result = if scheduled {
-        s.run_within(ms(200), scheduled_path(&s, &regs))
-    } else {
-        s.run_within(ms(200), path(&s, &regs))
+    let result = match mode {
+        0 => s.run_within(ms(200), path(&s, &regs)),
+        1 => s.run_within(ms(200), scheduled_path(&s, &regs)),
+        _ => s.run_within(ms(200), rings_path(&s, &regs)),
     };
     let result = result.unwrap_or_else(|| panic!("hung at {k}"));
     if k == u64::MAX {
@@ -244,20 +314,21 @@ fn run(k: u64, scheduled: bool) -> u64 {
 
 #[test]
 fn clean_path() {
-    assert!(run(u64::MAX, false) > 1000);
-    assert!(run(u64::MAX, true) > 1000);
+    for mode in 0..3 {
+        assert!(run(u64::MAX, mode) > 1000);
+    }
 }
 
 #[test]
 fn surprise_removal() {
-    for scheduled in [false, true] {
-        let count = run(u64::MAX, scheduled);
+    for mode in 0..3 {
+        let count = run(u64::MAX, mode);
         eprintln!("over {count} register accesses");
         std::thread::scope(|t| {
             for part in 0..6 {
                 t.spawn(move || {
                     for k in (part..=count).step_by(6) {
-                        run(k, scheduled);
+                        run(k, mode);
                     }
                 });
             }
@@ -344,7 +415,20 @@ fn futures_are_send_and_small() {
     let mut w = w.map_err(|e| e.0).unwrap();
     let c = w.open(kernel, Options::default(), 1).unwrap();
     let mut gpu = Controller::new(windows(&ZeroMmio), config(), LEVEL);
-    let bell = gpu.doorbell();
+    let (bell, switch) = (gpu.doorbell(), gpu.switch());
+    let record = Rings::<HostDma<Vec<u8>>, 2, 8>::record_bytes(config().chip, &code);
+    let pages = RingPages {
+        rings: [mem(0x8000), mem(0x8000)],
+        shared: [mem(PAGE), mem(PAGE)],
+        records: [
+            HostDma::new(vec![0; record], BusAddr(1 << 40)),
+            HostDma::new(vec![0; record], BusAddr(1 << 41)),
+        ],
+        info: mem(PAGE),
+        restore: mem(PAGE),
+        microcode: mem(PAGE),
+    };
+    let mut r = Rings::<_, 2, 8>::new(config().chip, pages, &code, BASE, [1, 2], HOW).unwrap();
     let sizes = [
         (
             "start",
@@ -358,6 +442,11 @@ fn futures_are_send_and_small() {
             measured(gpu.set_level(&h, &mut gmu, None, None, None)),
         ),
         ("flush", measured(q.flush(&h, &bell))),
+        (
+            "start_rings",
+            measured(gpu.start_rings(&h, &mut gmu, &mut r, kernel, &mut Yes)),
+        ),
+        ("drive", measured(r.drive(&h, &switch))),
         (
             "start_scheduled",
             measured(gpu.start_scheduled(&h, &mut gmu, &mut w, &mut Yes, &mut Yes)),

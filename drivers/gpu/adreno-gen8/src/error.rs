@@ -27,6 +27,10 @@ hw::errors! {
         Fence => "the first fence",
         /// `Queue::flush`: the GMU to let the write pointer through.
         Doorbell => "the write pointer to be accepted",
+        /// `Rings::drive`: the GMU to let a register of the change through.
+        Switch => "the change of rings to be accepted",
+        /// `Rings::drive`: the GMU to be done with waking the core.
+        Active => "the GMU to have the core running",
         /// `stop`: the ring to run dry and the core to go idle.
         Drain => "the core to go idle",
         /// `slumber`: the core to collapse.
@@ -68,7 +72,7 @@ hw::errors! {
         Point => "no such point",
         /// A context's fences have to be for later and later points.
         Order => "the context has a fence for this point or a later one",
-        /// More than 15.
+        /// More than 15, or no ring for it.
         Priority(u8) => "no priority {}",
         /// More streams than a submission may have.
         Streams { have: usize, max: usize } => "{have} streams, at most {max}",
@@ -132,6 +136,8 @@ hw::errors! {
         MessageQueue { index: u32 } => "GMU message queue is broken at {index:#x}",
         /// The core has no power where the ladder left it on.
         CoreOff { status: u32 } => "the core has no power, status {status:#x}",
+        /// The command processor does not change to this ring.
+        Preemption { level: u8 } => "the GPU is stuck on its way to ring {level}",
         /// The command processor reported an error while booting
         /// (`CP_INTERRUPT_STATUS_GLOBAL`).
         Microcode { status: u32 } => "command processor error {status:#x} during boot",

@@ -21,6 +21,7 @@
 //! | [`Gmu`] | the memory and tables the GMU works with |
 //! | [`Controller`] | bring-up, levels, the way down |
 //! | [`Queue`] | the ring: submit, complete, replay |
+//! | [`rings`] | several rings that interrupt each other |
 //! | [`sched`] | the other way to submit: contexts that the firmware schedules |
 //! | [`irq`], [`fault`], [`watchdog`] | noticing that something is wrong |
 //!
@@ -31,7 +32,8 @@
 //! | [`Controller`] | control | four register windows and the [`State`] |
 //! | [`Gmu`] | control | firmware memory, message queues, log |
 //! | [`Queue`] | data | ring, fences, microcode, submissions in flight |
-//! | [`Doorbell`] | data | the write pointer register |
+//! | [`Rings`] | data | instead of the queue: one for each level of urgency |
+//! | [`Doorbell`], [`Switch`] | data | the registers for them |
 //! | [`Scheduler`] | data | instead of the queue: contexts and their queues, memory the firmware asked for |
 //! | [`sched::Bell`] | data | the register that wakes the firmware |
 //! | [`IrqHandle`] | interrupt | status and clear registers |
@@ -98,6 +100,7 @@ pub mod pm4;
 mod proofs;
 mod queue;
 pub mod regs;
+pub mod rings;
 pub mod rpmh;
 pub mod sched;
 mod sqe;
@@ -117,6 +120,7 @@ pub use queue::{
     Completion, Doorbell, Global, Outcome, PAGE, Pages, Queue, RING_WORDS, SPAN, Stream, Submitted,
     Table, words,
 };
+pub use rings::{RingPages, Rings, Switch};
 pub use sched::{Scheduler, SchedulerPages};
 pub use sqe::{Microcode, Record};
 pub use watchdog::{Patience, Verdict, Watchdog};

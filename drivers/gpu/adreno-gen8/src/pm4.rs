@@ -25,6 +25,12 @@ pub const CP_MEM_WRITE: u8 = 0x3d;
 pub const CP_INDIRECT_BUFFER: u8 = 0x3f;
 /// `CP_EVENT_WRITE`.
 pub const CP_EVENT_WRITE: u8 = 0x46;
+/// `CP_SET_AMBLE`.
+pub const CP_SET_AMBLE: u8 = 0x55;
+/// `CP_SET_PSEUDO_REGISTER`.
+pub const CP_SET_PSEUDO_REGISTER: u8 = 0x56;
+/// `CP_CONTEXT_SWITCH_YIELD`.
+pub const CP_CONTEXT_SWITCH_YIELD: u8 = 0x6b;
 /// `CP_ME_INIT`.
 pub const CP_ME_INIT: u8 = 0x48;
 /// `CP_SMMU_TABLE_UPDATE`.
@@ -167,6 +173,66 @@ pub const fn wait_timestamp(va: u64, value: u32) -> [u32; 5] {
     [type7(CP_WAIT_TIMESTAMP, 4), 0, lo(va), hi(va), value]
 }
 
+/// Store the table that a ring is in, for the host to give back when the GPU
+/// returns to the ring (`gen8_rb_pagetable_switch()`).
+#[inline]
+#[must_use]
+pub const fn store_table(va: u64, ttbr0: u64, tag: u32) -> [u32; 6] {
+    let header = type7(CP_MEM_WRITE, 5);
+    [header, lo(va), hi(va), lo(ttbr0), hi(ttbr0), tag]
+}
+
+/// Words of [`save_to`].
+pub const SAVE: usize = 13;
+
+/// Where to save this ring when another one takes over
+/// (`gen8_preemption_pre_ibsubmit()`, `a6xx_emit_set_pseudo_reg()`). BR
+/// takes it.
+///
+/// Neither the table, which the host keeps, nor a record of the user's nor
+/// counters, which [`me_init`] has switched off.
+#[inline]
+#[must_use]
+pub const fn save_to(record: u64) -> [u32; SAVE] {
+    let header = type7(CP_SET_PSEUDO_REGISTER, 12);
+    let (l, h) = (lo(record), hi(record));
+    // SMMU_INFO, PRIV_NON_SECURE_SAVE_ADDR, NON_PRIV_SAVE_ADDR, COUNTER
+    [header, 0, 0, 0, 1, l, h, 3, 0, 0, 4, 0, 0]
+}
+
+/// Words of [`clear_counters`].
+pub const CLEAR: usize = 11;
+
+/// Clear the performance counters: what runs after a change of rings
+/// (`gen8_preemption_prepare_postamble()`). Or one address space could read
+/// what another did.
+#[must_use]
+pub const fn clear_counters() -> [u32; CLEAR] {
+    let [clear, one] = write(regs::RBBM_PERFCTR_SRAM_INIT_CMD, 1);
+    let [slices, _] = write(regs::RBBM_SLICE_PERFCTR_SRAM_INIT_CMD, 1);
+    let status = number(regs::RBBM_PERFCTR_SRAM_INIT_STATUS);
+    let wait = type7(CP_WAIT_REG_MEM, 6);
+    [clear, one, slices, one, wait, 3, status, 0, 1, 1, 0]
+}
+
+/// The kernel's packets to run after each change of rings: `CLEAR` words at
+/// `va` (`adreno_prepare_preib_postamble_scratch()`).
+#[inline]
+#[must_use]
+pub const fn amble(va: u64) -> [u32; 4] {
+    // CP_KMD_AMBLE_TYPE
+    let what = 3 << 20 | CLEAR as u32;
+    [type7(CP_SET_AMBLE, 3), lo(va), hi(va), what]
+}
+
+/// Another ring may take over here (`gen8_preemption_post_ibsubmit()`). Both
+/// threads take it.
+#[inline]
+#[must_use]
+pub const fn give_way() -> [u32; 5] {
+    [type7(CP_CONTEXT_SWITCH_YIELD, 4), 0, 0, 1, 0]
+}
+
 /// Leave secure mode.
 #[inline]
 #[must_use]
@@ -223,9 +289,8 @@ pub const SWITCH: usize = 36;
 /// `tag` goes to `CONTEXTIDR`, which the SMMU reports with a fault.
 ///
 /// The performance counters are cleared so that one address space cannot
-/// read what another did. Unlike Linux the new table is not recorded in
-/// memory: the SMMU reports the live one, and only preemption needs the
-/// record.
+/// read what another did. The SMMU reports the live table; only
+/// preemption needs it [in memory](store_table) too.
 #[must_use]
 pub const fn switch_table(fence: u64, done: u32, ttbr0: u64, tag: u32) -> [u32; SWITCH] {
     let wait = wait_timestamp(fence, done);

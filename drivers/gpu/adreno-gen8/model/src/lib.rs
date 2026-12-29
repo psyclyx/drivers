@@ -47,6 +47,7 @@ mod gmu;
 mod maps;
 mod sched;
 mod stream;
+mod switch;
 mod violation;
 
 pub use fences::Fired;
@@ -67,6 +68,7 @@ use sched::Granted;
 use sim::{Ctx, Device, Presence, Sim, Width, catch_up};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+use switch::is_switch;
 
 /// What a register without power reads as.
 pub const GARBAGE: u32 = 0xdead_d00d;
@@ -135,6 +137,12 @@ const RECORD_KIB: u32 = 18 * 1024 + 4;
 /// A microcode file.
 #[must_use]
 pub fn microcode() -> Vec<u8> {
+    microcode_with(RECORD_KIB)
+}
+
+/// One whose context records take this many KiB, for tests that build many.
+#[must_use]
+pub fn microcode_with(record_kib: u32) -> Vec<u8> {
     // The last ones say how large a context record is, counted from the
     // second.
     let words = [
@@ -151,7 +159,7 @@ pub fn microcode() -> Vec<u8> {
         0,
         0,
         0x8002_0000,
-        RECORD_KIB,
+        record_kib,
         16,
     ];
     words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect()
@@ -173,6 +181,10 @@ enum Event {
     Reinit,
     Gating,
     CountersClear,
+    /// The firmware has finished waking the core.
+    Active,
+    /// The command processor is in the other ring.
+    Changed,
     /// The contexts of a level have work.
     Work(u8, bool),
     /// The firmware looks for fences to signal, and signalled ones.
@@ -391,9 +403,14 @@ impl Model {
         self.gx = false;
         let core = (regs::CORE_LEN / 4) as u32;
         self.regs.retain(|(_, n), _| *n >= core || is_bus(*n));
+        let changes = self.cp.changes;
         self.cp = Cp::default();
+        self.cp.changes = changes;
         self.int_status = 0;
-        let mine = |e: &Event| !matches!(e, Event::Collapse | Event::Gating | Event::CountersClear);
+        let mine = |e: &Event| {
+            use Event::{Active, Changed, Collapse, CountersClear, Gating};
+            !matches!(e, Active | Changed | Collapse | CountersClear | Gating)
+        };
         self.events.retain(|(_, e)| mine(e));
     }
     fn later(&mut self, now: Instant, after: Duration, what: Event) {
@@ -416,6 +433,8 @@ impl Model {
             && self.gmu.started
             && !self.gmu.held
             && self.get(g(regs::GMUCX_PWR_COL_KEEPALIVE)) == 0
+            && self.get(g(regs::GMUCX_PWR_COL_PREEMPTION_KEEPALIVE)) == 0
+            && !self.switch_wanted()
             && !self.cp.busy()
             && (self.cp.idle_marked || self.gmu.sched.on)
             && self.cp.engine == Engine::Running
@@ -537,10 +556,12 @@ impl Model {
         let now = cx.now();
         let n = (offset / 4) as u32;
         let guarded = offset == regs::CP_RB_WPTR_GC.offset;
-        if guarded && self.gmu.up {
+        let switches = is_switch(n);
+        if (guarded || switches) && self.gmu.up {
             // The fence stands in front of the core.
             let open = self.gx && self.get(g(regs::GMUAO_AHB_FENCE_CTRL)) == 0;
-            self.set(g(regs::GMUAO_AHB_FENCE_STATUS), u32::from(!open));
+            let dropped = u32::from(!open) << u32::from(switches);
+            self.set(g(regs::GMUAO_AHB_FENCE_STATUS), dropped);
             if !open {
                 if !self.events.iter().any(|(_, e)| *e == Event::Wake) && !self.gmu.dead {
                     self.later(now, us(60), Event::Wake);
@@ -600,6 +621,7 @@ impl Model {
                 self.set(offset, value);
                 self.sqe_control(cx, value);
             }
+            _ if switches => self.switch_write(n, value),
             o if guarded && o == offset => self.commit(now, value),
             _ => {
                 let bank = self.bank(n);
@@ -609,6 +631,9 @@ impl Model {
     }
     fn commit(&mut self, now: Instant, value: u32) {
         self.account(now);
+        if self.switch_wanted() {
+            self.complain(Violation::SwitchWhileChanging);
+        }
         let size = adreno_gen8::RING_WORDS;
         if value >= size {
             self.complain(Violation::WptrOutOfRange(value));
@@ -703,12 +728,22 @@ impl Model {
                     self.gmu.host_status |= 1 << 31;
                 }
             }
-            Event::Wake => self.core_on_again(now),
+            Event::Wake => {
+                let was = self.gx;
+                self.core_on_again(now);
+                if self.gx && !was {
+                    self.set(g(regs::GMUCX_RPMH_POWER_STATE), regs::IDLE_IFPC);
+                    self.later(now, us(4), Event::Active);
+                }
+            }
+            Event::Active => self.set(g(regs::GMUCX_RPMH_POWER_STATE), regs::IDLE_ACTIVE),
+            Event::Changed => self.switch_ends(cx),
             Event::Collapse => {
                 if !self.restorable(cx) {
                     self.complain(Violation::RestoreList);
                 }
                 self.gx = false;
+                self.events.retain(|(_, e)| *e != Event::Active);
                 self.set(g(regs::GMUAO_AHB_FENCE_CTRL), 1);
                 let level = if self.gmu.min_bandwidth {
                     regs::IDLE_MINBW

@@ -6,9 +6,9 @@ use adreno_gen8::rpmh::{Bcm, Buses, CoreLevel, HubLevel, Power, Rails, Tables};
 use adreno_gen8::sched::{FencePages, MEMSTORE_BYTES, PARAMETER_BYTES, Provider, Source, Want};
 use adreno_gen8::{
     Action, Capture, Completion, Config, Controller, Doorbell, Global, GmuPages, IrqHandle,
-    LOG_BYTES, Level, Microcode, Outcome, Pages, Patience, Platform, Queue, Refused, Result,
-    Scheduler, SchedulerPages, SecureExit, SmmuFault, StallsTerminated, State, Stream, Submitted,
-    Table, Taken, Timeouts, Verdict, Watchdog, Windows, fw, hfi,
+    LOG_BYTES, Level, Microcode, Outcome, Pages, Patience, Platform, Preemption, Queue, Refused,
+    Result, RingPages, Rings, Scheduler, SchedulerPages, SecureExit, SmmuFault, StallsTerminated,
+    State, Stream, Submitted, Table, Taken, Timeouts, Verdict, Watchdog, Windows, fw, hfi,
 };
 use adreno_gen8_model::{Injection, Model, ModelConfig};
 use core::future::{Future, poll_fn};
@@ -553,4 +553,28 @@ pub(crate) fn work(s: &World, gmu: &Gmu) -> Work {
     Work::new(config().chip, gmu, pages, &code, BASE, ROOM)
         .map_err(|e| e.0)
         .unwrap()
+}
+
+pub(crate) const LEVELS: usize = 3;
+pub(crate) type Many = Rings<Dma, LEVELS, 6, 3>;
+pub(crate) const HOW: Preemption = Preemption {
+    timeout_ms: 1,
+    ..Preemption::LINUX
+};
+/// Rings with small records, or making them would take most of the time.
+pub(crate) fn rings(s: &World, how: Preemption) -> Many {
+    let chip = config().chip;
+    let file = adreno_gen8_model::microcode_with(16);
+    let code = Microcode::parse(&file).unwrap();
+    let record = Many::record_bytes(chip, &code);
+    let page = |len: usize| s.alloc(len.next_multiple_of(PAGE), PAGE as u64);
+    let pages = RingPages {
+        rings: [(); LEVELS].map(|()| page(0x8000)),
+        shared: [(); LEVELS].map(|()| page(PAGE)),
+        records: [(); LEVELS].map(|()| page(record)),
+        info: page(PAGE),
+        restore: page(PAGE),
+        microcode: page(code.body().len()),
+    };
+    Rings::new(chip, pages, &code, BASE, [10, 11, 12], how).unwrap()
 }

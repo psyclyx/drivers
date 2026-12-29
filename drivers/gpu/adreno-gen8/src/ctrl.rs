@@ -14,6 +14,7 @@ use crate::regs::{
     HangIntCntl, HostIntr, P2sStatus, ProtectCntl, RbbmInt0, ReinitDone, RscStatus0, RsccControl,
     SqeCntl, SwFuse, TcsStatus,
 };
+use crate::rings::{Rings, Switch};
 use crate::rpmh::Tables;
 use crate::sched::{Bell, Context, Provider, Scheduler};
 use crate::{Error, Fault, Invalid, Result, Wait, pm4};
@@ -108,6 +109,19 @@ impl<D: DmaBuffer, const N: usize, const S: usize> Work for Queue<D, N, S> {
     }
     fn quiesce(&mut self) {
         self.live = false;
+    }
+    fn unplug(&mut self) {
+        Self::unplug(self);
+    }
+}
+
+impl<D, const R: usize, const N: usize, const S: usize> sealed::Sealed for Rings<D, R, N, S> {}
+impl<D: DmaBuffer, const R: usize, const N: usize, const S: usize> Work for Rings<D, R, N, S> {
+    fn is_busy(&self) -> bool {
+        self.outstanding() > 0 || self.is_changing()
+    }
+    fn quiesce(&mut self) {
+        self.set_live(false);
     }
     fn unplug(&mut self) {
         Self::unplug(self);
@@ -360,6 +374,18 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
+    /// For the context that submits to [`Rings`].
+    #[must_use]
+    pub fn switch(&self) -> Switch<M>
+    where
+        M: Clone,
+    {
+        Switch {
+            bell: self.doorbell(),
+            awake: self.cfg.timeouts.gmu,
+        }
+    }
+
     /// Start a step that is allowed in `from`. Until it succeeds the state
     /// is unsettled, however it ends.
     fn begin<H: Diag + ?Sized>(&mut self, hal: &H, from: State) -> Result<()> {
@@ -401,6 +427,58 @@ impl<M: Mmio> Controller<M> {
         P: Platform,
         M: Clone,
     {
+        self.climb(hal, gmu, platform).await?;
+        self.boot(hal, queue, kernel).await?;
+        let exit = platform.load_zap().await.map_err(|_| Fault::Zap)?;
+        self.leave_secure(hal, queue, exit).await?;
+        self.first_fence(hal, queue).await
+    }
+
+    /// All rungs for [`Rings`], as [`start`](Self::start) for a [`Queue`].
+    /// Every space has to map [`Rings::globals`].
+    pub async fn start_rings<
+        H,
+        D,
+        E,
+        P,
+        const G: usize,
+        const R: usize,
+        const N: usize,
+        const S: usize,
+    >(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, G>,
+        rings: &mut Rings<E, R, N, S>,
+        kernel: Table,
+        platform: &mut P,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        E: DmaBuffer,
+        P: Platform,
+        M: Clone,
+    {
+        self.climb(hal, gmu, platform).await?;
+        self.boot_rings(hal, rings, kernel).await?;
+        let exit = platform.load_zap().await.map_err(|_| Fault::Zap)?;
+        self.leave_secure(hal, rings.first(), exit).await?;
+        self.first_fence_rings(hal, rings).await
+    }
+
+    /// Up to the ring.
+    async fn climb<H, D, P, const R: usize>(
+        &mut self,
+        hal: &H,
+        gmu: &mut Gmu<'_, D, R>,
+        platform: &mut P,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        P: Platform,
+    {
         if self.state != State::Asleep {
             return Err(Invalid::State.into());
         }
@@ -418,11 +496,7 @@ impl<M: Mmio> Controller<M> {
             .await
             .map_err(|_| Fault::Aperture)?;
         self.wake(hal, gmu).await?;
-        self.configure(hal)?;
-        self.boot(hal, queue, kernel).await?;
-        let exit = platform.load_zap().await.map_err(|_| Fault::Zap)?;
-        self.leave_secure(hal, queue, exit).await?;
-        self.first_fence(hal, queue).await
+        self.configure(hal)
     }
 
     /// What to ask [`Platform::init_registers`] for.
@@ -1054,6 +1128,9 @@ impl<M: Mmio> Controller<M> {
             hang.with(HangIntCntl::THRESHOLD, chip.hang_cycles),
         );
         core.write(regs::RBBM_SLICE_INTERFACE_HANG_INT_CNTL, hang);
+        if self.scheduled && self.cfg.scheduling.preemption.is_some() {
+            self.save_gmem();
+        }
         // Counter 0 counts the time in which anything is busy.
         gmu.write(regs::GMUAO_GPU_CX_BUSY_MASK, 0xff00_0000);
         gmu.modify(regs::GMUCX_POWER_COUNTER_SELECT_XOCLK_0, |v| {
@@ -1184,6 +1261,40 @@ impl<M: Mmio> Controller<M> {
         self.command(hal, queue, Wait::Boot, init).await?;
         self.enter(hal, State::Booted);
         Ok(())
+    }
+
+    /// Rung 7 for [`Rings`]: [`boot`](Self::boot), with everything the GPU
+    /// needs to change between them (`gen8_preemption_start()`).
+    pub async fn boot_rings<H, D, const R: usize, const N: usize, const S: usize>(
+        &mut self,
+        hal: &H,
+        rings: &mut Rings<D, R, N, S>,
+        kernel: Table,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        M: Clone,
+    {
+        if self.state != State::Configured || self.scheduled {
+            return Err(Invalid::State.into());
+        }
+        rings.restart(kernel)?;
+        self.save_gmem();
+        let (lo, hi) = (
+            regs::CP_CONTEXT_SWITCH_SMMU_INFO_LO,
+            regs::CP_CONTEXT_SWITCH_SMMU_INFO_HI,
+        );
+        self.put_wide(lo, hi, rings.info_va());
+        self.boot(hal, rings.first(), kernel).await
+    }
+    /// On-chip memory is saved with the rest (`gen8_start()`).
+    fn save_gmem(&self) {
+        self.put_banked(
+            regs::RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE,
+            &[Pipe::Br],
+            |_| 1,
+        );
     }
 
     /// Run kernel packets and wait until they are consumed and nothing is
@@ -1330,6 +1441,28 @@ impl<M: Mmio> Controller<M> {
         self.release();
         queue.live = true;
         self.enter(hal, State::Running);
+        Ok(())
+    }
+
+    /// Rung 9 for [`Rings`]: the GPU knows where to put the first ring aside,
+    /// and [`first_fence`](Self::first_fence).
+    pub async fn first_fence_rings<H, D, const R: usize, const N: usize, const S: usize>(
+        &mut self,
+        hal: &H,
+        rings: &mut Rings<D, R, N, S>,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+        M: Clone,
+    {
+        self.begin(hal, State::Open)?;
+        let queue = rings.first();
+        let packets = queue.introduction();
+        self.command(hal, queue, Wait::Fence, packets).await?;
+        self.enter(hal, State::Open);
+        self.first_fence(hal, rings.first()).await?;
+        rings.set_live(true);
         Ok(())
     }
 
@@ -1898,6 +2031,8 @@ impl<M: Mmio> Controller<M> {
                         core.read(regs::CP_RB_RPTR_BV),
                         core.read(regs::CP_RB_WPTR_GC),
                     ),
+                    base: u64::from(core.read(regs::CP_RB_BASE_HI_GC)) << 32
+                        | u64::from(core.read(regs::CP_RB_BASE_LO_GC)),
                     progress: self.streams(),
                     // Last: it answers for the reads before it.
                     status: present(core.read(regs::RBBM_STATUS))?,

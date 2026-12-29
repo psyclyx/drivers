@@ -39,6 +39,15 @@ pub enum Violation {
     ApertureClosed,
     /// The table changed while the other thread ran a stream.
     SwitchWhileBinning,
+    /// The host asked for a change of rings while the firmware was still
+    /// waking the core.
+    SwitchWhileWaking,
+    /// It touched the ring, or asked for another change, before one was done.
+    SwitchWhileChanging,
+    /// A ring's record is not what the microcode expects.
+    Record(&'static str),
+    /// The counters of one ring's work were left for the next.
+    CountersKept,
     /// A stream ran while the GPU was in secure mode.
     StillSecure,
     /// Secure mode was to be left without a zap image.
@@ -123,6 +132,8 @@ pub enum Injection {
     GatingStuck,
     /// The command processor reads nothing more.
     CpStuck,
+    /// The command processor never leaves its ring.
+    ChangeStuck,
     /// This many interrupts are lost.
     DropInterrupts(u32),
     /// These causes, now.

@@ -151,3 +151,17 @@ fn counters_are_believed_up_to_the_last() {
         assert!(!given || last.wrapping_sub(raw) > last.wrapping_sub(number));
     }
 }
+
+/// The rings, the page about the table and the records do not touch, and all
+/// lie in the span that the caller keeps free, which ends where one more would
+/// begin.
+#[kani::proof]
+fn records_are_apart() {
+    const R: usize = 8;
+    let (len, i): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(len > 0 && len <= 1 << 30 && i < R);
+    let info = crate::queue::SPAN * R as u64;
+    let at = |i| crate::rings::record_at(info, len, i);
+    assert!(info + crate::PAGE as u64 <= at(0) && at(i) % 0x4000 == 0);
+    assert!(at(i) + len as u64 <= at(i + 1));
+}

@@ -545,6 +545,7 @@ impl Model {
             self.clean(cx, 0);
             self.clean(cx, 1);
             self.gmu.sched.preemptions += 1;
+            self.gmem_saved();
             let vrb = self.get(g(regs::GMUCX_GENERAL_11));
             for i in [5, 7] {
                 if let Some(pa) = self.gmu_at(vrb + i * 4) {

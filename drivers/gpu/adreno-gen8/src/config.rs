@@ -92,7 +92,8 @@ impl Scheduling {
     };
 }
 
-/// How work is interrupted (`enable_preemption()`).
+/// How work is interrupted (`enable_preemption()`): by the firmware, or by
+/// [`Rings`](crate::Rings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preemption {
     /// Where: 0 between submissions, 1 also between bins, 2 also between
@@ -100,7 +101,7 @@ pub struct Preemption {
     pub level: u8,
     /// Save on-chip memory at level 1 (`usesgmem`).
     pub save_gmem: bool,
-    /// Skip saving where a context says that it may be
+    /// Skip saving where a context says that it may be left out
     /// (`skipsaverestore`).
     pub skip_save: bool,
     /// How long an interruption may take before the GPU counts as hung

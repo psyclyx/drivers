@@ -6,7 +6,7 @@ The driver loads that firmware, tells it what rails and buses each level
 needs, sets the static registers, starts the command processor (CP), runs
 submissions in per-process address spaces and recovers from hangs. The
 firmware can schedule the work, as on the phone, or the host writes the ring
-itself. Model-only: it has never run on the phone.
+itself, or several rings of which the urgent interrupt the others. Model-only: it has never run on the phone.
 
 This is a crate of its own beside [`pure-adreno`](../adreno). Power, the ring's
 packets, protection, faults and completion all work differently, so the A619's
@@ -27,6 +27,7 @@ timelines) is in `subsys/gpu`.
 | Collapse between frames, dropped write pointers | vendor `gen8_fenced_write()` |
 | Way down, recovery order | vendor `gen8_gmu_power_off()`, `gen8_gmu_pwrctrl_suspend()`; upstream `a8xx_recover()` |
 | Scheduling by the firmware: contexts, dispatch, memory it asks for, preemption, reports of failures | vendor `adreno_gen8_hwsched.c`, `adreno_gen8_hwsched_hfi.c`, `adreno_hwsched.c`, `adreno_hfi.h` |
+| Preemption without that scheduler | vendor `adreno_gen8_preempt.c`; upstream `a8xx_preempt.c` |
 | Interrupts, page-fault decode | vendor `gen8_irq_handler()`, `gen8_iommu_fault_block()` |
 | Hang policy | upstream `msm_gpu.c`, `a6xx_progress()` |
 
@@ -41,6 +42,8 @@ any other.
 | `Gmu<D, R>` | control | the firmware's memory, message queues, log, power tables |
 | `Queue<D, N, S>` | data | ring, shared page, microcode, up to `N` submissions of `S` streams |
 | `Doorbell<M>` | data | the write pointer register |
+| `Rings<D, R, N, S>` | data | in place of `Queue`: `R` of them, one per level of urgency, and a record for each to be put aside in |
+| `Switch<M>` | data | the registers that change rings |
 | `Scheduler<D, C, N, S>` | data | in place of `Queue`: up to `C` contexts with a queue each, `N` submissions among them, and the memory the firmware asked for |
 | `Bell<M>` | data | the register that wakes the firmware |
 | `IrqHandle<M>` | interrupt | status and clear registers |
@@ -55,24 +58,24 @@ stores its fence, BR waits for that, cleans, stores the fence that counts and
 raises the interrupt. Ring packets write with privilege and stream packets
 without, so no stream can forge a fence.
 
-## Two ways to submit
+## Three ways to submit
 
-| | `Queue` | `Scheduler` |
-| --- | --- | --- |
-| Start | `Controller::start` | `Controller::start_scheduled` |
-| Who writes the ring and switches spaces | host | firmware |
-| Submission | `submit`, then `flush` if it was not delivered | `submit`: a message in the context's queue and a doorbell |
-| Order | one after the other | in order per context; by priority, then as the firmware likes |
-| Preemption | none | between four levels of priority (`Config::scheduling`) |
-| Core's interrupts | host | firmware, except bus and memory errors |
-| Hangs | `Watchdog` | the firmware reports them: `Event::Failed` |
-| Completion | fence in memory | number in memory, per context |
-| Hardware fences | none | `submit_after`, `signal_at` |
-| After recovery | `replay` | `resume` |
+| | `Queue` | `Rings` | `Scheduler` |
+| --- | --- | --- | --- |
+| Start | `Controller::start` | `Controller::start_rings` | `Controller::start_scheduled` |
+| Who writes the ring and switches spaces | host | host | firmware |
+| Submission | `submit`, then `flush` if it was not delivered | `submit`, then `drive` | `submit`: a message in the context's queue and a doorbell |
+| Order | one after the other | in order per level; the urgent level first | in order per context; by priority, then as the firmware likes |
+| Preemption | none | between `R` levels, by the host (`Preemption`) | between four levels of priority (`Config::scheduling`) |
+| Core's interrupts | host | host | firmware, except bus and memory errors |
+| Hangs | `Watchdog` | `Watchdog`, and `drive` for a change that does not end | the firmware reports them: `Event::Failed` |
+| Completion | fence in memory | fence in memory, per level | number in memory, per context |
+| Hardware fences | none | none | `submit_after`, `signal_at` |
+| After recovery | `replay` | `replay`, then `drive` | `resume` |
 
-Choose one per power-up: the steps of the two do not mix, and each refuses the
-other's (`Invalid::State`). In both, memory decides what is done. The
-firmware's `TS_RETIRE` message is only a reason to look.
+Choose one per power-up: the steps do not mix. The scheduler and the others
+refuse each other's (`Invalid::State`). In all, memory decides what is done.
+The firmware's `TS_RETIRE` message is only a reason to look.
 
 Setting up the scheduler:
 
@@ -90,6 +93,29 @@ Setting up the scheduler:
 6. `close` a context and wait for `Event::Closed` before its space goes. If
    `is_overdue` says so, recover.
 
+## Rings that interrupt each other
+
+1. `Rings::new` with a ring, a page and a record (`Rings::record_bytes`, tens
+   of megabytes) per level. Map `Rings::globals` in every space. Then
+   `start_rings`.
+2. After each `submit`, each interrupt of the core and at the time it last
+   returned: `drive`. It finds the most urgent ring with work, has the GPU
+   change to it, and wakes the core for that. Then `poll` until `None`. A lost
+   interrupt costs the time up to the limit and nothing else.
+3. Give `Rings::running` to the `Watchdog`. It is `None` during a change,
+   which has a limit of its own: ten seconds in Linux
+   (`Preemption::timeout_ms`), in which a stream that never reaches a place to
+   stop holds up the urgent work. The core's hang detector works on.
+4. Recovery is the table below, with `Capture::base` for `Rings::settle`.
+   What was put aside when another ring failed runs again from its start.
+5. A space is in use while `Rings::holds` says so, also by a ring that has run
+   dry. Submit nothing with the kernel's table to that level to let go of it.
+
+At `Preemption::level` 1 streams are interrupted between their bins. They have
+to mark these and to restore the state they set, as Mesa and the vendor's user
+space do. With streams that do not, use level 0: between submissions.
+
+## Hardware fences
 ## Hardware fences
 
 With a `Scheduler` the firmware can wait for fences of `qcom,hw-fence` and
@@ -165,8 +191,8 @@ context's work from here on (it ran too long or used a fused-off unit): refuse
 it in `keep` and close the context. If nobody is named and nothing failed, all
 of it runs again. Bound how often you allow that.
 
-The caller keeps the buffers of `Queue`, `Scheduler` and `Gmu` until CX is off, and a space
-as long as `Queue::holds` names its table.
+The caller keeps the buffers of `Queue`, `Rings`, `Scheduler` and `Gmu` until CX
+is off, and a space as long as `Queue::holds` names its table.
 
 ## What a hostile stream can still do
 
@@ -189,7 +215,11 @@ table in the SMMU's record is only a hint.
 
 | Difference | From | Why |
 | --- | --- | --- |
-| Two modes in one crate | vendor | the phone's kernel only uses the firmware's scheduler; the ring is the path of its `adreno_gen8_ringbuffer.c`, and upstream's |
+| Three modes in one crate | vendor | the phone's kernel only uses the firmware's scheduler; the ring is the path of its `adreno_gen8_ringbuffer.c`, and upstream's; several rings are that of its `adreno_gen8_preempt.c` |
+| `Rings`: no timer and no work item, one call that decides everything | both | the same steps, but a lost interrupt is found by looking, not after ten seconds |
+| `Rings`: the wait for the firmware to finish waking is never left out | vendor | Linux skips it when it submits in atomic context |
+| `Rings`: no record for protected work, none in the user's memory, no counters saved | vendor | there are no secure contexts and no counters here; upstream has neither. The user's record needs an ABI with user space |
+| `Rings`: each record has room for on-chip memory | vendor | Linux leaves it out for the most urgent ring, which nobody interrupts |
 | The firmware's scheduler starts cold each time | vendor | Linux can record the start messages and replay them (warm boot), and ask for a soft reset. Both only save time |
 | All preemption records are allocated at the first start | vendor | Linux adds the part for on-chip memory when a second context appears |
 | `settle` believes the number in memory before the firmware's report | vendor | work that has ended is done, even if the firmware names it |
@@ -211,11 +241,11 @@ table in the SMMU's record is only a hint.
 | Check | Evidence |
 | --- | --- |
 | T1 | 29 unit and property tests in `src/` |
-| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `scheduler` 34, `random` 2, `audit` 4 |
-| T3 Kani | 11 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap, memory for the firmware is never smaller than asked, a doorbell names the ring of the context's priority, submissions fit a context's queue, counters of the firmware's are believed only up to the last number given out |
-| Linux tables | `oracle` 7, with `GPU_REF_DIR` set: static registers, protection, filter weights and bus, restore lists, every register number, and the scheduler's message, feature, memory and error numbers and message lengths, against the vendor's sources. They skip, and say so, without it |
+| T2 model | `ladder` 14, `recovery` 12, `hostile` 7, `hazards` 7, `scheduler` 34, `rings` 18, `random` 2, `audit` 4 |
+| T3 Kani | 12 harnesses: header parity (both packet types), user streams never privileged, protection spans, a full queue fits in the ring, an answer names one request, firmware ranges do not wrap, memory for the firmware is never smaller than asked, a doorbell names the ring of the context's priority, submissions fit a context's queue, counters of the firmware's are believed only up to the last number given out, the records of the rings lie apart and in their span |
+| Linux tables | `oracle` 8, with `GPU_REF_DIR` set: static registers, protection, filter weights and bus, restore lists, every register number, and the scheduler's message, feature, memory and error numbers and message lengths, and the packets for changing rings, against the vendor's sources. They skip, and say so, without it |
 | Surprise removal | in each mode, each register access of a path with work, a hang and its recovery ends in `Gone` |
-| Cancellation | every await of both ladders, of the way down and of recovery |
+| Cancellation | every await of the three ladders, of `drive`, of the way down and of recovery |
 | Control futures | `Send`, each under 2 KiB in a debug build |
 | Bench | `datapath` compiles; no timing is claimed |
 
@@ -224,7 +254,10 @@ those are silent and it had to choose: timing, what survives a collapse, how
 `CP_WAIT_TIMESTAMP` compares. The firmware's scheduler is the largest such
 choice: only its messages are known, so the model's order of dispatch, its
 moments of preemption, what it asks memory for and when it calls a stream too
-long are made up. A test that passes says nothing about these.
+long are made up. A test that passes says nothing about these. For `Rings` the
+registers, the head of a record and the packets are known; when the microcode
+leaves a ring, how long that takes and what it saves beyond the head are the
+model's.
 
 Each of these was taken out of the driver once, and at least one test failed:
 
@@ -264,12 +297,25 @@ Each of these was taken out of the driver once, and at least one test failed:
 | Fences: a context's queue holds all its waits at once | `room_for_waits` |
 | Fences: a number that others wait for is not given away | `a_number_is_not_used_again` |
 | Fences: a place used again starts empty; a wait takes its turn; a finished point is signalled at once | `a_place_that_was_somebody_elses` |
+| Rings: write pointer and table of the ring to come, in memory before the registers | `between_bins`, `a_hang_after_a_change`, `clean_path` |
+| Rings: the core is kept on during a change and let go after it | `a_drive_that_is_dropped`, `out_of_a_collapse` |
+| Rings: a dropped write is repeated; the firmware is given time to finish waking | `out_of_a_collapse` |
+| Rings: no write pointer for a ring that is not in the core; it follows after the change | `work_that_comes_during_a_change`, `out_of_a_collapse` |
+| Rings: only what was in the core can be at fault | `a_hang_after_a_change`, `a_page_fault_among_rings` |
+| Rings: a change has a limit, and is not taken for a hang of the ring before | `a_change_that_does_not_end`, `a_hang_before_a_change` |
+| Rings: records cleared, and the microcode told where they are, after each start | `records_of_an_earlier_life` |
+| Rings: each stores the table it is in; counters are cleared after a change | `a_table_that_a_ring_was_left_in`, `between_bins` |
+| Rings: a place to stop after each submission, for both threads | `between_submissions` |
+| Rings: a change is not over before the host has seen it | `a_stop_during_a_change` |
+| Rings and scheduler: on-chip memory is saved with the rest (`gen8_start()`) | `between_bins`, `preemption` |
+| Rings: no two submissions share a number for the watchdog | `numbers_for_the_watchdog` |
 | The same memory at later starts | `memory_for_the_firmware` and all that recover |
 
 Clearing the message interrupt could be left out unnoticed: the driver polls
 the queue anyway. Linux clears it, and so does this.
 So could the check that the wait the firmware asks about is still under way: a
-wait that is over gets the same answer, and it is true.
+wait that is over gets the same answer, and it is true. So could the note that a
+record has carried the write pointer: the driver would write it once more.
 
 ## First run on silicon
 
@@ -302,9 +348,11 @@ with `Features::collapse` off, and stop at the first failure. After each one:
   nobody reads it.
 * With firmware core 5.1.6 and later the GMU also takes the core's bus
   interrupts. The driver leaves them where older ones have them.
-* Preemption without the firmware's scheduler (`adreno_gen8_preempt.c`): with
-  `Queue` there is one ring and one priority, and a long job delays everyone
-  for up to a second.
+* With `Queue` there is one ring and one priority, and a long job delays
+  everyone for up to a second. `Rings` is for that.
+* `Rings`: the user's own record (`adreno_prepare_preib_preempt_scratch()`,
+  `SET_PSEUDO_NON_PRIV_SAVE_ADDR`), which streams of the vendor's user space may
+  want at level 1, and the performance counters of an interrupted ring.
 * Low-priority compute (LPAC) and ray tracing queues (AQE).
 * Secure contexts and protected content.
 * Counters for user space, crash dumps beyond `Capture`, coresight.
