@@ -116,6 +116,23 @@ fn permissions_and_destination_width() {
     );
     assert_eq!(cfg.grant(Vm::CameraPreview).permissions, RW);
     assert_eq!(preview.grant(Vm::CameraPreview).permissions, READ);
+    assert_eq!(Config::SM8850, preview);
+    // linux: include/linux/firmware/qcom/qcom_scm.h of SM8850.
+    for (vm, vmid) in [
+        (Vm::Tz, 0x01),
+        (Vm::ComputeDsp, 0x1e),
+        (Vm::Trusted, 0x2d),
+        (Vm::Oem, 0x31),
+        (Vm::Soccp, 0x3c),
+    ] {
+        assert_eq!(
+            preview.grant(vm),
+            Grant {
+                vmid,
+                permissions: RW
+            }
+        );
+    }
     assert_eq!(cfg.grant(Vm::Display).permissions, READ);
     assert_eq!(cfg.grant(Vm::Cdsp).permissions, RWX);
     let host = [cfg.grant(Vm::Host)];

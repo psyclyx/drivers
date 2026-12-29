@@ -8,6 +8,8 @@ use scm::memory::{
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vm {
+    /// Secure world.
+    Tz = 0x01,
     /// Host operating system.
     Host = HLOS,
     /// Secure touch.
@@ -40,6 +42,8 @@ pub enum Vm {
     Spss = 0x1a,
     /// Protected camera preview.
     CameraPreview = scm::memory::CP_CAMERA_PREVIEW,
+    /// Compute DSP.
+    ComputeDsp = 0x1e,
     /// Shared secure processor buffers.
     SpssShared = 0x22,
     /// Secure processor and host sharing.
@@ -50,6 +54,12 @@ pub enum Vm {
     Cdsp = 0x2a,
     /// Navigation subsystem.
     Navigation = scm::memory::NAV,
+    /// Trusted virtual machine.
+    Trusted = 0x2d,
+    /// Virtual machine of the phone maker.
+    Oem = 0x31,
+    /// SoC control processor.
+    Soccp = 0x3c,
 }
 impl Config {
     /// Linux permission profile for an authorized destination. Platforms
