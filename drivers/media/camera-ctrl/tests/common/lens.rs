@@ -37,7 +37,7 @@ pub(crate) fn model(chip: Chip) -> LensModel {
             lens.load(0x84, &[0xab, 0xcd]);
             lens.load(0x8e, &[0x12, 0x98, 0x56]);
         }
-        Chip::Sem1215s => lens.load(0x1008, &0x0123_4567_u32.to_le_bytes()),
+        Chip::Sem1215s | Chip::Sem1217s => lens.load(0x1008, &0x0123_4567_u32.to_le_bytes()),
         Chip::Lc898128 => {
             lens.load(0x8000, &[11, 12, 13, 14, 21, 22, 23, 24]);
             lens.load(0x8064, &[0xff, 0xff, 0xff, 0x80, 0, 0, 1, 2]);

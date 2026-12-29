@@ -18,6 +18,8 @@ selected implicitly.
   fields, direct positioning, bounded ramps, busy poll and park.
 - Split AK737x and SEM1215S focus control, SEM1215 application service
   and LC898128 stabilization, mode changes and servo release.
+- SEM1217S stabilization with gyro calibration, gains, Hall samples and
+  its application, for a module identified by the caller.
 - Chip IDs, page selection, mode preflight, geometry, CSI-2 payload rate,
   coarse integration, frame length, native gain fields, group hold,
   orientation, stream control and diagnostic patterns for supported chips.
@@ -45,6 +47,11 @@ The SEM1215 loader and servo gates follow Xiaomi
 [Sem1215.h](https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/b286e90108628643abec72c90deefbd1c17c4f94/techpack/camera/drivers/cam_sensor_module/cam_ois/Sem1215.h),
 [Sem1215.c](https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/b286e90108628643abec72c90deefbd1c17c4f94/techpack/camera/drivers/cam_sensor_module/cam_ois/Sem1215.c),
 [cam_ois_core.c](https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/b286e90108628643abec72c90deefbd1c17c4f94/techpack/camera/drivers/cam_sensor_module/cam_ois/cam_ois_core.c).
+The SEM1217S follows Oplus `SEM1217S/sem1217_fw.c` and `sem1217_fw.h`,
+`fw_download_interface.c` and `cam_ois_custom.c` in
+`camera_extension/cam_sensor_module/cam_ois`, and
+`OIS_READ_HALL_DATA_TO_UMD_SEM1217S` in `oplus_cam_ois.c`, all in the
+OnePlus SM8850 modules tree.
 For LC898128 the public OnePlus kernel documents word transfers in
 [fw_download_interface.c](https://raw.githubusercontent.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/38d50357db2728300a61b6f757f2d3a09651c155/vendor/qcom/opensource/camera-kernel/drivers/oplus/cam_sensor_module/cam_ois/onsemi_fw/fw_download_interface.c).
 The controller interface and startup fields appear in
@@ -257,6 +264,56 @@ Do not cancel an installation. `transferred` counts confirmed whole
 payload bytes. During an interrupted update `interrupted_update` stays
 set and further lens operations are inhibited. Recover the target
 externally and construct a new owner. No partial replay is attempted.
+
+### SEM1217S stabilizer
+
+`sem1217::Controller` drives the stabilizer of a telephoto module: servo
+on and off, gyro offsets and gains, Hall samples, flash and application.
+It shares the loader with `actuator::sem1215`. The application is 48 KiB
+instead of 32, registers are read a byte at a time, and the checksum is
+not read back, because the published driver never does so.
+
+**The part is not certain.** On the OnePlus 15 the only thing that names
+it is a line that is commented out, `ois,name="sem1217s"` on `ois_tele`
+in `infiniti-camera-sensor-mtp-T0.dtsi`. The live node says no more than
+`qcom,ois`. The main camera's node has `"bu63169";//??` in the same place
+and no source, so nothing here drives that one.
+
+**The chip has no published identity register.** Linux compares only the
+version of the application with its image, and so does this driver. Until
+that has matched, all servo and calibration calls fail and nothing is
+written. `start` with the expected version fails on any other. `start`
+without one reads the version and the two states, and leaves `install`
+as the only way on. `Application::parse` also wants the image to end in
+"1217", which is how the one published image ends.
+
+1. Apply `startup(io, servo)` through `power::Ports`: 1.8 V for I/O, then
+   2.8 to 3.0 V for the servos, each for 300 mA, then 30 ms. `shutdown`
+   is the way down.
+2. Construct the controller at `ADDRESS` (0x61) with 16-bit offsets and
+   8-bit values. The chip answers for focus and calibration memory too.
+   Serialize any other user of the address.
+3. Call `start`. To bring the application up to date, pass the caller's
+   image to `install`. No image is included. Its authenticity, the
+   decision to write it and steady power are the caller's. After an
+   interrupted installation the owner refuses everything: cut the power
+   and begin again with a new one.
+4. `enable(Servo::Correct(Mode::STILL))` starts correction. Still is the
+   only mode the source names. `Mode::from_raw` takes one the caller
+   knows. `samples` returns up to ten Hall positions, the oldest first,
+   and their age at the end of the transfer.
+5. `calibrate` measures the gyro offsets with the servo off and the
+   phone at rest. `set_gains` needs the servo on. `store` writes both to
+   flash, replacing the factory's values. Linux always stores right
+   after calibrating. Here it is a separate call.
+6. `stop` waits for a calibration or a flash write still in progress and
+   switches the servo off. Retry it until it succeeds before removing
+   power, also after an error or a dropped future.
+
+Linux only writes the off command. This driver also waits for the ready
+state, and for the running state after enabling correction. Both states
+are named in `IsOISReady`. The `enable` wait is the one to look at first
+if a real module times out.
 
 ## SPI range readout
 
@@ -531,6 +588,7 @@ remembers any hold and uncleared one-shot controls for recovery.
 | CCI sequencer | T2 | Six tests cover all write-only profiles, line routing, capacity, sub-microsecond holds, byte NACKs, timeout, cancellation and recovery |
 | Optics fields | T3 | Two generated tests and five Kani harnesses for split positions, loader payloads and checksums, DSP startup fields and modes |
 | Optics commands | T2 | Fifteen tests covering AF, acknowledgements, shared service access, install framing, faults and cancellation |
+| SEM1217S | T2 | Twenty tests: refusal of an unidentified chip, boot, servo, cancellation, calibration, flash, gains, samples, installation and its failures. Two of them are generated tests, for the samples against the published conversion and for the gains. Two Kani harnesses cover every sample buffer and every gain. Removal is swept over all 1111 CCI accesses of a session, and at 163 points of the 18057 of an installation |
 | Sensor fields | T3 | Eleven generated tests and fifteen Kani harnesses for geometry, reset and frame timing, shifts, paired readout margins, pre-shutter, gains, bank controls, defect alignment and crop offsets |
 | Sensor control | T2 | Forty-eight scenarios covering all profiles, reciprocal gain codes, complete receiver windows, cold and resumed reset timing, stream recovery, diagnostics, packed image data, shifted and staggered requests, live transitions and interrupted holds |
 | Ranging fields | T3 | Four Kani proofs and two properties cover identity, readiness, result sizes, compact decoding, motion, target status, byte lanes and split reads |
@@ -549,6 +607,8 @@ readback use 1216 and 2232 B. Staggered configure and update use
 2376 and 2512 B. A hardware-sequenced update uses 2224 B. Live extension, switching and confirmation use
 1856, 2264 and 2328 B. SEM1215S start, set, stop and install use 1744, 1320, 1472
 and 1608 B. LC898128 start, apply and stop use 1416, 1416 and 1424 B.
+SEM1217S start, enable, calibrate, set gains, samples, install and stop
+use 1432, 1664, 1720, 1192, 1112, 2248 and 1656 B.
 With a USI SPI host and the same stubs, VL53L8 start, read and stop use
 1208, 1072 and 1232 B.
 
@@ -600,6 +660,10 @@ lens timing is sufficient. The sparse model decodes bus framing, register
 bytes and FIFO accesses. The sensor model also decodes banked register
 state, latches and generated rows. Real settling time, optics, exposure
 latency and calibration contents require independent validation.
+For the SEM1217S the source shows no focus position register, no mode
+other than still, and neither the meaning of the Hall and offset units nor
+the status after centering. The factory's rewrite of the calibration
+memory at 0xc000 is left out. The driver has only run against its model.
 The SEM1215 OIS profile selection, proprietary calibration formats and
 LC898128 firmware download remain external. VL53L8 readout requires
 caller-confirmed ULD compatibility. Firmware loading, ranging setup

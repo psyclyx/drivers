@@ -6,6 +6,7 @@ use super::{Actuator, CONTROL, Motor};
 use crate::{
     Bus, Config, Fault, Gate, Identity, Invalid, Poll, Register, Result, State, Unsupported, Width,
     Write,
+    sem::{AF_CONTROL, AF_STATUS},
 };
 use core::time::Duration;
 use hw::{
@@ -75,9 +76,6 @@ pub(super) enum Drive {
     Ak737x,
     Sem1215s(Bound),
 }
-
-pub(crate) const AF_CONTROL: Register = Register::new(0x200, Width::U8);
-pub(crate) const AF_STATUS: Register = Register::new(0x201, Width::U8);
 
 impl Drive {
     /// `write.reg` is the first byte's address for split formats.

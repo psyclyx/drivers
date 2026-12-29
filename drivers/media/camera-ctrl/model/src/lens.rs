@@ -14,6 +14,8 @@ pub enum Chip {
     Ak737x,
     /// Focus, shared servo gates and application loader.
     Sem1215s,
+    /// Stabilizer, calibration, samples and a larger application.
+    Sem1217s,
     /// Optical stabilization DSP.
     Lc898128,
 }
@@ -55,6 +57,9 @@ pub enum Fault {
     Version,
     /// Override the DSP ROM state readback.
     Rom(u8),
+    /// Raise these error bits when the next calibration or flash
+    /// write of an SEM1217S ends.
+    Job(u16),
 }
 
 #[derive(Default)]
@@ -90,6 +95,10 @@ pub struct LensModel {
     commands: Vec<(u32, u32)>,
     selector: u32,
     rom: u8,
+    offsets: [u16; 2],
+    error: u16,
+    gains: [[u8; 4]; 2],
+    flash: Vec<[u8; 12]>,
     violations: usize,
 }
 
@@ -108,7 +117,7 @@ impl LensModel {
         });
         match cfg.chip {
             Chip::Ak737x => bus.load(2, &[0x40]),
-            Chip::Sem1215s => {
+            Chip::Sem1215s | Chip::Sem1217s => {
                 bus.load(1, &[1]);
                 bus.load(0x201, &[1]);
             }
@@ -128,6 +137,10 @@ impl LensModel {
             commands: Vec::new(),
             selector: 0,
             rom: 0x0a,
+            offsets: [0; 2],
+            error: 0,
+            gains: [[0; 4]; 2],
+            flash: Vec::new(),
             violations: 0,
         }
     }
@@ -185,23 +198,63 @@ impl LensModel {
             Fault::Checksum => self.app.bad_sum = true,
             Fault::Version => self.app.old_version = true,
             Fault::Rom(code) => self.rom = code,
+            Fault::Job(bits) => self.error = bits,
         }
     }
 
     fn busy(&mut self, addr: u32, ready: u8) {
+        self.pend(addr, if addr == 0xf100 { 0x81 } else { 0 }, ready);
+    }
+    fn pend(&mut self, addr: u32, busy: u8, ready: u8) {
         let count = if core::mem::take(&mut self.stuck) {
             None
         } else {
             Some(self.cfg.busy_reads)
         };
         self.pending = Some(Pending { addr, ready, count });
-        self.bus
-            .load(addr, &[if addr == 0xf100 { 0x81 } else { 0 }]);
+        self.bus.load(addr, &[busy]);
     }
     /// Release a pending or stuck status transition.
     pub fn complete(&mut self) {
         if let Some(p) = self.pending.take() {
             self.bus.load(p.addr, &[p.ready]);
+            if matches!(p.addr, 0x300 | 0x600) {
+                self.finish(p.addr);
+            }
+        }
+    }
+    fn finish(&mut self, job: u32) {
+        let error = core::mem::take(&mut self.error);
+        self.bus.load(4, &error.to_le_bytes());
+        if job == 0x600 && error & 0x300 == 0 {
+            let [x, y] = self.offsets.map(u16::to_le_bytes);
+            self.bus.load(0x604, &[x[0], x[1], y[0], y[1]]);
+        }
+        if job == 0x300 && error & 0x40 == 0 {
+            let stored = core::array::from_fn(|i| self.bus.byte(0x604 + i as u32));
+            self.flash.push(stored);
+        }
+    }
+    /// Offsets which the next gyro calibration of an SEM1217S finds.
+    pub const fn drift(&mut self, offsets: [u16; 2]) {
+        self.offsets = offsets;
+    }
+    /// Offsets and gains, 0x604 on, at each completed flash write.
+    #[must_use]
+    pub fn flash(&self) -> &[[u8; 12]] {
+        &self.flash
+    }
+    /// Gains in use, in register order. A write to their registers
+    /// does nothing until it is latched.
+    #[must_use]
+    pub const fn gains(&self) -> [[u8; 4]; 2] {
+        self.gains
+    }
+
+    const fn application_bytes(&self) -> usize {
+        match self.cfg.chip {
+            Chip::Sem1217s => 48 * 1024,
+            _ => 32 * 1024,
         }
     }
 
@@ -242,14 +295,16 @@ impl LensModel {
     }
 
     fn program(&mut self, payload: &[u8]) {
+        let size = self.application_bytes();
         let a = &mut self.app;
-        if payload.len() != a.length || a.bytes.len() + payload.len() > 32 * 1024 {
+        if payload.len() != a.length || a.bytes.len() + payload.len() > size {
             self.violations += 1;
             return;
         }
         a.bytes.extend_from_slice(payload);
     }
     fn verify(&mut self, low: u8, high: u8) {
+        let size = self.application_bytes();
         let a = &mut self.app;
         let sum: u32 = a
             .bytes
@@ -260,14 +315,41 @@ impl LensModel {
             .sum();
         let check = sum as u16;
         a.verified =
-            a.bytes.len() == 32 * 1024 && check == u16::from_le_bytes([low, high]) && a.status == 0;
+            a.bytes.len() == size && check == u16::from_le_bytes([low, high]) && a.status == 0;
         let status = if a.verified { 0 } else { a.status.max(1) };
         self.bus.load(0x1001, &[status]);
         self.bus
             .load(0x1002, &(check ^ u16::from(a.bad_sum)).to_le_bytes());
     }
 
+    /// What the SEM1217S adds. False for the shared registers.
+    fn stabilizer(&mut self, addr: u32, payload: &[u8]) -> bool {
+        let status = self.bus.byte(1);
+        if self
+            .pending
+            .is_some_and(|p| matches!(p.addr, 0x300 | 0x600))
+        {
+            self.violations += 1;
+        }
+        match (addr, payload) {
+            (0, [1 | 3]) if status == 1 => self.busy(1, 2),
+            (2, [_]) if status == 1 => {}
+            (0x300 | 0x600, [1]) if status == 1 => self.pend(addr, 1, 0),
+            (0x608..=0x60f, [_]) if status == 2 => {}
+            (0x600, [latch @ (2 | 4)]) if status == 2 => {
+                let axis = usize::from(latch / 4);
+                let at = 0x608 + 4 * axis as u32;
+                self.gains[axis] = core::array::from_fn(|i| self.bus.byte(at + i as u32));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn sem(&mut self, addr: u32, payload: &[u8]) {
+        if self.cfg.chip == Chip::Sem1217s && self.stabilizer(addr, payload) {
+            return;
+        }
         match (addr, payload) {
             (0, [0]) => self.busy(1, 1),
             (0x200, [n @ 0..=1]) => {
@@ -289,7 +371,11 @@ impl LensModel {
             (0x1002, [low, high]) => self.verify(*low, *high),
             (0x1000, [0x80]) if self.app.verified => {
                 if !self.app.old_version {
-                    self.bus.load(0x1008, &self.app.bytes[0x7ff4..0x7ff8]);
+                    let at = self.application_bytes() - 12;
+                    self.bus.load(0x1008, &self.app.bytes[at..at + 4]);
+                }
+                if self.cfg.chip == Chip::Sem1217s {
+                    self.busy(1, 1);
                 }
             }
             _ => self.violations += 1,
@@ -329,7 +415,7 @@ impl LensModel {
                 (2, [0 | 0x40 | 0x20]) | (0x99, [0xc0]) => {}
                 _ => self.violations += 1,
             },
-            Chip::Sem1215s => self.sem(addr, &payload),
+            Chip::Sem1215s | Chip::Sem1217s => self.sem(addr, &payload),
             Chip::Lc898128 => self.dsp(addr, &payload),
         }
     }

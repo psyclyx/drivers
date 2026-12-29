@@ -15,6 +15,7 @@
 //! [`vl53l8`] identifies SPI range sensors and reads ULD result frames.
 //! [`lc898128`] controls the optical stabilization DSP. The exclusive
 //! [`actuator::sem1215`] service accepts caller-supplied application data.
+//! [`sem1217`] runs a stabilizer of the same family on its own.
 //!
 //! ## Who owns what
 //!
@@ -48,6 +49,7 @@
 //! | read | [`Controller::read_pages`] | cam_eeprom_read_memory |
 //! | focus | [`Actuator::move_to`] | cam_actuator_apply_settings |
 //! | stabilize | [`lc898128::Controller::apply`] | OisEna, RtnCen, SetRecPreview |
+//! | calibrate | [`sem1217::Controller::calibrate`] | SEM1217S_Gyro_offset_cal |
 //! | range | [`vl53l8::Controller::read`] | lwis_spi_read, vl53l8cx_get_ranging_data |
 //! | stop | [`Controller::stop`] | stream-off and release |
 //!
@@ -76,6 +78,8 @@ pub mod lc898128;
 pub mod power;
 #[cfg(kani)]
 mod proofs;
+mod sem;
+pub mod sem1217;
 pub mod sensor;
 pub mod transport;
 pub mod vl53l8;
