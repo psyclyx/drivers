@@ -59,3 +59,9 @@ page and endpoint encoding. No measurements.
 
 Firmware discovery, clock policy, device grouping and the allocation
 of transport slots belong above this layer. No hardware execution.
+
+`Path` and `Timing` cannot express the flow control of the
+[SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850)
+(`drivers/soundwire/swr-mstr-ctrl.c`, DPn 0xC4, 0xCC and 0xD4) for a stream
+whose rate is not the port's. The base clock and scale registers for
+devices with a class are left out. No device on the OnePlus 15 uses them.
