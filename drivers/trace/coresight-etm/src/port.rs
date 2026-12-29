@@ -128,10 +128,7 @@ impl<M: Mmio, B: Barrier + ?Sized> Window for coresight::Access<'_, M, B> {
     }
 }
 fn claim_error(e: impl BusError) -> coresight::Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => coresight::Error::Gone,
-        k => coresight::Fault::Transport(k).into(),
-    }
+    coresight::Error::from_bus(e, coresight::Fault::Transport)
 }
 struct Tags<'a, S>(&'a S);
 impl<S: TraceSync> ClaimPort for Tags<'_, S> {

@@ -5,7 +5,7 @@
 //! qcom-ngd-ctrl.c qcom_slim_ngd_post_rx_msgq uses whole message buffers.
 use crate::{Error, Fault, Frame, Identity, Invalid, Pipes, Result, Unsupported, regs, wire};
 use dma::bam::{self, Descriptor, Engine, Flags, Pipe};
-use hw::{Barrier, DmaBuffer, Fence, Hal, Kind, Mmio, Segment, error::BusError};
+use hw::{Barrier, DmaBuffer, Fence, Hal, Mmio, Segment, error::BusError};
 use slimbus::{Access, Logical, Space};
 
 /// Message transport. The caller must not use a transport separately
@@ -147,10 +147,7 @@ pub struct Queues<E, D> {
     ready: bool,
 }
 fn dma_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Dma(k).into(),
-    }
+    Error::from_bus(e, Fault::Dma)
 }
 fn end(buf: &impl DmaBuffer, n: usize) -> Result<u64> {
     if buf.len() < n || !buf.bus_addr().is_aligned(4) {

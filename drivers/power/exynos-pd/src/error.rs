@@ -52,8 +52,5 @@ hw::errors! {
     }
 }
 pub(crate) fn access(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Fault::Transport(kind).into(),
-    }
+    Error::from_bus(e, Fault::Transport)
 }

@@ -8,7 +8,7 @@
 //! `ufshcd_crypto_qti_keyslot_program` and `cqhci_crypto_qti_keyslot_program`.
 use crate::{Binding, Context, Error, Fault, Invalid, Profile, Result, size_mask};
 use core::future::Future;
-use hw::{Hal, Kind, error::BusError};
+use hw::{Hal, error::BusError};
 
 /// Firmware or hardware key provider associated with a single ICE bank.
 pub trait Manager {
@@ -172,10 +172,7 @@ impl Slots {
 }
 
 fn provider(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        kind => Fault::Manager(kind).into(),
-    }
+    Error::from_bus(e, Fault::Manager)
 }
 
 #[cfg(kani)]

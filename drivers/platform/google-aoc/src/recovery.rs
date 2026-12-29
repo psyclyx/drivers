@@ -84,11 +84,7 @@ pub(crate) struct Progress {
 
 type Platform<T> = core::result::Result<T, Kind>;
 fn platform(error: Kind) -> Error {
-    if error == Kind::Gone {
-        Error::Gone
-    } else {
-        Error::Device(Fault::Bus(error))
-    }
+    Error::from_bus(error, Fault::Bus)
 }
 fn control(pcu: &impl Mmio) -> Result<u32> {
     Error::live(pcu.read(WATCHDOG_CONTROL))

@@ -97,8 +97,5 @@ hw::errors! {
 }
 
 fn adapter(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        other => Fault::Adapter(other).into(),
-    }
+    Error::from_bus(e, Fault::Adapter)
 }

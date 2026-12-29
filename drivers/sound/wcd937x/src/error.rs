@@ -71,8 +71,5 @@ pub(crate) const STATE: Error = Error::Invalid(Invalid::State);
 pub(crate) const BUSY: Error = Error::Invalid(Invalid::Busy);
 pub(crate) const ROUTE: Error = Error::Invalid(Invalid::Route);
 pub(crate) fn bus(e: impl soundwire::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Bus(k)),
-    }
+    Error::from_bus(e, Fault::Bus)
 }

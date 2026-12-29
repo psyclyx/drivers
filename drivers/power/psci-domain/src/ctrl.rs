@@ -6,7 +6,7 @@ use crate::{
     table::{MAX_DOMAINS, TOPOLOGY, power},
 };
 use cpuidle::{Limits, Tracker, Vote};
-use hw::{Diag, Instant, error::BusError, lifecycle::enter};
+use hw::{Diag, Instant, lifecycle::enter};
 use smccc::{
     Monitor,
     psci::{Entry, Format, Kind, PowerState, Suspend},
@@ -78,10 +78,7 @@ impl Plan {
             }
             Some(state) => provider
                 .suspend(m, state, entry)
-                .map_err(|e| match e.bus_kind() {
-                    hw::Kind::Gone => crate::Error::Gone,
-                    kind => Fault::Refused(kind).into(),
-                }),
+                .map_err(|e| crate::Error::from_bus(e, Fault::Refused)),
         }
     }
 }

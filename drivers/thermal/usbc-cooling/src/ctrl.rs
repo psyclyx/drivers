@@ -5,7 +5,7 @@ use crate::{
     timing::{deadline, sample},
 };
 use charger::{Gate, GateMode};
-use hw::{Clock, Diag, Instant, Kind, Sleep, error::BusError, lifecycle::enter};
+use hw::{Clock, Diag, Instant, Sleep, error::BusError, lifecycle::enter};
 
 /// Verified physical state handed over by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,10 +51,7 @@ pub struct Update {
     pub resumed: Option<Stats>,
 }
 fn fault(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Gate(k).into(),
-    }
+    Error::from_bus(e, Fault::Gate)
 }
 /// Per-connector alarm state. Instants at boot, including zero, are valid.
 #[must_use]

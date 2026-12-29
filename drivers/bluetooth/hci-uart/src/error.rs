@@ -94,10 +94,7 @@ hw::errors! {
 }
 
 pub(crate) fn serial(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        other => Fault::Serial(other).into(),
-    }
+    Error::from_bus(e, Fault::Serial)
 }
 pub(crate) fn gpio(e: impl BusError) -> Error {
     match e.bus_kind() {

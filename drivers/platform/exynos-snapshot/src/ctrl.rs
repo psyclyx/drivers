@@ -7,17 +7,14 @@ use crate::{
     quick,
     wire::{self as w, Span},
 };
-use hw::{Barrier, Diag, DmaBuffer, Fence, Kind, dma::View, error::BusError, lifecycle::enter};
+use hw::{Barrier, Diag, DmaBuffer, Fence, dma::View, lifecycle::enter};
 use smccc::{Monitor, Registers};
 
 fn monitor_status(h: &(impl Barrier + ?Sized), m: &mut impl Monitor, r: Registers) -> Result<u64> {
     h.fence(Fence::DmaWrite);
     let result = m.invoke(r);
     h.fence(Fence::Full);
-    let response = result.map_err(|e| match e.bus_kind() {
-        Kind::Gone => crate::Error::Gone,
-        k => Fault::Transport(k).into(),
-    })?;
+    let response = result.map_err(|e| crate::Error::from_bus(e, Fault::Transport))?;
     Ok(response[0])
 }
 

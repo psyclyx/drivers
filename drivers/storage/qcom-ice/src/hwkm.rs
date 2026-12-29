@@ -13,7 +13,7 @@
 
 use crate::{Binding, Error, Fault, Profile, Result, Unsupported, Version, keys, read, regs as r};
 use core::future::Future;
-use hw::{Barrier, Fence, Hal, Kind, Mmio, error::BusError};
+use hw::{Barrier, Fence, Hal, Mmio, error::BusError};
 
 /// The key manager's register generation, chosen by the ICE version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,10 +193,7 @@ impl<M: Mmio, F> Slots<M, F> {
 }
 
 fn firmware(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        kind => Fault::Manager(kind).into(),
-    }
+    Error::from_bus(e, Fault::Manager)
 }
 
 impl<M: Mmio, F: Firmware> keys::Manager for Slots<M, F> {

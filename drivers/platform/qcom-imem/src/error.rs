@@ -23,10 +23,7 @@ hw::errors! {
     }
 }
 pub(crate) fn monitor(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Monitor(k).into(),
-    }
+    Error::from_bus(e, Fault::Monitor)
 }
 /// Read a word that is never all ones.
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {

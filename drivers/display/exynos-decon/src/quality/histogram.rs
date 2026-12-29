@@ -8,7 +8,7 @@ use crate::{
         DQE_HIST_START, DQE_HIST_THRESH, DQE_HIST_WEIGHT_0, DQE_HIST_WEIGHT_1,
     },
 };
-use hw::{Barrier, BusAddr, DmaBuffer, Fence, Kind, Mmio, Reg, error::BusError};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio, Reg};
 use scanout::Rect;
 use smccc::{Function, Monitor};
 
@@ -166,10 +166,7 @@ impl<F: Monitor> Secure<F> {
         let reply = self
             .monitor
             .invoke(frame)
-            .map_err(|error| match error.bus_kind() {
-                Kind::Gone => Error::Gone,
-                kind => Error::Device(Fault::Transport(kind)),
-            })?;
+            .map_err(|error| Error::from_bus(error, Fault::Transport))?;
         Ok(reply[0] as u32)
     }
 }

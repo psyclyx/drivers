@@ -10,7 +10,7 @@ use crate::{
     },
     regs::{read, vm},
 };
-use hw::{DmaBuffer, Kind, Mmio, error::BusError};
+use hw::{DmaBuffer, Mmio};
 use iommu::{Access, Reason};
 use smccc::{Function, Monitor};
 
@@ -185,10 +185,7 @@ impl Secure {
         let f = Function::parse(function).ok_or(Error::Invalid(Invalid::Window))?;
         let r = m
             .invoke(f.frame([u64::from(addr), u64::from(value), 0, 0, 0, 0, 0]))
-            .map_err(|e| match e.bus_kind() {
-                Kind::Gone => Error::Gone,
-                k => Error::Device(Fault::Conduit(k)),
-            })?;
+            .map_err(|e| Error::from_bus(e, Fault::Conduit))?;
         let code = r[0] as u32;
         if code >> 16 == 0xdead || code == u32::MAX {
             return Err(Fault::Secure(code).into());

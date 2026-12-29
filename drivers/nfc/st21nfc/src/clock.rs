@@ -59,11 +59,7 @@ pub struct Pad {
     route: Route,
 }
 fn fault(kind: Kind) -> Error {
-    if kind == Kind::Gone {
-        Error::Gone
-    } else {
-        Fault::Clock(kind).into()
-    }
+    Error::from_bus(kind, Fault::Clock)
 }
 impl Pad {
     /// Supply a byte offset in the shared PMU register bank.

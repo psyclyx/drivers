@@ -341,8 +341,5 @@ pub const fn is_query_unsupported(e: &Error) -> bool {
 
 /// Preserve surprise removal across key-provider and monitor boundaries.
 pub(crate) fn key_service(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Fault::KeyService(kind).into(),
-    }
+    Error::from_bus(e, Fault::KeyService)
 }

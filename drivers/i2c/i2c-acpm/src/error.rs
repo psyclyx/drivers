@@ -32,8 +32,5 @@ impl i2c::FaultKind for Fault {
     }
 }
 pub(crate) fn bus(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    Error::from_bus(e, Fault::Transport)
 }

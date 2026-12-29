@@ -4,10 +4,7 @@ use core::time::Duration;
 use hw::{Diag, Sleep, wait::Delay};
 use spmi::{Peripheral, Spmi};
 pub(crate) fn adc(e: impl hw::error::BusError) -> crate::Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => crate::Error::Gone,
-        k => Fault::Adc(k).into(),
-    }
+    crate::Error::from_bus(e, Fault::Adc)
 }
 pub(crate) async fn expect<B: Spmi + ?Sized, H: Sleep + Diag + ?Sized>(
     b: &mut B,

@@ -95,8 +95,5 @@ pub(crate) fn i2c(e: impl i2c::BusError) -> Error {
     }
 }
 pub(crate) fn spi(e: impl spi::BusError) -> Error {
-    match e.bus_kind() {
-        hw::error::Kind::Gone => Error::Gone,
-        k => Fault::Spi(k).into(),
-    }
+    Error::from_bus(e, Fault::Spi)
 }

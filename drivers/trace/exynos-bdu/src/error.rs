@@ -26,8 +26,5 @@ hw::errors! {
     }
 }
 pub(crate) fn bus(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Selector(k).into(),
-    }
+    Error::from_bus(e, Fault::Selector)
 }

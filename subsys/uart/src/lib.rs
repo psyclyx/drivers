@@ -158,10 +158,7 @@ impl<P: Uart + ?Sized> Uart for &mut P {
 }
 
 fn port(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        other => Fault::Port(other).into(),
-    }
+    Error::from_bus(e, Fault::Port)
 }
 
 /// Wait for the shift register and FIFO to empty.

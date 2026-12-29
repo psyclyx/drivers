@@ -1,7 +1,7 @@
 //! Object interface of the trusted application `hdcp2p2`.
 use crate::{Error, Fault, Result};
 use core::future::Future;
-use hw::{Diag, Kind, Sleep, error::BusError};
+use hw::{Diag, Sleep, error::BusError};
 
 /// Methods of the application object, without key provisioning.
 /// linux: hdcp2p2.h.
@@ -83,10 +83,7 @@ pub(crate) async fn call(
     let reply = app
         .invoke(h, method, input, output)
         .await
-        .map_err(|e| match e.bus_kind() {
-            Kind::Gone => Error::Gone,
-            kind => Fault::Transport(kind).into(),
-        })?;
+        .map_err(|e| Error::from_bus(e, Fault::Transport))?;
     if reply.status != 0 {
         let status = reply.status;
         return Err(Fault::Status { method, status }.into());

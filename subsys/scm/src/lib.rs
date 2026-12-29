@@ -225,10 +225,7 @@ pub async fn invoke<S: Scm + ?Sized, H: Hal + ?Sized>(
 }
 /// The vocabulary for a call the monitor did not complete.
 pub(crate) fn transport(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    Error::from_bus(e, Fault::Transport)
 }
 /// Query a firmware operation.
 pub async fn available<S: Scm + ?Sized, H: Hal + ?Sized>(

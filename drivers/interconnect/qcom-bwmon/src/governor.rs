@@ -1,7 +1,7 @@
 //! Adaptive wake thresholds and the sustained/instantaneous devfreq vote.
 //! Linux drivers/devfreq/governor_bw_hwmon.c get_bw_and_set_irq.
 use crate::{Config, Error, Fault, Invalid, Result, Zones};
-use hw::{Diag, Sleep, error::BusError};
+use hw::{Diag, Sleep};
 use interconnect::{Bandwidth, OperatingPoints, Path, Vote};
 const MIN_MBPS: u32 = 500;
 const HIST_PEAK_TOL: u16 = 60;
@@ -348,10 +348,7 @@ impl<'a> Governor<'a> {
         if let Some(vote) = self.pending {
             path.request(b, h, vote)
                 .await
-                .map_err(|e| match e.bus_kind() {
-                    hw::Kind::Gone => Error::Gone,
-                    k => Error::Device(Fault::Path(k)),
-                })?;
+                .map_err(|e| Error::from_bus(e, Fault::Path))?;
             self.pending = None;
         }
         Ok(())

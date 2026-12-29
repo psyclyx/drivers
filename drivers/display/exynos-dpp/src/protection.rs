@@ -5,7 +5,7 @@ use crate::{
     Channel, Controller, Error, Fault, Invalid, Result, State, Unsupported, read,
     regs::{IDMA_OP_STATUS, RDMA_ENABLE, RDMA_MST_SECURITY},
 };
-use hw::{Kind, Mmio, error::BusError};
+use hw::Mmio;
 /// Media protection request. linux: exynos-smc.h SMC_PROTECTION_SET.
 pub use smccc::exynos::media::SET;
 use smccc::{Monitor, exynos::media::Resource};
@@ -98,10 +98,9 @@ impl Protection {
         self.uncertain |= bit;
         dpp.unresolved = true;
         let request = Resource::Engine(id).frame(enable);
-        let reply = monitor.invoke(request).map_err(|e| match e.bus_kind() {
-            Kind::Gone => Error::Gone,
-            k => Error::Device(Fault::Transport(k)),
-        })?;
+        let reply = monitor
+            .invoke(request)
+            .map_err(|e| Error::from_bus(e, Fault::Transport))?;
         let status = reply[0] as u32;
         let raw = read(&dpp.regs.dma, RDMA_MST_SECURITY)?;
         let protected = raw & NONSECURE == 0;

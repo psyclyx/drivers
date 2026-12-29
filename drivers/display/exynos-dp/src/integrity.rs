@@ -8,7 +8,7 @@ use crate::{
     ctrl::{change, data, read},
     regs as r,
 };
-use hw::{Mmio, Reg, error::BusError};
+use hw::{Mmio, Reg};
 
 /// Cipher selected by the authentication owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,10 +76,10 @@ impl<'a, S: smccc::Monitor + ?Sized> Protected<'a, S> {
             0,
             0,
         ]);
-        let reply = self.monitor.invoke(regs).map_err(|e| match e.bus_kind() {
-            hw::Kind::Gone => Error::Gone,
-            k => Fault::Conduit(k).into(),
-        })?;
+        let reply = self
+            .monitor
+            .invoke(regs)
+            .map_err(|e| Error::from_bus(e, Fault::Conduit))?;
         if CRC.width().word(reply[0]) != 0 {
             return Err(Fault::Monitor.into());
         }

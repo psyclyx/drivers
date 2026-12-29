@@ -5,7 +5,7 @@
 //! four reserved bytes and a CRC-8 over the preceding 22 bytes. MDLV
 //! is separate. The caller associates both cells with a specific pack.
 use crate::{Error, Fault, Invalid, Result, gauge::Learned};
-use hw::{Diag, Kind, Sleep, error::BusError};
+use hw::{Diag, Sleep, error::BusError};
 use nvmem::{Reader, Writer};
 
 mod cycles;
@@ -91,10 +91,7 @@ pub struct Pack {
     pub design: u16,
 }
 pub(crate) fn storage(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        kind => Fault::Storage(kind).into(),
-    }
+    Error::from_bus(e, Fault::Storage)
 }
 impl Slot {
     /// Supply non-overlapping MDLV and GMSR byte offsets.
