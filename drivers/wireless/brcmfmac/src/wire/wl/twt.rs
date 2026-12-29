@@ -65,16 +65,20 @@ pub struct Capabilities {
     pub peer: Features,
 }
 fn record(data: &[u8], version: u16, size: usize) -> Result<()> {
+    if whole(data, version, size) {
+        Ok(())
+    } else {
+        Err(Invalid::Event.into())
+    }
+}
+fn whole(data: &[u8], version: u16, size: usize) -> bool {
     if data.len() < size || data.u16_at(0) != version {
-        return Err(Invalid::Event.into());
+        return false;
     }
     let declared = usize::from(data.u16_at(2));
     // Require the complete known record. Query replies in this family
     // may count or omit the four-byte version and length prefix.
-    if declared != size && declared + 4 != size {
-        return Err(Invalid::Event.into());
-    }
-    Ok(())
+    declared == size || declared + 4 == size
 }
 impl Capabilities {
     /// Decode a `WL_TWT_CMD_CAP` v1 response.
@@ -366,20 +370,22 @@ impl<'a> Stats<'a> {
     /// Validate all records before exposing the first. Statistics
     /// queries target one configuration ID.
     pub fn parse(data: &'a [u8], session: Id) -> Result<Self> {
+        let records = Self::records(data, session).ok_or(Invalid::Event)?;
+        Ok(Self(records))
+    }
+    fn records(data: &'a [u8], session: Id) -> Option<&'a [u8]> {
         if data.len() < 8 || data.u32_at(4) > SCHEDULES as u32 {
-            return Err(Invalid::Event.into());
+            return None;
         }
         let bytes = 8 + data.u32_at(4) as usize * RECORD;
-        record(data, 2, bytes)?;
-        let records = &data[8..bytes];
-        for item in records.as_chunks::<RECORD>().0 {
-            record(item, 2, RECORD)?;
-            if item[12] != session.raw() {
-                return Err(Invalid::Event.into());
-            }
-            link(item[13])?;
+        if !whole(data, 2, bytes) {
+            return None;
         }
-        Ok(Self(records))
+        let records = &data[8..bytes];
+        let valid =
+            |r: &[u8; RECORD]| whole(r, 2, RECORD) && r[12] == session.raw() && link(r[13]).is_ok();
+        let all = records.as_chunks::<RECORD>().0.iter().all(valid);
+        all.then_some(records)
     }
 }
 impl Iterator for Stats<'_> {
