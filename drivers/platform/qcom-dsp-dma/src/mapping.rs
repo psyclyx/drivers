@@ -27,6 +27,12 @@ impl Window {
     pub fn fastrpc(base: u32, bytes: u64, sid: u32) -> Result<Self> {
         Self::audio(base, bytes, sid, 0xf)
     }
+    /// FastRPC on chips with `qcom,dsp-iova-format`, such as SM8850: the
+    /// number of the context bank is at bit 56, not at bit 32.
+    /// linux: SID_POS_IN_IOVA in dsp/fastrpc_shared.h
+    pub fn fastrpc_wide(base: u32, bytes: u64, bank: u8) -> Result<Self> {
+        Self::audio(base, bytes, u32::from(bank) << 24, u32::MAX)
+    }
     /// High word carried in firmware addresses.
     pub const fn tag(self) -> u32 {
         self.tag

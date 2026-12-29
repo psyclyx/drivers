@@ -5,7 +5,13 @@ references include
 [msm_audio_ion.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/dsp/msm_audio_ion.c)
 for stream tags, shared buffers and IOVA placement, and
 [adsprpc.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/char/adsprpc.c)
-for context-bank tags and shared argument pages.
+for context-bank tags and shared argument pages. For the OnePlus 15
+(SM8850) they were compared with `audio-kernel/dsp/msm_audio_ion.c` and
+`dsp-kernel/dsp/fastrpc.c`. The audio tag is the same. The device tree of
+the phone keeps the IOVAs below `0x18000000` for others
+(`audio_cnss_resv_region`), so its aperture starts above. FastRPC has the
+bank at bit 56: use `Window::fastrpc_wide`, or `Port::iova` with
+`Space::Wide`. Some of its banks take 34 bits (`ubs`), but all IOVAs here have 32.
 
 ## Integration
 
@@ -52,7 +58,7 @@ channel requires platform recovery.
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Address and page bounds | T3 | Five Kani checks, interval properties and wire differential against FastRPC and Linux tag rules |
+| Address and page bounds | T3 | Six Kani checks, interval properties and wire differential against FastRPC and Linux tag rules |
 | Mapping and retirement | T2 | Separate page-table and device views, disjoint scatter pages, simultaneous loans, rejection, cancellation and retry |
 | SMMUv2 v500 | T2 | Cross-page DMA in both directions, stale translation retirement, recovery after timeout or cancellation, sync and fence audits and surprise removal at 118 MMIO accesses |
 | Service clients | T2 | Production AVS command exchange for five service mappings and a FastRPC attach, invocation with shared output and release |
@@ -69,7 +75,7 @@ synchronizes the original physical range exactly once in the expected
 order and after an acquire fence. After the client has quiesced, the fixture unmaps every loan
 and verifies translation faults at both ends before returning memory.
 
-All 21 native tests passed, including a Miri run with four randomized cases per property. On x86-64, the Send futures for map and
+All 22 native tests passed, including a Miri run with four randomized cases per property. On x86-64, the Send futures for map and
 unmap measure 752 and 728 bytes with SMMUv2, ZeroMmio and HostDma.
 With the software domain they measure 352 and 328 bytes. Both checks
 use NopHal. The WASI demo maps a buffer, performs a simulated DSP read and verifies

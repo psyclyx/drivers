@@ -315,6 +315,15 @@ proptest! {
         prop_assert_eq!(page.address(),rpc.address(base,4096).unwrap().0);
         prop_assert_eq!(dsp.untag(page).unwrap(),u64::from(base));
     }
+    #[test]
+    fn wide_bank_matches_the_fastrpc_client(bank:u8,start in 0u32..0x000f_ffff){
+        let base=start<<12;
+        let window=Window::fastrpc_wide(base,4096,bank).unwrap();
+        let dsp=Rpc::Wide(bank);
+        let page=dsp.region(u64::from(base),4096).unwrap();
+        prop_assert_eq!(page.address(),window.address(base,4096).unwrap().0);
+        prop_assert_eq!(dsp.untag(page).unwrap(),u64::from(base));
+    }
 }
 
 proptest! {
