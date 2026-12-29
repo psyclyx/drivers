@@ -14,5 +14,7 @@ hw::errors! {
     pub enum Fault {
         /// PRNG configuration failed to latch.
         Readback(usize) => "register {:#x} failed to latch",
+        /// A true random source delivered a zero word.
+        Zero => "TRNG delivered a zero word",
     }
 }

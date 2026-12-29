@@ -195,3 +195,31 @@ fn futures() {
         println!("fill {}", size_of_val(&f));
     }
 }
+/// linux: qcom_rng_read. Each word may take 10 ms, and zero is no entropy.
+#[test]
+fn trng_words() {
+    let h = Sim::new(Model::default(), DMA_BASE);
+    let mut c = Controller::new(h.mmio(), Config::TRNG);
+    c.start(&h).unwrap();
+    h.with_device(|d, _| {
+        for i in 1..=3 {
+            assert!(d.supply(Instant::ZERO + ms(8 * i), &[i as u32]));
+        }
+    });
+    let mut out = [0; 12];
+    assert_eq!(h.run_within(ms(40), c.fill(&h, &mut out)), Some(Ok(())));
+    assert_eq!(out, [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+    let start = h.now();
+    assert!(matches!(
+        h.run_within(ms(40), c.fill(&h, &mut out)),
+        Some(Err(Error::Timeout {
+            waiting_for: Wait::Data,
+            ..
+        }))
+    ));
+    assert_eq!(h.now().since(start), ms(10));
+    h.with_device(|d, _| assert!(d.supply(start, &[7, 0, 9])));
+    assert_eq!(h.run(c.read(&h, &mut out)), Err(Error::Device(Fault::Zero)));
+    assert_eq!(c.try_word(), Ok(Some(9)));
+    assert_eq!(h.with_device(|d, _| d.forbidden), 0);
+}

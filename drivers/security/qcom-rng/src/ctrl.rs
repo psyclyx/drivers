@@ -8,7 +8,12 @@ use crate::{
     },
     wire,
 };
-use hw::{Barrier, Bound, Diag, Fence, Mmio, Reg, Sleep, lifecycle::enter, time::us, wait::Paced};
+use hw::{
+    Barrier, Bound, Diag, Fence, Mmio, Reg, Sleep,
+    lifecycle::enter,
+    time::{ms, us},
+    wait::Paced,
+};
 /// Configuration ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -18,10 +23,22 @@ pub enum Access {
     Host,
 }
 
+/// What feeds the FIFO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Pseudorandom generator. Zero is a value like any other, and one
+    /// deadline covers the whole read. linux: msm_rng_direct_read.
+    Prng,
+    /// True random source. A zero word is a fault, and each word has its
+    /// own deadline. linux: qcom_rng_read.
+    Trng,
+}
+
 /// Per-call deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
-    /// Wait for available data across the whole read.
+    /// Wait for available data across the whole read, or for each word of
+    /// a [`Source::Trng`].
     pub data: Bound,
 }
 
@@ -30,12 +47,18 @@ impl Timeouts {
     pub const LINUX: Self = Self {
         data: Bound::new(us(500 * 6), us(6)),
     };
+    /// linux: drivers/crypto/qcom-rng.c, qcom_rng_read.
+    pub const TRNG: Self = Self {
+        data: Bound::new(ms(10), us(200)),
+    };
 }
 /// Aperture and timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Access policy.
     pub access: Access,
+    /// Meaning of the data.
+    pub source: Source,
     /// Read timing.
     pub timeouts: Timeouts,
 }
@@ -44,11 +67,19 @@ impl Config {
     /// qcom,no-qrng-config.
     pub const HOLI: Self = Self {
         access: Access::Firmware,
+        source: Source::Prng,
         timeouts: Timeouts::LINUX,
+    };
+    /// `qcom,trng`, as `rng@10c3000` of SM8850. Firmware owns the setup.
+    pub const TRNG: Self = Self {
+        access: Access::Firmware,
+        source: Source::Trng,
+        timeouts: Timeouts::TRNG,
     };
     /// Full register mapping, Linux configuration sequence.
     pub const MSM: Self = Self {
         access: Access::Host,
+        source: Source::Prng,
         timeouts: Timeouts::LINUX,
     };
 }
@@ -169,6 +200,7 @@ impl<M: Mmio> Controller<M> {
     }
     /// Consume one word only when available. All ones is a valid payload.
     /// Check the status register again if data resembles a removed bus.
+    /// A [`Source::Trng`] that delivers zero is at fault.
     #[inline]
     pub fn try_word(&mut self) -> Result<Option<u32>> {
         self.running()?;
@@ -178,6 +210,9 @@ impl<M: Mmio> Controller<M> {
         let word = self.m.read(PRNG_DATA_OUT_OFFSET);
         if word == u32::MAX {
             read(&self.m, PRNG_STATUS_OFFSET)?;
+        }
+        if word == 0 && self.cfg.source == Source::Trng {
+            return Err(Fault::Zero.into());
         }
         Ok(Some(word))
     }
@@ -214,6 +249,9 @@ impl<M: Mmio> Controller<M> {
         let mut wait = Paced::start(h, Wait::Data, self.cfg.timeouts.data);
         let mut done = 0;
         for chunk in out.chunks_mut(4) {
+            if done != 0 && self.cfg.source == Source::Trng {
+                wait = Paced::start(h, Wait::Data, self.cfg.timeouts.data);
+            }
             let word = loop {
                 if let Some(value) = self.try_word()? {
                     break value;
