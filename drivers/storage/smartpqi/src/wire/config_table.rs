@@ -184,31 +184,40 @@ impl ConfigTable {
     /// length).
     #[must_use]
     pub fn walk<B: ByteSource + ?Sized>(t: &B) -> Self {
-        let len = t.len() as u64;
         let mut out = Self::default();
-        if len < 12 {
+        if t.len() < 12 {
             return out;
         }
         let mut off = u64::from(t.u32_at(8));
-        while off != 0 && out.sections < MAX_SECTIONS && off + 4 <= len {
-            let o = off as usize;
-            let id = t.u16_at(o);
-            let next = t.u16_at(o + 2);
-            out.sections += 1;
-            match id {
-                SECTION_FIRMWARE_FEATURES if off + 6 <= len => {
-                    out.features = Some(FeatureSection {
-                        at: off as u32,
-                        num_elements: t.u16_at(o + 4),
-                    });
-                }
-                SECTION_HEARTBEAT if off + 8 <= len => out.heartbeat = Some(off as u32 + 4),
-                SECTION_SOFT_RESET if off + 5 <= len => out.soft_reset = Some(off as u32 + 4),
-                _ => {}
-            }
-            off = u64::from(next);
+        while let Some(next) = out.visit(t, off) {
+            off = next;
         }
         out
+    }
+
+    /// Take in the section at `off` and return the offset of the next one.
+    /// `None` is the end: no section, no room for one, or enough of them.
+    pub(crate) fn visit<B: ByteSource + ?Sized>(&mut self, t: &B, off: u64) -> Option<u64> {
+        let len = t.len() as u64;
+        if off == 0 || self.sections >= MAX_SECTIONS || off + 4 > len {
+            return None;
+        }
+        let o = off as usize;
+        let id = t.u16_at(o);
+        let next = t.u16_at(o + 2);
+        self.sections += 1;
+        match id {
+            SECTION_FIRMWARE_FEATURES if off + 6 <= len => {
+                self.features = Some(FeatureSection {
+                    at: off as u32,
+                    num_elements: t.u16_at(o + 4),
+                });
+            }
+            SECTION_HEARTBEAT if off + 8 <= len => self.heartbeat = Some(off as u32 + 4),
+            SECTION_SOFT_RESET if off + 5 <= len => self.soft_reset = Some(off as u32 + 4),
+            _ => {}
+        }
+        Some(u64::from(next))
     }
 }
 
