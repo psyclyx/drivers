@@ -1,7 +1,7 @@
 //! MAP in-band data flow control v1. Multi-byte fields are network order.
 //! linux: techpack/datarmnet/core/dfc_qmap.c.
 use crate::{
-    Error, HEADER, Result,
+    Checksum, Error, HEADER, Mode, Result, View,
     control::{self, Command, Header, Kind},
     put, short, word,
 };
@@ -16,6 +16,10 @@ pub const INDICATION: u8 = 11;
 pub const QUERY: u8 = 12;
 /// End-marker request and confirmation.
 pub const END_MARKER: u8 = 13;
+/// Bytes of the v5 checksum header.
+const CHECK: usize = 4;
+/// `next_hdr` of the first MAP byte.
+const NEXT: u8 = 64;
 /// Largest known DFC command, including both headers.
 pub const MAX: usize = HEADER + control::BYTES + 20;
 
@@ -50,6 +54,9 @@ pub struct Indication {
     pub status: u8,
     /// Present for a transmit link change. Otherwise apply the grant.
     pub link: Option<bool>,
+    /// The modem moved the bearer to the low-latency channel (sm8850
+    /// `ll_status`; reserved and zero before).
+    pub low_latency: bool,
     /// Grant and traffic value fields.
     pub grant: Grant,
 }
@@ -123,7 +130,8 @@ impl Body {
                     | u8::from(v.link == Some(true)) << 1
                     | u8::from(v.grant.received.is_some()) << 2;
                 b[6] = v.bearer;
-                b[7] = u8::from(v.grant.bidirectional) | v.status << 1;
+                b[7] =
+                    u8::from(v.grant.bidirectional) | v.status << 1 | u8::from(v.low_latency) << 4;
                 put(b, 8, v.grant.bytes);
                 put(b, 12, v.grant.received.unwrap_or_default());
             }
@@ -162,6 +170,7 @@ impl Body {
                 sequence: short(b, 2),
                 link: (b[5] & 1 != 0).then_some(b[5] & 2 != 0),
                 status: (b[7] >> 1) & 7,
+                low_latency: b[7] & 16 != 0,
                 bearer: b[6],
                 grant: Grant {
                     bytes: word(b, 8),
@@ -220,6 +229,40 @@ impl Packet {
         };
         self.body.pack(h.prepare(self.mux, self.body.size(), dst)?);
         Ok(self.size())
+    }
+    /// Bytes of [`Self::write_v5`].
+    pub const fn size_v5(self) -> usize {
+        self.size() + CHECK
+    }
+    /// Write the packet with a v5 checksum header between the MAP and the
+    /// command header, for an uplink data channel in v5 format. The length
+    /// field leaves the extra header out. Only the uplink has such commands:
+    /// a received command never carries an extension.
+    /// linux: sm8850 dfc_qmap.c struct qmapv5_dfc_end_marker_cnf.
+    pub fn write_v5(self, dst: &mut [u8]) -> Result<usize> {
+        let n = self.size_v5();
+        let dst = dst.get_mut(..n).ok_or(Error::Space)?;
+        self.write(dst)?;
+        dst.copy_within(HEADER..n - CHECK, HEADER + CHECK);
+        dst[0] |= NEXT;
+        dst[HEADER..HEADER + CHECK].copy_from_slice(&Checksum::default().bytes());
+        Ok(n)
+    }
+    /// Decode what [`Self::write_v5`] wrote, as the modem does.
+    pub fn parse_v5(src: &(impl ByteSource + ?Sized)) -> Result<Self> {
+        let src = View::new(src);
+        let head = src.field::<HEADER>(0)?;
+        if head[0] & NEXT == 0 {
+            return Err(Error::Mode);
+        }
+        Checksum::read(src.field(HEADER)?)?;
+        let mut b = [0; MAX];
+        let body = src.slice(HEADER + CHECK, src.len() - HEADER - CHECK)?;
+        let out = b.get_mut(..HEADER + body.len()).ok_or(Error::Length)?;
+        out[..HEADER].copy_from_slice(&head);
+        out[0] &= !NEXT;
+        body.copy(&mut out[HEADER..])?;
+        Self::parse(Command::parse(Mode::Plain.parse(&*out)?)?)
     }
     /// Decode a DFC command. The payload is at most twenty bytes.
     pub fn parse<S: ByteSource + ?Sized>(command: Command<'_, S>) -> Result<Self> {

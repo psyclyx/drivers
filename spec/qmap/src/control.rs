@@ -11,6 +11,9 @@ pub const ENABLE: u8 = 2;
 pub const START: u8 = 7;
 /// End of a downlink packet burst.
 pub const END: u8 = 8;
+/// Bytes the modem still holds for the uplink grant row. New with the X85
+/// generation, on the data path and without a reply.
+pub const PENDING_BYTES: u8 = 35;
 /// Control command type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -384,5 +387,47 @@ impl<'a, S: ByteSource + ?Sized> Marker<'a, S> {
             }
             _ => Err(Error::Command),
         }
+    }
+}
+/// Pending bytes report. linux: sm8850 rmnet_map.h rmnet_map_pb_ind_hdr.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pending {
+    /// Sequence number of this report.
+    pub sequence: u32,
+    /// Sequence number of the burst it belongs to.
+    pub burst: u32,
+    /// Pending bytes of the row.
+    pub row: u32,
+    /// Pending bytes of the flow-control queue.
+    pub flow: u32,
+}
+impl Pending {
+    /// Decode the report. Longer bodies are accepted, as Linux does.
+    pub fn parse<S: ByteSource + ?Sized>(command: Command<'_, S>, order: Order) -> Result<Self> {
+        if command.header.code != PENDING_BYTES {
+            return Err(Error::Command);
+        }
+        let body = command.data().slice(0, 16)?;
+        let get = |at| order.get(body.array_at(at));
+        Ok(Self {
+            sequence: get(0),
+            burst: get(4),
+            row: get(8),
+            flow: get(12),
+        })
+    }
+    /// Encode a complete report.
+    pub fn write(self, mux: u8, header: Header, order: Order, dst: &mut [u8]) -> Result<usize> {
+        if header.code != PENDING_BYTES {
+            return Err(Error::Command);
+        }
+        let body = header.prepare(mux, 16, dst)?;
+        for (i, v) in [self.sequence, self.burst, self.row, self.flow]
+            .into_iter()
+            .enumerate()
+        {
+            order.put(body, 4 * i, v);
+        }
+        Ok(HEADER + BYTES + 16)
     }
 }

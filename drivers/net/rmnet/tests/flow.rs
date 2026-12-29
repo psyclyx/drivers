@@ -50,6 +50,7 @@ fn indication(id: u32, sequence: u16, n: u32, link: Option<bool>) -> Vec<u8> {
             sequence,
             status: 0,
             link,
+            low_latency: false,
             grant: grant(n),
         }),
     ))

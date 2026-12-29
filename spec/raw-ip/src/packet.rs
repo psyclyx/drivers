@@ -332,9 +332,13 @@ impl Headers {
 /// Recognize a TCP ACK without payload or other control bits. Checksums are
 /// independent because transmit offload may be pending.
 pub fn is_tcp_ack(src: &(impl ByteSource + ?Sized)) -> bool {
-    Headers::parse(src).is_ok_and(|h| {
-        h.transport() == Transport::Tcp
-            && h.payload_len() == 0
-            && half(src, h.ip_len() + 12) & 0x0fff == 0x10
-    })
+    Headers::parse(src).is_ok_and(|h| bare_tcp(h) && half(src, h.ip_len() + 12) & 0x0fff == 0x10)
+}
+/// Recognize any TCP packet without payload, whatever its control bits:
+/// SYN, FIN and RST too. linux: sm8850 qmi_rmnet.c _qmi_rmnet_is_tcp_ack.
+pub fn is_tcp_bare(src: &(impl ByteSource + ?Sized)) -> bool {
+    Headers::parse(src).is_ok_and(bare_tcp)
+}
+fn bare_tcp(h: Headers) -> bool {
+    h.transport() == Transport::Tcp && h.payload_len() == 0
 }

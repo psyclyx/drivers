@@ -132,6 +132,27 @@ impl Timeouts {
         idle: ms(1000),
     };
 }
+/// Generation of the MAP command set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Commands {
+    /// Grants are acknowledged in band, and an unknown request gets a
+    /// negative reply.
+    Basic,
+    /// sm8850. Grants are acknowledged on the control channel. An end
+    /// marker confirmation on v5 uplink carries a checksum header. Pending
+    /// byte reports, data reports and performance commands take no reply,
+    /// and nothing unknown on the data path does.
+    Extended,
+}
+impl Commands {
+    /// Traffic a blocked bearer still sends and that skips aggregation.
+    pub(crate) fn is_bypass(self, src: &(impl hw::ByteSource + ?Sized)) -> bool {
+        match self {
+            Self::Basic => raw_ip::is_tcp_ack(src),
+            Self::Extended => raw_ip::is_tcp_bare(src),
+        }
+    }
+}
 /// Flow control and checksum policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -151,6 +172,8 @@ pub struct Config {
     pub priority_ack: bool,
     /// Byte order for burst summary fields.
     pub marker_order: qmap::control::Order,
+    /// Which MAP commands the modem uses and where their replies go.
+    pub commands: Commands,
 }
 
 impl Config {
@@ -164,6 +187,13 @@ impl Config {
         trust_v5: true,
         priority_ack: false,
         marker_order: qmap::control::Order::Little,
+        commands: Commands::Basic,
+    };
+    /// The SM8850 modem over IPA 5.5. The caller selects the DFC service.
+    /// linux: vendor/qcom/opensource/datarmnet/core.
+    pub const SM8850: Self = Self {
+        commands: Commands::Extended,
+        ..Self::LINUX
     };
     pub(crate) fn validate(self) -> Result<()> {
         if self.threshold == 0

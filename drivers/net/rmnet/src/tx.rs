@@ -266,8 +266,8 @@ impl Gather<'_, '_> {
             mark: route.mark,
         };
         let index = self.controller.tables.mapping(binding);
-        let ack =
-            (self.controller.config.priority_ack || index.is_some()) && raw_ip::is_tcp_ack(src);
+        let ack = (self.controller.config.priority_ack || index.is_some())
+            && self.controller.config.commands.is_bypass(src);
         let priority = route.priority || self.controller.config.priority_ack && ack;
         if priority && self.count != 0 {
             return Err(Error::Invalid(Invalid::Flush));

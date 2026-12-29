@@ -4,7 +4,7 @@ A reusable physical MAP link with virtual raw IP interfaces. It works with packe
 
 ## Bringing up a link
 
-1. Allocate `Tables` for the interface, bearer and flow counts required by the host. Choose `Config::LINUX` plus legacy, QMI or in-band flow control. The host owns modem boot, clocks, DMA setup, service discovery, queue capacity and subscription policy.
+1. Allocate `Tables` for the interface, bearer and flow counts required by the host. Choose `Config::LINUX` or `Config::SM8850` plus legacy, QMI or in-band flow control. The host owns modem boot, clocks, DMA setup, service discovery, queue capacity and subscription policy.
 2. Bind one `Client` to each connected service endpoint. DPM opens a mapping between physical endpoints and data pipes. WDA negotiates raw IP, aggregation and checksum limits. Use `Format::negotiated` to reject absent limits or incompatible modes. When an embedding platform already negotiated the format it can supply equivalent explicit limits.
 3. Call `Controller::start` and `bind` with each mux ID, MTU and optional subscription. For QMI DFC, issue bind and registration requests. In-band DFC queues a MAP configuration for the separate control port. Use `activate` and `map` to assign host-selected QoS marks and IP versions to bearer slots.
 4. Use `Client::step` to receive notifications while idle. `execute` and `finish` pace service exchanges, match transactions and retain requests across dropped futures and timeouts. If an intervening indication generates feedback, publish it before calling `finish` again.
@@ -29,6 +29,27 @@ Drain `feedback` before another control update or transmit batch. Each loan iden
 
 The dedicated MAP control port accepts the [IPA low-latency channel](../qcom-ipa/README.md#low-latency-map-commands). Pass its `Link` to `Feedback::try_send` for `Path::Control`. Use `Controller::try_control` to receive a whole response and process it. Use `Controller::try_receive` for data and in-band commands. On `Invalid::Receive`, check the endpoint and retry a short read with a larger buffer. A short destination leaves the packet queued. Retain the control port and its power vote while processing outstanding requests.
 
+## SM8850
+
+`Config::SM8850` is `Config::LINUX` with `Commands::Extended`, the MAP command set of the OnePlus 15's modem over IPA 5.5. Compared with `datarmnet/core` of its kernel ([sm8850-modules](https://github.com/LineageOS/android_kernel_oneplus_sm8850-modules)):
+
+| Change | Source |
+|---|---|
+| A grant indication, and an end marker for a bearer the host does not know, are acknowledged on the control channel, no longer in band | `rmnet_qmap.c` `rmnet_qmap_cmd_handler`, `dfc_qmap.c` `dfc_qmap_set_end_marker` |
+| An end marker confirmation on v5 uplink has the next-header bit and a four-byte checksum header, which the length field leaves out | `dfc_qmap.c` `dfc_qmap_send_end_marker_cnf` |
+| Commands 31, 32, 34 and 40 to 44 take no reply (`Command::Ignored`) | `rmnet_qmap.c` |
+| Command 35 reports pending uplink bytes on the data path, without a reply (`Command::Pending`) | `rmnet_descriptor.c` `rmnet_frag_process_pb_ind` |
+| An unknown command on the data path gets no reply | `rmnet_map_command.c` `rmnet_map_command` |
+| Any TCP segment without payload passes a blocked bidirectional bearer, not only a plain ACK | `qmi_rmnet.c` `_qmi_rmnet_is_tcp_ack` |
+
+Query, configuration, the QMI acknowledgement (command 4), aggregation limits, timers and the coalescing header are the same in both kernels.
+
+Known gaps on this phone, none of which the modem needs for traffic on the default channel:
+
+- Moving a bearer to the low-latency channel: commands 25 and 26, a channel per bearer and an aggregate per channel. `Indication::low_latency` reports the modem's wish. An end marker is always confirmed on the data path given by `Path::Data`. Command 25 or 26 from the modem is refused.
+- MAP power save (command 14) and the WDA power save TLVs 0x10 to 0x12.
+- The uplink segmentation header (type 3) and the `aps_prio` bit of the checksum header.
+
 ## Scope and references
 
 The caller supplies policy for addresses, traffic classification and network delivery. This driver expects a complete physical transfer per receive call. It leaves IP reassembly, the separate optional QoS encapsulation header, external USB and PCIe transports and persistent modem configuration to other layers. No hardware execution or carrier registration was performed.
@@ -41,7 +62,7 @@ The protocol references are [Linux MAP data](https://github.com/torvalds/linux/b
 | --- | --- | --- |
 | Split MAP frames and checksum handling | Multiplexed traffic and link reset | Credit limits and packet ownership |
 
-`scripts/check.sh -p rmnet` passes 57 tests and eleven Kani harnesses. The tests cover all framing modes, TCP and UDP over both IP versions, late acknowledgements, interleaved notifications, cancellation, grant arithmetic, checksum faults, DMA-backed loopback and power transitions. The peer model supports truncation, stale and missing responses, service rejection, transport faults and removal.
+`scripts/check.sh -p rmnet` passes 64 tests and eleven Kani harnesses. The tests cover all framing modes, TCP and UDP over both IP versions, late acknowledgements, interleaved notifications, cancellation, grant arithmetic, checksum faults, DMA-backed loopback and power transitions. The peer model supports truncation, stale and missing responses, service rejection, transport faults and removal.
 
 The direct DFC test removes the service at all eight accesses. WDA and DFC each run through the real QRTR, GLINK, SMEM and IPCC drivers with a 62-access sweep. Mid-query DFC service and node restarts exercise 71 and 73 accesses. A GLINK reboot with reused QRTR addresses exercises 91. Recycled mux and bearer numbers cannot inherit an old grant or power acknowledgement. The real IPA and GSI data queues run a separate eight-access removal sweep with DMA sync and fence audits. The dual-stack gathered uplink and page-backed receive loop sweeps 22 more accesses. Configuration, grant queries, short reads, modem restart and stale publication rejection over the low-latency control queues sweep all 38 accesses. Kani covers independent packet bindings, service ownership, split packet bounds, negotiated limits, admission gates, reservation arithmetic, threshold reporting, deferred markers, adjusted grants, timeout identity and link disable.
 
