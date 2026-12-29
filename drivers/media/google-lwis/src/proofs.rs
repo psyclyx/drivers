@@ -117,6 +117,7 @@ fn frame_id_has_no_channel_alias() {
 }
 
 #[kani::proof]
+#[kani::solver(kissat)]
 fn signed_qos_floor() {
     use crate::platform::dpm::khz;
     let hz: u64 = kani::any();

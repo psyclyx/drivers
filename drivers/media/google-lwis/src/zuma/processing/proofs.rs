@@ -101,11 +101,33 @@ fn packet_field_isolation() {
     }
 }
 
+// One proof for each front. The number of banks depends on it, and a known
+// number is much easier than any number.
 #[kani::proof]
 #[kani::unwind(9)]
 fn bayer_retirement() {
-    let command: bool = kani::any();
-    let front = front(command);
+    bayer_retires(false, false);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn bayer_retirement_with_command() {
+    bayer_retires(true, false);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn bayer_retirement_with_diagnostics() {
+    bayer_retires(false, true);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn bayer_retirement_with_both() {
+    bayer_retires(true, true);
+}
+fn bayer_retires(command: bool, diagnostics: bool) {
+    let front = Front {
+        diagnostics,
+        ..front(command)
+    };
     let outputs = Bayer(kani::any::<u32>() & 0x0fff_fff0);
     let stage = Stage::Bayer { front, outputs };
     let mut report = Report::new(stage, false);
@@ -168,31 +190,65 @@ fn temporal_completion() {
     assert!(status.faults == events & 0x3fff_fc00);
 }
 
+// One proof for each stage that can abort, with and without a command. As
+// above, the diagnostics are a known number too.
 #[kani::proof]
 #[kani::unwind(9)]
-fn abort_requires_all_dma_acks() {
-    let command: bool = kani::any();
-    let front = front(command);
-    let (stage, bank, both) = match kani::any::<u8>() {
-        0 => (
-            Stage::Bayer {
-                front,
-                outputs: Bayer(0),
-            },
-            0,
-            0x30,
-        ),
-        1 => (Stage::Phase(front), 1, 0xc0),
-        _ => (
-            Stage::Gse {
-                core: CORE,
-                command,
-                outputs: Scale(0),
-            },
-            5,
-            3,
-        ),
-    };
+fn bayer_abort_requires_all_dma_acks() {
+    bayer_aborts(false);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn bayer_command_abort_requires_all_dma_acks() {
+    bayer_aborts(true);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn phase_abort_requires_all_dma_acks() {
+    phase_aborts(false);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn phase_command_abort_requires_all_dma_acks() {
+    phase_aborts(true);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn gse_abort_requires_all_dma_acks() {
+    aborts(gse(false), false, 5, 3);
+}
+#[kani::proof]
+#[kani::unwind(9)]
+fn gse_command_abort_requires_all_dma_acks() {
+    aborts(gse(true), true, 5, 3);
+}
+fn bayer_aborts(command: bool) {
+    let outputs = Bayer(0);
+    for diagnostics in [false, true] {
+        let front = Front {
+            diagnostics,
+            ..front(command)
+        };
+        aborts(Stage::Bayer { front, outputs }, command, 0, 0x30);
+    }
+}
+fn phase_aborts(command: bool) {
+    for diagnostics in [false, true] {
+        let front = Front {
+            diagnostics,
+            ..front(command)
+        };
+        aborts(Stage::Phase(front), command, 1, 0xc0);
+    }
+}
+fn gse(command: bool) -> Stage {
+    Stage::Gse {
+        core: CORE,
+        command,
+        outputs: Scale(0),
+    }
+}
+fn aborts(stage: Stage, command: bool, bank: usize, both: u32) {
     assert!(stage.can_abort());
     let mut status = Report::new(stage, true);
     let mut irq = [[0; 2]; MAX];
