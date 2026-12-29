@@ -51,5 +51,6 @@ The model observes an issued command and cannot prove actual power loss.
 SM8850 has no PS_HOLD register. It resets through PSCI, and
 [qcom-reboot-reason.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/power/reset/qcom-reboot-reason.c)
 writes the reason to bits 1 to 7 of byte 0x48 in `sdam@7100`. The codes of
-`Reason::stored` are the same there. The controller does not fit that phone,
-and the vendor codes 0x21 to 0x3e of that file are missing here.
+`Reason::stored` are the same there. The controller does not fit that phone.
+Use `restart` of [qpnp](../../platform/qpnp), which has the vendor codes too,
+and [psci](../psci).

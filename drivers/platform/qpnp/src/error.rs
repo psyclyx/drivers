@@ -23,6 +23,8 @@ hw::errors! {
         Trip => "Temperature trips out of range or order",
         /// Invalid SDAM range.
         Range => "Invalid SDAM range",
+        /// A reboot command without a restart reason.
+        RestartCommand => "no restart reason for this command",
         /// Voltage adjustment index of the global or CPU rails above 7.
         Index(u8, u8) => "voltage index {} or {} above 7",
     }
@@ -32,6 +34,8 @@ hw::errors! {
         Page(u8) => "unrecognized PMIC subtype {:#x}",
         /// A candidate SDAM page reported another peripheral type.
         Sdam(u8) => "expected SDAM, got PMIC type {:#x}",
+        /// A stored restart reason outside the table.
+        RestartReason(u8) => "unknown restart reason {:#x}",
         /// Read-only register or clock.
         ReadOnly => "Read-only register or clock",
     }
@@ -57,6 +61,8 @@ hw::errors! {
         Size(u8) => "SDAM blocks {}",
         /// The voltage adjustment record did not take its value.
         Voltage(u8) => "voltage adjustment record {:#x}",
+        /// The restart reason did not take its value.
+        RestartReason => "restart reason did not latch",
     }
 }
 pub(crate) fn bus(e: impl spmi::BusError) -> Error {

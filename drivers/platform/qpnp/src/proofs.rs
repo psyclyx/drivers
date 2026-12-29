@@ -176,3 +176,24 @@ fn voltage_indices() {
     assert_eq!(got.global.is_some(), raw & 8 != 0);
     assert_eq!(got.cpu.is_some(), raw & 0x80 != 0);
 }
+
+/// A stored reason reads back, never touches bit 0, and every other code
+/// but zero is refused.
+#[kani::proof]
+#[kani::unwind(22)]
+fn restart_reasons() {
+    use crate::restart::Reason;
+    let (old, code): (u8, u8) = kani::any();
+    let i: usize = kani::any();
+    kani::assume(i < Reason::ALL.len());
+    let reason = Reason::ALL[i];
+    let new = reason.pack(old);
+    assert_eq!(new & 1, old & 1);
+    assert_eq!(new >> 1, reason.code());
+    assert_eq!(Reason::from_code(new >> 1), Ok(Some(reason)));
+    match Reason::from_code(code) {
+        Ok(Some(r)) => assert_eq!(r.code(), code),
+        Ok(None) => assert_eq!(code, 0),
+        Err(_) => assert!(!matches!(code, 0..=6 | 0x21..=0x2d | 0x3e)),
+    }
+}

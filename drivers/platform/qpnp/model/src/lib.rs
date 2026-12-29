@@ -32,7 +32,7 @@ pub const MOTOR: Peripheral = Peripheral::new(3, 0x53).unwrap();
 pub const THERMAL: Peripheral = Peripheral::new(0, 0x24).unwrap();
 /// First PMK8350 SDAM.
 pub const SDAM: Peripheral = Peripheral::new(6, 0x71).unwrap();
-/// Second PMK8850 SDAM, with the voltage adjustment record.
+/// Second PMK8850 SDAM, with the restart reason and the voltage adjustment record.
 pub const SDAM2: Peripheral = Peripheral::new(0, 0x71).unwrap();
 /// Pages in the test fixture.
 pub const PAGES: [Peripheral; 7] = [PON, KEY, RTC, ALARM, MOTOR, THERMAL, SDAM];
