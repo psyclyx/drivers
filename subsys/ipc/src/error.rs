@@ -7,10 +7,7 @@ use hw::{
 /// [`hw::Error::Gone`]. Any other kind goes into the client's fault.
 #[inline]
 pub fn translate<V: Vocabulary>(e: impl BusError, fault: fn(Kind) -> V::Fault) -> hw::Error<V> {
-    match e.bus_kind() {
-        Kind::Gone => hw::Error::Gone,
-        k => hw::Error::Device(fault(k)),
-    }
+    hw::Error::from_bus(e, fault)
 }
 hw::errors! {
     /// Wait labels.
