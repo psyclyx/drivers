@@ -30,7 +30,7 @@ Check `.nodes` first.
 | Power votes | RPMh RSC/TCS and command DB, RPMh clocks and regulators (ARC, VRM, XOB, PBS), BCM voter and the canoe NoCs (`qcom-icc`), AOSS QMP, PDC and PCIe PDC, CRM, RPMh stats, system PM violators |
 | Clocks | `qcom-cc` for canoe: GCC, GPUCC and GX, DISPCC, VIDEOCC, CAMCC, CAMBISTMCLKCC, EVACC, TCSRCC, their PLL types; `qcom-gdsc` rows; MMRM |
 | SoC | `qcom-tlmm` canoe; LLCC with EDAC and PMU; SCMI and CPUCP (mailbox, log, fast, performance); DCVS, memlat, bwmon4/5; `qcom-lpm` cluster modes, CPUSS sleep stats; `qcom-tsens` v2 rows; LMH; MPAM; SDEI; watchdog; GIC CPU classes; Gunyah doorbell, message queue, resource manager, mem-buf |
-| PMICs | SPMI arbiter v8; the PMK8850, PMH0101, PMH0110, PMIH010x, PMH0104, PMD802x, PMR735D parts: GPIO, PON, RTC, SDAM, PWM, temp alarm, ADC5 gen4, BCL v5, flash, AMOLED ECM, eUSB2 repeater, HV haptics (SPMI and SoundWire), power telemetry, ECID |
+| PMICs | SPMI arbiter v8; the PMK8850, PMH0101, PMH0110, PMIH010x, PMH0104, PMD802x, PMR735D parts: GPIO, PON, RTC, SDAM, PWM, temp alarm, ADC5 gen4, BCL v5, flash, AMOLED ECM, eUSB2 repeater, HV haptics (SPMI and SoundWire), power telemetry, ECID, voltage adjustment index |
 | Charging | PMIC GLINK: battery manager, UCSI, altmode, ADC, log; the NU1669 wireless receiver and the HL7603 converter |
 | Storage and buses | MSM PCIe root complex and PHY with CRM; UFS QMP v4-canoe PHY and host rows, ICE and HWKM; M31 eUSB2 PHY; QMP USB3/DP combo for canoe; `dwc3-msm`, WCD939x USB subsystem switch; GENI and GPI rows; SDHCI row; EUD |
 | Wireless | Peach WLAN (WCN786x) in `ath11k` over `mhi`, CNSS power sequencing and QMI; its Bluetooth part: shared power (`qcom-wcn-power`), setup and HCI on two wires (`hci-uart`), SoundWire audio ports (`btfm-swr`). The setup repeats that of the WCN7850 on trust, see below; SN-series NFC and eSE |
@@ -48,7 +48,7 @@ No driver source is published for these, so there is nothing to follow:
 
 * the satellite chips (`cetc,rsmc`, `oplus,702_satellite`) and the ICC
   microcontroller (`oplus,icc_mcu_dev`)
-* the PMIC watchdog (`pon_pmicwd`) and voltage adjustment index (`qcom,vadj`)
+* the PMIC watchdog (`pon_pmicwd`): no published driver binds its node
 * the optical stabiliser: the source does not name the chip. Nor does it name
   the exact part among the TFA98xx amplifiers
 

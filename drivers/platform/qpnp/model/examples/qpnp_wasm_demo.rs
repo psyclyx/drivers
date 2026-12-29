@@ -2,6 +2,7 @@
 use qpnp::{
     Controller, TempAlarm,
     alarm::{Config, Control, Source},
+    voltage::{Row, VoltageAdjust},
 };
 use qpnp_model::{PON, Page, bus};
 fn main() {
@@ -27,5 +28,8 @@ fn main() {
         assert_eq!(sample.temperature, 117_000);
         alarm.stop(&mut bus, &sim).await.unwrap();
         println!("{sample:?}");
+        let record = VoltageAdjust::new(0, Row::Canoe).unwrap();
+        let mut bus = qpnp_model::pmk8850();
+        println!("{:?}", record.read(&mut bus, &sim).await.unwrap());
     });
 }
