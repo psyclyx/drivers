@@ -86,6 +86,25 @@ measured 520 bytes for start, 448 for pause and resume, 272 for drain and
 544 for stop. Criterion cases compile. No timings recorded.
 29 integration tests pass natively.
 
+## SM8850
+
+The OnePlus 15 has two BAMs a host drives, with different register maps:
+
+| Node | Layout | Why |
+|---|---|---|
+| `bamdma@6C04000`, `qcom,bam-v1.7.0` (SLIMbus) | `Layout::V1_7` | `bam_dma.c` `bam_v1_7_reg_info` |
+| the crypto BAM in `qcedev@1de0000` (`0x1dc4000`, `0x22000` bytes) | `Layout::V2_0` | the phone's `qcom,msm-sps-4k` node selects `SPS_BAM_NDP_4K`, whose pipes start at `0xc000` in the 6.12 `sps/bam.c` |
+
+The name `qcom,msm-sps-4k` does not say which map applies: the 4.19 and 5.4
+`sps/bam.c` put its pipes at `0x13000` (`Layout::V1_7`). The 6.12 one calls
+that map `qcom,msm-sps-v1_7-4k`.
+
+The SLIMbus BAM is `qcom,controlled-remotely` in execution environment 1:
+use `Config::remote`. Its descriptor FIFOs are not in RAM but in
+`bam_remote_mem` (`0x6c8f000`), 32 descriptors (256 bytes) per pipe, one
+after the other in the order the pipes are taken. Pass each as the `Buffer`,
+mapped uncached, with a 32-entry shadow.
+
 ## Known gaps
 
 No BAM-to-BAM data FIFO, immediate command descriptors, legacy v1.3
