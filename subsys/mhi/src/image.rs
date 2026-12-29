@@ -99,6 +99,20 @@ pub fn fbc_split(fw: &[u8], sbl_size: usize) -> FbcSplit {
     }
 }
 
+/// The same for a `tme_supported_image` (cnss2: Peach and later): the BHIe
+/// image always starts at `sbl_size`, whatever its first bytes are. `None`
+/// for a file with nothing after the SBL.
+#[must_use]
+pub const fn fbc_split_tme(fw: &[u8], sbl_size: usize) -> Option<FbcSplit> {
+    if fw.len() <= sbl_size {
+        return None;
+    }
+    Some(FbcSplit {
+        sbl_len: sbl_size,
+        amss_offset: sbl_size,
+    })
+}
+
 /// Segments of `seg_len` bytes an image of `len` bytes needs
 /// (`DIV_ROUND_UP(alloc_size, seg_size)`), `None` for `seg_len == 0`.
 #[must_use]
@@ -181,6 +195,17 @@ mod tests {
                 amss_offset: 0
             }
         );
+        // A TME image has no second magic to look for.
+        let tme = [0u8; 700];
+        assert_eq!(fbc_split(&tme, 512).amss_offset, 0);
+        assert_eq!(
+            fbc_split_tme(&tme, 512),
+            Some(FbcSplit {
+                sbl_len: 512,
+                amss_offset: 512
+            })
+        );
+        assert_eq!(fbc_split_tme(&tme[..512], 512), None);
         assert_eq!(bhie_segments(1025, 512), Some(3));
         assert_eq!(bhie_segments(1, 0), None);
     }

@@ -171,6 +171,7 @@ fn dfc_indication_wire() {
             sequence: 0xcdef,
             status: 2,
             link: Some(true),
+            low_latency: false,
             grant: G,
         }),
     );
@@ -274,7 +275,9 @@ fn malformed_command_rejected() {
 }
 proptest! {
  #[test]fn dfc_indications(mux in any::<u8>(),bearer in any::<u8>(),status in 0..8u8,sequence in any::<u16>(),link in any::<Option<bool>>(),bytes in any::<u32>(),received in any::<Option<u32>>(),bidirectional in any::<bool>(),transaction in any::<u32>()){
- let p=Packet::request(mux,transaction,Body::Indication(Indication{bearer,sequence,status,link,grant:Grant{bytes,received,bidirectional}}));
+ let p=Packet::request(mux,transaction,Body::Indication(Indication{bearer,sequence,status,link,low_latency:bearer&1!=0,grant:Grant{bytes,received,bidirectional}}));
+ let mut v5=[0;dfc::MAX+4];prop_assert_eq!(p.write_v5(&mut v5),Ok(p.size_v5()));prop_assert_eq!(Packet::parse_v5(&v5),Ok(p));
+ prop_assert_eq!(v5[0],0xc0);prop_assert!(Mode::V5.parse(&v5).is_err());
  let mut out=[0;dfc::MAX];p.write(&mut out).unwrap();prop_assert_eq!(Packet::parse(command(&out)),Ok(p));
  }
 }
@@ -320,4 +323,56 @@ fn qmi_dfc_ack_control() {
         raw[13] = 3;
         assert_eq!(dfc::Event::parse(command(&raw)), Err(Error::Value));
     }
+}
+
+#[test]
+fn a_v5_command_keeps_its_length_and_rejects_other_framing() {
+    let p = Packet {
+        mux: 7,
+        transaction: 9,
+        kind: Kind::Ack,
+        body: Body::End(5, 0x1234),
+    };
+    let mut b = [0; 28];
+    assert_eq!(p.write_v5(&mut b[..27]), Err(Error::Space));
+    assert_eq!(p.write_v5(&mut b), Ok(28));
+    assert_eq!(b[..8], [0xc0, 7, 0, 20, 4, 0, 0, 0]);
+    assert_eq!(b[8..12], [13, 1, 0, 0]);
+    assert_eq!(Packet::parse_v5(&b), Ok(p));
+    for n in 0..b.len() {
+        assert!(Packet::parse_v5(&b[..n]).is_err());
+    }
+    b[4] = 2;
+    assert_eq!(Packet::parse_v5(&b), Err(Error::Extension));
+    b[0] = 0x80;
+    assert_eq!(Packet::parse_v5(&b), Err(Error::Mode));
+}
+
+#[test]
+fn pending_bytes_in_both_orders() {
+    let v = control::Pending {
+        sequence: 1,
+        burst: 2,
+        row: 0x0a0b_0c0d,
+        flow: 4,
+    };
+    let h = Header::request(control::PENDING_BYTES, 0);
+    let mut b = [0; 32];
+    for (order, row) in [
+        (Order::Little, [13, 12, 11, 10]),
+        (Order::Big, [10, 11, 12, 13]),
+    ] {
+        assert_eq!(v.write(3, h, order, &mut b), Ok(28));
+        assert_eq!(b[20..24], row);
+        assert_eq!(control::Pending::parse(command(&b[..28]), order), Ok(v));
+    }
+    b[3] = 20;
+    assert_eq!(
+        control::Pending::parse(command(&b[..24]), Order::Little),
+        Err(Error::Short)
+    );
+    assert_eq!(
+        v.write(3, Header::request(control::START, 0), Order::Little, &mut b),
+        Err(Error::Command)
+    );
 }

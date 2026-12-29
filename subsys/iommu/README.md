@@ -155,3 +155,9 @@ property, 2 table-pool checks, 5 table-tree checks, 8 cross-driver, 13 lease and
 * No SVA/PASID contract (neither driver has one).
 * `Attach` covers paging domains and blocking only; bypass and nesting
   are driver-specific.
+* No Qualcomm system-cache mappings: `Prot` cannot ask for the outer-cacheable
+  attribute of `IOMMU_SYS_CACHE` (index 3, in `arm::attrs`), the no-write-allocate
+  ones (indices 4 and 5) are not in `MAIR`, and the table walker does not use
+  the LLC (`IO_PGTABLE_QUIRK_QCOM_USE_LLC_NWA`). No contiguous-hint entries
+  either. The SM8850 GPU and SMMU drivers use them for speed; mappings made
+  without them are valid.

@@ -416,6 +416,8 @@ pub struct Host<M, D, const E: usize> {
     seq: u32,
     rddm_seq: u32,
     last_cmd: Option<CmdResult>,
+    /// Channels whose doorbell waits for M0, a bit each (`m2_no_db`).
+    deferred: [u32; 8],
     generation: u32,
     detected: Detected,
 }
@@ -496,6 +498,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
             seq: 0,
             rddm_seq: 0,
             last_cmd: None,
+            deferred: [0; 8],
             generation: 0,
             detected: Detected::default(),
         })
@@ -711,6 +714,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
             let at = self.chan_off(c.num);
             self.write_ctx(at, &Self::idle_chan_ctx(c));
         }
+        self.deferred = [0; 8];
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -770,6 +774,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         self.ctx.sync_for_device(0, self.layout.len);
         self.reset_rings();
         self.wake = Wake::NONE;
+        self.deferred = [0; 8];
         self.generation = self.generation.wrapping_add(1);
         self.state = State::Prepared;
         Ok(())
@@ -1170,7 +1175,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         self.er[i].del();
         let wp = self.er[i].wp();
         self.write_ctx_u64(at + off::WP, wp);
-        if self.er[i].rp() == dev_rp && DB_ACCESS.any(self.pm) {
+        if self.er[i].rp() == dev_rp && self.db_access().any(self.pm) {
             b.fence(Fence::DmaWrite);
             self.ring_er_db(i);
         }
@@ -1301,6 +1306,37 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         })
     }
 
+    /// `mhi_cntrl->db_access`: the PM states that allow doorbells.
+    const fn db_access(&self) -> PmState {
+        if self.cfg.controller.m2_no_db {
+            PmState::M0
+        } else {
+            DB_ACCESS
+        }
+    }
+
+    /// "Ring channel DB registers" of `mhi_pm_m0_transition()`, for the
+    /// channels whose doorbell M2 held back: the write pointer is the one
+    /// `ring_channel` left in the channel context.
+    fn ring_deferred<B: Barrier + ?Sized>(&mut self, b: &B) {
+        let Some(chdb) = self.chdb else { return };
+        if self.deferred == [0; 8] {
+            return;
+        }
+        b.fence(Fence::DmaWrite);
+        for (w, mut bits) in core::mem::take(&mut self.deferred).into_iter().enumerate() {
+            while bits != 0 {
+                let n = w * 32 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let wp = self.ctx.read_u64_le(self.chan_off(n as u32) + off::WP);
+                self.write_db(chdb + DB_STRIDE * n, wp);
+            }
+        }
+    }
+    fn forget_deferred(&mut self, n: u32) {
+        self.deferred[n as usize / 32] &= !(1 << (n % 32));
+    }
+
     /// `mhi_pm_m0_transition()`.
     fn m0_transition<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<()> {
         self.dev_state = MhiState::M0;
@@ -1316,6 +1352,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
                 self.ring_cmd_db(b);
             }
         }
+        self.ring_deferred(b);
         self.wake_put(b, false);
         Ok(())
     }
@@ -1371,7 +1408,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         self.cmd.write_bytes(o, &cmd.encode().to_bytes());
         self.cmd.sync_for_device(o, ELEMENT_SIZE);
         self.cmd_ring.add();
-        if DB_ACCESS.any(self.pm) {
+        if self.db_access().any(self.pm) {
             self.ring_cmd_db(b);
         }
         Ok(ptr)
@@ -1487,6 +1524,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         );
         let at = self.chan_off(n);
         self.write_ctx(at, &ctx);
+        self.forget_deferred(n);
         chan.ring.reset();
         chan.db_mode = true;
         match self.command(hal, Command::Start(n as u8)).await {
@@ -1542,6 +1580,7 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
         chan.ch = ChState::DISABLED;
         let c = *chan.config();
         let at = self.chan_off(n);
+        self.forget_deferred(n);
         self.write_ctx(at, &Self::idle_chan_ctx(&c));
         chan.ring.reset();
         Ok(())
@@ -1581,6 +1620,11 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
             ieob: flags.eob,
             chain: flags.chain,
         });
+        if self.cfg.controller.m2_no_db {
+            // mhi_toggle_dev_wake(): ask the device out of M2.
+            self.wake_get(b, false);
+            self.wake_put(b, true);
+        }
         if DB_ACCESS.any(self.pm) {
             self.ring_channel(b, chan);
         }
@@ -1589,6 +1633,9 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
 
     /// `mhi_ring_chan_db()`: mirror `wp` into the channel context, fence,
     /// and write the doorbell (in burst mode only when the device asked).
+    /// In M2 on a controller with
+    /// [`m2_no_db`](ControllerConfig::m2_no_db) the doorbell waits for
+    /// the M0 transition, which writes it.
     #[inline]
     pub fn ring_channel<B: Barrier + ?Sized, D2: DmaBuffer>(
         &mut self,
@@ -1606,6 +1653,10 @@ impl<M: Mmio, D: DmaBuffer, const E: usize> Host<M, D, E> {
                 return;
             }
             chan.db_mode = false;
+        }
+        if self.pm == PmState::M2 && !self.db_access().any(self.pm) {
+            self.deferred[n as usize / 32] |= 1 << (n % 32);
+            return;
         }
         self.write_db(chdb + DB_STRIDE * n as usize, db);
     }

@@ -295,6 +295,10 @@ impl<M: Mmio> Controller<M> {
         }
         if fresh {
             self.require_idle(hal)?;
+            if self.role == Some(Role::Host) && !self.cfg.timeouts.host_exit.is_zero() {
+                // Nothing has changed yet: a dropped wait starts over.
+                wait::delay(hal, self.cfg.timeouts.host_exit).await;
+            }
         }
         let old = self.role.take();
         if fresh {

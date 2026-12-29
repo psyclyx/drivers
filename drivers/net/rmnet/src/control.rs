@@ -1,14 +1,14 @@
 //! MAP flow gates, response correlation and two-path acknowledgements.
 //! linux: rmnet_map_do_flow_control, dfc_qmap_cmd_handler, dfc_send_ack.
 use crate::{
-    Control, Controller, Error, Fault, Key, Result, State,
+    Commands, Control, Controller, Error, Fault, Key, Result, State,
     error::{BEARER, OP, PENDING, STATE, STORAGE, map},
     flow::{Active, End, Task, Update},
 };
 use hw::{ByteSource, Clock, Diag, Instant};
 use qmap::{
     Mode,
-    control::{self, Command as Wire, Kind, Marker},
+    control::{self, Command as Wire, Kind, Marker, Pending},
     dfc::{self, Body, Packet, Trigger},
 };
 
@@ -31,10 +31,20 @@ pub enum Command<'a, S: ?Sized> {
     Dfc(Packet),
     /// Unmatched response, including a late reply after a timeout.
     Stale(control::Header),
+    /// Uplink bytes the modem still holds ([`Commands::Extended`]).
+    Pending(control::Header, Pending),
+    /// A request that takes no reply ([`Commands::Extended`]): a data
+    /// report, a performance command or an unusable one on the data path.
+    Ignored(control::Header),
     /// An invalid or unsupported request. A negative acknowledgement is queued.
     Rejected(control::Header, Kind),
 }
 const MAX: usize = dfc::MAX + 63;
+/// Commands sm8850 hands to its performance and steering modules, which
+/// never answer. linux: rmnet_qmap.c rmnet_qmap_cmd_handler.
+const fn unanswered(code: u8) -> bool {
+    matches!(code, 31 | 32 | 34 | 40..=44)
+}
 #[derive(Clone, Copy)]
 pub(crate) struct Echo {
     path: Path,
@@ -60,6 +70,17 @@ impl Echo {
             control::Header { kind, ..c.header() }.write(c.mux(), &[], &mut out.bytes)
         } else {
             c.reply(kind, &mut out.bytes)
+        }
+        .map_err(map)?;
+        Ok(out)
+    }
+    /// An end marker confirmation, in band with the data it follows.
+    fn confirm(p: Packet, v5: bool) -> Result<Self> {
+        let mut out = Self::new(Path::Data);
+        out.n = if v5 {
+            p.write_v5(&mut out.bytes)
+        } else {
+            p.write(&mut out.bytes)
         }
         .map_err(map)?;
         Ok(out)
@@ -145,7 +166,7 @@ impl Feedback<'_, '_> {
         Ok(sent)
     }
 }
-fn action(b: &Active, i: usize, id: u32) -> Result<(Echo, Effect)> {
+fn action(b: &Active, i: usize, id: u32, v5: bool) -> Result<(Echo, Effect)> {
     let Key { mux, bearer } = b.key;
     if b.query == Task::Ready {
         let p = Packet::request(mux, id, Body::Query(bearer));
@@ -162,7 +183,7 @@ fn action(b: &Active, i: usize, id: u32) -> Result<(Echo, Effect)> {
             kind: Kind::Ack,
             body: Body::End(bearer, end.sequence),
         };
-        return Ok((Echo::packet(p, Path::Data)?, Effect::Marker(i)));
+        return Ok((Echo::confirm(p, v5)?, Effect::Marker(i)));
     } else {
         return Err(STATE);
     };
@@ -223,6 +244,7 @@ impl<'a> Controller<'a> {
     /// priority over host requests. A threshold crossing precedes an end ack.
     pub fn feedback(&mut self) -> Result<Option<Feedback<'_, 'a>>> {
         self.online()?;
+        let v5 = self.confirm_v5();
         let id = self.transaction.wrapping_add(1).max(1);
         let (out, effect) = if let Some(e) = self.echo {
             (e, Effect::Echo)
@@ -238,7 +260,7 @@ impl<'a> Controller<'a> {
             .enumerate()
             .find_map(|(i, s)| s.0.as_ref().filter(|b| b.pending()).map(|b| (i, b)))
         {
-            action(b, i, id)?
+            action(b, i, id, v5)?
         } else {
             return Ok(None);
         };
@@ -257,7 +279,7 @@ impl<'a> Controller<'a> {
         bytes: &'b S,
     ) -> Result<Command<'b, S>> {
         let f = Mode::Plain.parse(bytes).map_err(map)?;
-        self.command(now, Wire::parse(f).map_err(map)?)
+        self.dispatch(now, Wire::parse(f).map_err(map)?, Path::Control)
     }
     fn reject<'b, S: ByteSource + ?Sized>(
         &mut self,
@@ -268,18 +290,36 @@ impl<'a> Controller<'a> {
         self.echo = Some(Echo::reply(c, kind, path)?);
         Ok(Command::Rejected(c.header(), kind))
     }
-    /// Apply one command on either path. If [`crate::Invalid::Pending`]
+    /// Apply one command from the control port. If [`crate::Invalid::Pending`]
     /// is returned, drain preceding feedback before retrying this command.
     pub fn command<'b, S: ByteSource + ?Sized>(
         &mut self,
         now: Instant,
         c: Wire<'b, S>,
     ) -> Result<Command<'b, S>> {
+        self.dispatch(now, c, Path::Control)
+    }
+    const fn extended(&self) -> bool {
+        matches!(self.config.commands, Commands::Extended)
+    }
+    /// Does an end marker confirmation carry the v5 uplink header?
+    fn confirm_v5(&self) -> bool {
+        self.extended() && self.format().is_some_and(|f| f.up.mode == Mode::V5)
+    }
+    pub(crate) fn dispatch<'b, S: ByteSource + ?Sized>(
+        &mut self,
+        now: Instant,
+        c: Wire<'b, S>,
+        from: Path,
+    ) -> Result<Command<'b, S>> {
         self.ready()?;
         let header = c.header();
         if header.kind != Kind::Request {
             return self.response(now, c);
         }
+        let extended = self.extended();
+        // Where Linux answers a grant, and a marker it cannot place.
+        let answer = if extended { Path::Control } else { Path::Data };
         match header.code {
             control::ENABLE | control::DISABLE => {
                 let Ok(flow) = control::Flow::parse(c) else {
@@ -305,13 +345,18 @@ impl<'a> Controller<'a> {
                 self.notice = true;
                 Ok(Command::Marker(header, marker))
             }
+            control::PENDING_BYTES if extended => {
+                let v = Pending::parse(c, self.config.marker_order).map_err(map)?;
+                Ok(Command::Pending(header, v))
+            }
+            code if extended && unanswered(code) => Ok(Command::Ignored(header)),
             dfc::INDICATION | dfc::END_MARKER if matches!(self.config.control, Control::Map(_)) => {
                 let Ok(p) = Packet::parse(c) else {
                     return self.reject(c, Kind::Invalid, Path::Control);
                 };
                 match p.body {
                     Body::Indication(v) => {
-                        let echo = Echo::reply(c, Kind::Ack, Path::Data)?;
+                        let echo = Echo::reply(c, Kind::Ack, answer)?;
                         self.apply_map(now, p.mux, p.transaction, v)?;
                         self.echo = Some(echo);
                         self.notice = true;
@@ -325,14 +370,22 @@ impl<'a> Controller<'a> {
                             id: p.transaction,
                             sequence,
                         };
-                        if !self.tables.find(k).is_some_and(|b| b.mark(end)) {
-                            self.echo = Some(Echo::reply(c, Kind::Ack, Path::Data)?);
+                        let held = self.tables.find(k).map(|b| b.mark(end));
+                        if extended && held == Some(false) {
+                            let done = Packet {
+                                kind: Kind::Ack,
+                                ..p
+                            };
+                            self.echo = Some(Echo::confirm(done, self.confirm_v5())?);
+                        } else if held != Some(true) {
+                            self.echo = Some(Echo::reply(c, Kind::Ack, answer)?);
                         }
                     }
                     _ => return Err(Error::Device(Fault::Format)),
                 }
                 Ok(Command::Dfc(p))
             }
+            _ if extended && from == Path::Data => Ok(Command::Ignored(header)),
             _ => self.reject(
                 c,
                 Kind::Unsupported,

@@ -48,6 +48,7 @@ pub fn fast() -> Timeouts {
         nostream_restart: ms(1),
         host_suspend: us(50),
         link_state: Bound::new(us(300), us(5)),
+        host_exit: us(0),
     }
 }
 

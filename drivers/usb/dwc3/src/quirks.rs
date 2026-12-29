@@ -275,6 +275,29 @@ impl Properties {
         incr_burst: None,
     };
 
+    /// `dwc3@a600000` of the OnePlus 15 (`infiniti-24831.dts`). Its
+    /// `snps,ssp-u3-u0-quirk` is left out: only the vendor core of the 5.4
+    /// kernels read it, the GKI core this phone runs does not.
+    pub const SM8850: Self = Self {
+        dr_mode: DrMode::Otg,
+        maximum_speed: Some(Speed::Super),
+        hird_threshold: 0,
+        num_hc_interrupters: 3,
+        ..Self::LINUX.with(Quirks(
+            Quirks::USB2_GADGET_LPM_DISABLE.0
+                | Quirks::USB2_LPM_DISABLE.0
+                | Quirks::DISABLE_CLK_GATING.0
+                | Quirks::HAS_LPM_ERRATUM.0
+                | Quirks::IS_UTMI_L1_SUSPEND.0
+                | Quirks::DIS_U1_ENTRY.0
+                | Quirks::DIS_U2_ENTRY.0
+                | Quirks::DIS_U2_SUSPHY.0
+                | Quirks::DIS_U3_SUSPHY.0
+                | Quirks::TX_FIFO_RESIZE.0
+                | Quirks::USB_ROLE_SWITCH.0,
+        ))
+    };
+
     /// With these quirks added.
     #[must_use]
     pub const fn with(self, q: Quirks) -> Self {

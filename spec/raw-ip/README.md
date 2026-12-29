@@ -3,7 +3,7 @@
 Allocation-free raw IPv4 and IPv6 inspection, Internet checksums and packet reconstruction for modem offload. The parser accepts a stable `hw::ByteSource`, including a synchronized DMA view. Keep the source and any derived geometry together.
 
 - `Packet::parse` gives the declared packet size, network header length, protocol, addresses and fragment details. The IPv6 walker handles hop-by-hop, routing, fragment, authentication and destination headers.
-- `Headers::parse` also checks TCP or UDP bounds. `is_tcp_ack` recognizes a pure ACK, including options. `verify` distinguishes failures in IPv4 or transport checksums and an absent IPv4 UDP checksum.
+- `Headers::parse` also checks TCP or UDP bounds. `is_tcp_ack` recognizes a pure ACK, including options. `is_tcp_bare` accepts any TCP packet without payload, the rule of the SM8850 `qmi_rmnet.c`. `verify` distinguishes failures in IPv4 or transport checksums and an absent IPv4 UDP checksum.
 - `Headers::template` handles an aggregate whose embedded length fields describe one member. Supply a validated payload range per member. `rewrite` adjusts copied headers while retaining scattered payload ownership. `segment` copies one member into a caller buffer. `repair` recalculates a complete packet in place.
 - Set `Segment.id` to the IPv4 identification increment and `Segment.offset` to the preceding TCP payload byte count. Only the last segment retains FIN and PSH. Only the starting segment retains CWR. `Checksum::Partial` supplies a pseudo-header seed for a device that will complete the checksum.
 

@@ -158,6 +158,9 @@ pub enum Fault {
     DropCmds,
     /// The next transfer event points outside its transfer ring.
     BadEventPtr,
+    /// The device asks for low power now (an M1 state change event): the
+    /// host answers with M2, which the wake doorbell ends.
+    Idle,
 }
 
 /// Output the firmware queues for downlink channels.
@@ -235,6 +238,8 @@ pub struct Stats {
     pub resets: u64,
     /// Wake doorbell writes.
     pub wake_writes: u64,
+    /// Channel doorbells written while the device slept in M2.
+    pub m2_doorbells: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,6 +430,10 @@ impl<F: Firmware> MhiEngine<F> {
             Fault::CmdFail(c) => self.cmd_fail = Some(c),
             Fault::DropCmds => self.drop_cmds = true,
             Fault::BadEventPtr => self.bad_event_ptr = true,
+            Fault::Idle => {
+                self.state = MhiState::M1;
+                self.post(cx, self.cfg.ctrl_er, Event::StateChange(MhiState::M1));
+            }
         }
     }
 
@@ -960,7 +969,9 @@ impl<F: Firmware> MhiEngine<F> {
                 let s = MhiState(new.get(Mhictrl::MHISTATE) as u8);
                 let changed = s != MhiState(self.mhictrl.get(Mhictrl::MHISTATE) as u8);
                 self.mhictrl = new.with(Mhictrl::RESET, self.mhictrl.get(Mhictrl::RESET));
-                if changed {
+                // The device leaves M2 without a write to MHICTRL, so the next
+                // M2 request repeats the field.
+                if changed || (s == MhiState::M2 && self.state == MhiState::M1) {
                     self.request_state(cx, s);
                 }
             }
@@ -1010,8 +1021,13 @@ impl<F: Firmware> MhiEngine<F> {
                 if ch as usize == MHI_DEV_WAKE_DB {
                     self.wake = db;
                     self.stats.wake_writes += 1;
+                    if db == 1 && self.state == MhiState::M2 {
+                        self.state = MhiState::M0;
+                        self.post(cx, c.ctrl_er, Event::StateChange(MhiState::M0));
+                    }
                     return;
                 }
+                self.stats.m2_doorbells += u32::from(self.state == MhiState::M2);
                 if let Some(d) = self.chans.get_mut(&ch) {
                     d.db = db;
                     self.schedule(cx, c.db_latency, Action::Chan(ch));

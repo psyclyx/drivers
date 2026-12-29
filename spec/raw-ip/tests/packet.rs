@@ -91,6 +91,7 @@ fn tcp_ack_options_and_link_padding() {
     for flags in [0, 1, 2, 0x11, 0x18, 0x50, 0x90] {
         bytes[37] = flags;
         assert!(!ip::is_tcp_ack(&bytes));
+        assert!(ip::is_tcp_bare(&bytes));
     }
     bytes[37] = 0x10;
     bytes[36] = 0x61;
@@ -98,6 +99,7 @@ fn tcp_ack_options_and_link_padding() {
     bytes[36] = 0x60;
     ip::repair(&mut bytes[..49], Checksum::Full).unwrap();
     assert!(!ip::is_tcp_ack(&bytes));
+    assert!(!ip::is_tcp_bare(&bytes));
     bytes[36] = 0x40;
     assert_eq!(Headers::parse(&bytes), Err(Error::Length));
     bytes[36] = 0x60;

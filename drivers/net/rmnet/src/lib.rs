@@ -70,7 +70,7 @@ mod packet;
 mod rx;
 mod tx;
 pub use client::{Client, Completion, Request, Service, Step};
-pub use config::{Config, Control, Direction, Format, Timeouts};
+pub use config::{Commands, Config, Control, Direction, Format, Timeouts};
 pub use control::{Command, Feedback, Path};
 pub use controller::{Bearer, Controller, Flow, Interface, Tables};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};

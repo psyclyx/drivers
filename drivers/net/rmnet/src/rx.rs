@@ -2,7 +2,7 @@
 //! linux: rmnet_map_deaggregate, rmnet_frag_checksum_pkt,
 //! rmnet_frag_segment_coalesced and rmnet_map_v5_csum_buggy.
 use crate::{
-    Command, Controller, Error, Fault, Invalid, Result,
+    Command, Controller, Error, Fault, Invalid, Path, Result,
     error::{LENGTH, PENDING, SPACE, STATE, ip, map},
 };
 use hw::{ByteSource, Instant};
@@ -310,7 +310,9 @@ impl Controller<'_> {
     ) -> Result<Inbound<'a, S>> {
         if f.header().command {
             let command = control::Command::parse(f).map_err(map)?;
-            return self.command(now, command).map(Inbound::Control);
+            return self
+                .dispatch(now, command, Path::Data)
+                .map(Inbound::Control);
         }
         let mux = f.header().mux;
         let mtu = self.mtu(mux).ok_or(Error::Device(Fault::Interface(mux)))?;

@@ -70,13 +70,14 @@ the `async fn`s that need them.
 | `image` (FBC split, segment count, vector table) | T3 | Kani: `DIV_ROUND_UP` segments cover the image without waste; proptest of the split; unit test of the table bytes |
 | `config` | T1 | unit tests of `parse_*_cfg()` checks, doctest of ath11k's QCA6390 table |
 | `Host` boot, channels, data path, errors | T2 | scenario tests against `halos-mhi-model`: FBC, BHI-only, BHIe-in-PBL and already-in-mission boots; channel start/stop/reset; loopback exchange; ring full and wrap; power down and up; BHI error (with error registers), wrong image, BHIe error, never READY, missing image, bad EE, no prepare, failed and lost commands, wrong EE for a channel, SYS_ERR → `Recover` → `recover` → stale channels restart, SYS_ERR seen by a wait, SYS_ERR into RDDM → dump downloaded → power cycle via `soc_reset`, `force_rddm`, corrupt event pointer, stuck reset on power down (ignored result), departed device; proptest: any batches of uplink messages loop back intact and in order |
+| M2 doorbells | T2 | `tests/m2.rs`: with `m2_no_db` a sleeping device gets one wake write and no channel doorbell, the M0 transition rings what was queued, commands wait for M0, a channel reset forgets its held doorbell; without it M2 rings at once |
 | fences and syncs | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean over prepare, FBC power up, two channel starts, a queued receive buffer, an uplink message and its echo, a channel reset, power down |
 | surprise removal | T2 | `Removal` at every one of the 124 register accesses of that scenario: every run ends `Gone` (one, after the last access, ends `Ok` having lost no read) |
 | `Send` | T1 | `tests/send.rs` over `NopHal` + `ZeroMmio` + `HostDma` |
 | wasm, bare metal | T0 | `wasm32-wasip1` and `*-unknown-none` builds in the gate; `mhi_wasm_demo` runs under wasmtime |
 
-Counts: 22 unit tests, 27 integration tests (7 bring-up, 16 faults, 2
-audit, 1 property, 1 Send), 1 doctest, 11 Kani harnesses
+Counts: 22 unit tests, 31 integration tests (7 bring-up, 16 faults, 4 M2,
+2 audit, 1 property, 1 Send), 1 doctest, 11 Kani harnesses
 (`scripts/kani.sh -p mhi`, all verified); model: 2 unit tests. Miri clean over every test
 (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-mhi`: proptest's
 failure persistence needs the working directory).
@@ -96,7 +97,7 @@ failure persistence needs the working directory).
 | `power_down` | 696 |
 | `rddm_download` | 240 |
 | `force_rddm` | 224 |
-| `Host<_, _, 2>` itself | 712 |
+| `Host<_, _, 2>` itself | 744 |
 
 ## Benchmarks
 
@@ -132,7 +133,22 @@ implies) relative to the MHI base, so a controller's model embeds it;
 firmware into the channels through a `Downlink` queue; `MhiModel` is the
 engine alone as a `sim::Device` with a `Loopback` firmware. Faults:
 `SysErr`, `BhiError`, `BhieError`, `NeverReady`, `StuckReset`,
-`CmdFail`, `DropCmds`, `BadEventPtr`; `vanish()`.
+`CmdFail`, `DropCmds`, `BadEventPtr`, `Idle` (M1, which the
+host answers with M2); `vanish()`.
+
+## SM8850
+
+Peach, the WLAN chip of the OnePlus 15, is set up by `cnss2/pci.c` of the
+phone's modules, over the vendor's copy of this host
+(`drivers/bus/mhi/host` of the 6.12 tree). Compared with mainline it asks
+for two things, both here:
+
+* `ControllerConfig::m2_no_db` (`.m2_no_db = true`, `db_access`): no
+  doorbell but the wake one while the device is in M2. `queue` then
+  wakes the device (`mhi_toggle_dev_wake()`) and the M0 transition rings
+  the channel. The caller has nothing to do.
+* `image::fbc_split_tme` (`tme_supported_image`): the BHIe image starts at
+  `sbl_size` without a second ELF header to say so.
 
 ## Known gaps
 
@@ -149,6 +165,9 @@ engine alone as a `sim::Device` with a `Loopback` firmware. Faults:
 * After `recover`, channel contexts are disabled without RESET_CHAN
   commands (Linux destroys the client devices); clients restart their
   channels (`Invalid::Stale` until they do).
+* From the vendor host: the bandwidth-scale and time-sync event rings, the
+  subsystem failure reason command, satellite (audio processor) channels,
+  and its shorter wait on an error state during power up.
 * Channels started in M0 before mission mode are not re-rung by the M0
   transition (Linux rings every channel's doorbell); `ring_channel` is
   the caller's.

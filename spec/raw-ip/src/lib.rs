@@ -17,7 +17,9 @@ mod packet;
 mod proofs;
 mod split;
 pub use checksum::{Status, Sum, pseudo, verify};
-pub use packet::{Addresses, Fragment, Headers, Packet, Transport, Version, is_tcp_ack};
+pub use packet::{
+    Addresses, Fragment, Headers, Packet, Transport, Version, is_tcp_ack, is_tcp_bare,
+};
 pub use split::{Checksum, Segment, repair, rewrite, segment};
 /// Packet format or buffer error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
