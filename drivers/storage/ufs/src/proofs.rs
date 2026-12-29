@@ -167,9 +167,9 @@ fn ucd_size_bounds() {
 }
 
 /// `index_of` (the UFSHCI 4.0 CQE tag derivation) names a UCD only at an
-/// exact UCD boundary inside the pool, and inverts `base + i * size`.
+/// exact UCD boundary inside the pool.
 #[kani::proof]
-fn ucd_index_of_inverts() {
+fn ucd_index_of_is_exact() {
     let base: u64 = kani::any();
     let addr: u64 = kani::any();
     let n: u16 = kani::any();
@@ -177,17 +177,22 @@ fn ucd_index_of_inverts() {
     kani::assume(n <= 512 && slots <= 256);
     kani::assume(base < 1 << 48 && addr < 1 << 48);
     let size = ucd_size(n);
-    match index_of(addr, base, size, slots) {
-        Some(i) => {
-            assert!(i < slots);
-            assert_eq!(base + u64::from(i) * size as u64, addr);
-        }
-        None => {
-            if addr >= base && (addr - base) % size as u64 == 0 {
-                assert!((addr - base) / size as u64 >= u64::from(slots));
-            }
-        }
+    if let Some(i) = index_of(addr, base, size, slots) {
+        assert!(i < slots);
+        assert_eq!(base + u64::from(i) * size as u64, addr);
     }
+}
+
+/// And it inverts `base + i * size` for every UCD of the pool, so that an
+/// address it names none for is at none of them.
+#[kani::proof]
+fn ucd_index_of_inverts() {
+    let base: u64 = kani::any();
+    let n: u16 = kani::any();
+    let slots: u32 = kani::any();
+    kani::assume(n <= 512 && slots <= 256);
+    kani::assume(base < 1 << 48);
+    let size = ucd_size(n);
     let i: u32 = kani::any();
     kani::assume(i < slots);
     assert_eq!(

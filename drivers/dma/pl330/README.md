@@ -89,7 +89,7 @@ can run concurrently.
 | Component | Tier | Evidence |
 |---|---|---|
 | Whole crate | T0 | no_std, unsafe forbidden, clippy, bare metal, wasm32 and docs |
-| Geometry and control | T3 | 6 Kani harnesses for synthesis masks, authorization, debug instructions, the beat of any copy, the exact size of copies up to 256 beats and each pair of loops in longer ones |
+| Geometry and control | T3 | 7 Kani harnesses for synthesis masks, authorization, debug instructions, the beat of any copy, the exact size of copies up to 256 beats and each pair of loops in longer ones |
 | Instruction encoding | T1 | 2 property tests and 2 exact byte or cursor checks |
 | Execution | T2 | 8 scenarios with parallel channels, high addresses, cyclic wrap, legacy barriers, scatter tails, capacity errors and stale interrupts |
 | Recovery | T2 | 10 scenarios including handoff, manager and channel faults, blocked debug and kill, clock loss, unrelated IRQs and lost writes |

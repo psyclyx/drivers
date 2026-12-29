@@ -18,10 +18,19 @@ fn limits() -> Limits {
     }
 }
 /// The chosen state leaves in time, saves more than it costs before the next
-/// wake-up, and is the deepest one that does.
+/// wake-up, and is the deepest one that does. Here the deeper of two does,
+/// below it does not.
 #[kani::proof]
 #[kani::unwind(3)]
-fn a_state_keeps_the_limits() {
+fn the_deepest_state_within_limits() {
+    a_state_keeps_the_limits(true);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+fn a_shallower_state_or_none() {
+    a_state_keeps_the_limits(false);
+}
+fn a_state_keeps_the_limits(deep: bool) {
     let idle = || Idle {
         param: kani::any(),
         timing: Timing {
@@ -38,13 +47,10 @@ fn a_state_keeps_the_limits() {
         let need = (u64::from(t.entry_us) + u64::from(t.minimum_us)) * 1000;
         t.exit_us <= l.latency_us && need <= left
     };
-    match crate::ctrl::deepest(&states, now, l) {
-        Some(s) => {
-            assert!(good(&s));
-            assert!(s == states[1] || s == states[0] && !good(&states[1]));
-        }
-        None => assert!(!good(&states[0]) && !good(&states[1])),
-    }
+    kani::assume(good(&states[1]) == deep);
+    let shallow = good(&states[0]).then_some(states[0]);
+    let best = if deep { Some(states[1]) } else { shallow };
+    assert!(crate::ctrl::deepest(&states, now, l) == best);
 }
 /// Every state of the chip is a state that keeps the context.
 #[kani::proof]

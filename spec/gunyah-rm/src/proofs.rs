@@ -34,14 +34,25 @@ fn parts_cover_the_payload() {
         None => assert!(len > rpc::MAX_PAYLOAD),
     }
 }
-/// No event reads outside of its payload.
+/// No event reads outside of its payload. This one has lists in it, the
+/// proof below is about all others.
 #[kani::proof]
 #[kani::unwind(6)]
-fn events_stay_in_the_payload() {
+fn shared_memory_stays_in_the_payload() {
+    events_stay_in_the_payload(0x5110_0011);
+}
+#[kani::proof]
+#[kani::unwind(6)]
+fn other_events_stay_in_the_payload() {
+    let id = kani::any();
+    kani::assume(id != 0x5110_0011);
+    events_stay_in_the_payload(id);
+}
+fn events_stay_in_the_payload(id: u32) {
     let b: [u8; 40] = kani::any();
     let n: usize = kani::any();
     kani::assume(n <= 40);
-    if let Some(Event::MemShared { lists, .. }) = Event::parse(kani::any(), &b[..n]) {
+    if let Some(Event::MemShared { lists, .. }) = Event::parse(id, &b[..n]) {
         let bytes =
             lists.access().count() * 4 + lists.sizes().count() * 8 + lists.attributes().count() * 4;
         assert!(bytes + 32 == n);

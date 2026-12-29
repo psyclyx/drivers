@@ -622,7 +622,7 @@ connects the real mailbox transport and host through independent models.
 | `wire::uic` | T1, T3 | 3 proptests + 1 unit test; Kani: `uic_packing` |
 | `wire::desc` | T1, T3 | 5 proptests (device/unit/geometry/string round trips, parsers total on arbitrary bytes) + 4 unit tests; Kani: `descriptor_parsers_total` |
 | `regs` | T1, T3 | 4 unit tests (masks equal Linux's literal values, the `hw::regs!` map names and orders rows); Kani: `cap_and_version` |
-| `ucd` | T1, T3 | 2 unit tests; Kani: `ucd_size_bounds`, `ucd_index_of_inverts` |
+| `ucd` | T1, T3 | 2 unit tests; Kani: `ucd_size_bounds`, `ucd_index_of_is_exact`, `ucd_index_of_inverts` |
 | `queue` (outcome, tag sets) | T1, T3 | 2 unit tests; Kani: `outcome_follows_linux`, `tag_set_iterates_members`; tag reservation is `hw::tags::TagSet` (Kani-proved in `hw`) |
 | `irq` (classification) | T3 | Kani: `irq_classification` (error bits, control-path bits, all-ones) |
 | `mcq::cqe_index` | T3 | Kani: `cqe_task_tag_in_range` |
@@ -640,7 +640,7 @@ connects the real mailbox transport and host through independent models.
 | Secure KDN | T1, T2, T3 | Nine integration cases over GSA, SMCCC and HSI2, including late mode replies and interrupted restores. Proofs cover the mode fields and interrupted slot replacement. |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
-There are 239 tests and 43 Kani harnesses. This includes 49 unit
+There are 239 tests and 44 Kani harnesses. This includes 49 unit
 tests, 162 scenarios, ten audit tests and eighteen additional properties.
 The platform suites also run under Miri with four proptest cases,
 excluding the exhaustive removal sweeps. Use

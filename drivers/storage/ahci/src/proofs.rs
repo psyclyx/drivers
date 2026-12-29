@@ -354,16 +354,23 @@ fn signature_classes() {
 }
 
 /// The glob matcher: a pattern without metacharacters matches exactly
-/// itself, and `*` alone matches everything, for all short byte strings.
+/// itself, for all short byte strings.
 #[kani::proof]
-#[kani::unwind(10)]
-fn glob_literal_and_star() {
+#[kani::unwind(6)]
+fn glob_literal() {
     let p: [u8; 4] = kani::any();
     let s: [u8; 4] = kani::any();
     for b in p {
         kani::assume(b != b'*' && b != b'?' && b != b'[' && b != b'\\');
     }
     assert_eq!(glob_match(&p, &s), p == s);
+}
+
+/// `*` alone matches everything, and every `?` needs one character.
+#[kani::proof]
+#[kani::unwind(10)]
+fn glob_wildcards() {
+    let s: [u8; 4] = kani::any();
     assert!(glob_match(b"*", &s));
     assert!(glob_match(b"??*", &s));
     assert!(!glob_match(b"?????", &s));

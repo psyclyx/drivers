@@ -36,6 +36,7 @@ fn alias_detection() {
     }
 }
 #[kani::proof]
+#[kani::solver(kissat)]
 fn record_offsets() {
     let a = Array {
         offset: kani::any(),

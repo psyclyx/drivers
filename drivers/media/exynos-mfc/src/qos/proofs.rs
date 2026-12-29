@@ -104,6 +104,7 @@ fn bitrate_thresholds_use_truncated_percentages() {
 }
 
 #[kani::proof]
+#[kani::solver(kissat)]
 fn one_rate_change_per_clock_with_fabric_before_core_on_increase() {
     let vote = || Vote {
         mfc: kani::any(),

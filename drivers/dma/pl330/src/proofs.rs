@@ -105,15 +105,23 @@ fn no_full(_: Burst, _: &mut Writer<impl FnMut(usize, &[u8])>, _: Encoding, _: u
 }
 
 /// Every copy of up to 256 beats has a program of exactly this size in any
-/// slot that has room for it, and none in a smaller one. Once with either
-/// barrier variant, on a narrow and on a wide bus.
+/// slot that has room for it, and none in a smaller one. Here with one
+/// barrier variant on a narrow bus, next with the other one on a wide bus.
 #[kani::proof]
 #[kani::unwind(3)]
 #[kani::stub(Encoding::beat, bus_beat)]
 #[kani::stub(Burst::nested, no_nest)]
 #[kani::stub(Burst::full, no_full)]
-fn short_copy_size() {
+fn short_copy_size_narrow() {
     short_copy(memory(0x0024_1330, 1), 2);
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(Encoding::beat, bus_beat)]
+#[kani::stub(Burst::nested, no_nest)]
+#[kani::stub(Burst::full, no_full)]
+fn short_copy_size_wide() {
     short_copy(memory(0x0004_1330, 8), 4);
 }
 

@@ -54,6 +54,10 @@ fn crop_inside_plane() {
     let Ok(mut i) = Image::packed(Format::Gray, width.into(), height.into(), 0) else {
         return;
     };
+    // It is known already, but not to the prover, which would go through the
+    // planes of every other format.
+    assert_eq!(i.format, Format::Gray);
+    i.format = Format::Gray;
     // One 256-byte scan line. Width chooses the padding, all
     // four crop coordinates remain symbolic.
     i.planes[0].stride = 256;

@@ -33,14 +33,16 @@ fn entries_stay_inside() {
         }
     }
 }
+/// A name has one to eight bytes.
 #[kani::proof]
 #[kani::unwind(10)]
 fn names() {
     let raw: [u8; 9] = kani::any();
     let n: usize = kani::any();
     kani::assume(n <= 9);
-    kani::assume(raw.iter().all(u8::is_ascii));
-    let name = Name::new(core::str::from_utf8(&raw[..n]).unwrap_or(""));
+    // Known to be a string without a run of the UTF-8 check, which is slow.
+    let Some(ascii) = raw.as_ascii() else { return };
+    let name = Name::new(ascii[..n].as_str());
     assert_eq!(name.is_some(), n > 0 && n <= 8);
 }
 #[kani::proof]

@@ -13,22 +13,36 @@ use bt_hci::wire::PacketType;
 use bt_hci::wire::rp::LocalVersion;
 use hw::ByteSource;
 
-/// An event of up to 6 bytes split at any point reassembles to itself,
-/// and the reassembler is empty afterwards.
+/// An event with up to 4 bytes of payload split at any point reassembles to
+/// itself, and the reassembler is empty afterwards. This proof has the
+/// lengths up to 2, the next one 3 and 4. The pairs of a length and a cut are
+/// taken one by one: copies of an unknown length are slow.
 #[kani::proof]
 #[kani::unwind(8)]
-fn event_any_split() {
-    let plen: u8 = kani::any();
-    kani::assume(plen <= 4);
-    let mut e = [0u8; 6];
-    e[0] = kani::any();
-    e[1] = plen;
-    for b in e.iter_mut().skip(2) {
-        *b = kani::any();
+fn short_event_any_split() {
+    for plen in 0..=2 {
+        event_any_split(plen);
     }
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn long_event_any_split() {
+    for plen in 3..=4 {
+        event_any_split(plen);
+    }
+}
+
+fn event_any_split(plen: u8) {
+    for cut in 0..=2 + usize::from(plen) {
+        event_split(plen, cut);
+    }
+}
+
+fn event_split(plen: u8, cut: usize) {
+    let b: [u8; 5] = kani::any();
+    let e = [b[0], plen, b[1], b[2], b[3], b[4]];
     let total = 2 + usize::from(plen);
-    let cut: usize = kani::any();
-    kani::assume(cut <= total);
     let mut r: Reassembler<8> = Reassembler::new(PacketType::Event);
     let (n1, f1) = r.feed(&e[..], 0, cut);
     assert_eq!(n1, cut);

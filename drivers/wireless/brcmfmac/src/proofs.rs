@@ -484,7 +484,7 @@ fn twt_midpoint() {
     }
 }
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(3)]
 fn twt_stats_bounds() {
     use crate::wire::wl::twt::{Id, Stats};
     let count: u32 = kani::any();

@@ -76,7 +76,7 @@ All calls want one lock with interrupts off, except `take_irq`.
 | Check | Evidence |
 | --- | --- |
 | T2 | 23 scenarios and one random test (400 cases) in which every client is told of every fence exactly once and the table ends empty. The SoCCP works one step at every fence and every failed try of a lock, holds locks across steps, and sees unordered writes early or not at all. The kernel sees the SoCCP's writes late until a fence. The model reports writes without the lock, and stores that pass a read they depend on |
-| T3 Kani | 5 harnesses: queue arithmetic, handles, references, and that nothing in the memory overlaps for any device tree |
+| T3 Kani | 9 harnesses: queue arithmetic, handles, references, and that nothing in the memory overlaps for any device tree |
 | T5 | the phone's offsets, computed by hand from the vendor's macros, and the register trace of start and registration |
 
 No call is a future.

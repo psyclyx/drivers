@@ -91,24 +91,45 @@ fn version_event() {
         assert_eq!(id.suffix(), (input[9] << 4) | (input[8] & 0xf));
     }
 }
+/// Only an HCI tag of three bytes, all there is room for, is accepted, and
+/// only its sleep bit and its speed change. The next proof has all other
+/// lengths.
 #[kani::proof]
-#[kani::unwind(21)]
-fn nvm_hci_extent() {
-    let mut input: [u8; 19] = kani::any();
-    input[..6].copy_from_slice(&[2, 15, 0, 0, 17, 0]);
+#[kani::unwind(3)]
+fn nvm_hci_fits() {
+    let v: [u8; 11] = kani::any();
+    nvm_hci_extent([
+        2, 15, 0, 0, 17, 0, 3, 0, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10],
+    ]);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+fn nvm_hci_does_not_fit() {
+    let v: [u8; 13] = kani::any();
+    kani::assume(v[0] != 3 || v[1] != 0);
+    nvm_hci_extent([
+        2, 15, 0, 0, 17, 0, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10],
+        v[11], v[12],
+    ]);
+}
+fn nvm_hci_extent(mut input: [u8; 19]) {
     let before = input;
     let length = u16::from_le_bytes([before[6], before[7]]);
     let sleep: bool = kani::any();
     let updated = Nvm::prepare(&mut input, Baud::BOOT, sleep).is_ok();
     assert_eq!(updated, length == 3);
+    // Any byte. To compare all in a loop takes a bound for loops that the
+    // one over the tags does not need.
+    let i: usize = kani::any();
+    kani::assume(i < input.len());
     if updated {
-        assert_eq!(&input[..16], &before[..16]);
+        assert!(i >= 16 || input[i] == before[i]);
         assert_eq!(input[16] & 127, before[16] & 127);
         assert_eq!(input[16] >> 7, u8::from(sleep));
         assert_eq!(input[17], before[17]);
         assert_eq!(input[18], 0);
     } else {
-        assert_eq!(input, before);
+        assert_eq!(input[i], before[i]);
     }
 }
 #[kani::proof]

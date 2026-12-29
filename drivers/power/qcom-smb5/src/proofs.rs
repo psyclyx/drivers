@@ -18,12 +18,33 @@ fn steps() {
     };
     assert_eq!(u64::from(retained.microvolts()), u64::from(mv) * 1038);
 }
+/// The upper threshold never encodes below the lower one, and neither is out
+/// of range. One proof for each sign they share, and one for different ones.
 #[kani::proof]
-fn termination() {
-    let t = Termination {
+fn termination_above_zero() {
+    let t = any_termination();
+    kani::assume(t.high_ma >= 0 && t.low_ma >= 0);
+    termination(t);
+}
+#[kani::proof]
+fn termination_below_zero() {
+    let t = any_termination();
+    kani::assume(t.high_ma < 0 && t.low_ma < 0);
+    termination(t);
+}
+#[kani::proof]
+fn termination_around_zero() {
+    let t = any_termination();
+    kani::assume((t.high_ma < 0) != (t.low_ma < 0));
+    termination(t);
+}
+fn any_termination() -> Termination {
+    Termination {
         high_ma: kani::any(),
         low_ma: kani::any(),
-    };
+    }
+}
+fn termination(t: Termination) {
     if let Ok([a, b, c, d]) = t.bytes() {
         assert!(i16::from_be_bytes([a, b]) >= i16::from_be_bytes([c, d]));
         assert!(t.high_ma <= 10000 && t.low_ma >= -10000);

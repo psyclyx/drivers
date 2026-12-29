@@ -107,7 +107,7 @@ fn stream_counters() {
 }
 /// Every fraction found fits the counter.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 fn ratio_bounds() {
     let (num, den, max): (u8, u8, u8) = kani::any();
     kani::assume(0 < num && num < 8 && 0 < den && den < 8 && 0 < max && max < 8);

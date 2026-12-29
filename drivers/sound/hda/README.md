@@ -111,7 +111,7 @@ the Skylake `CGCTL` toggle is not done.
 | `wire::ctl` payloads, `PinCtl::corrected` | T3 | Kani `control_payloads` (amp set/get, converter, unsolicited round-trips; a corrected pin control never grants a capability the pin lacks); proptests |
 | `wire::PinConfig`, `NodeCount`, `ConnListForm` | T3 | Kani `pincfg_nodecount_connlist` |
 | `regs::sd_base`, `StreamLayout` tags, `PositionPolicy::assign` | T3 | Kani `stream_layout_and_position_policy` (tags 1..=15 per direction, `uses_posbuf` iff not LPIB-only, Combo/Auto leave capture undecided) |
-| `bdl_pos_adj_bytes`, `build_bdl` | T3 | Kani `pos_adj_bounds`, `bdl_build_one_segment`; proptest `bdl_matches_setup_bdle_model` against a byte-level model of `setup_bdle` over random segment splits, periods, adjustments and the 4 KiB rule |
+| `bdl_pos_adj_bytes`, `build_bdl` | T3 | Kani `pos_adj_bounds`, `bdl_build_{two,three,four}_periods`; proptest `bdl_matches_setup_bdle_model` against a byte-level model of `setup_bdle` over random segment splits, periods, adjustments and the 4 KiB rule |
 | `CommandIo` | T1 | proptest `command_io_matches_fifo_model` (per-codec outstanding FIFOs, wrapping CORB/RIRB pointers, unsolicited routing, the full condition); unit tests that the `CORBWP` store is 16 bits and leaves `CORBRP` alone |
 | `Controller` bring-up and verbs | T2 | Scenario tests against the model: attach writes nothing; `Config::for_pci(PciKey::read_from(cfg))` fills the subsystem and honours `driver_denylist`; `init_pci` writes `TCSEL` and the ATI/NVIDIA/SCH snoop bytes as `azx_init_pci` does; `init_chip`'s register order and widths match `snd_hdac_bus_init_cmd_io`; link reset timing; codec probe drops a silent slot and resets the chip; 300 verbs wrap both rings; immediate-command mode; interrupt summary and unsolicited responses; stop/shutdown/re-init; Skylake config (`SSYNC`, separate tags, `Posbuf`) |
 | Codec enumeration and parsers | T2 | Enumeration of the reference codec (inherited amp caps, `GET_SUBSYSTEM_ID` re-read, connections) and of the QEMU twin; the pin parser on Realtek-shaped pin tables (association/sequence sorting, reorder, HP/line-out fix-ups, speaker rule, pin-cap validity); path search with shared DACs, selectors and anchors; init verbs observed on the model (pin controls, amp values, EAPD, D0); jack sense and auto-mute decisions; the QEMU `hda-duplex` parameter dump recorded from the real run (`tests/fixtures/qemu_hda_duplex.txt`) answered identically by the model and parsed to the same tree |
@@ -124,7 +124,7 @@ the Skylake `CGCTL` toggle is not done.
 | Control futures | T0 | `control_futures_are_send`: `hw::testing::assert_send` on every main control future over `NopHal`, `hw::testing::ZeroMmio` and `HostDma` (sizes below) |
 | Whole stack | T2+ | `hda_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU 11.1.2's `intel-hda` + `hda-duplex`: bring-up, enumeration, parse, two-period 48 kHz playback with BCIS and position advance, clean stop |
 
-`scripts/kani.sh -p halos-hda` runs the 8 harnesses (the BDL entry and format word harnesses moved to `hda-spec` with their code). Miri runs
+`scripts/kani.sh -p halos-hda` runs the 10 harnesses (the BDL entry and format word harnesses moved to `hda-spec` with their code). Miri runs
 the unit tests clean (`miri test -p halos-hda --lib`). The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds in `scripts/check.sh`.

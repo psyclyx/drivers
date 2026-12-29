@@ -29,12 +29,17 @@ fn packet_roundtrip() {
     }
 }
 
+/// The fragments of a message make up the message again, for every limit
+/// that splits six bytes and the one that does not, one by one.
 #[kani::proof]
 #[kani::unwind(9)]
 fn fragment_chain() {
+    for limit in 1..=6 {
+        fragments_of(limit);
+    }
+}
+fn fragments_of(limit: usize) {
     let data: [u8; 6] = kani::any();
-    let limit = usize::from(kani::any::<u8>());
-    kani::assume(limit >= 1 && limit <= 6);
     let m = Message {
         id: Id::command(3, 4),
         payload: &data,
@@ -67,10 +72,36 @@ fn init_control() {
     assert_eq!(f.payload[..4], id.to_le_bytes());
     assert_eq!(f.payload[4], session_type);
 }
+/// The records are as many as the first byte says and fill the rest. The
+/// proofs differ in the count only: up to one, two, three, and any above, for
+/// which six bytes have no room. So a loop ends in its fourth pass.
 #[kani::proof]
-#[kani::unwind(7)]
-fn counted_records() {
-    let b: [u8; 7] = kani::any();
+#[kani::unwind(5)]
+fn up_to_one_counted_record() {
+    for count in 0..=1 {
+        counted_records(count);
+    }
+}
+#[kani::proof]
+#[kani::unwind(5)]
+fn two_counted_records() {
+    counted_records(2);
+}
+#[kani::proof]
+#[kani::unwind(5)]
+fn three_counted_records() {
+    counted_records(3);
+}
+#[kani::proof]
+#[kani::unwind(5)]
+fn too_many_counted_records() {
+    let count = kani::any();
+    kani::assume(count > 3);
+    counted_records(count);
+}
+fn counted_records(count: u8) {
+    let v: [u8; 6] = kani::any();
+    let b = [count, v[0], v[1], v[2], v[3], v[4], v[5]];
     if let Ok(values) = crate::response::Tlvs::parse(&b) {
         let mut consumed = 1;
         let mut records = 0;

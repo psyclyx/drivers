@@ -338,13 +338,33 @@ fn promisc_commands_change_only_their_valid_bits() {
     assert!(n & p.valid == p.flags & p.valid);
 }
 
-/// `i40e_fill_rss_lut()` names only queues of the spread.
+/// `i40e_fill_rss_lut()` names only queues of the spread. There are up to
+/// 256 queues, and one proof for each quarter of the sizes.
 #[kani::proof]
-fn rss_lut_entries_stay_in_the_spread() {
+fn rss_lut_entries_stay_in_a_spread_to_63() {
+    rss_lut_entries_stay_in_the_spread(1, 63);
+}
+
+#[kani::proof]
+fn rss_lut_entries_stay_in_a_spread_to_127() {
+    rss_lut_entries_stay_in_the_spread(64, 127);
+}
+
+#[kani::proof]
+fn rss_lut_entries_stay_in_a_spread_to_191() {
+    rss_lut_entries_stay_in_the_spread(128, 191);
+}
+
+#[kani::proof]
+fn rss_lut_entries_stay_in_a_spread_to_256() {
+    rss_lut_entries_stay_in_the_spread(192, 256);
+}
+
+fn rss_lut_entries_stay_in_the_spread(least: u16, most: u16) {
     use crate::wire::rss::fill_rss_lut;
     let i: u16 = kani::any();
     let size: u16 = kani::any();
-    kani::assume(size >= 1 && size <= 256);
+    kani::assume(size >= least && size <= most);
     let e = fill_rss_lut(i, size);
     assert!(u16::from(e) < size);
     assert!(u16::from(e) == i % size);

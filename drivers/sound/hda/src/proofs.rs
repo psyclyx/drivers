@@ -213,15 +213,29 @@ fn pos_adj_bounds() {
 
 /// `build_bdl` over one segment writes exactly `periods` entries of
 /// `period_bytes` each, contiguous, IOC on every one, for every small
-/// geometry. There are twelve, taken one by one: with unknown sizes the
-/// nested loops of the layout cost minutes.
+/// geometry. There are twelve, four in each of these proofs, taken one by
+/// one: with unknown sizes the nested loops of the layout cost minutes.
 #[kani::proof]
 #[kani::unwind(6)]
-fn bdl_build_one_segment() {
-    for periods in 2..=4 {
-        for units in 1..=4 {
-            bdl_of_one_segment(periods, units * 128);
-        }
+fn bdl_build_two_periods() {
+    bdl_of_periods(2);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn bdl_build_three_periods() {
+    bdl_of_periods(3);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn bdl_build_four_periods() {
+    bdl_of_periods(4);
+}
+
+fn bdl_of_periods(periods: u32) {
+    for units in 1..=4 {
+        bdl_of_one_segment(periods, units * 128);
     }
 }
 

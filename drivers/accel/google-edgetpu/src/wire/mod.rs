@@ -83,37 +83,15 @@ impl Layout {
         iova: u32,
         telemetry: Telemetry,
     ) -> Result<Self> {
-        let start = request.start();
         let shared = match data {
             Some(r) => r,
-            None => region(start + u64::from(DEFAULT_LIMIT), DEFAULT_LIMIT)?,
+            None => region(request.start() + u64::from(DEFAULT_LIMIT), DEFAULT_LIMIT)?,
         };
-        let length = shared
-            .start()
-            .checked_sub(start)
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(Invalid::Memory)?;
-        let code = region(start, length)?;
-        let mapped = region(instruction, length)?;
-        let device = region(
-            if iova == 0 {
-                mapped.end()
-            } else {
-                u64::from(iova)
-            },
-            shared.bytes(),
-        )?;
-        if !code.contains(request)
-            || !code.paged()
-            || !mapped.paged()
-            || instruction == 0
-            || mapped.end() > 1 << 32
-            || device.end() > 1 << 32
-            || device.start() < instruction + u64::from(request.bytes())
-            || secure.is_some_and(|s| {
-                s.overlaps(shared) || s.overlaps(code) || data.is_none() && shared.end() > s.start()
-            })
-        {
+        let (code, device) =
+            Self::place(instruction, request, shared, iova).ok_or(Invalid::Memory)?;
+        if secure.is_some_and(|s| {
+            s.overlaps(shared) || s.overlaps(code) || data.is_none() && shared.end() > s.start()
+        }) {
             return Err(Invalid::Memory.into());
         }
         let grant = Grant::new(
@@ -139,6 +117,33 @@ impl Layout {
             telemetry,
             pool,
         })
+    }
+    // The memory from the code up to the shared data, and the device's view of
+    // the latter. `None` if they do not fit each other or its address space.
+    fn place(
+        instruction: u64,
+        request: Region,
+        shared: Region,
+        iova: u32,
+    ) -> Option<(Region, Region)> {
+        let start = request.start();
+        let length = u32::try_from(shared.start().checked_sub(start)?).ok()?;
+        let code = Region::new(start, length).ok()?;
+        let mapped = Region::new(instruction, length).ok()?;
+        let at = if iova == 0 {
+            mapped.end()
+        } else {
+            u64::from(iova)
+        };
+        let device = Region::new(at, shared.bytes()).ok()?;
+        let fits = code.contains(request)
+            && code.paged()
+            && mapped.paged()
+            && instruction != 0
+            && mapped.end() <= 1 << 32
+            && device.end() <= 1 << 32
+            && device.start() >= instruction + u64::from(request.bytes());
+        fits.then_some((code, device))
     }
     /// Physical code and internal-data reservation.
     pub const fn code(self) -> Region {

@@ -227,7 +227,7 @@ analyser on both wires shows the rest.
 | Area | Tier | Coverage |
 |---|---|---|
 | Whole crate | T0 | no_std, forbidden unsafe code, clippy, docs, bare metal and wasm32 |
-| Framing, image and sleep invariants | T3 / T1 | Fourteen Kani harnesses, among them the opt-in rule for open points and the peripheral formats, and ten wire tests including four properties |
+| Framing, image and sleep invariants | T3 / T1 | Fifteen Kani harnesses, among them the opt-in rule for open points and the peripheral formats, and ten wire tests including four properties |
 | Firmware | T2 | Nine tests covering speed, vendor status, exact segment multiples, address policy, setup cancellation and deadlines |
 | WCN7850 and WCN786x setup | T2 | Thirteen tests: command order on four and two wires, acknowledgement by patch mode, NVM choice, address in the NVM, ELF patches, each open point withheld, unknown revisions, wrong files, failures, shutdown |
 | WCN786x peripheral core | T2 | Eleven tests: every byte of the exchange, all fifteen arbitration states, each request refused and ignored, failed firmware start, wake bytes both ways, stages, three restarts beside UWB, removal at every access, two properties |

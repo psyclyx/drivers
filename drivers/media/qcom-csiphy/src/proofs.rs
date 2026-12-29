@@ -66,13 +66,42 @@ fn split_inputs_drive_independent_clocks() {
     assert_eq!(p.settle()[7], first.settle);
 }
 
+/// The settle count is the time in whole steps of `SETTLE`, or an error where it
+/// does not fit. Equal divisions are slow to compare, the more so the larger
+/// the count: one proof for each range, the last one without an end.
 #[kani::proof]
 #[kani::unwind(3)]
+#[kani::solver(kissat)]
 fn settle_conversion_never_truncates() {
+    settle_conversion(0, 16_384);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::solver(kissat)]
+fn long_settle_conversion_never_truncates() {
+    settle_conversion(16_384, 32_768);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::solver(kissat)]
+fn longest_settle_conversion_never_truncates() {
+    settle_conversion(32_768, 65_536);
+}
+#[kani::proof]
+#[kani::unwind(3)]
+fn settle_conversion_refuses_the_rest() {
+    let raw = kani::any();
+    kani::assume(raw >= 65_536 * SETTLE);
+    let lanes = Lanes::new(if kani::any() { Phy::Dphy } else { Phy::Cphy }, &[0]).unwrap();
+    assert!(Input::from_techpack(lanes, 1, raw).is_err());
+}
+const SETTLE: u64 = 200_000_000;
+fn settle_conversion(least: u64, end: u64) {
     let lanes = Lanes::new(if kani::any() { Phy::Dphy } else { Phy::Cphy }, &[0]).unwrap();
     let raw: u64 = kani::any();
+    kani::assume(raw >= least * SETTLE && raw < end * SETTLE);
     if let Ok(input) = Input::from_techpack(lanes, 1, raw) {
-        assert_eq!(u64::from(input.settle), raw / 200_000_000);
+        assert_eq!(u64::from(input.settle), raw / SETTLE);
         if lanes.phy() == Phy::Dphy {
             assert!(input.settle < 256);
         }

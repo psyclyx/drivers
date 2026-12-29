@@ -9,7 +9,7 @@ use crate::io::{Geometry, QueueState, restore_tags};
 use crate::queue::{GroupLayout, advance, align_up};
 use crate::wire::admin::{DeviceCapability, IoResources, QueueResources};
 use crate::wire::bmic::{Device, DeviceKind, LunAddr, LunEntry};
-use crate::wire::config_table::ConfigTable;
+use crate::wire::config_table::{ConfigTable, FeatureSection};
 use crate::wire::error_info::{AioErrorInfo, aio_outcome};
 use crate::wire::iu::{SgList, adjust_timeout, event_index, route_events};
 use crate::wire::{elements_for, elements_free};
@@ -213,23 +213,39 @@ fn align_up_rounds() {
     assert!(r >= x && r - x < a && r % a == 0);
 }
 
-/// The configuration table walk over an adversarial 32-byte table ends
-/// within its section limit and reports only offsets inside the table.
+/// One section of the configuration table walk, at any offset in an
+/// adversarial 32-byte table and after any sections before it: it counts,
+/// up to the section limit, and only offsets inside the table are reported.
+/// The walk is nothing but such steps, from the default, which is such a
+/// state too, and each counts one more. So it ends, and this holds after it.
 #[kani::proof]
-#[kani::unwind(18)]
 fn config_table_walk_is_bounded() {
     let t: [u8; 32] = kani::any();
-    let c = ConfigTable::walk(&t);
-    assert!(c.sections <= crate::wire::config_table::MAX_SECTIONS);
-    if let Some(h) = c.heartbeat {
-        assert!(h as usize + 4 <= t.len());
-    }
-    if let Some(s) = c.soft_reset {
-        assert!(s as usize + 1 <= t.len());
-    }
-    if let Some(f) = c.features {
-        assert!(f.at as usize + 6 <= t.len());
-    }
+    let good = |c: &ConfigTable| {
+        c.sections <= crate::wire::config_table::MAX_SECTIONS
+            && c.heartbeat.is_none_or(|h| h as usize + 4 <= t.len())
+            && c.soft_reset.is_none_or(|s| s as usize + 1 <= t.len())
+            && c.features.is_none_or(|f| f.at as usize + 6 <= t.len())
+    };
+    assert!(good(&ConfigTable::default()));
+    let mut c = ConfigTable {
+        heartbeat: kani::any(),
+        soft_reset: kani::any(),
+        features: kani::any::<bool>().then(|| FeatureSection {
+            at: kani::any(),
+            num_elements: kani::any(),
+        }),
+        sections: kani::any(),
+    };
+    // No sum of an offset overflows.
+    kani::assume(c.heartbeat.is_none_or(|h| h < 32) && c.soft_reset.is_none_or(|s| s < 32));
+    kani::assume(c.features.is_none_or(|f| f.at < 32) && good(&c));
+    let before = c.sections;
+    let off: u32 = kani::any();
+    let next = c.visit(&t, off.into());
+    assert!(good(&c));
+    assert_eq!(c.sections, before + u32::from(next.is_some()));
+    assert!(next.is_none_or(|n| n <= u32::MAX.into()));
 }
 
 /// A queue state taken from a queue fits it, and restoring its tags

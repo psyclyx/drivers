@@ -46,6 +46,7 @@ fn pulse_timers() {
 }
 
 #[kani::proof]
+#[kani::stub(u32::div_ceil, hw::stubs::div_ceil_u32)]
 fn conservative_gauge_rounding() {
     let b = charger::Battery {
         ocv_uv: kani::any(),

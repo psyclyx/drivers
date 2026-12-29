@@ -83,19 +83,37 @@ fn config() -> Config {
 }
 
 /// Whatever the device tree says, a client's lock lies before the table,
-/// the table before the clients' areas, and these before the end.
+/// the table before the clients' areas, and these before the end. One proof
+/// for each kind of client. The camera's front end has none, as it neither
+/// has a lock nor receives.
 #[kani::proof]
-#[kani::unwind(8)]
-fn nothing_overlaps() {
+#[kani::unwind(7)]
+fn nothing_overlaps_the_gpu() {
+    stays_apart(Client::Gpu);
+}
+#[kani::proof]
+#[kani::unwind(7)]
+fn nothing_overlaps_the_image_processor() {
+    stays_apart(Client::Ipe);
+}
+#[kani::proof]
+#[kani::unwind(7)]
+fn nothing_overlaps_video() {
+    stays_apart(Client::Vpu);
+}
+#[kani::proof]
+#[kani::unwind(7)]
+fn nothing_overlaps_a_display() {
+    stays_apart(Client::Display(kani::any()));
+}
+#[kani::proof]
+#[kani::unwind(7)]
+fn nothing_overlaps_a_validation_client() {
+    stays_apart(Client::Validation(kani::any()));
+}
+fn stays_apart(client: Client) {
     let cfg = config();
     let l = Layout::of(&cfg);
-    let client = match kani::any::<u8>() % 5 {
-        0 => Client::Gpu,
-        1 => Client::Display(kani::any()),
-        2 => Client::Validation(kani::any()),
-        3 => Client::Ipe,
-        _ => Client::Vpu,
-    };
     let (Ok(number), Ok(area)) = (l.number(client), l.area(client)) else {
         return;
     };

@@ -22,16 +22,15 @@ fn bytes<const N: usize>(w: &[u32; 44], start: usize) -> [u8; N] {
 }
 
 impl<const N: usize> Curve<N> {
-    fn unpack(w: &[u32; 44], pos: usize, scale: usize) -> Result<Self> {
-        let count = (w[pos] & 15) as u8;
-        if usize::from(count) > N {
-            return Err(Fault::Metadata.into());
-        }
-        Ok(Self {
-            count,
+    fn unpack(w: &[u32; 44], pos: usize, scale: usize) -> Self {
+        Self {
+            count: (w[pos] & 15) as u8,
             position: bytes(w, pos * 4 + 1),
             scale: bytes(w, scale * 4),
-        })
+        }
+    }
+    const fn fits(&self) -> bool {
+        self.count() <= N
     }
     /// Number of reported points.
     pub const fn count(&self) -> usize {
@@ -63,14 +62,14 @@ pub struct Chroma {
 }
 
 impl Chroma {
-    fn unpack(w: &[u32; 44], start: usize, coeff: usize, last: u32) -> Result<Self> {
-        Ok(Self {
-            curve: Curve::unpack(w, start, start + 3)?,
+    fn unpack(w: &[u32; 44], start: usize, coeff: usize, last: u32) -> Self {
+        Self {
+            curve: Curve::unpack(w, start, start + 3),
             coefficients: bytes(w, coeff * 4),
             mult: last as u8,
             luma_mult: (last >> 8) as u8,
             offset: ((last >> 16) & 511) as u16,
-        })
+        }
     }
 }
 
@@ -109,13 +108,13 @@ pub struct FilmGrain {
 impl FilmGrain {
     /// Unpack dwords and check each firmware-supplied point count.
     pub fn decode(w: &[u32; 44]) -> Result<Self> {
-        Ok(Self {
+        let f = Self {
             apply: w[0] & 1 != 0,
             seed: (w[0] >> 1) as u16,
-            luma: Curve::unpack(w, 1, 5)?,
+            luma: Curve::unpack(w, 1, 5),
             coefficients: bytes(w, 22 * 4),
-            cb: Chroma::unpack(w, 9, 28, w[42] >> 4)?,
-            cr: Chroma::unpack(w, 15, 35, w[43])?,
+            cb: Chroma::unpack(w, 9, 28, w[42] >> 4),
+            cr: Chroma::unpack(w, 15, 35, w[43]),
             from_luma: w[8] & (1 << 16) != 0,
             scaling: 8 + (w[21] & 3) as u8,
             lag: ((w[21] >> 2) & 3) as u8,
@@ -124,6 +123,11 @@ impl FilmGrain {
             overlap: w[43] & (1 << 25) != 0,
             restricted: w[43] & (1 << 26) != 0,
             identity: w[43] & (1 << 27) != 0,
-        })
+        };
+        if f.luma.fits() && f.cb.curve.fits() && f.cr.curve.fits() {
+            Ok(f)
+        } else {
+            Err(Fault::Metadata.into())
+        }
     }
 }

@@ -54,13 +54,22 @@ fn strict_boolean() {
         Err(e) => assert!(e == Error::Boolean && b > 1),
     }
 }
+/// Fields come back as written. Here with all of them there, next with the
+/// first one left out.
 #[kani::proof]
 #[kani::unwind(10)]
-fn fields_and_omissions() {
+fn present_fields() {
+    fields_and_omissions(true);
+}
+#[kani::proof]
+#[kani::unwind(10)]
+fn omitted_field() {
+    fields_and_omissions(false);
+}
+fn fields_and_omissions(include: bool) {
     let mut out = [0; 48];
     let mut b = Builder::new(&mut out);
     let raw: u16 = kani::any();
-    let include: bool = kani::any();
     let root = b
         .table(&[Field::U16(raw).when(include), Field::I32(-7)])
         .unwrap();
@@ -70,16 +79,22 @@ fn fields_and_omissions() {
     assert_eq!(t.scalar(1, 0_i32).unwrap(), -7);
     assert_eq!(t.get::<u8>(2).unwrap(), None);
 }
+/// Packets have whole words and open again, with and without a size.
 #[kani::proof]
 #[kani::unwind(8)]
 fn aligned_prefix_and_identifier() {
+    for size_prefixed in [false, true] {
+        framed(size_prefixed);
+    }
+}
+fn framed(size_prefixed: bool) {
     let mut bytes = [0; 64];
     let mut b = Builder::new(&mut bytes);
     let value: u64 = kani::any();
     let root = b.table(&[Field::U64(value)]).unwrap();
     let frame = Frame {
         identifier: Some(*b"DATA"),
-        size_prefixed: kani::any(),
+        size_prefixed,
     };
     let packet = b.finish_frame(root, frame).unwrap();
     assert_eq!(packet.len() % 8, 0);
