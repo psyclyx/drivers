@@ -351,3 +351,87 @@ fn futures_are_send() {
     assert!(sizes.iter().all(|s| *s < 4096), "{sizes:?}");
     assert_eq!(CONFIG.addr, i2c::Addr::new(0x34));
 }
+/// Two amplifiers as the stock file of a phone pairs them: one index is one
+/// use, and the second amplifier is off for the earpiece.
+fn pair(group: u8) -> Vec<u8> {
+    let profile = |name, entries| builder::Profile {
+        name,
+        group,
+        entries,
+    };
+    builder::build(&[
+        builder::Device {
+            address: 0x35,
+            entries: vec![],
+            profiles: vec![
+                profile("speaker", vec![]),
+                profile("receiver", vec![]),
+                profile("test", vec![]),
+            ],
+        },
+        builder::Device {
+            address: 0x34,
+            entries: vec![builder::field(GAIN, 7)],
+            profiles: vec![
+                profile("speakerR", vec![builder::field(GAIN, 9)]),
+                profile(
+                    "powerdown.standby",
+                    vec![builder::field(PWDN, 1), builder::defaults()],
+                ),
+                profile("testR", vec![]),
+            ],
+        },
+    ])
+}
+#[test]
+fn standby_profile_stays_down() {
+    for (cfg, group) in PARTS.into_iter().flat_map(|c| [(c, 0), (c, 3)]) {
+        let file = pair(group);
+        let c = tfa98xx::Container::parse(&file).unwrap();
+        let d = device(&file);
+        let speaker = c.find(b"speaker", 48_000).unwrap();
+        let receiver = c.find(b"receiver", 48_000).unwrap();
+        assert_eq!((speaker, receiver), (0, 1));
+        assert_eq!(d.find(b"receiver", 48_000), None);
+        assert!(d.profile(receiver).unwrap().standby());
+        assert!(!d.profile(speaker).unwrap().standby());
+        let mut r = Rig::ready(cfg);
+        // Cold, by a change, and warm.
+        r.start(&d, receiver).unwrap();
+        assert_eq!((r.c.state(), r.amp().state()), (State::Running, 0));
+        // There is no output to resume.
+        r.mute(true).unwrap();
+        r.mute(false).unwrap();
+        assert!(!r.amp().amplifying());
+        assert_eq!(r.amp().field(AMPE), 0);
+        r.select(&d, speaker, 0).unwrap();
+        assert!(r.amp().amplifying());
+        assert_eq!(r.amp().field(GAIN), 9);
+        r.select(&d, receiver, 0).unwrap();
+        assert_eq!(r.amp().state(), 0);
+        r.stop().unwrap();
+        r.start(&d, receiver).unwrap();
+        assert_eq!(r.amp().state(), 0);
+        r.stop().unwrap();
+        r.start(&d, speaker).unwrap();
+        assert!(r.amp().amplifying());
+        r.stop().unwrap();
+    }
+}
+#[test]
+fn stock_part_gets_its_settings() {
+    let file = pair(0);
+    let d = device(&file);
+    let mut r = Rig::ready(ModelConfig::TFA9865_MN1A3);
+    assert_eq!(r.c.detected().unwrap().revision, 0x3a66);
+    r.start(&d, 0).unwrap();
+    assert_eq!(r.amp().denied, []);
+    let writes = r.amp().writes.clone();
+    // linux: tfa986x_specific, case 0x13a65. In its order, and without the
+    // boost register that only a TFA9864 changes.
+    let want: Vec<_> = tfa98xx::revision::settings(0x1_3a65).collect();
+    assert_eq!(want.len(), 18);
+    assert!(want.iter().all(|s| s.0 != 0x76));
+    assert!(writes.windows(want.len()).any(|w| w == want));
+    assert!(writes.iter().all(|w| w.0 != 0x76));
+}

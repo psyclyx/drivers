@@ -465,6 +465,13 @@ impl<'a> Container<'a> {
         self.devices()
             .find(|d| address.seven_bit() == Some(d.address))
     }
+    /// The profile index for a use and a rate, for every amplifier. The
+    /// first amplifier names the uses. The others hold their part of a use
+    /// at the same index, often under another name.
+    /// linux: tfa98xx_container_loaded, tfa98xx_set_profile.
+    pub fn find(&self, base: &[u8], rate: u32) -> Option<u8> {
+        self.devices().next()?.find(base, rate)
+    }
 }
 
 /// One amplifier's settings.
@@ -515,11 +522,14 @@ impl<'a> Device<'a> {
         }
     }
     /// The profile for a use and a rate. Profiles of one use share the
-    /// name up to the first dot. linux: get_profile_id_for_sr.
+    /// name up to the first dot, and the last match counts.
+    /// linux: add_sr_to_profile, get_profile_id_for_sr.
     pub fn find(&self, base: &[u8], rate: u32) -> Option<u8> {
         self.profiles()
-            .position(|p| p.base() == base && self.rate(&p) == Some(rate))
-            .and_then(|i| u8::try_from(i).ok())
+            .zip(0..=u8::MAX)
+            .filter(|(p, _)| p.base() == base && self.rate(p) == Some(rate))
+            .last()
+            .map(|(_, i)| i)
     }
     /// Entries before the first file or profile. linux:
     /// tfaContWriteRegsDev_v6_v6.
@@ -586,6 +596,11 @@ impl<'a> Profile<'a> {
     pub fn base(&self) -> &'a [u8] {
         let n = self.name();
         n.split(|&c| c == b'.').next().unwrap_or(n)
+    }
+    /// The amplifier stays powered down in this profile.
+    /// linux: tfa_dev_start.
+    pub fn standby(&self) -> bool {
+        self.name().windows(8).any(|w| w == b".standby")
     }
     /// Entries in write order, with the [`Item::Default`] section last.
     pub fn items(&self) -> impl Iterator<Item = Item<'a>> + use<'a> {
