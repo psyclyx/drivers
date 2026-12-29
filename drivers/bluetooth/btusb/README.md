@@ -84,7 +84,7 @@ bounds (`HCI_CMD_TIMEOUT` for a command's control transfer,
 | Component | Tier | How |
 |-----------|------|-----|
 | `quirks` | T0 T1 T3 | table sizes and spot rows against `btusb_main.c`; unit tests of the generic, CSR (both `bcdDevice` sides), ignored, vendor-specific-class, `IFNUM_2`, Intel-bootloader and module-parameter cases; proptest: first match wins over every `quirks_table` row, `binding` total for all flags; Kani: `match_rules`, `binding_shape`, `ath3012_rule` |
-| `reasm` | T0 T1 T3 | unit tests (split events, two events and a stray byte in one transfer, oversized ACL, empty ACL, feeding while a packet waits); proptest: any split of a stream of ACL packets reassembles to the same packets, an event cut anywhere comes out whole, garbage never overflows; Kani: `event_any_split`, `acl_never_overflows` |
+| `reasm` | T0 T1 T3 | unit tests (split events, two events and a stray byte in one transfer, oversized ACL, empty ACL, feeding while a packet waits); proptest: any split of a stream of ACL packets reassembles to the same packets, an event cut anywhere comes out whole, garbage never overflows; Kani: `short_event_any_split`, `long_event_any_split`, `acl_never_overflows` |
 | `bind` | T0 T1 T2 T3 | unit tests of the altsetting policy; proptest of its range; Kani: `isoc_alt_policy`; scenarios read the layout off the model's descriptors |
 | `setup` | T0 T1 T2 T3 | Linux's legit CSR builds and known clones; proptest of the rules; Kani: `csr_rule`, `csr_detected_applies`; scenario: clone detected over USB (quirks changed, Reset at init) and a real CSR keeps `RESET_ON_CLOSE` |
 | `transport` | T0 T2 | 15 scenarios with `halos-btusb-model` on `halos-usb-model`'s bus, enumerated and configured by `halos-usb`: generic dongle bring-up (40 commands as class requests, the same sequence as the direct transport), events split into 1/2/5/16-byte interrupt transfers, ACL echo with whole, coalesced and 3/7-byte bulk transfers and credits back, LE scan with coalesced events, Digianswer vendor requests, CSR clone, Silicon Wave quirks, declined device, Bulk Serialization altsetting detected, SCO altsetting selection and SCO send refused, unplug → `Gone`, hardware error through the interrupt endpoint then recover (transfers cancelled and resubmitted); faults injected through `halos-btusb-model` (`inject`): a stalled command (transport fault, credit restored, next command works), a babbling interrupt endpoint (host halt, reception stops, `recover` clears the halt), a vanished function; `send.rs`: identify/open/send_command and the HCI bring-up over `BtUsb` are `Send` |
@@ -115,10 +115,10 @@ crate, the HCI core and both models build for `wasm32-wasip1` and run
 under wasmtime (`drivers/bluetooth/btusb/model/examples/btusb_wasm_demo.rs`:
 enumerate, identify, bring up, print BD_ADDR and version).
 
-Kani (`scripts/kani.sh -p halos-btusb`): 8 harnesses in `src/proofs.rs`,
+Kani (`scripts/kani.sh -p halos-btusb`): 9 harnesses in `src/proofs.rs`,
 all verified. `acl_never_overflows` takes one piece of a packet of any
 event, ACL, SCO or ISO kind from any state between two pieces, which
-covers streams of any length however they are split; `event_any_split`
+covers streams of any length however they are split; `short_event_any_split` and `long_event_any_split`
 is the longest (about 32 s).
 
 ## Performance
