@@ -1,7 +1,7 @@
 //! Corrected reads, bit cells and trimmed PHY input.
 use proptest::prelude::*;
 use qcom_qfprom::{Cell, Invalid, wire::range};
-use qcom_qfprom::{Config, Controller, Error, holi};
+use qcom_qfprom::{Config, Controller, Error, canoe, holi};
 use qcom_qfprom_model::Model;
 use qcom_qfprom_model::ModelConfig;
 use sim::{DMA_BASE, Sim, Width, trace};
@@ -69,6 +69,7 @@ fn all_ones_and_removal() {
     let mut rom = Model::new(ModelConfig {
         span: 10,
         fill: 255,
+        ..ModelConfig::default()
     });
     assert!(rom.load(0, &[0x3f]));
     let s = Sim::new(rom, DMA_BASE);
@@ -77,6 +78,7 @@ fn all_ones_and_removal() {
         Config {
             span: 10,
             presence: Some(0),
+            ..Config::HOLI
         },
     )
     .unwrap();
@@ -98,7 +100,8 @@ fn checked_ranges() {
             s.mmio(),
             Config {
                 span: 10,
-                presence: Some(10)
+                presence: Some(10),
+                ..Config::HOLI
             }
         )
         .is_err()
@@ -108,7 +111,8 @@ fn checked_ranges() {
             s.mmio(),
             Config {
                 span: 0,
-                presence: None
+                presence: None,
+                ..Config::HOLI
             }
         )
         .is_err()
@@ -125,6 +129,54 @@ fn checked_ranges() {
     );
     assert_eq!(data, [0x44; 2]);
     assert_eq!(s.records().len(), 0);
+}
+/// linux: qfprom_reg_read of SM8850 reads words, and canoe_qfprom_keepout
+/// lists what no one may read.
+#[test]
+fn canoe_words_and_holes() {
+    let mut device = Model::new(ModelConfig {
+        span: canoe::SPAN as usize,
+        words: true,
+        keepout: canoe::KEEPOUT,
+        ..ModelConfig::default()
+    });
+    assert!(device.load(0x142, &[0b1010_1000, 0b0000_1010]));
+    assert!(device.load(0x783, &[1 << 6]));
+    assert!(device.load(0x9dc, &[0xc0, 0x02]));
+    let s = Sim::new(device, DMA_BASE);
+    let c = Controller::new(s.mmio(), Config::CANOE).unwrap();
+    assert_eq!(c.cell(canoe::GPU_SPEED_BIN), Ok(0x155));
+    assert_eq!(c.cell(canoe::GPU_NIDEN), Ok(1));
+    assert_eq!(c.cell(canoe::DEBUG_BUS), Ok(0));
+    assert_eq!(c.cell(canoe::CPR_GFX), Ok(11));
+    let rec = s.trace();
+    assert_eq!(rec.len(), 4);
+    assert_eq!(trace::reads(&rec, 0x140), [(Width::W32, 0x0aa8_0000)]);
+    // Two words for an interval across a boundary.
+    let mut out = [0; 4];
+    c.read(0x141, &mut out).unwrap();
+    assert_eq!(out, [0, 0xa8, 0x0a, 0]);
+    assert_eq!(s.trace().len(), 6);
+    for (at, len) in [(0x23, 1), (0x14c, 5), (0x26, 4), (0xecf, 2), (0, 0x1000)] {
+        assert_eq!(
+            c.read(at, &mut vec![0; len]),
+            Err(Error::Invalid(Invalid::Range))
+        );
+    }
+    assert_eq!(s.trace().len(), 6);
+    assert_eq!(s.with_device(|d, _| d.forbidden), 0);
+    for bad in [
+        Config {
+            presence: Some(0x90),
+            ..Config::CANOE
+        },
+        Config {
+            span: 0xffe,
+            ..Config::CANOE
+        },
+    ] {
+        assert!(Controller::new(s.mmio(), bad).is_err());
+    }
 }
 proptest! {
 #[test]
