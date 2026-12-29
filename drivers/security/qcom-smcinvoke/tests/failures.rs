@@ -3,7 +3,7 @@ mod common;
 use common::{CFG, DONE, UID, open};
 use core::pin::pin;
 use hw::{Bound, Kind, exec::step, time::ms};
-use qcom_smcinvoke::{Call, Controller, Error, Event, Fault, Slot, State, Wait};
+use qcom_smcinvoke::{Call, Controller, Error, Event, Fault, Slot, State, Timeouts, Wait};
 use qcom_smcinvoke_model::{Callback, Failure, Model, Reference, Step};
 use qtee::{Operation, Status};
 use sim::{DMA_BASE, FlatRegs, Sim};
@@ -47,6 +47,23 @@ fn exhausted_busy_can_retry_or_cancel_direct_request() {
     c.unbind(cb).unwrap();
     assert_eq!(s.run(c.release(&mut f, &s, handle)), Ok(DONE));
     assert_eq!(s.run(c.stop(&mut f, &s)), Ok(DONE));
+}
+/// The monitor of SM8850 may stay busy three times as long as the one of
+/// the older kernel. linux: SCM_EBUSY_MAX_RETRY.
+#[test]
+fn canoe_outlasts_a_long_busy_spell() {
+    for (timeouts, enough) in [(Timeouts::LINUX, false), (Timeouts::SM8850, true)] {
+        let s = Sim::new(FlatRegs::new(4), DMA_BASE);
+        let mut slots = [Slot::EMPTY; 4];
+        let mut cfg = CFG;
+        cfg.timeouts = timeouts;
+        let mut c = Controller::new(s.alloc(8192, 4096), &mut slots, cfg).unwrap();
+        let mut f = Model::new(&s);
+        f.failures.extend([Failure::Busy; 150]);
+        let r = s.run_within(ms(7000), c.start(&mut f, &s)).unwrap();
+        assert_eq!(r.is_ok(), enough);
+        assert_eq!(s.now().as_nanos() >= 150 * 30_000_000, enough);
+    }
 }
 #[test]
 fn transport_timeout_after_delivery_cannot_replay_release() {

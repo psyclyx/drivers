@@ -16,6 +16,12 @@ defines the server and handle namespaces and listener handoff. The
 and [release handler](https://github.com/torvalds/linux/blob/97d73c8251226cf27cc6656b4c542869bb8c69fa/drivers/tee/qcomtee/async.c)
 supply the environment, service and reference protocols.
 
+For SM8850 set `Config::timeouts` to `Timeouts::SM8850`. Its kernel splits
+the driver into [smcinvoke.c](https://github.com/LineageOS/android_kernel_oneplus_sm8850-modules/blob/68e2422e0ef71e3938f5b545256b53e4807093de/qcom/opensource/securemsm-kernel/smcinvoke/smcinvoke.c)
+and [si_core](https://github.com/LineageOS/android_kernel_oneplus_sm8850/blob/b41ca28f591b992d4a6141c14f253877a6f2420a/drivers/firmware/qcom/si_core).
+Commands, buffer format and release records are the same. A busy monitor
+gets 6 s instead of 2 s.
+
 ## Controller and authority
 
 - `qtee` checks object classes, descriptor offsets, lengths and callback
@@ -72,7 +78,7 @@ environment and revocation of all exports.
 
 | Tier | Evidence |
 | --- | --- |
-| T1 | 24 native tests with an independent firmware peer, property checks of output lengths, callbacks, leases, reply faults, cancellation and a WASI feature query |
+| T1 | 25 native tests with an independent firmware peer, property checks of output lengths, callbacks, leases, reply faults, cancellation and a WASI feature query |
 | T2 | Production QTEE bridge, SCM and SMCCC integration with mapped payloads, busy and interrupted calls, DMA and fence audits and removal at all 24 monitor accesses |
 | T3 | Five Kani harnesses cover page separation, policy scope, method classes, generation exhaustion and reference accounting. Scoped Miri tests use four property cases |
 
@@ -83,6 +89,9 @@ benchmarks. No timing measurements were taken.
 
 ## Known gaps
 
+SM8850 can lend CPU time to QTEE from idle threads (ADCI, operations 8 and
+9 of the client environment) and announce memory objects in the
+asynchronous tail. Both are optional and missing here.
 The driver supports one active invocation and one callback at a time.
 It has no userspace invocation interface, descriptor translation, key
 management or application policy. Physical cache attributes, secure

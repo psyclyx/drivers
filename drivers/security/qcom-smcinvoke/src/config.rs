@@ -64,6 +64,12 @@ impl Timeouts {
         busy: scm::qtee::BUSY,
         sleep: Duration::ZERO,
     };
+    /// SM8850 waits up to 200 rounds of 30 ms for a busy monitor.
+    /// linux: drivers/firmware/qcom/si_core/qcom_scm_invoke.c.
+    pub const SM8850: Self = Self {
+        busy: Bound::new(hw::time::ms(200 * 30), hw::time::ms(30)),
+        ..Self::LINUX
+    };
 }
 /// Immutable kernel policy and buffer partition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
