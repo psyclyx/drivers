@@ -9,8 +9,8 @@ use crate::{
     ctrl::drain,
     error::{serial, transport},
     ibs::{Action, Ibs},
-    qca::Carried,
-    wire::{self, Frame, Signal},
+    qca::Chip,
+    wire::{self, Frame, Protocol, Signal, peri::Request, qca::Baud},
 };
 use bt_hci::{Event, Opcode, Packet, PacketType, Transport, XportError, wire::cmd::CommandHeader};
 use hw::{Barrier, Clock, Hal, Instant, Segment, lifecycle::enter, wait};
@@ -113,6 +113,15 @@ impl<'a> Queue<'a> {
         self.cmd_len = packet.len() + 1;
         self.command[0] = PacketType::Command as u8;
         self.command[1..self.cmd_len].copy_from_slice(packet);
+        self.head.get_or_insert(Head::Command);
+        Ok(())
+    }
+    /// Queue a request to the peripheral core in the command slot.
+    fn put_request(&mut self, request: Request<'_>) -> Result<()> {
+        if self.cmd_len != 0 {
+            return Err(Invalid::State.into());
+        }
+        self.cmd_len = request.encode(&mut self.command).ok_or(Invalid::Frame)?;
         self.head.get_or_insert(Head::Command);
         Ok(())
     }
@@ -366,10 +375,12 @@ impl<U: Uart + ?Sized, C: Clock + ?Sized, R: FnMut(Segment, &mut [u8]) -> bool, 
     }
     fn service(&mut self, force_idle: bool) -> Result<Option<Frame>> {
         let frame = self.ctrl.receive(self.uart)?;
-        if let Some(Frame::Ibs(signal)) = frame
-            && let Power::InBand(ibs) = &mut self.ctrl.power
-        {
-            ibs.received(self.clock.now(), signal);
+        match (frame, &mut self.ctrl.power) {
+            (Some(Frame::Ibs(signal)), Power::InBand(ibs)) => {
+                ibs.received(self.clock.now(), signal);
+            }
+            (Some(frame @ Frame::Peripheral(_)), _) => self.ctrl.note(frame),
+            _ => {}
         }
         self.transmit(force_idle)?;
         Ok(frame)
@@ -447,44 +458,110 @@ impl<U: Uart + ?Sized, C: Clock + ?Sized, R: FnMut(Segment, &mut [u8]) -> bool, 
     /// Tell a WCN7850 or WCN786x that its power is about to go. The radio
     /// needs a power cycle afterwards, also if this fails. Drop the port,
     /// remove power and call [`Controller::after_reset`].
-    /// linux: qca_hci_shutdown, qca_send_pre_shutdown_cmd.
+    ///
+    /// A WCN7850 gets one command. On a WCN786x the peripheral core may go
+    /// on for UWB, so Bluetooth is reset, told, stopped there and left at
+    /// the power-on speed.
+    /// linux: qca_hci_shutdown, qca_send_pre_shutdown_cmd. Stock:
+    /// DataHandler::Close and sendCommandWait, UartController::Cleanup.
     pub async fn shutdown<H: Hal>(&mut self, h: &H) -> Result<()> {
         let Some(Identity::Wcn(chip, _)) = self.ctrl.id else {
             return Err(Invalid::State.into());
         };
-        chip.require(Carried::SHUTDOWN)?;
         if self.running().is_err() || self.ctrl.queue.pending() {
             return Err(Invalid::State.into());
         }
         enter(h, &mut self.ctrl.state, State::Loading);
-        let packet = CommandHeader {
-            opcode: SHUTDOWN,
-            plen: 0,
-        };
+        if chip == Chip::Wcn7850 {
+            self.last_command(h, SHUTDOWN).await?;
+            wait::delay(h, self.ctrl.cfg.timeouts.shutdown).await;
+            return Ok(());
+        }
+        self.last_command(h, Opcode::RESET).await?;
+        self.last_command(h, SHUTDOWN).await?;
+        self.deactivate(h).await?;
+        self.slow_down(h).await?;
+        match self.settle(h, true, |_| {}).await {
+            // The stock library does not insist on the radio's sleep byte.
+            Ok(()) | Err(Error::Timeout { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    /// Send a command without parameters and wait for its completion. The
+    /// status does not matter any more.
+    async fn last_command<H: Hal>(&mut self, h: &H, opcode: Opcode) -> Result<()> {
+        let packet = CommandHeader { opcode, plen: 0 };
         let queued = self.ctrl.queue.put_command(&packet.to_bytes());
         queued.map_err(|_| Invalid::Frame)?;
         let bound = self.ctrl.cfg.timeouts.command;
-        wait::until(h, Wait::Command, bound, || match self.acknowledged() {
-            Ok(false) => None,
-            Ok(true) => Some(Ok(())),
-            Err(e) => Some(Err(e)),
+        wait::until(h, Wait::Command, bound, || {
+            match self.acknowledged(opcode) {
+                Ok(false) => None,
+                Ok(true) => Some(Ok(())),
+                Err(e) => Some(Err(e)),
+            }
         })
-        .await??;
-        wait::delay(h, self.ctrl.cfg.timeouts.shutdown).await;
-        Ok(())
+        .await?
     }
-    fn acknowledged(&mut self) -> Result<bool> {
+    fn acknowledged(&mut self, sent: Opcode) -> Result<bool> {
         let Some(packet) = self.service(false)?.and_then(|f| self.ctrl.rx.packet(f)) else {
             return Ok(false);
         };
         Ok(packet.kind == PacketType::Event
             && matches!(
                 Event::parse(packet.bytes),
-                Ok(Event::CmdComplete {
-                    opcode: SHUTDOWN,
-                    ..
-                })
+                Ok(Event::CmdComplete { opcode, .. }) if opcode == sent
             ))
+    }
+    async fn deactivate<H: Hal>(&mut self, h: &H) -> Result<()> {
+        self.ctrl.notes = crate::ctrl::Notes::default();
+        self.ctrl.queue.put_request(Request::Activate(false))?;
+        let bound = self.ctrl.cfg.timeouts.command;
+        wait::until(h, Wait::Activate, bound, || {
+            if let Err(e) = self.service(false) {
+                return Some(Err(e));
+            }
+            let notes = self.ctrl.notes;
+            match (notes.active, notes.refused) {
+                (Some(false), _) => Some(Ok(())),
+                (_, Some((_, status))) => Some(Err(Fault::Status(status).into())),
+                _ => None,
+            }
+        })
+        .await?
+    }
+    /// Return both ends to the power-on speed.
+    async fn slow_down<H: Hal>(&mut self, h: &H) -> Result<()> {
+        let line = self.ctrl.info.ok_or(Invalid::State)?.line;
+        if line.baud == Baud::BOOT.rate() {
+            return Ok(());
+        }
+        let request = Request::Speed(Baud::BOOT);
+        self.ctrl.queue.put_request(request)?;
+        let bound = self.ctrl.cfg.timeouts.output;
+        wait::until(h, Wait::Output, bound, || match self.service(false) {
+            Ok(_) if self.ctrl.queue.pending() => None,
+            Ok(_) => Some(Ok(())),
+            Err(e) => Some(Err(e)),
+        })
+        .await??;
+        drain(self.uart, h, bound).await?;
+        wait::delay(h, self.ctrl.cfg.timeouts.speed_hold).await;
+        let slow = Line::new(Baud::BOOT.rate(), line.flow);
+        self.uart.set_line(h, slow).await.map_err(serial)?;
+        self.ctrl.baud = Baud::BOOT;
+        let bound = self.ctrl.cfg.timeouts.command;
+        wait::until(h, Wait::Speed, bound, || {
+            match self.service(false) {
+                Err(Error::Gone) => return Some(Err(Error::Gone)),
+                // What arrived during the change is noise.
+                Err(_) => self.ctrl.rx.reset(Protocol::Peripheral),
+                Ok(_) => {}
+            }
+            let done = self.ctrl.notes.done;
+            done.filter(|(id, _)| *id == request.id()).map(|_| Ok(()))
+        })
+        .await?
     }
     async fn park<H: Hal>(&mut self, h: &H) -> Result<bool> {
         let line = self.ctrl.info.ok_or(Invalid::State)?.line;

@@ -1,9 +1,11 @@
-//! WCN7850 setup, and WCN786x by the same steps.
+//! WCN7850 setup, and WCN786x Bluetooth once its peripheral core runs.
 //!
 //! linux: hci_qca.c qca_setup and qca_set_speed, btqca.c qca_uart_setup,
-//! all for QCA_WCN7850. Nothing published describes the WCN786x setup, so
-//! each step taken from its predecessor is a [`Carried`] flag the caller
-//! has to grant.
+//! all for QCA_WCN7850. For WCN786x there is no published source. Its
+//! order, bytes and timing are those of the stock library
+//! `android.hardware.bluetooth@1.0-impl-qti.so`, PatchDLManager::SocInit
+//! and what it calls, read as interoperability facts. What that reading
+//! leaves open is a [`Carried`] flag the caller has to grant.
 use super::{BAUD, EDL};
 use crate::{
     Controller, Detected, Error, Fault, Identity, Invalid, Result, State, Unsupported, Wait,
@@ -12,7 +14,7 @@ use crate::{
     ibs::Ibs,
     transport::Power as Runtime,
     wire::{
-        Protocol,
+        Protocol, Signal,
         qca::{self, Baud, Layout, Mode, Nvm, Patch, SEGMENT, Version},
     },
 };
@@ -21,47 +23,27 @@ use hw::{Diag, Sleep, lifecycle::enter, wait};
 use uart::{Flow, Line, Uart};
 
 hw::flags! {
-    /// Steps a WCN786x setup takes over from WCN7850 on trust. Without a
-    /// flag its step is left out, or refused if the setup needs it.
+    /// WCN7850 behaviour whose validity for WCN786x is still open. Without
+    /// a flag its step is left out, or refused if the caller asked for it.
     pub struct Carried(u16) {
-        /// EDL requests are answered in a command completion that echoes
-        /// the request. Always needed.
-        REPLIES = 0, "replies";
-        /// Command 0xfc48, its speed codes and the missing answer. Needed
-        /// for any speed but the power-on one.
-        SPEED = 1, "speed";
-        /// TLV patch, 243-byte segments and the acknowledgement policy.
-        PATCH = 2, "patch";
-        /// NVM tags, with the line speed in byte one of the HCI tag.
-        NVM = 3, "NVM";
-        /// Board ID request. Needed for [`Board::Read`].
-        BOARD = 4, "board";
-        /// Firmware log switch 0xfc17. Left out without the flag.
-        LOGGING = 5, "logging";
-        /// Firmware label request. Left out without the flag.
-        LABEL = 6, "label";
-        /// Address command 0xfc14. Needed to provision an address.
-        ADDRESS = 7, "address";
-        /// In-band sleep, once an NVM asks for it. The phone's UART node
-        /// wakes on 0xfd, the byte this protocol uses.
-        SLEEP = 8, "sleep";
-        /// Shutdown command 0xfc08.
-        SHUTDOWN = 9, "shutdown";
+        /// Address command 0xfc14. The stock library can send it, but its
+        /// setup writes the address into the NVM instead, as
+        /// [`Nvm::prepare_wcn786x`] does. Needed for any other address.
+        ADDRESS = 0, "address";
         /// Simultaneous discovery and wideband speech. Not reported
         /// without the flag.
-        FEATURES = 10, "features";
+        FEATURES = 1, "features";
     }
 }
 impl Carried {
-    /// Every step of the WCN7850 path.
-    pub const WCN7850: Self = Self(0x7ff);
+    /// Both, as on WCN7850.
+    pub const WCN7850: Self = Self(3);
 }
 
-/// SoC IDs the vendor's audio driver lists for this radio, under its
-/// project name Ganges. That the version reply carries the same number is
-/// inferred: for WCN3950, WCN3991 and WCN6855 mainline compares the reply
-/// with values of that vendor list's form.
-/// linux: vendor btfm_swr_slave.h QCA_GANGES_SOC_ID_0100 and _0200.
+/// SoC IDs the stock library knows for this radio, ROM 0x0100 and 0x0200.
+/// It selects files by this number, the product ID (0x1e or 0x21) and the
+/// ROM build. Stock: PatchPathManager via HandleEdlCmdResEvt, also vendor
+/// btfm_swr_slave.h QCA_GANGES_SOC_ID_0100 and _0200.
 pub const WCN786X: [u32; 2] = [0x4021_0100, 0x4021_0200];
 
 /// Which WCN786x revisions to set up.
@@ -77,9 +59,11 @@ pub enum Versions {
 pub enum Chip {
     /// WCN7850, as mainline drives it. Mainline accepts every version.
     Wcn7850,
-    /// WCN786x (Peach), its successor.
+    /// WCN786x (Peach), its successor. The stock library calls it Ganges,
+    /// or Brahma for the variant that `qcom,wcn786x` in the devicetree
+    /// stands for. Needs [`Controller::load_peripheral`] first.
     Wcn786x {
-        /// Steps the caller accepts without a source.
+        /// Open points the caller accepts.
         carried: Carried,
         /// Accepted revisions.
         versions: Versions,
@@ -124,15 +108,22 @@ pub enum Board {
     /// Known to the host.
     Fixed(u16),
 }
-/// Caller-authenticated files for one radio revision. Every NVM comes from
-/// [`Nvm::prepare_wcn7850`] with the same speed.
+/// Caller-authenticated files for one radio revision and one core. Every
+/// NVM comes from [`Nvm::prepare_wcn7850`] or [`Nvm::prepare_wcn786x`] with
+/// the same speed. `%02x` is [`Version::suffix`].
+///
+/// The stock names for `qcom,wcn786x` start with `brh`, for its Ganges
+/// variant with `gng`. Stock: LoadPatchMaptable of both managers.
 #[derive(Debug, Clone, Copy)]
 pub struct Files<'a> {
-    /// `hmtbtfw%02x.tlv` on WCN7850.
+    /// `hmtbtfw%02x.tlv` on WCN7850. On WCN786x `brhbtfw10.tlv`, and
+    /// `brhbtfw20.mbn`, an ELF, before `brhbtfw20.tlv`.
     pub patch: Patch<'a>,
-    /// Default NVM, `hmtnv%02x.bin` on WCN7850.
+    /// Default NVM, `hmtnv%02x.bin` on WCN7850, `brhbtnv%02x.bin` on
+    /// WCN786x.
     pub nvm: Option<Nvm<'a>>,
-    /// NVMs by board ID, `hmtnv%02x.b%02x` on WCN7850.
+    /// NVMs by board ID, `hmtnv%02x.b%02x` on WCN7850, `brhbtnv%02x.b%02x`
+    /// or, for IDs over 0xff, `.b%04x` on WCN786x.
     pub boards: &'a [(u16, Nvm<'a>)],
     /// Board choice.
     pub board: Board,
@@ -143,20 +134,27 @@ impl<'a> Files<'a> {
             .into_iter()
             .chain(self.boards.iter().map(|&(_, n)| n))
     }
-    /// NVM for a board. IDs 0 and 0xffff mean an unprogrammed board, and a
-    /// board without its own file gets the default too.
+    /// NVM for a board. ID 0xffff and, on WCN7850, 0 mean an unprogrammed
+    /// board, and a board without its own file gets the default too.
     /// linux: qca_get_nvm_name_by_board, qca_get_alt_nvm_file.
+    /// Stock: DownloadTlvFile.
     pub fn select(&self, board: u16) -> Result<Nvm<'a>> {
         let own = self.boards.iter().find(|&&(id, _)| id == board);
-        own.filter(|_| !matches!(board, 0 | 0xffff))
+        own.filter(|(_, nvm)| board != 0xffff && (board != 0 || nvm.layout() == Layout::Wcn786x))
             .map(|&(_, nvm)| nvm)
             .or(self.nvm)
             .ok_or_else(|| Unsupported::Board(board).into())
     }
     /// Common speed and sleep request of a consistent set.
-    fn check(&self) -> Result<(Baud, bool)> {
+    pub(super) fn check(&self, chip: Chip) -> Result<(Baud, bool)> {
+        let layout = if chip == Chip::Wcn7850 {
+            self.patch.tlv()?;
+            Layout::Wcn7850
+        } else {
+            Layout::Wcn786x
+        };
         let first = self.all().next().ok_or(Invalid::Firmware)?;
-        if self.all().any(|n| n.layout() != Layout::Wcn7850) {
+        if self.all().any(|n| n.layout() != layout) {
             return Err(Invalid::Version.into());
         }
         if self.all().any(|n| n.baud() != first.baud()) {
@@ -180,7 +178,7 @@ pub struct Label {
     len: u8,
 }
 impl Label {
-    fn new(text: &[u8]) -> Self {
+    pub(super) fn new(text: &[u8]) -> Self {
         let len = text.len().min(128);
         let mut bytes = [0; 128];
         bytes[..len].copy_from_slice(&text[..len]);
@@ -200,6 +198,16 @@ impl core::fmt::Debug for Label {
         write!(f, "\"{}\"", self.bytes().escape_ascii())
     }
 }
+/// Who has to follow a speed change, and how it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Speaker {
+    /// WCN7850. Its answer is not waited for.
+    Wcn7850,
+    /// Peripheral core of a WCN786x.
+    Peripheral,
+    /// Bluetooth of a WCN786x.
+    Bluetooth,
+}
 /// Result of a setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Booted {
@@ -212,20 +220,29 @@ pub struct Booted {
 }
 
 impl Controller<'_> {
-    /// Query the version of a WCN7850 or WCN786x at the power-on baud.
-    /// Power it first, with an empty RX FIFO. A refused version fails the
-    /// probe, so power-cycle before trying again with [`Versions::Any`].
+    /// Query the Bluetooth version. A WCN7850 needs power, an empty RX FIFO
+    /// and the power-on speed. A WCN786x comes here from
+    /// [`Controller::load_peripheral`] at the speed set there. A refused
+    /// version fails the probe, so power-cycle before trying again with
+    /// [`Versions::Any`].
     pub async fn probe_wcn<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
         &mut self,
         u: &mut U,
         h: &H,
         chip: Chip,
     ) -> Result<Version> {
-        chip.require(Carried::REPLIES)?;
         if self.cfg.line.flow == Flow::Hold {
             return Err(Invalid::Policy.into());
         }
-        self.begin(h, Protocol::Qca)?;
+        if chip == Chip::Wcn7850 {
+            self.begin(h, Protocol::Qca)?;
+        } else {
+            let started = matches!(self.id, Some(Identity::Peripheral(c, _)) if c == chip);
+            if self.state != State::Activated || !started {
+                return Err(Invalid::State.into());
+            }
+            enter(h, &mut self.state, State::Probing);
+        }
         let version = self.read_version(u, h, chip).await;
         self.identified(h, version.map(|v| Identity::Wcn(chip, v)))?;
         version
@@ -236,8 +253,10 @@ impl Controller<'_> {
         h: &H,
         chip: Chip,
     ) -> Result<Version> {
-        let line = Line::new(Baud::BOOT.rate(), self.cfg.line.flow);
-        u.set_line(h, line).await.map_err(serial)?;
+        let line = Line::new(self.baud.rate(), self.cfg.line.flow);
+        if chip == Chip::Wcn7850 {
+            u.set_line(h, line).await.map_err(serial)?;
+        }
         let version = Version::parse_complete(self.edl(u, h, 0x19).await?)?;
         if !chip.accepts(version.soc) {
             return Err(Unsupported::Version(version.soc).into());
@@ -254,7 +273,7 @@ impl Controller<'_> {
         self.emit(u, h, EDL, &[], &[request]).await?;
         self.response(u, h, Reply::Edl(request)).await
     }
-    /// Raise the speed, download patch and NVM, reset, and provision an
+    /// Set the speed, download patch and NVM, reset, and provision an
     /// address. In-band sleep starts after the last setup command. On
     /// failure power-cycle and call [`Controller::after_reset`]. Linux
     /// tries the whole sequence up to four times.
@@ -274,28 +293,17 @@ impl Controller<'_> {
         if public.is_some_and(|a| a.is_any() || a == BdAddr::NONE) {
             return Err(Invalid::Address.into());
         }
-        let mut steps = Carried::NONE;
+        let mut provisioned = false;
         let baud = match image {
             Image::Rom(baud) => baud,
             Image::Files(files) => {
-                let (baud, ibs) = files.check()?;
-                steps |= Carried::PATCH | Carried::NVM;
-                if ibs {
-                    steps |= Carried::SLEEP;
-                }
-                if files.board == Board::Read {
-                    steps |= Carried::BOARD;
-                }
-                baud
+                provisioned = public.is_some() && files.all().all(|n| n.public() == public);
+                files.check(chip)?.0
             }
         };
-        if baud != Baud::BOOT {
-            steps |= Carried::SPEED;
+        if public.is_some() && !provisioned {
+            chip.require(Carried::ADDRESS)?;
         }
-        if public.is_some() {
-            steps |= Carried::ADDRESS;
-        }
-        chip.require(steps)?;
         enter(h, &mut self.state, State::Loading);
         let result = self.setup(u, h, (chip, version), baud, image, public).await;
         self.finish(h, result.map(|b| b.detected))?;
@@ -310,11 +318,17 @@ impl Controller<'_> {
         image: Image<'_>,
         public: Option<BdAddr>,
     ) -> Result<Booted> {
+        let peach = chip != Chip::Wcn7850;
         if baud != Baud::BOOT {
-            self.speed(u, h, baud).await?;
+            let speaker = if peach {
+                Speaker::Bluetooth
+            } else {
+                Speaker::Wcn7850
+            };
+            self.speed(u, h, baud, speaker).await?;
         }
-        let mut board = None;
-        let mut factory = None;
+        let (mut board, mut label) = (None, None);
+        let (mut factory, mut own) = (None, None);
         let mut ibs = false;
         if let Image::Files(files) = image {
             self.segments(u, h, files.patch.bytes(), files.patch.mode())
@@ -322,27 +336,30 @@ impl Controller<'_> {
             wait::delay(h, self.cfg.timeouts.nvm).await;
             let id = match files.board {
                 Board::Fixed(id) => id,
-                Board::Read => self.board(u, h).await?,
+                Board::Read => self.board(u, h, peach).await?,
             };
             let nvm = files.select(id)?;
             self.segments(u, h, nvm.bytes(), Mode::Both).await?;
-            version.patch = files.patch.revision();
-            (board, factory, ibs) = (Some(id), nvm.factory(), nvm.ibs());
-            if chip.grants(Carried::LOGGING) {
-                self.quiet_log(u, h).await?;
+            if !files.patch.is_elf() {
+                version.patch = files.patch.revision();
             }
+            (board, ibs) = (Some(id), nvm.ibs());
+            (factory, own) = (nvm.factory(), nvm.public());
+            if peach {
+                label = Some(self.label(u, h).await?);
+            }
+            self.quiet_log(u, h).await?;
         }
         self.command(u, h, Opcode::RESET, &[]).await?;
-        let mut label = None;
-        if board.is_some() && chip.grants(Carried::LABEL) {
-            let text = qca::label(self.edl(u, h, 0x20).await?).ok_or(Fault::Reply)?;
-            label = Some(Label::new(text));
+        if board.is_some() && !peach {
+            label = Some(self.label(u, h).await?);
         }
-        if let Some(addr) = public {
+        if let Some(addr) = public.filter(|_| own.is_none()) {
             // linux: qca_set_bdaddr sends the address in display order.
             self.command(u, h, Opcode(0xfc14), &addr.swapped().0)
                 .await?;
         }
+        let public = public.or(own);
         let address = self.address(u, h).await?;
         if public.is_some_and(|a| a != address) {
             return Err(Fault::Address.into());
@@ -358,7 +375,11 @@ impl Controller<'_> {
             quirks |= Quirks::USE_BDADDR_PROPERTY;
         }
         if ibs {
-            self.power = Runtime::InBand(Ibs::new(self.cfg.ibs()));
+            let mut votes = Ibs::new(self.cfg.ibs());
+            if self.ack {
+                votes.received(h.now(), Signal::Wake);
+            }
+            self.power = Runtime::InBand(votes);
         }
         Ok(Booted {
             detected: Detected {
@@ -371,25 +392,42 @@ impl Controller<'_> {
             label,
         })
     }
-    /// The radio changes speed after the command and may send an answer
-    /// that Linux does not wait for. With RTS it is held back until the
-    /// host has followed. Without, it arrives as noise and is dropped.
-    async fn speed<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
+    async fn label<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
+        &mut self,
+        u: &mut U,
+        h: &H,
+    ) -> Result<Label> {
+        let text = qca::label(self.edl(u, h, 0x20).await?).ok_or(Fault::Reply)?;
+        Ok(Label::new(text))
+    }
+    /// The radio changes speed after the command. A WCN786x then answers.
+    /// A WCN7850 may send an answer that Linux does not wait for. With RTS
+    /// it is held back until the host has followed. Without, it arrives as
+    /// noise and is dropped.
+    pub(super) async fn speed<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
         &mut self,
         u: &mut U,
         h: &H,
         baud: Baud,
+        speaker: Speaker,
     ) -> Result<()> {
         self.quiesce(u, h).await?;
         let flow = self.cfg.line.flow;
         let wired = flow == Flow::RtsCts;
         if wired {
-            let hold = Line::new(Baud::BOOT.rate(), Flow::Hold);
+            let hold = Line::new(self.baud.rate(), Flow::Hold);
             u.set_line(h, hold).await.map_err(serial)?;
         }
-        self.emit(u, h, BAUD, &[], &[baud.code()]).await?;
-        drain(u, h, self.cfg.timeouts.output).await?;
-        wait::delay(h, self.cfg.timeouts.speed_change).await;
+        let t = self.cfg.timeouts;
+        let pause = if speaker == Speaker::Wcn7850 {
+            self.emit(u, h, BAUD, &[], &[baud.code()]).await?;
+            t.speed_change
+        } else {
+            self.announce(u, h, baud, speaker).await?;
+            t.speed_hold
+        };
+        drain(u, h, t.output).await?;
+        wait::delay(h, pause).await;
         if wired {
             let hold = Line::new(baud.rate(), Flow::Hold);
             u.set_line(h, hold).await.map_err(serial)?;
@@ -397,6 +435,10 @@ impl Controller<'_> {
         u.set_line(h, Line::new(baud.rate(), flow))
             .await
             .map_err(serial)?;
+        self.baud = baud;
+        if speaker != Speaker::Wcn7850 {
+            return self.switched(u, h, speaker).await;
+        }
         if wired {
             Ok(())
         } else {
@@ -451,15 +493,22 @@ impl Controller<'_> {
         }
         Ok(())
     }
-    /// Linux loads the default NVM when this request fails.
+    /// Linux and the stock library load the default NVM when this request
+    /// fails.
     async fn board<H: Sleep + Diag + ?Sized, U: Uart + ?Sized>(
         &mut self,
         u: &mut U,
         h: &H,
+        peach: bool,
     ) -> Result<u16> {
+        let unknown = if peach { u16::MAX } else { 0 };
         match self.edl(u, h, 0x23).await {
-            Ok(params) => Ok(qca::board(params).unwrap_or(0)),
-            Err(Error::Timeout { .. } | Error::Device(Fault::Status(_) | Fault::Reply)) => Ok(0),
+            // The stock library wants a count of two before the ID.
+            Ok([_, _, count, ..]) if peach && *count != 2 => Ok(unknown),
+            Ok(params) => Ok(qca::board(params).unwrap_or(unknown)),
+            Err(Error::Timeout { .. } | Error::Device(Fault::Status(_) | Fault::Reply)) => {
+                Ok(unknown)
+            }
             Err(e) => Err(e),
         }
     }

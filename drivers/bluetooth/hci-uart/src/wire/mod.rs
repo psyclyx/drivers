@@ -5,6 +5,7 @@
 use crate::{Fault, Invalid, Result};
 use bt_hci::{Packet, PacketType};
 pub mod bcm;
+pub mod peri;
 pub mod qca;
 
 /// Vendor extensions recognized only between HCI packets.
@@ -16,6 +17,8 @@ pub enum Protocol {
     Broadcom,
     /// Qualcomm in-band sleep.
     Qca,
+    /// In-band sleep and the events of a shared peripheral core.
+    Peripheral,
 }
 /// Single-byte QCA in-band sleep messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,8 @@ pub enum Frame {
     Diagnostic(u8, usize),
     /// In-band sleep message.
     Ibs(Signal),
+    /// Event of the shared peripheral core and its length.
+    Peripheral(usize),
 }
 #[derive(Debug, Clone, Copy)]
 enum Step {
@@ -57,6 +62,8 @@ enum Step {
     Header(PacketType),
     Body(PacketType),
     Diagnostic(u8),
+    PeripheralHeader,
+    Peripheral,
     Discard(usize),
 }
 
@@ -119,6 +126,19 @@ impl<'a> Decoder<'a> {
             return None;
         };
         self.buf.get(..n)
+    }
+    /// Borrow a completed event of the shared peripheral core.
+    #[must_use]
+    pub fn peripheral(&self, frame: Frame) -> Option<&[u8]> {
+        let Frame::Peripheral(n) = frame else {
+            return None;
+        };
+        self.buf.get(..n)
+    }
+    /// Vendor extensions in use.
+    #[must_use]
+    pub const fn protocol(&self) -> Protocol {
+        self.protocol
     }
     /// Feed through the next complete frame or the first error.
     /// Returns the consumed prefix and any completed frame.
@@ -183,6 +203,20 @@ impl<'a> Decoder<'a> {
             }
             Step::Body(kind) => Ok(Some(self.finish(Frame::Hci(kind, self.end)))),
             Step::Diagnostic(id) => Ok(Some(self.finish(Frame::Diagnostic(id, self.end)))),
+            Step::PeripheralHeader => {
+                // Host ID, event code and a length of one byte.
+                let total = 3 + usize::from(self.buf[2]);
+                if total > self.buf.len() {
+                    self.discard(total - 3);
+                    return Err(Fault::Length(total).into());
+                }
+                if total == 3 {
+                    return Ok(Some(self.finish(Frame::Peripheral(3))));
+                }
+                self.next(Step::Peripheral, 3, total);
+                Ok(None)
+            }
+            Step::Peripheral => Ok(Some(self.finish(Frame::Peripheral(self.end)))),
             Step::Discard(left) => {
                 self.discard(left);
                 Ok(None)
@@ -197,7 +231,11 @@ impl<'a> Decoder<'a> {
             self.next(Step::Header(kind), 0, kind.header_len());
             return Ok(None);
         }
-        if self.protocol == Protocol::Qca
+        if self.protocol == Protocol::Peripheral && byte == peri::EVENT {
+            self.next(Step::PeripheralHeader, 0, 3);
+            return Ok(None);
+        }
+        if matches!(self.protocol, Protocol::Qca | Protocol::Peripheral)
             && let Some(signal) = Signal::parse(byte)
         {
             return Ok(Some(Frame::Ibs(signal)));

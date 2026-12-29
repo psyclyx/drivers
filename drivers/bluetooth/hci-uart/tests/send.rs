@@ -50,10 +50,21 @@ fn futures_are_send() {
             None,
         ),
     );
+    measure(
+        "probe_peripheral",
+        c.probe_peripheral(&mut u, &NopHal, PEACH),
+    );
+    let (tme, core, mut core_nvm) = (elf(200), patch(64, 0), nvm());
+    let cores = qca::Shared {
+        baud: speed(PEACH),
+        files: Some(single(PEACH, &core, &mut core_nvm, true)),
+        security: hci_uart::wire::qca::Patch::parse(&tme).ok(),
+    };
+    measure("load_peripheral", c.load_peripheral(&mut u, &NopHal, cores));
     measure("probe_wcn", c.probe_wcn(&mut u, &NopHal, PEACH));
     let image = patch(64, 0);
     let mut nvram = nvm();
-    let files = qca::Image::Files(single(&image, &mut nvram, true));
+    let files = qca::Image::Files(single(PEACH, &image, &mut nvram, true));
     measure("load_wcn", c.load_wcn(&mut u, &NopHal, files, None));
     let mut p = c.port(&mut u, &NopHal, command_only, NoWake);
     measure("suspend", p.suspend(&NopHal, |_| {}));

@@ -1,4 +1,5 @@
-//! WCN7850 setup as in mainline, and what WCN786x takes over from it.
+//! Bluetooth setup of WCN7850 as in mainline and of WCN786x as in the
+//! stock library, once its peripheral core runs.
 mod common;
 use bt_hci::{Opcode, Quirks, Transport};
 use common::*;
@@ -8,7 +9,7 @@ use hci_uart::{
     qca::{Board, Carried, Chip, Files, Firmware, Image, Versions, WCN786X},
     wire::qca::{Baud, Nvm, Patch, Version},
 };
-use hci_uart_model::{Fault as Inject, Model, ModelConfig, Profile};
+use hci_uart_model::{Fault as Inject, Model, Profile};
 use hw::time::ms;
 use proptest::prelude::*;
 use uart::{Flow, Line};
@@ -35,39 +36,41 @@ fn go<R>(s: &World, f: impl Future<Output = R>) -> R {
 }
 
 #[test]
-fn mainline_order_on_both_chips() {
+fn order_on_both_chips() {
     for chip in [Chip::Wcn7850, PEACH] {
         for line in [BOOT, TWO_WIRE] {
             let (s, mut u) = wcn(chip, 5);
             let mut buffers = Buffers::new();
             let mut c = controller(&mut buffers, line);
-            let version = go(&s, c.probe_wcn(&mut u, &s, chip)).unwrap();
+            let version = go(&s, identify(&mut c, &mut u, &s, chip)).unwrap();
             assert_eq!((version.rom, version.suffix()), (0x200, 0x20));
             let (image, mut nvram) = (patch(486, 3), nvm());
-            let files = Image::Files(single(&image, &mut nvram, true));
+            let files = Image::Files(single(chip, &image, &mut nvram, true));
             let up = go(&s, c.load_wcn(&mut u, &s, files, Some(ADDRESS))).unwrap();
             let edl = |r| (0xfc00, r);
-            assert_eq!(
-                trace(&u),
-                [
-                    edl(0x19),
-                    (0xfc48, 0),
-                    edl(0x1e),
-                    edl(0x1e),
-                    edl(0x23),
-                    edl(0x1e),
-                    (0xfc17, 0),
-                    (Opcode::RESET.0, 0),
-                    edl(0x20),
-                    (0xfc14, 0),
-                    (Opcode::READ_BD_ADDR.0, 0),
-                ]
-            );
+            let mut order = vec![
+                edl(0x19),
+                (0xfc48, 0),
+                edl(0x1e),
+                edl(0x1e),
+                edl(0x23),
+                edl(0x1e),
+                (0xfc17, 0),
+                (Opcode::RESET.0, 0),
+                (0xfc14, 0),
+                (Opcode::READ_BD_ADDR.0, 0),
+            ];
+            // Mainline reads the label after the reset, the stock library
+            // right after the download.
+            let old = chip == Chip::Wcn7850;
+            order.insert(if old { 8 } else { 6 }, edl(0x20));
+            assert_eq!(trace(&u), order);
+            let high = speed(chip).rate();
             assert_eq!(up.board, Some(0));
             assert_eq!(up.label.unwrap().bytes(), b"MODEL.2.0-1");
             assert_eq!(format!("{:?}", up.label.unwrap()), "\"MODEL.2.0-1\"");
             assert_eq!(up.detected.address, Some(ADDRESS));
-            assert_eq!(up.detected.line, Line::new(HIGH, line.flow));
+            assert_eq!(up.detected.line, Line::new(high, line.flow));
             assert_eq!(
                 up.detected.quirks,
                 Quirks::SIMULTANEOUS_DISCOVERY | Quirks::WIDEBAND_SPEECH_SUPPORTED
@@ -78,14 +81,28 @@ fn mainline_order_on_both_chips() {
             };
             assert_eq!(up.detected.identity, Identity::Wcn(chip, patched));
             let hold = |baud| Line::new(baud, Flow::Hold);
-            let four = [hold(115_200), hold(HIGH), Line::new(HIGH, Flow::RtsCts)];
-            let two = [Line::new(HIGH, Flow::Ready)];
-            assert_eq!(
-                &u.serial.changes[1..],
-                if line == BOOT { &four[..] } else { &two[..] }
-            );
-            // HCI tag with the speed in byte one, unlike WCN3990.
-            assert!(nvram.windows(4).any(|w| w == [0x82, 14, 0, 17]));
+            let four = |from| [hold(from), hold(high), Line::new(high, Flow::RtsCts)];
+            let mut lines = vec![line];
+            // A WCN786x changes for its peripheral core, and Bluetooth is
+            // told again.
+            let from: &[u32] = if old { &[115_200] } else { &[115_200, high] };
+            for &from in from {
+                if line == BOOT {
+                    lines.extend(four(from));
+                } else {
+                    lines.push(Line::new(high, Flow::Ready));
+                }
+            }
+            assert_eq!(u.serial.changes, lines);
+            // Speed in byte one of the HCI tag, unlike WCN3990. The sleep
+            // bit has moved between the two.
+            let (hci, sleep): ([u8; 4], [u8; 2]) = if old {
+                ([0x82, 14, 0, 17], [0x31, 0x10])
+            } else {
+                ([2, 15, 0, 17], [0x30, 0x11])
+            };
+            assert!(nvram.windows(4).any(|w| w == hci));
+            assert!(nvram.ends_with(&sleep));
             let peer = &u.serial.peer;
             assert_eq!(peer.images, [image, nvram]);
             assert_eq!((peer.errors, peer.logging), (0, false));
@@ -102,17 +119,17 @@ fn acknowledgements_follow_the_patch_mode() {
         let (s, mut u) = wcn(Chip::Wcn7850, 16);
         let mut buffers = Buffers::new();
         let mut c = buffers.controller();
-        go(&s, c.probe_wcn(&mut u, &s, Chip::Wcn7850)).unwrap();
+        go(&s, identify(&mut c, &mut u, &s, Chip::Wcn7850)).unwrap();
         let image = patch(900, mode);
         let (mut first, mut second) = (nvm(), nvm());
-        let files = Image::Files(single(&image, &mut first, false));
+        let files = Image::Files(single(Chip::Wcn7850, &image, &mut first, false));
         go(&s, c.load_wcn(&mut u, &s, files, None)).unwrap();
         assert_eq!(u.serial.peer.images[0], image);
         c.after_reset(&s);
         u.serial.peer.power_cycle();
-        go(&s, c.probe_wcn(&mut u, &s, Chip::Wcn7850)).unwrap();
+        go(&s, identify(&mut c, &mut u, &s, Chip::Wcn7850)).unwrap();
         u.inject(Inject::Reject(Opcode(0xfc00), 3));
-        let files = Image::Files(single(&image, &mut second, false));
+        let files = Image::Files(single(Chip::Wcn7850, &image, &mut second, false));
         assert_eq!(
             go(&s, c.load_wcn(&mut u, &s, files, None)),
             Err(Error::Device(Fault::Status(3))),
@@ -129,12 +146,12 @@ fn boot(
     fault: Option<Inject>,
 ) -> (Result<u16, Error>, Option<u8>) {
     let (s, _) = wcn(PEACH, 16);
-    let mut cfg = ModelConfig::new(Profile::Wcn);
+    let mut cfg = profile(PEACH);
     (cfg.soc, cfg.board) = (WCN786X[0], reported);
     let mut u = Model::new(cfg);
     let mut buffers = Buffers::new();
     let mut c = buffers.controller();
-    go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+    go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
     // The sleep tag tells the files apart.
     let mut raw = [nvm(), nvm(), nvm()];
     for (i, n) in raw.iter_mut().enumerate() {
@@ -142,13 +159,13 @@ fn boot(
     }
     let [plain, one, two] = &mut raw;
     let (plain, one, two) = (
-        prepared(plain, false),
-        prepared(one, false),
-        prepared(two, false),
+        prepared(PEACH, plain, false),
+        prepared(PEACH, one, false),
+        prepared(PEACH, two, false),
     );
     let image = patch(64, 3);
     // An entry for an unprogrammed ID is never used.
-    let boards = [(0, two), (0xffff, two), (0x12, one), (0x112, two)];
+    let boards = [(0xffff, two), (0x12, one), (0x112, two)];
     let files = Files {
         patch: Patch::parse(&image).unwrap(),
         nvm: default.then_some(plain),
@@ -185,15 +202,15 @@ fn the_board_selects_its_nvm() {
 #[test]
 fn unasked_acknowledgements_do_not_pass_for_other_answers() {
     let (s, _) = wcn(PEACH, 16);
-    let mut cfg = ModelConfig::new(Profile::Wcn);
+    let mut cfg = profile(PEACH);
     (cfg.soc, cfg.board) = (WCN786X[1], 0x12);
     let mut u = Model::new(cfg);
     let mut buffers = Buffers::new();
     let mut c = buffers.controller();
-    go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+    go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
     u.inject(Inject::Acknowledge);
     let (image, mut nvram) = (patch(1000, 3), nvm());
-    let files = Image::Files(single(&image, &mut nvram, true));
+    let files = Image::Files(single(PEACH, &image, &mut nvram, true));
     let up = go(&s, c.load_wcn(&mut u, &s, files, None)).unwrap();
     assert_eq!(up.board, Some(0x12));
     assert_eq!(up.label.unwrap().bytes(), b"MODEL.2.0-1");
@@ -204,12 +221,12 @@ fn a_failed_board_request_means_the_default() {
     let op = Opcode(0xfc00);
     for fault in [Inject::Drop(op), Inject::Reject(op, 1), Inject::BadVendor] {
         let r = boot(Board::Read, 0x12, true, Some(fault));
-        assert_eq!(r, (Ok(0), Some(1)), "{fault:?}");
+        assert_eq!(r, (Ok(0xffff), Some(1)), "{fault:?}");
     }
 }
 
 #[test]
-fn a_wcn786x_step_needs_the_callers_grant() {
+fn an_open_point_needs_the_callers_grant() {
     let image = patch(64, 3);
     for &(step, ..) in Carried::ALL {
         let chip = Chip::Wcn786x {
@@ -219,83 +236,130 @@ fn a_wcn786x_step_needs_the_callers_grant() {
         let (s, mut u) = wcn(chip, 16);
         let mut buffers = Buffers::new();
         let mut c = buffers.controller();
-        let refused = Err(Error::Unsupported(Unsupported::Carried(step)));
-        let probe = go(&s, c.probe_wcn(&mut u, &s, chip)).map(|_| ());
-        if step == Carried::REPLIES {
-            assert_eq!((probe, u.calls()), (refused, 0));
-            continue;
-        }
-        probe.unwrap();
+        go(&s, identify(&mut c, &mut u, &s, chip)).unwrap();
         let calls = u.calls();
         let mut raw = nvm();
-        let files = Image::Files(single(&image, &mut raw, true));
+        let files = Image::Files(single(chip, &image, &mut raw, true));
         let r = go(&s, c.load_wcn(&mut u, &s, files, Some(ADDRESS)));
-        let needed = Carried::SPEED
-            | Carried::PATCH
-            | Carried::NVM
-            | Carried::BOARD
-            | Carried::ADDRESS
-            | Carried::SLEEP;
-        if needed.contains(step) {
-            assert_eq!(r.map(|_| ()), refused);
-            // Refused before anything was sent, so another try is fine.
-            assert_eq!((c.state(), u.calls()), (State::Identified, calls));
+        if step == Carried::FEATURES {
+            assert_eq!(r.unwrap().detected.quirks, Quirks::NONE);
             continue;
         }
-        let up = r.unwrap();
-        let sent = trace(&u);
-        assert_eq!(sent.contains(&(0xfc17, 0)), step != Carried::LOGGING);
-        assert_eq!(sent.contains(&(0xfc00, 0x20)), step != Carried::LABEL);
-        assert_eq!(up.label.is_some(), step != Carried::LABEL);
-        assert_eq!(up.detected.quirks.is_empty(), step == Carried::FEATURES);
-        let mut port = c.port(&mut u, &s, command_only, NoWake);
-        go(&s, port.open(&s)).unwrap();
-        let down = go(&s, port.shutdown(&s));
-        assert_eq!(down.is_err(), step == Carried::SHUTDOWN);
+        let refused = Err(Error::Unsupported(Unsupported::Carried(step)));
+        assert_eq!(r.map(|_| ()), refused);
+        // Refused before anything was sent, so another try is fine.
+        assert_eq!((c.state(), u.calls()), (State::Identified, calls));
     }
-    // The least a first contact can ask for.
-    let chip = Chip::Wcn786x {
-        carried: Carried::REPLIES,
+}
+
+#[test]
+fn the_nvm_carries_the_address() {
+    let none = Chip::Wcn786x {
+        carried: Carried::NONE,
         versions: Versions::Listed,
     };
-    let (s, mut u) = wcn(chip, 16);
-    let mut buffers = Buffers::new();
-    let mut c = buffers.controller();
-    go(&s, c.probe_wcn(&mut u, &s, chip)).unwrap();
-    let up = go(&s, c.load_wcn(&mut u, &s, Image::Rom(Baud::BOOT), None)).unwrap();
-    assert_eq!((up.board, up.label), (None, None));
-    assert_eq!(
-        trace(&u),
-        [
-            (0xfc00, 0x19),
-            (Opcode::RESET.0, 0),
-            (Opcode::READ_BD_ADDR.0, 0)
-        ]
-    );
+    let image = patch(64, 3);
+    for (public, honest) in [(None, true), (Some(ADDRESS), true), (None, false)] {
+        let (s, mut u) = wcn(none, 16);
+        let mut buffers = Buffers::new();
+        let mut c = buffers.controller();
+        go(&s, identify(&mut c, &mut u, &s, none)).unwrap();
+        let mut raw = nvm();
+        let own = Nvm::prepare_wcn786x(&mut raw, speed(none), true, Some(ADDRESS)).unwrap();
+        assert_eq!(
+            (own.public(), own.factory()),
+            (Some(ADDRESS), Some(ADDRESS))
+        );
+        let files = Files {
+            patch: Patch::parse(&image).unwrap(),
+            nvm: Some(own),
+            boards: &[],
+            board: Board::Read,
+        };
+        if honest {
+            u.serial.peer.hci.config_mut().bdaddr = ADDRESS;
+        }
+        let up = go(&s, c.load_wcn(&mut u, &s, Image::Files(files), public));
+        assert!(!trace(&u).contains(&(0xfc14, 0)));
+        if honest {
+            let up = up.unwrap().detected;
+            assert_eq!((up.address, up.quirks), (Some(ADDRESS), Quirks::NONE));
+        } else {
+            assert_eq!(up, Err(Fault::Address.into()));
+        }
+    }
+    // Neither an empty address nor a file without the tag.
+    for (raw, address) in [
+        (nvm(), bt_hci::BdAddr::NONE),
+        (tlv(2, &tag(17, &[2, 4, 0])), ADDRESS),
+    ] {
+        let mut raw = raw;
+        let r = Nvm::prepare_wcn786x(&mut raw, Baud::BOOT, false, Some(address));
+        assert_eq!(r.map(|_| ()), Err(Invalid::Address.into()));
+    }
+}
+
+#[test]
+fn elf_patches_are_for_wcn786x() {
+    for size in [243, 486, 700] {
+        let image = elf(size);
+        let file = Patch::parse(&image).unwrap();
+        assert!(file.is_elf() && file.mode().vendor(true) && !file.mode().vendor(false));
+        for chip in [Chip::Wcn7850, PEACH] {
+            let (s, mut u) = wcn(chip, 16);
+            let mut buffers = Buffers::new();
+            let mut c = buffers.controller();
+            go(&s, identify(&mut c, &mut u, &s, chip)).unwrap();
+            let mut raw = nvm();
+            let files = Image::Files(single(chip, &image, &mut raw, false));
+            let up = go(&s, c.load_wcn(&mut u, &s, files, None));
+            if chip == PEACH {
+                up.unwrap();
+                assert_eq!(u.serial.peer.images[0], image);
+            } else {
+                assert_eq!(up, Err(Unsupported::Image(0x7f).into()));
+            }
+        }
+        // A segment beyond the end, a foreign byte order, a cut header.
+        for (at, value) in [(68, 0xff), (5, 2), (42, 31), (44, 0)] {
+            let mut bad = image.clone();
+            bad[at] = value;
+            if at == 68 {
+                bad[69] = 0xff;
+            }
+            assert_eq!(
+                Patch::parse(&bad).map(|_| ()),
+                Err(Invalid::Firmware.into())
+            );
+        }
+        assert!(Patch::parse(&image[..51]).is_err());
+    }
 }
 
 #[test]
 fn unknown_revisions_need_an_explicit_choice() {
     let any = Chip::Wcn786x {
-        carried: Carried::WCN7850,
+        carried: Carried::NONE,
         versions: Versions::Any,
     };
     // A WCN7850 where a WCN786x was described, and a later revision.
     for soc in [0x4017_0200, 0x4021_0300] {
         let (s, _) = wcn(PEACH, 16);
-        let mut cfg = ModelConfig::new(Profile::Wcn);
+        let mut cfg = profile(PEACH);
         cfg.soc = soc;
         let mut u = Model::new(cfg);
         let mut buffers = Buffers::new();
         let mut c = buffers.controller();
         assert_eq!(
-            go(&s, c.probe_wcn(&mut u, &s, PEACH)),
+            go(&s, identify(&mut c, &mut u, &s, PEACH)),
             Err(Unsupported::Version(soc).into())
         );
         assert_eq!(c.state(), State::Failed);
-        assert_eq!(trace(&u), [(0xfc00, 0x19)]);
+        // The peripheral core already says so.
+        assert_eq!((trace(&u), u.serial.peer.requests.len()), (vec![], 1));
         c.after_reset(&s);
-        assert_eq!(go(&s, c.probe_wcn(&mut u, &s, any)).unwrap().soc, soc);
+        u.serial.peer.power_cycle();
+        assert_eq!(go(&s, identify(&mut c, &mut u, &s, any)).unwrap().soc, soc);
     }
     for soc in WCN786X {
         assert!(PEACH.accepts(soc));
@@ -309,20 +373,20 @@ fn files_and_chips_do_not_mix() {
     let (s, mut u) = wcn(PEACH, 16);
     let mut buffers = Buffers::new();
     let mut c = buffers.controller();
-    go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+    go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
     let calls = u.calls();
     let state = Err(Error::Invalid(Invalid::State));
     let old = c.load_qca(&mut u, &s, Firmware::Rom(Baud::BOOT), None);
     assert_eq!(go(&s, old).map(|_| ()), state);
 
     let (mut own, mut old, mut boot) = (nvm(), nvm(), nvm());
-    let good = single(&image, &mut own, false);
+    let good = single(PEACH, &image, &mut own, false);
     let mut try_files = |files| {
         let load = c.load_wcn(&mut u, &s, Image::Files(files), None);
         go(&s, load).unwrap_err()
     };
     let foreign = Nvm::prepare(&mut old, Baud::new(HIGH).unwrap(), false).unwrap();
-    let slow = Nvm::prepare_wcn7850(&mut boot, Baud::BOOT, false).unwrap();
+    let slow = Nvm::prepare_wcn786x(&mut boot, Baud::BOOT, false, None).unwrap();
     assert_eq!(
         try_files(Files { nvm: None, ..good }),
         Invalid::Firmware.into()
@@ -364,7 +428,7 @@ fn setup_failures_and_line_policy() {
     let mut buffers = Buffers::new();
     let mut c = controller(&mut buffers, Line::new(115_200, Flow::Hold));
     assert_eq!(
-        go(&s, c.probe_wcn(&mut u, &s, PEACH)),
+        go(&s, identify(&mut c, &mut u, &s, PEACH)),
         Err(Invalid::Policy.into())
     );
     assert_eq!(u.calls(), 0);
@@ -374,10 +438,10 @@ fn setup_failures_and_line_policy() {
         let (s, mut u) = wcn(PEACH, 16);
         let mut buffers = Buffers::new();
         let mut c = buffers.controller();
-        go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+        go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
         u.inject(Inject::Reject(Opcode(op), 9));
         let mut raw = nvm();
-        let files = Image::Files(single(&image, &mut raw, true));
+        let files = Image::Files(single(PEACH, &image, &mut raw, true));
         let r = go(&s, c.load_wcn(&mut u, &s, files, Some(ADDRESS)));
         match want {
             Some(status) => assert_eq!(r, Err(Fault::Status(status).into())),
@@ -386,21 +450,23 @@ fn setup_failures_and_line_policy() {
     }
     let (s, mut u) = wcn(PEACH, 16);
     let mut c = controller(&mut buffers, BOOT);
+    go(&s, shared(&mut c, &mut u, &s, PEACH)).unwrap();
     u.inject(Inject::BadVendor);
     assert_eq!(
         go(&s, c.probe_wcn(&mut u, &s, PEACH)),
         Err(Fault::Reply.into())
     );
     c.after_reset(&s);
-    go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+    u.serial.peer.power_cycle();
+    go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
     // Dropped in the middle of the download.
     let mut raw = nvm();
-    let files = Image::Files(single(&image, &mut raw, true));
+    let files = Image::Files(single(PEACH, &image, &mut raw, true));
     let r = s.run_within(ms(12), c.load_wcn(&mut u, &s, files, None));
     assert!(r.is_none());
     assert_eq!(c.state(), State::Loading);
     assert_eq!(
-        go(&s, c.probe_wcn(&mut u, &s, PEACH)),
+        go(&s, identify(&mut c, &mut u, &s, PEACH)),
         Err(Invalid::State.into())
     );
 }
@@ -412,9 +478,9 @@ fn the_radio_is_told_before_power_goes() {
     let mut c = buffers.controller();
     let image = patch(64, 3);
     for lost in [false, true] {
-        go(&s, c.probe_wcn(&mut u, &s, PEACH)).unwrap();
+        go(&s, identify(&mut c, &mut u, &s, PEACH)).unwrap();
         let mut raw = nvm();
-        let files = Image::Files(single(&image, &mut raw, true));
+        let files = Image::Files(single(PEACH, &image, &mut raw, true));
         go(&s, c.load_wcn(&mut u, &s, files, None)).unwrap();
         {
             let mut port = c.port(&mut u, &s, command_only, NoWake);
