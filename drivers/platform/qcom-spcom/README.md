@@ -35,7 +35,7 @@ is a message like any other.
 | --- | --- |
 | T1 | Frames of any number and content survive a round trip |
 | T2 | Fourteen tests in all, with a model of an application: both roles, buffers, late and cancelled exchanges, full link, restart, images, measurements, removal at each access, also over the QRTR and GLINK models |
-| T3 | Three Kani harnesses |
+| T3 | Seven Kani harnesses |
 
 Send futures take 696 bytes for a request and 616 for a response.
 The WASI demo exchanges a message. Benchmarks compile only. Nothing ran on
