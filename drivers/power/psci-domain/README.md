@@ -31,7 +31,7 @@ form a tree, and the firmware does the rest.
 | --- | --- |
 | Tests | 11: both clusters and the system, wake-up races, hotplug, latency and wake limits, refused calls. One is a property test over random orders of idle and wake |
 | Removal | The firmware goes away at each call |
-| Kani | 3 harnesses: the choice of a state over any limits, the tree check, the states of the SM8850 |
+| Kani | 4 harnesses: the choice of a state over any limits, the tree check, the states of the SM8850 |
 
 The crate is model-only: it has not run on a device. Nothing is async, so
 there is no future to measure.
