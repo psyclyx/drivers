@@ -29,17 +29,18 @@
 
 use hw::wait::Bound;
 use hw::{DmaBuffer, Hal, Mmio, lifecycle, log};
+use qmi::Message;
 
 use crate::ctrl::{Config, Controller, State};
-use crate::error::{Error, Fault, Invalid, Result, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Wait, from_qmi};
 use crate::fwmem::{FwMem, Placement, Rules};
 use crate::hal::ShadowPlan;
 use crate::qmi_link::{QmiLink, SCRATCH};
 use crate::quirks::{AuxUc, CalData, Chip, Family};
 use crate::wire::board::{self, BoardId, Ie};
 use crate::wire::qmi::{
-    self as q, BdfSegment, HostCap, Indication, MAX_NUM_MLO_CHIPS, MAX_NUM_MLO_LINKS_PER_CHIP,
-    Message, Mlo, MloChip, PhyCap, ShadowTlv, TargetCap, bdf_type,
+    self as q, BdfSegment, HostCap, Indication, MAX_NUM_MLO_CHIPS, MAX_NUM_MLO_LINKS_PER_CHIP, Mlo,
+    MloChip, PhyCap, ShadowTlv, TargetCap, bdf_type,
 };
 
 /// What the caller loaded from `/lib/firmware/<ath11k|ath12k>/<fw_dir>/`
@@ -297,9 +298,9 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
                 scratch,
             )
             .await?;
-        let m = Message::parse(&scratch[at.0..at.1])?;
-        let cap = TargetCap::decode(&m)?;
-        self.detected.fw_caps = q::fw_caps(&m)?;
+        let m = Message::parse(&scratch[at.0..at.1]).map_err(from_qmi)?;
+        let cap = TargetCap::decode(&m).map_err(from_qmi)?;
+        self.detected.fw_caps = q::fw_caps(&m).map_err(from_qmi)?;
         self.detected.target = cap;
         log!(
             hal,
@@ -423,7 +424,10 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
                 scratch,
             )
             .await
-            .and_then(|at| Ok(PhyCap::decode(&Message::parse(&scratch[at.0..at.1])?)?));
+            .and_then(|at| {
+                let m = Message::parse(&scratch[at.0..at.1]).map_err(from_qmi)?;
+                PhyCap::decode(&m).map_err(from_qmi)
+            });
         match r {
             Ok(p) => Ok(Some(p)),
             Err(e) => {

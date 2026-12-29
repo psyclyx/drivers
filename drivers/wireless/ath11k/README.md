@@ -40,7 +40,7 @@ model-only (roadmap "M").
 | HTC: header, READY, CONNECT_SERVICE(+RESP), SETUP_COMPLETE_EX, credit trailers (codecs); `Htc` endpoint table, credit allocation (one credit on shadow chips), tx credit accounting with refund, the receive demultiplexer | `wire/htc.rs`, `htc.rs` | `htc.h`, `htc.c` |
 | `Link`: the pipes + HTC as the command channel: sync `send`/`send_wmi`/`poll`, async `wait_ready`, `connect`, `start`, `wmi_send` (waits for credits), `wmi_event` | `link.rs` | `ath11k_htc_*`, `ath11k_wmi_cmd_send` |
 | WMI framing: command header, TLV build/walk with the policy minimum lengths, `WMI_READY_EVENTID` decode | `wire/wmi.rs` | `wmi.h`, `ath11k_wmi_tlv_iter` |
-| QMI header/TLVs; every WLFW message of the firmware boot: `IND_REGISTER`, `HOST_CAP` (incl. ath12k's MLO, feature list, dynamic memory), `PHY_CAP`, `REQUEST_MEM_IND`/`RESPOND_MEM`, `CAP` (target info), `BDF_DOWNLOAD` (6 KiB segments, EEPROM form), `M3_INFO`, `WLAN_INI`, `WLAN_CFG` (target CE pipes, service map, `shadow_reg_v2`/`_v3`), `WLAN_MODE`; encoders and decoders both ways | `wire/qmi.rs` (QRTR packets: `spec/qrtr`) | `qmi_encdec.c`, ath11k/ath12k `qmi.c`/`qmi.h` |
+| Every WLFW message of the firmware boot: `IND_REGISTER`, `HOST_CAP` (incl. ath12k's MLO, feature list, dynamic memory), `PHY_CAP`, `REQUEST_MEM_IND`/`RESPOND_MEM`, `CAP` (target info), `BDF_DOWNLOAD` (6 KiB segments, EEPROM form), `M3_INFO`, `WLAN_INI`, `WLAN_CFG` (target CE pipes, service map, `shadow_reg_v2`/`_v3`), `WLAN_MODE`; encoders and decoders both ways | `wire/qmi.rs` (QRTR packets: `spec/qrtr`; QMI header and TLVs: `spec/qmi`) | `qmi_encdec.c`, ath11k/ath12k `qmi.c`/`qmi.h` |
 | `board-2.bin`: the container (magic, IEs, NAME/DATA sub-IEs), the board-name ladder (`bus=pci,vendor=..,qmi-chip-id=..,qmi-board-id=..,variant=..` and its fallbacks, per family and search mode), selection with the `board.bin`/`regdb.bin` API-1 fallback, ELF detection | `wire/board.rs` | `ath11k_core_fetch_bdf()`, `_fetch_regdb()`, `_fetch_board_data_api_n()`, `_parse_bd_ie_board()`, `__ath11k_core_create_board_name()` (and ath12k's) |
 | Firmware memory: `FwMem<D, N>` over the caller's buffers; pure `place` (first fit, page/64 KiB alignment, ath12k's provided types, Linux's "delayed" rule: ath11k at most 5 segments, ath12k above `qmi_max_chunk_size`), sync + fence before the answer, ath12k's MLO chunk zeroed | `fwmem.rs` | `ath11k_qmi_alloc_target_mem_chunk()`, `ath12k_qmi_alloc_chunk()`, `_respond_fw_mem_request()` |
 | The firmware boot sequence: `Controller::qmi_bring_up(hal, link, &mut FwFiles, scratch)`; the pure `host_cap` / `num_radios` / `mlo_capable` | `boot.rs` | `ath11k_qmi_driver_event_work()` and its handlers, `ath11k_core_qmi_firmware_ready()` up to `ath11k_qmi_firmware_start()`; ath12k's |
@@ -209,6 +209,11 @@ this crate is nothing yet. Candidates for other shared layers:
   error; an unknown type, or control traffic for a port other than the
   control port, is skipped. The name-service exchange and the one-request
   tracker in `qmi.rs` could move to a `subsys/qrtr`.
+* `spec/qmi` supplies the QMI header, the TLV walk and the builder. The
+  whole message is checked before any of it is used: the length must match,
+  every TLV must fit, and a TLV read must not be repeated. The WLFW messages
+  stay here: `qmi::wlfw` has the ones the integrated chips use, with other
+  fields.
 * `spec/qca-fw` now supplies HTC framing, WMI-TLV codecs and the aligned
   board container for ath10k, ath11k and ath12k. This crate retains its
   public wire types, the 12-byte HTC reply requirement, firmware credit

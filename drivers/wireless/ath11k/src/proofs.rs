@@ -242,7 +242,8 @@ fn fwmem_placement_is_disjoint_aligned_inside() {
 #[kani::proof]
 #[kani::unwind(10)]
 fn mem_request_decode_is_bounded() {
-    use crate::wire::qmi::{MemRequest, Message};
+    use crate::wire::qmi::MemRequest;
+    use qmi::Message;
     let mut b = [0u8; 31];
     let body: [u8; 24] = kani::any();
     let len: usize = kani::any();

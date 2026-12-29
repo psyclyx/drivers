@@ -17,8 +17,9 @@
 //! d.rx == QmiRx::Indication { ind: Indication::FwReady, .. }
 //! ```
 
-use crate::error::{Fault, Invalid, Result, from_qrtr};
-use crate::wire::qmi::{self, Indication, Message, QMI_INDICATION, QMI_RESPONSE};
+use crate::error::{Fault, Invalid, Result, from_qmi, from_qrtr};
+use crate::wire::qmi::{self, Indication};
+use ::qmi::{Message, ServiceResult};
 use qrtr::{Address, Command, Frame, Header, Kind, Service, Version};
 
 /// Host-side QRTR node id (`qrtr_local_nid`'s default).
@@ -80,7 +81,7 @@ pub struct QmiClient {
     server: Option<Address>,
     remote_node: Option<u32>,
     txn: u16,
-    pending: Option<(u16, u16)>,
+    pending: Option<::qmi::Header>,
 }
 
 impl QmiClient {
@@ -106,7 +107,7 @@ impl QmiClient {
     /// Is a request outstanding?
     pub const fn pending(&self) -> Option<u16> {
         match self.pending {
-            Some((_, m)) => Some(m),
+            Some(h) => Some(h.id),
             None => None,
         }
     }
@@ -130,7 +131,7 @@ impl QmiClient {
         &mut self,
         out: &mut [u8],
         msg: u16,
-        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, qmi::QmiError>,
+        encode: impl FnOnce(&mut [u8], u16) -> ServiceResult<usize>,
     ) -> Result<usize> {
         let Some(server) = self.server else {
             return Err(Invalid::State.into());
@@ -139,11 +140,11 @@ impl QmiClient {
             return Err(Invalid::State.into());
         }
         self.txn = self.txn.wrapping_add(1).max(1);
-        let n = encode(&mut out[ENVELOPE..], self.txn)?;
+        let n = encode(&mut out[ENVELOPE..], self.txn).map_err(from_qmi)?;
         let total = Header::new(Kind::Data, self.local, server)
             .write(out, n)
             .map_err(from_qrtr)?;
-        self.pending = Some((self.txn, msg));
+        self.pending = Some(::qmi::Header::request(self.txn, msg));
         Ok(total)
     }
 
@@ -207,26 +208,40 @@ impl QmiClient {
                 } else {
                     0
                 };
-                let m = Message::parse(payload)?;
+                let m = match Message::parse(payload) {
+                    Ok(m) => m,
+                    // Linux has no handler for such a type.
+                    Err(::qmi::Error::Type(_)) => {
+                        return Ok(Digest {
+                            rx: QmiRx::Nothing,
+                            reply,
+                        });
+                    }
+                    Err(e) => return Err(from_qmi(e)),
+                };
                 let at = h.version.size() + f.options.len();
-                let msg_at = (at, at + qmi::HDR_LEN + m.body.len());
-                let rx = match m.hdr.ty {
-                    QMI_RESPONSE => match self.pending {
-                        Some((txn, msg)) if txn == m.hdr.txn && msg == m.hdr.msg => {
-                            self.pending = None;
-                            QmiRx::Response {
-                                msg,
-                                result: m.result()?,
-                                msg_at,
-                            }
+                let msg_at = (at, at + payload.len());
+                let rx = match m.header.kind {
+                    ::qmi::Kind::Response
+                        if self.pending.is_some_and(|req| m.header.matches(req)) =>
+                    {
+                        self.pending = None;
+                        let s = m.status().map_err(from_qmi)?;
+                        QmiRx::Response {
+                            msg: m.header.id,
+                            result: if s.is_ok() {
+                                Ok(())
+                            } else {
+                                Err((s.result, s.error))
+                            },
+                            msg_at,
                         }
-                        // A late answer to an abandoned request.
-                        _ => QmiRx::Nothing,
-                    },
-                    QMI_INDICATION => QmiRx::Indication {
-                        ind: Indication::of(m.hdr.msg),
+                    }
+                    ::qmi::Kind::Indication => QmiRx::Indication {
+                        ind: Indication::of(m.header.id),
                         msg_at,
                     },
+                    // A request, or a late answer to an abandoned one.
                     _ => QmiRx::Nothing,
                 };
                 Ok(Digest { rx, reply })
@@ -294,12 +309,11 @@ mod tests {
             .unwrap();
         let f = Frame::parse(&up[..n]).unwrap();
         assert_eq!(f.header.destination, Address::new(3, 9));
-        let txn = Message::parse(f.payload).unwrap().hdr.txn;
+        let txn = Message::parse(f.payload).unwrap().header.transaction;
         // The response.
         let mut b = [0u8; 32];
-        let mut w = qmi::Writer::new(&mut b, QMI_RESPONSE, txn, qmi::msg::WLAN_MODE);
-        w.tlv(qmi::RESULT_TLV, &[&[0, 0, 0, 0]]);
-        let m = w.finish().unwrap();
+        let req = ::qmi::Header::request(txn, qmi::msg::WLAN_MODE);
+        let m = ::qmi::respond(&mut b, req, ::qmi::Status::OK).unwrap();
         let mut p = pkt(Kind::Data, Address::new(3, 9), &b[..m]);
         // The firmware asks for flow-control credit.
         p[16] = 1;

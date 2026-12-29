@@ -20,6 +20,7 @@ sim.workspace = true
 ath11k.workspace = true
 mhi.workspace = true
 mhi-model.workspace = true
+qmi.workspace = true
 qrtr.workspace = true
 
 [lints]

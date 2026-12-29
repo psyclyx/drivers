@@ -1,45 +1,25 @@
-//! QMI message framing (`include/linux/soc/qcom/qmi.h`,
-//! `drivers/soc/qcom/qmi_encdec.c`) and the WLFW messages bring-up sends
-//! (`ath11k/qmi.h`, `qmi.c`).
+//! The WLFW messages bring-up sends (`ath11k/qmi.h`, `qmi.c`), laid out
+//! with `spec/qmi`'s framing.
 //!
-//! A QMI message is a 7-byte header (`struct qmi_header`: type, txn id,
-//! message id, body length) and a body of TLVs (one type byte, a 16-bit
-//! length, the value). The `*_ei` element tables Linux interprets become
-//! fixed encoders here: optional values are a TLV present or absent,
-//! variable arrays carry a one-byte count (`QMI_DATA_LEN` with
-//! `elem_size = 1`) before their elements. Only the WLFW messages the
-//! transport needs are encoded: the indication registration, the WLAN
-//! configuration that tells the firmware the Copy Engine layout, the
-//! mode switch, and the indications that say the firmware is up.
+//! The `*_ei` element tables Linux interprets become fixed encoders here:
+//! optional values are a TLV present or absent, variable arrays carry a
+//! one-byte count (`QMI_DATA_LEN` with `elem_size = 1`) before their
+//! elements. Only the messages the transport needs are encoded.
 
 use super::ce::{CePipeConfig, ServiceToPipe};
+use qmi::wlfw::{CLIENT, SERVICE, VERSION};
+use qmi::{Builder, Error, Header, Message, ServiceError, ServiceResult, Status};
 
 /// `sizeof(struct qmi_header)`.
-pub const HDR_LEN: usize = 7;
-/// `QMI_REQUEST`.
-pub const QMI_REQUEST: u8 = 0;
-/// `QMI_RESPONSE`.
-pub const QMI_RESPONSE: u8 = 2;
-/// `QMI_INDICATION`.
-pub const QMI_INDICATION: u8 = 4;
-/// `QMI_COMMON_TLV_TYPE`'s response TLV (`qmi_response_type_v01`).
-pub const RESULT_TLV: u8 = 0x02;
-/// `QMI_RESULT_SUCCESS_V01`.
-pub const QMI_RESULT_SUCCESS_V01: u16 = 0;
-/// `QMI_SERVICE_ID_WLFW`.
-pub const QMI_SERVICE_ID_WLFW: u32 = 0x45;
-/// `ATH11K_QMI_WLFW_SERVICE_VERS_V01`.
-pub const WLFW_SERVICE_VERS_V01: u32 = 0x01;
-/// `QMI_WLANFW_CLIENT_ID` ("LENK").
-pub const QMI_WLANFW_CLIENT_ID: u32 = 0x4b4e_454c;
+pub const HDR_LEN: usize = qmi::HEADER;
 
 /// The WLFW service on a chip (`qmi_add_lookup(..,
 /// ATH11K_QMI_WLFW_SERVICE_VERS_V01, ab->qmi.service_ins_id)`).
 #[must_use]
 pub const fn wlfw_service(service_ins_id: u8) -> qrtr::Service {
     qrtr::Service {
-        id: QMI_SERVICE_ID_WLFW,
-        instance: WLFW_SERVICE_VERS_V01 | (service_ins_id as u32) << 8,
+        id: SERVICE,
+        instance: VERSION as u32 | (service_ins_id as u32) << 8,
     }
 }
 
@@ -93,269 +73,44 @@ pub mod mode {
     pub const OFF: u32 = 4;
 }
 
-/// Why a QMI message did not parse or fit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QmiError {
-    /// Shorter than the header.
-    NoHeader(usize),
-    /// The header's length disagrees with the bytes present.
-    Length {
-        /// What the header says.
-        claimed: usize,
-        /// What is there.
-        have: usize,
-    },
-    /// A TLV runs past the end.
-    TlvOverrun {
-        /// Its type.
-        ty: u8,
-    },
-    /// A required TLV is missing or has the wrong size.
-    Missing(u8),
-    /// The output buffer is too small.
-    NoRoom {
-        /// Bytes needed.
-        need: usize,
-        /// Bytes available.
-        have: usize,
-    },
-    /// More elements than the message allows.
-    TooMany {
-        /// TLV type.
-        ty: u8,
-        /// Count.
-        count: usize,
-    },
-}
-
-impl core::fmt::Display for QmiError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match *self {
-            Self::NoHeader(n) => write!(f, "qmi message of {n} bytes has no header"),
-            Self::Length { claimed, have } => write!(f, "qmi length {claimed} but {have} bytes"),
-            Self::TlvOverrun { ty } => write!(f, "qmi tlv {ty:#x} overruns"),
-            Self::Missing(t) => write!(f, "qmi tlv {t:#x} missing or malformed"),
-            Self::NoRoom { need, have } => {
-                write!(f, "qmi message needs {need} bytes, buffer has {have}")
-            }
-            Self::TooMany { ty, count } => {
-                write!(f, "qmi tlv {ty:#x}: {count} elements is too many")
-            }
-        }
-    }
-}
-
-/// `struct qmi_header`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Header {
-    /// `QMI_REQUEST` / `QMI_RESPONSE` / `QMI_INDICATION`.
-    pub ty: u8,
-    /// Transaction id (zero for indications).
-    pub txn: u16,
-    /// Message id.
-    pub msg: u16,
-    /// Body length.
-    pub len: u16,
-}
-
-impl Header {
-    /// Encode.
-    #[must_use]
-    pub const fn encode(&self) -> [u8; HDR_LEN] {
-        let t = self.txn.to_le_bytes();
-        let m = self.msg.to_le_bytes();
-        let l = self.len.to_le_bytes();
-        [self.ty, t[0], t[1], m[0], m[1], l[0], l[1]]
-    }
-}
-
-/// A parsed message: header and body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Message<'a> {
-    /// The header.
-    pub hdr: Header,
-    /// The TLVs.
-    pub body: &'a [u8],
-}
-
-impl<'a> Message<'a> {
-    /// Parse a whole message (`qmi_decode_message()`'s framing).
-    pub fn parse(b: &'a [u8]) -> Result<Self, QmiError> {
-        if b.len() < HDR_LEN {
-            return Err(QmiError::NoHeader(b.len()));
-        }
-        let hdr = Header {
-            ty: b[0],
-            txn: u16::from_le_bytes([b[1], b[2]]),
-            msg: u16::from_le_bytes([b[3], b[4]]),
-            len: u16::from_le_bytes([b[5], b[6]]),
-        };
-        let have = b.len() - HDR_LEN;
-        if hdr.len as usize > have {
-            return Err(QmiError::Length {
-                claimed: hdr.len as usize,
-                have,
-            });
-        }
-        Ok(Self {
-            hdr,
-            body: &b[HDR_LEN..HDR_LEN + hdr.len as usize],
-        })
-    }
-
-    /// The value of TLV `ty`, if present (`Err` if the body is malformed
-    /// before it).
-    pub fn tlv(&self, ty: u8) -> Result<Option<&'a [u8]>, QmiError> {
-        let mut rest = self.body;
-        while !rest.is_empty() {
-            if rest.len() < 3 {
-                return Err(QmiError::TlvOverrun { ty: rest[0] });
-            }
-            let (t, len) = (rest[0], u16::from_le_bytes([rest[1], rest[2]]) as usize);
-            if rest.len() - 3 < len {
-                return Err(QmiError::TlvOverrun { ty: t });
-            }
-            if t == ty {
-                return Ok(Some(&rest[3..3 + len]));
-            }
-            rest = &rest[3 + len..];
-        }
-        Ok(None)
-    }
-
-    /// `qmi_response_type_v01` (TLV 0x02): `Ok(())` for success, the
-    /// `(result, error)` pair otherwise.
-    pub fn result(&self) -> Result<Result<(), (u16, u16)>, QmiError> {
-        match self.tlv(RESULT_TLV)? {
-            Some(v) if v.len() == 4 => {
-                let r = u16::from_le_bytes([v[0], v[1]]);
-                let e = u16::from_le_bytes([v[2], v[3]]);
-                Ok(if r == QMI_RESULT_SUCCESS_V01 {
-                    Ok(())
-                } else {
-                    Err((r, e))
-                })
-            }
-            _ => Err(QmiError::Missing(RESULT_TLV)),
-        }
-    }
-}
-
-/// Lays out one message: header first, TLVs appended, the length patched
-/// by [`finish`](Self::finish).
-#[derive(Debug)]
-pub struct Writer<'a> {
-    out: &'a mut [u8],
-    at: usize,
-    err: Option<QmiError>,
-}
-
-impl<'a> Writer<'a> {
-    /// Start a message of type `ty`, transaction `txn`, id `msg` in `out`.
-    pub fn new(out: &'a mut [u8], ty: u8, txn: u16, msg: u16) -> Self {
-        let mut w = Self {
-            out,
-            at: 0,
-            err: None,
-        };
-        w.put(
-            &Header {
-                ty,
-                txn,
-                msg,
-                len: 0,
-            }
-            .encode(),
-        );
-        w
-    }
-
-    fn put(&mut self, b: &[u8]) {
-        if self.err.is_some() {
-            return;
-        }
-        let end = self.at + b.len();
-        if end > self.out.len() {
-            self.err = Some(QmiError::NoRoom {
-                need: end,
-                have: self.out.len(),
-            });
-            return;
-        }
-        self.out[self.at..end].copy_from_slice(b);
-        self.at = end;
-    }
-
-    /// Append a TLV whose value is the concatenation of `parts`.
-    pub fn tlv(&mut self, ty: u8, parts: &[&[u8]]) -> &mut Self {
-        let len: usize = parts.iter().map(|p| p.len()).sum();
-        self.put(&[ty]);
-        self.put(&(len as u16).to_le_bytes());
-        for p in parts {
-            self.put(p);
-        }
-        self
-    }
-
-    /// A one-byte TLV.
-    pub fn u8(&mut self, ty: u8, v: u8) -> &mut Self {
-        self.tlv(ty, &[&[v]])
-    }
-
-    /// A four-byte TLV.
-    pub fn u32(&mut self, ty: u8, v: u32) -> &mut Self {
-        self.tlv(ty, &[&v.to_le_bytes()])
-    }
-
-    /// Patch the body length; the message's total length.
-    pub fn finish(&mut self) -> Result<usize, QmiError> {
-        if let Some(e) = self.err {
-            return Err(e);
-        }
-        let body = (self.at - HDR_LEN) as u16;
-        self.out[5..7].copy_from_slice(&body.to_le_bytes());
-        Ok(self.at)
-    }
-}
-
 /// `qmi_wlanfw_ind_register_req_msg_v01` as `ath11k_qmi_fw_ind_register_send()`
 /// fills it: client id, firmware ready, cold-boot calibration done and
 /// init done; plus the memory request and memory ready indications when
 /// the host hands the firmware its memory.
-pub fn ind_register(out: &mut [u8], txn: u16, mem_indications: bool) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::IND_REGISTER);
-    w.u8(0x10, 1); // fw_ready_enable
-    w.u32(0x15, QMI_WLANFW_CLIENT_ID); // client_id
+pub fn ind_register(out: &mut [u8], txn: u16, mem_indications: bool) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::IND_REGISTER))?;
+    w.u8(0x10, 1)?; // fw_ready_enable
+    w.u32(0x15, CLIENT)?; // client_id
     if mem_indications {
-        w.u8(0x16, 1); // request_mem_enable
-        w.u8(0x17, 1); // fw_mem_ready_enable
+        w.u8(0x16, 1)?; // request_mem_enable
+        w.u8(0x17, 1)?; // fw_mem_ready_enable
     }
-    w.u8(0x18, 1); // fw_init_done_enable
-    w.u8(0x1b, 1); // cal_done_enable
-    w.finish()
+    w.u8(0x18, 1)?; // fw_init_done_enable
+    w.u8(0x1b, 1)?; // cal_done_enable
+    Ok(w.finish()?)
 }
 
 /// `wlfw_ind_register_req_msg_v01` as `cnss_wlfw_ind_register_send_sync()`
 /// fills it, for the indications this driver handles: `FW_READY` is not
 /// asked for ("fw_ready indication is replaced by fw_init_done"). The
 /// QDSS, get-info, TWT and async-data indications are left unasked.
-pub fn ind_register_cnss(out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::IND_REGISTER);
-    w.u32(0x15, QMI_WLANFW_CLIENT_ID); // client_id
-    w.u8(0x16, 1); // request_mem_enable
-    w.u8(0x17, 1); // fw_mem_ready_enable
-    w.u8(0x18, 1); // fw_init_done_enable
-    w.u8(0x1b, 1); // cal_done_enable
-    w.finish()
+pub fn ind_register_cnss(out: &mut [u8], txn: u16) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::IND_REGISTER))?;
+    w.u32(0x15, CLIENT)?; // client_id
+    w.u8(0x16, 1)?; // request_mem_enable
+    w.u8(0x17, 1)?; // fw_mem_ready_enable
+    w.u8(0x18, 1)?; // fw_init_done_enable
+    w.u8(0x1b, 1)?; // cal_done_enable
+    Ok(w.finish()?)
 }
 
 /// `qmi_wlanfw_wlan_mode_req_msg_v01` (`ath11k_qmi_wlanfw_mode_send()`):
 /// mode TLV 0x01, `hw_debug` TLV 0x10 (zero).
-pub fn wlan_mode(out: &mut [u8], txn: u16, mode: u32) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::WLAN_MODE);
-    w.u32(0x01, mode);
-    w.u8(0x10, 0);
-    w.finish()
+pub fn wlan_mode(out: &mut [u8], txn: u16, mode: u32) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::WLAN_MODE))?;
+    w.u32(0x01, mode)?;
+    w.u8(0x10, 0)?;
+    Ok(w.finish()?)
 }
 
 /// `QMI_WLANFW_MAX_NUM_CE_V01`.
@@ -402,111 +157,49 @@ pub fn wlan_cfg(
     services: &[ServiceToPipe],
     shadow: &[u32],
     shadow_tlv: ShadowTlv,
-) -> Result<usize, QmiError> {
+) -> ServiceResult<usize> {
     if pipes.len() > MAX_NUM_CE {
-        return Err(QmiError::TooMany {
-            ty: 0x11,
-            count: pipes.len(),
-        });
+        return Err(ServiceError::Value(0x11));
     }
     if services.len() > MAX_NUM_SVC {
-        return Err(QmiError::TooMany {
-            ty: 0x12,
-            count: services.len(),
-        });
+        return Err(ServiceError::Value(0x12));
     }
     let (shadow_ty, shadow_max) = shadow_tlv.tlv();
     if shadow.len() > shadow_max {
-        return Err(QmiError::TooMany {
-            ty: shadow_ty,
-            count: shadow.len(),
-        });
+        return Err(ServiceError::Value(shadow_ty));
     }
     let v = host_version.as_bytes();
     let v = &v[..v.len().min(MAX_STR_LEN)];
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::WLAN_CFG);
-    w.tlv(0x10, &[v]);
-    // Arrays: a one-byte count, then the elements, as one TLV value.
-    let tlv_array =
-        |w: &mut Writer<'_>, ty: u8, count: usize, elem: usize, f: &dyn Fn(usize, &mut [u8])| {
-            let len = 1 + count * elem;
-            w.put(&[ty]);
-            w.put(&(len as u16).to_le_bytes());
-            w.put(&[count as u8]);
-            let mut e = [0u8; CePipeConfig::QMI_SIZE];
-            for i in 0..count {
-                f(i, &mut e[..elem]);
-                w.put(&e[..elem]);
-            }
-        };
-    tlv_array(
-        &mut w,
-        0x11,
-        pipes.len(),
-        CePipeConfig::QMI_SIZE,
-        &|i, e| {
-            e.copy_from_slice(&pipes[i].encode_qmi());
-        },
-    );
-    tlv_array(
-        &mut w,
-        0x12,
-        services.len(),
-        ServiceToPipe::QMI_SIZE,
-        &|i, e| {
-            e.copy_from_slice(&services[i].encode_qmi());
-        },
-    );
+    let mut w = Builder::new(out, Header::request(txn, msg::WLAN_CFG))?;
+    w.bytes(0x10, v)?;
+    let out = array(&mut w, 0x11, pipes.len(), CePipeConfig::QMI_SIZE)?;
+    for (e, p) in out.as_chunks_mut().0.iter_mut().zip(pipes) {
+        *e = p.encode_qmi();
+    }
+    let out = array(&mut w, 0x12, services.len(), ServiceToPipe::QMI_SIZE)?;
+    for (e, s) in out.as_chunks_mut().0.iter_mut().zip(services) {
+        *e = s.encode_qmi();
+    }
     if !shadow.is_empty() {
-        tlv_array(&mut w, shadow_ty, shadow.len(), 4, &|i, e| {
-            e.copy_from_slice(&shadow[i].to_le_bytes());
-        });
-    }
-    w.finish()
-}
-
-// ---------------------------------------------------------------------
-// Value readers.
-// ---------------------------------------------------------------------
-
-fn le16(v: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(v.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn le32(v: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(v.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn le64(v: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(v.get(at..at + 8)?.try_into().ok()?))
-}
-
-impl Message<'_> {
-    /// A one-byte TLV (`QMI_UNSIGNED_1_BYTE` behind its `_valid` flag).
-    pub fn u8(&self, ty: u8) -> Result<Option<u8>, QmiError> {
-        self.fixed(ty, 1, |v| v[0])
-    }
-    /// A two-byte TLV.
-    pub fn u16(&self, ty: u8) -> Result<Option<u16>, QmiError> {
-        self.fixed(ty, 2, |v| u16::from_le_bytes([v[0], v[1]]))
-    }
-    /// A four-byte TLV.
-    pub fn u32(&self, ty: u8) -> Result<Option<u32>, QmiError> {
-        self.fixed(ty, 4, |v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-    }
-    /// An eight-byte TLV.
-    pub fn u64(&self, ty: u8) -> Result<Option<u64>, QmiError> {
-        self.fixed(ty, 8, |v| {
-            u64::from_le_bytes([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
-        })
-    }
-    fn fixed<T>(&self, ty: u8, n: usize, f: impl Fn(&[u8]) -> T) -> Result<Option<T>, QmiError> {
-        match self.tlv(ty)? {
-            None => Ok(None),
-            Some(v) if v.len() == n => Ok(Some(f(v))),
-            Some(_) => Err(QmiError::Missing(ty)),
+        let out = array(&mut w, shadow_ty, shadow.len(), 4)?;
+        for (e, r) in out.as_chunks_mut::<4>().0.iter_mut().zip(shadow) {
+            *e = r.to_le_bytes();
         }
     }
+    Ok(w.finish()?)
+}
+
+/// Reserve TLV `ty` for a one-byte count and `n` elements of `size` bytes;
+/// returns the elements.
+fn array<'a>(w: &'a mut Builder<'_>, ty: u8, n: usize, size: usize) -> ServiceResult<&'a mut [u8]> {
+    let v = w.reserve(ty, 1 + n * size)?;
+    v[0] = u8::try_from(n).map_err(|_| ServiceError::Value(ty))?;
+    Ok(&mut v[1..])
+}
+
+fn le32(v: &[u8], at: usize, ty: u8) -> ServiceResult<u32> {
+    let b = v.get(at..at + 4).and_then(|b| b.first_chunk());
+    Ok(u32::from_le_bytes(*b.ok_or(Error::Width(ty))?))
 }
 
 /// A NUL-free string of at most `N` bytes (`QMI_STRING` with
@@ -559,8 +252,8 @@ impl<const N: usize> core::fmt::Debug for QmiStr<N> {
 }
 
 /// A request with no TLVs (`QMI_WLANFW_CAP_REQ_V01`, `PHY_CAP`).
-pub fn empty_request(out: &mut [u8], txn: u16, msg: u16) -> Result<usize, QmiError> {
-    Writer::new(out, QMI_REQUEST, txn, msg).finish()
+pub fn empty_request(out: &mut [u8], txn: u16, msg: u16) -> ServiceResult<usize> {
+    Ok(Builder::new(out, Header::request(txn, msg))?.finish()?)
 }
 
 // ---------------------------------------------------------------------
@@ -655,36 +348,37 @@ pub struct Platform<'a> {
 }
 
 impl<'a> Platform<'a> {
-    fn put(&self, w: &mut Writer<'_>) {
+    fn put(&self, w: &mut Builder<'_>) -> ServiceResult<()> {
         if let Some(v) = self.wake_msi {
-            w.u32(0x11, v);
+            w.u32(0x11, v)?;
         }
         if let Some(s) = self.name {
             let s = s.as_bytes();
-            w.tlv(0x1e, &[&s[..s.len().min(MAX_PLATFORM_NAME_LEN)]]);
+            w.bytes(0x1e, &s[..s.len().min(MAX_PLATFORM_NAME_LEN)])?;
         }
         if let Some(v) = self.build_type {
-            w.u32(0x20, v);
+            w.u32(0x20, v)?;
         }
+        Ok(())
     }
 
     /// Decode from a `HOST_CAP` request (the firmware's side).
-    pub fn decode(m: &Message<'a>) -> Result<Self, QmiError> {
-        let name = match m.tlv(0x1e)? {
+    pub fn decode(m: &Message<'a>) -> ServiceResult<Self> {
+        let name = match m.get(0x1e)? {
             None => None,
-            Some(b) => Some(core::str::from_utf8(b).map_err(|_| QmiError::Missing(0x1e))?),
+            Some(b) => Some(core::str::from_utf8(b).map_err(|_| ServiceError::Value(0x1e))?),
         };
         Ok(Self {
-            wake_msi: m.u32(0x11)?,
+            wake_msi: m.optional_u32(0x11)?,
             name,
-            build_type: m.u32(0x20)?,
+            build_type: m.optional_u32(0x20)?,
         })
     }
 }
 
 impl HostCap {
     /// Encode as `QMI_WLANFW_HOST_CAP_REQ_V01`.
-    pub fn encode(&self, out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
+    pub fn encode(&self, out: &mut [u8], txn: u16) -> ServiceResult<usize> {
         self.encode_with(out, txn, &Platform::default())
     }
 
@@ -694,10 +388,10 @@ impl HostCap {
         out: &mut [u8],
         txn: u16,
         platform: &Platform<'_>,
-    ) -> Result<usize, QmiError> {
-        let mut w = Writer::new(out, QMI_REQUEST, txn, msg::HOST_CAP);
+    ) -> ServiceResult<usize> {
+        let mut w = Builder::new(out, Header::request(txn, msg::HOST_CAP))?;
         if let Some(v) = self.num_clients {
-            w.u32(0x10, v);
+            w.u32(0x10, v)?;
         }
         for (ty, v) in [
             (0x13, self.nm_modem),
@@ -708,15 +402,15 @@ impl HostCap {
             (0x1c, self.mem_cfg_mode),
         ] {
             if let Some(v) = v {
-                w.u8(ty, v);
+                w.u8(ty, v)?;
             }
         }
         if let Some(m) = &self.mlo {
-            w.u8(0x21, 1);
-            w.tlv(0x22, &[&m.chip_id.to_le_bytes()]);
-            w.u8(0x23, m.group_id);
-            w.tlv(0x24, &[&m.max_peer.to_le_bytes()]);
-            w.u8(0x25, m.num_chips);
+            w.u8(0x21, 1)?;
+            w.u16(0x22, m.chip_id)?;
+            w.u8(0x23, m.group_id)?;
+            w.u16(0x24, m.max_peer)?;
+            w.u8(0x25, m.num_chips)?;
             let mut info = [0u8; 6 * MAX_NUM_MLO_CHIPS];
             for (c, e) in m.chips.iter().zip(info.as_chunks_mut::<6>().0) {
                 e[0] = c.chip_id;
@@ -724,25 +418,25 @@ impl HostCap {
                 e[2..4].copy_from_slice(&c.hw_link_id);
                 e[4..6].copy_from_slice(&c.valid_mlo_link_id);
             }
-            w.tlv(0x26, &[&info]);
+            w.bytes(0x26, &info)?;
         }
         if let Some(v) = self.feature_list {
-            w.tlv(0x27, &[&v.to_le_bytes()]);
+            w.u64(0x27, v)?;
         }
         if let Some(v) = self.dynamic_mem_support {
-            w.u8(0x33, v);
+            w.u8(0x33, v)?;
         }
-        platform.put(&mut w);
-        w.finish()
+        platform.put(&mut w)?;
+        Ok(w.finish()?)
     }
 
     /// Decode a `HOST_CAP` request (the firmware's side).
-    pub fn decode(m: &Message<'_>) -> Result<Self, QmiError> {
-        let mlo = match m.u8(0x21)? {
+    pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
+        let mlo = match m.optional_u8(0x21)? {
             Some(1) => {
-                let info = m.tlv(0x26)?.ok_or(QmiError::Missing(0x26))?;
+                let info = m.bytes(0x26)?;
                 if info.len() != 6 * MAX_NUM_MLO_CHIPS {
-                    return Err(QmiError::Missing(0x26));
+                    return Err(Error::Width(0x26).into());
                 }
                 let mut chips = [MloChip::default(); MAX_NUM_MLO_CHIPS];
                 for (c, e) in chips.iter_mut().zip(info.as_chunks::<6>().0) {
@@ -754,26 +448,26 @@ impl HostCap {
                     };
                 }
                 Some(Mlo {
-                    chip_id: m.u16(0x22)?.ok_or(QmiError::Missing(0x22))?,
-                    group_id: m.u8(0x23)?.ok_or(QmiError::Missing(0x23))?,
-                    max_peer: m.u16(0x24)?.ok_or(QmiError::Missing(0x24))?,
-                    num_chips: m.u8(0x25)?.ok_or(QmiError::Missing(0x25))?,
+                    chip_id: m.u16(0x22)?,
+                    group_id: m.u8(0x23)?,
+                    max_peer: m.u16(0x24)?,
+                    num_chips: m.u8(0x25)?,
                     chips,
                 })
             }
             _ => None,
         };
         Ok(Self {
-            num_clients: m.u32(0x10)?,
-            nm_modem: m.u8(0x13)?,
-            bdf_support: m.u8(0x14)?,
-            m3_support: m.u8(0x16)?,
-            m3_cache_support: m.u8(0x17)?,
-            cal_done: m.u8(0x1a)?,
-            mem_cfg_mode: m.u8(0x1c)?,
+            num_clients: m.optional_u32(0x10)?,
+            nm_modem: m.optional_u8(0x13)?,
+            bdf_support: m.optional_u8(0x14)?,
+            m3_support: m.optional_u8(0x16)?,
+            m3_cache_support: m.optional_u8(0x17)?,
+            cal_done: m.optional_u8(0x1a)?,
+            mem_cfg_mode: m.optional_u8(0x1c)?,
             mlo,
-            feature_list: m.u64(0x27)?,
-            dynamic_mem_support: m.u8(0x33)?,
+            feature_list: m.optional_u64(0x27)?,
+            dynamic_mem_support: m.optional_u8(0x33)?,
         })
     }
 }
@@ -797,31 +491,31 @@ pub struct PhyCap {
 
 impl PhyCap {
     /// Decode a response.
-    pub fn decode(m: &Message<'_>) -> Result<Self, QmiError> {
+    pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
         Ok(Self {
-            num_phy: m.u8(0x10)?,
-            board_id: m.u32(0x11)?,
-            single_chip_mlo_support: m.u8(0x13)?,
-            dynamic_ddr_support: m.u8(0x17)?,
+            num_phy: m.optional_u8(0x10)?,
+            board_id: m.optional_u32(0x11)?,
+            single_chip_mlo_support: m.optional_u8(0x13)?,
+            dynamic_ddr_support: m.optional_u8(0x17)?,
         })
     }
     /// Encode the response (the firmware's side).
-    pub fn encode(&self, out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
-        let mut w = Writer::new(out, QMI_RESPONSE, txn, msg::PHY_CAP);
-        w.tlv(RESULT_TLV, &[&[0, 0, 0, 0]]);
+    pub fn encode(&self, out: &mut [u8], txn: u16) -> ServiceResult<usize> {
+        let mut w = Builder::new(out, Header::request(txn, msg::PHY_CAP).response())?;
+        w.status(Status::OK)?;
         if let Some(v) = self.num_phy {
-            w.u8(0x10, v);
+            w.u8(0x10, v)?;
         }
         if let Some(v) = self.board_id {
-            w.u32(0x11, v);
+            w.u32(0x11, v)?;
         }
         if let Some(v) = self.single_chip_mlo_support {
-            w.u8(0x13, v);
+            w.u8(0x13, v)?;
         }
         if let Some(v) = self.dynamic_ddr_support {
-            w.u8(0x17, v);
+            w.u8(0x17, v)?;
         }
-        w.finish()
+        Ok(w.finish()?)
     }
 }
 
@@ -883,12 +577,9 @@ const MEM_CFG_LEN: usize = 8 + 4 + 1;
 
 impl MemRequest {
     /// A request for `segs` (at most [`MAX_NUM_MEM_SEG`]).
-    pub fn new(segs: &[MemSeg]) -> Result<Self, QmiError> {
+    pub fn new(segs: &[MemSeg]) -> ServiceResult<Self> {
         if segs.len() > MAX_NUM_MEM_SEG {
-            return Err(QmiError::TooMany {
-                ty: 0x01,
-                count: segs.len(),
-            });
+            return Err(ServiceError::Value(0x01));
         }
         let mut r = Self::default();
         r.segs[..segs.len()].copy_from_slice(segs);
@@ -905,26 +596,23 @@ impl MemRequest {
     /// Decode the indication (`qmi_wlanfw_request_mem_ind_msg_v01_ei`):
     /// TLV 0x01, a count byte, then per segment `size`, `type`, a count
     /// byte and that many `mem_cfg` records.
-    pub fn decode(m: &Message<'_>) -> Result<Self, QmiError> {
-        let v = m.tlv(0x01)?.ok_or(QmiError::Missing(0x01))?;
-        let (&count, mut rest) = v.split_first().ok_or(QmiError::Missing(0x01))?;
+    pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
+        let v = m.bytes(0x01)?;
+        let (&count, mut rest) = v.split_first().ok_or(Error::Width(0x01))?;
         let count = count as usize;
         if count > MAX_NUM_MEM_SEG {
-            return Err(QmiError::TooMany { ty: 0x01, count });
+            return Err(ServiceError::Value(0x01));
         }
         let mut r = Self::default();
         for s in r.segs.iter_mut().take(count) {
-            let size = le32(rest, 0).ok_or(QmiError::Missing(0x01))?;
-            let ty = le32(rest, 4).ok_or(QmiError::Missing(0x01))?;
-            let cfgs = *rest.get(8).ok_or(QmiError::Missing(0x01))? as usize;
+            let size = le32(rest, 0, 0x01)?;
+            let ty = le32(rest, 4, 0x01)?;
+            let cfgs = *rest.get(8).ok_or(Error::Width(0x01))? as usize;
             if cfgs > MAX_NUM_MEM_CFG {
-                return Err(QmiError::TooMany {
-                    ty: 0x01,
-                    count: cfgs,
-                });
+                return Err(ServiceError::Value(0x01));
             }
             let len = 9 + cfgs * MEM_CFG_LEN;
-            rest = rest.get(len..).ok_or(QmiError::Missing(0x01))?;
+            rest = rest.get(len..).ok_or(Error::Width(0x01))?;
             *s = MemSeg { size, ty };
         }
         r.n = count;
@@ -932,18 +620,14 @@ impl MemRequest {
     }
 
     /// Encode the indication (the firmware's side; no `mem_cfg` hints).
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize, QmiError> {
-        let mut w = Writer::new(out, QMI_INDICATION, 0, msg::REQUEST_MEM_IND);
-        let len = 1 + self.n * 9;
-        w.put(&[0x01]);
-        w.put(&(len as u16).to_le_bytes());
-        w.put(&[self.n as u8]);
-        for s in self.segs() {
-            w.put(&s.size.to_le_bytes());
-            w.put(&s.ty.to_le_bytes());
-            w.put(&[0]);
+    pub fn encode(&self, out: &mut [u8]) -> ServiceResult<usize> {
+        let mut w = Builder::new(out, Header::indication(msg::REQUEST_MEM_IND))?;
+        let out = array(&mut w, 0x01, self.n, 9)?;
+        for (e, s) in out.as_chunks_mut::<9>().0.iter_mut().zip(self.segs()) {
+            e[..4].copy_from_slice(&s.size.to_le_bytes());
+            e[4..8].copy_from_slice(&s.ty.to_le_bytes());
         }
-        w.finish()
+        Ok(w.finish()?)
     }
 }
 
@@ -964,43 +648,37 @@ const MEM_GRANT_LEN: usize = 8 + 4 + 4 + 1;
 /// `qmi_wlanfw_respond_mem_req_msg_v01` (`ath11k_qmi_respond_fw_mem_request()`):
 /// TLV 0x01, a count byte, then `addr`, `size`, `type`, `restore` (zero)
 /// per segment. An empty list is the "delayed" answer.
-pub fn respond_mem(out: &mut [u8], txn: u16, segs: &[MemGrant]) -> Result<usize, QmiError> {
+pub fn respond_mem(out: &mut [u8], txn: u16, segs: &[MemGrant]) -> ServiceResult<usize> {
     if segs.len() > MAX_NUM_MEM_SEG {
-        return Err(QmiError::TooMany {
-            ty: 0x01,
-            count: segs.len(),
-        });
+        return Err(ServiceError::Value(0x01));
     }
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::RESPOND_MEM);
-    w.put(&[0x01]);
-    w.put(&((1 + segs.len() * MEM_GRANT_LEN) as u16).to_le_bytes());
-    w.put(&[segs.len() as u8]);
-    for s in segs {
-        w.put(&s.addr.to_le_bytes());
-        w.put(&s.size.to_le_bytes());
-        w.put(&s.ty.to_le_bytes());
-        w.put(&[0]);
+    let mut w = Builder::new(out, Header::request(txn, msg::RESPOND_MEM))?;
+    let out = array(&mut w, 0x01, segs.len(), MEM_GRANT_LEN)?;
+    for (e, s) in out.as_chunks_mut::<MEM_GRANT_LEN>().0.iter_mut().zip(segs) {
+        e[..8].copy_from_slice(&s.addr.to_le_bytes());
+        e[8..12].copy_from_slice(&s.size.to_le_bytes());
+        e[12..16].copy_from_slice(&s.ty.to_le_bytes());
     }
-    w.finish()
+    Ok(w.finish()?)
 }
 
 /// Decode a `RESPOND_MEM` request into `out` (the firmware's side);
 /// returns the segment count.
-pub fn decode_respond_mem(m: &Message<'_>, out: &mut [MemGrant]) -> Result<usize, QmiError> {
-    let v = m.tlv(0x01)?.ok_or(QmiError::Missing(0x01))?;
-    let (&count, rest) = v.split_first().ok_or(QmiError::Missing(0x01))?;
+pub fn decode_respond_mem(m: &Message<'_>, out: &mut [MemGrant]) -> ServiceResult<usize> {
+    let v = m.bytes(0x01)?;
+    let (&count, rest) = v.split_first().ok_or(Error::Width(0x01))?;
     let count = count as usize;
     if count > out.len() || count > MAX_NUM_MEM_SEG {
-        return Err(QmiError::TooMany { ty: 0x01, count });
+        return Err(ServiceError::Value(0x01));
     }
     if rest.len() != count * MEM_GRANT_LEN {
-        return Err(QmiError::Missing(0x01));
+        return Err(Error::Width(0x01).into());
     }
     for (g, e) in out.iter_mut().zip(rest.as_chunks::<MEM_GRANT_LEN>().0) {
         *g = MemGrant {
-            addr: le64(e, 0).ok_or(QmiError::Missing(0x01))?,
-            size: le32(e, 8).ok_or(QmiError::Missing(0x01))?,
-            ty: le32(e, 12).ok_or(QmiError::Missing(0x01))?,
+            addr: u64::from(le32(e, 0, 0x01)?) | u64::from(le32(e, 4, 0x01)?) << 32,
+            size: le32(e, 8, 0x01)?,
+            ty: le32(e, 12, 0x01)?,
         };
     }
     Ok(count)
@@ -1058,56 +736,55 @@ impl Default for TargetCap {
 
 impl TargetCap {
     /// Decode a response (the fields Linux reads; the rest skipped).
-    pub fn decode(m: &Message<'_>) -> Result<Self, QmiError> {
+    pub fn decode(m: &Message<'_>) -> ServiceResult<Self> {
         let mut t = Self::default();
-        if let Some(v) = m.tlv(0x10)? {
-            t.chip_id = le32(v, 0).ok_or(QmiError::Missing(0x10))?;
-            t.chip_family = le32(v, 4).ok_or(QmiError::Missing(0x10))?;
+        if let Some(v) = m.get(0x10)? {
+            t.chip_id = le32(v, 0, 0x10)?;
+            t.chip_family = le32(v, 4, 0x10)?;
         }
-        if let Some(v) = m.u32(0x11)? {
+        if let Some(v) = m.optional_u32(0x11)? {
             t.board_id = v;
         }
-        if let Some(v) = m.u32(0x12)? {
+        if let Some(v) = m.optional_u32(0x12)? {
             t.soc_id = v;
         }
-        if let Some(v) = m.tlv(0x13)? {
-            t.fw_version = le32(v, 0).ok_or(QmiError::Missing(0x13))?;
+        if let Some(v) = m.get(0x13)? {
+            t.fw_version = le32(v, 0, 0x13)?;
             // A nested string: a length byte, then the bytes.
-            let n = *v.get(4).ok_or(QmiError::Missing(0x13))? as usize;
-            let s = v.get(5..5 + n).ok_or(QmiError::Missing(0x13))?;
+            let n = *v.get(4).ok_or(Error::Width(0x13))? as usize;
+            let s = v.get(5..5 + n).ok_or(Error::Width(0x13))?;
             t.fw_build_timestamp = QmiStr::new(s);
         }
-        if let Some(v) = m.tlv(0x14)? {
+        if let Some(v) = m.get(0x14)? {
             t.fw_build_id = QmiStr::new(v);
         }
-        if let Some(v) = m.u32(0x19)? {
+        if let Some(v) = m.optional_u32(0x19)? {
             t.eeprom_caldata = v;
         }
         Ok(t)
     }
 
     /// Encode the response (the firmware's side).
-    pub fn encode(&self, out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
-        let mut w = Writer::new(out, QMI_RESPONSE, txn, msg::CAP);
-        w.tlv(RESULT_TLV, &[&[0, 0, 0, 0]]);
-        w.tlv(
-            0x10,
-            &[&self.chip_id.to_le_bytes(), &self.chip_family.to_le_bytes()],
-        );
+    pub fn encode(&self, out: &mut [u8], txn: u16) -> ServiceResult<usize> {
+        let mut w = Builder::new(out, Header::request(txn, msg::CAP).response())?;
+        w.status(Status::OK)?;
+        let chip = w.reserve(0x10, 8)?;
+        chip[..4].copy_from_slice(&self.chip_id.to_le_bytes());
+        chip[4..].copy_from_slice(&self.chip_family.to_le_bytes());
         if self.board_id != BOARD_ID_DEFAULT {
-            w.u32(0x11, self.board_id);
+            w.u32(0x11, self.board_id)?;
         }
-        w.u32(0x12, self.soc_id);
+        w.u32(0x12, self.soc_id)?;
         let ts = self.fw_build_timestamp.as_bytes();
-        w.tlv(
-            0x13,
-            &[&self.fw_version.to_le_bytes(), &[ts.len() as u8], ts],
-        );
-        w.tlv(0x14, &[self.fw_build_id.as_bytes()]);
+        let version = w.reserve(0x13, 5 + ts.len())?;
+        version[..4].copy_from_slice(&self.fw_version.to_le_bytes());
+        version[4] = ts.len() as u8;
+        version[5..].copy_from_slice(ts);
+        w.bytes(0x14, self.fw_build_id.as_bytes())?;
         if self.eeprom_caldata != 0 {
-            w.u32(0x19, self.eeprom_caldata);
+            w.u32(0x19, self.eeprom_caldata)?;
         }
-        w.finish()
+        Ok(w.finish()?)
     }
 }
 
@@ -1190,42 +867,44 @@ impl<'a> BdfSegment<'a> {
     }
 
     /// Encode.
-    pub fn encode(&self, out: &mut [u8], txn: u16) -> Result<usize, QmiError> {
-        let mut w = Writer::new(out, QMI_REQUEST, txn, msg::BDF_DOWNLOAD);
-        w.u8(0x01, 1);
-        w.u32(0x10, self.file_id);
-        w.u32(0x11, self.total_size);
-        w.u32(0x12, self.seg_id);
+    pub fn encode(&self, out: &mut [u8], txn: u16) -> ServiceResult<usize> {
+        let mut w = Builder::new(out, Header::request(txn, msg::BDF_DOWNLOAD))?;
+        w.u8(0x01, 1)?;
+        w.u32(0x10, self.file_id)?;
+        w.u32(0x11, self.total_size)?;
+        w.u32(0x12, self.seg_id)?;
         if let Some(d) = self.data {
             if d.len() > MAX_DATA_SIZE {
-                return Err(QmiError::TooMany {
-                    ty: 0x13,
-                    count: d.len(),
-                });
+                return Err(ServiceError::Value(0x13));
             }
-            w.tlv(0x13, &[&(d.len() as u16).to_le_bytes(), d]);
+            let v = w.reserve(0x13, 2 + d.len())?;
+            v[..2].copy_from_slice(&(d.len() as u16).to_le_bytes());
+            v[2..].copy_from_slice(d);
         }
-        w.u8(0x14, u8::from(self.end));
-        w.u8(0x15, self.bdf_type);
-        w.finish()
+        w.u8(0x14, u8::from(self.end))?;
+        w.u8(0x15, self.bdf_type)?;
+        Ok(w.finish()?)
     }
 
     /// Decode (the firmware's side).
-    pub fn decode(m: &Message<'a>) -> Result<Self, QmiError> {
-        let data = match m.tlv(0x13)? {
+    pub fn decode(m: &Message<'a>) -> ServiceResult<Self> {
+        let data = match m.get(0x13)? {
             None => None,
             Some(v) => {
-                let n = le16(v, 0).ok_or(QmiError::Missing(0x13))? as usize;
-                Some(v.get(2..2 + n).ok_or(QmiError::Missing(0x13))?)
+                let (n, d) = v.split_first_chunk().ok_or(Error::Width(0x13))?;
+                Some(
+                    d.get(..usize::from(u16::from_le_bytes(*n)))
+                        .ok_or(Error::Width(0x13))?,
+                )
             }
         };
         Ok(Self {
-            file_id: m.u32(0x10)?.unwrap_or(0),
-            total_size: m.u32(0x11)?.ok_or(QmiError::Missing(0x11))?,
-            seg_id: m.u32(0x12)?.ok_or(QmiError::Missing(0x12))?,
+            file_id: m.optional_u32(0x10)?.unwrap_or(0),
+            total_size: m.u32(0x11)?,
+            seg_id: m.u32(0x12)?,
             data,
-            end: m.u8(0x14)?.unwrap_or(0) != 0,
-            bdf_type: m.u8(0x15)?.unwrap_or(0),
+            end: m.optional_u8(0x14)?.unwrap_or(0) != 0,
+            bdf_type: m.optional_u8(0x15)?.unwrap_or(0),
         })
     }
 }
@@ -1236,31 +915,28 @@ impl<'a> BdfSegment<'a> {
 
 /// `qmi_wlanfw_m3_info_req_msg_v01`: where the M3 image is (zero when the
 /// chip has none).
-pub fn m3_info(out: &mut [u8], txn: u16, addr: u64, size: u32) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::M3_INFO);
-    w.tlv(0x01, &[&addr.to_le_bytes()]);
-    w.u32(0x02, size);
-    w.finish()
+pub fn m3_info(out: &mut [u8], txn: u16, addr: u64, size: u32) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::M3_INFO))?;
+    w.u64(0x01, addr)?;
+    w.u32(0x02, size)?;
+    Ok(w.finish()?)
 }
 
 /// Decode an `M3_INFO` request: `(addr, size)`.
-pub fn decode_m3_info(m: &Message<'_>) -> Result<(u64, u32), QmiError> {
-    Ok((
-        m.u64(0x01)?.ok_or(QmiError::Missing(0x01))?,
-        m.u32(0x02)?.ok_or(QmiError::Missing(0x02))?,
-    ))
+pub fn decode_m3_info(m: &Message<'_>) -> ServiceResult<(u64, u32)> {
+    Ok((m.u64(0x01)?, m.u32(0x02)?))
 }
 
 /// `qmi_wlanfw_aux_uc_info_req_msg_v01`: where the auxiliary microcode is.
-pub fn aux_uc_info(out: &mut [u8], txn: u16, addr: u64, size: u32) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::AUX_UC_INFO);
-    w.tlv(0x01, &[&addr.to_le_bytes()]);
-    w.u32(0x02, size);
-    w.finish()
+pub fn aux_uc_info(out: &mut [u8], txn: u16, addr: u64, size: u32) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::AUX_UC_INFO))?;
+    w.u64(0x01, addr)?;
+    w.u32(0x02, size)?;
+    Ok(w.finish()?)
 }
 
 /// Decode an `AUX_UC_INFO` request: `(addr, size)`.
-pub fn decode_aux_uc_info(m: &Message<'_>) -> Result<(u64, u32), QmiError> {
+pub fn decode_aux_uc_info(m: &Message<'_>) -> ServiceResult<(u64, u32)> {
     decode_m3_info(m)
 }
 
@@ -1268,15 +944,15 @@ pub fn decode_aux_uc_info(m: &Message<'_>) -> Result<(u64, u32), QmiError> {
 pub const FW_CAP_AUX_UC: u64 = 1 << 2;
 
 /// `fw_caps` (0x1A) of a `CAP` response, zero when absent.
-pub fn fw_caps(m: &Message<'_>) -> Result<u64, QmiError> {
-    Ok(m.u64(0x1a)?.unwrap_or(0))
+pub fn fw_caps(m: &Message<'_>) -> ServiceResult<u64> {
+    Ok(m.optional_u64(0x1a)?.unwrap_or(0))
 }
 
 /// `qmi_wlanfw_wlan_ini_req_msg_v01` (`enablefwlog`, 0x10).
-pub fn wlan_ini(out: &mut [u8], txn: u16, enable_fwlog: bool) -> Result<usize, QmiError> {
-    let mut w = Writer::new(out, QMI_REQUEST, txn, msg::WLAN_INI);
-    w.u8(0x10, u8::from(enable_fwlog));
-    w.finish()
+pub fn wlan_ini(out: &mut [u8], txn: u16, enable_fwlog: bool) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::WLAN_INI))?;
+    w.u8(0x10, u8::from(enable_fwlog))?;
+    Ok(w.finish()?)
 }
 
 /// What an indication from the WLFW service means to the transport.
@@ -1316,8 +992,19 @@ mod tests {
     use super::*;
     use crate::wire::ce::PipeDir;
     use proptest::prelude::*;
+    use qmi::Kind;
     #[allow(unused_imports)]
     use std::{vec, vec::Vec};
+
+    /// The byte tests' name for [`Message::get`].
+    trait Field<'a> {
+        fn tlv(self, ty: u8) -> qmi::Result<Option<&'a [u8]>>;
+    }
+    impl<'a> Field<'a> for Message<'a> {
+        fn tlv(self, ty: u8) -> qmi::Result<Option<&'a [u8]>> {
+            self.get(ty)
+        }
+    }
 
     #[test]
     fn wlan_mode_bytes() {
@@ -1536,7 +1223,7 @@ mod tests {
             let mut b = [0u8; 256];
             let n = c.encode(&mut b, txn).unwrap();
             let m = Message::parse(&b[..n]).unwrap();
-            prop_assert_eq!((m.hdr.ty, m.hdr.txn, m.hdr.msg), (QMI_REQUEST, txn, msg::HOST_CAP));
+            prop_assert_eq!(m.header, Header::request(txn, msg::HOST_CAP));
             prop_assert_eq!(HostCap::decode(&m).unwrap(), c);
         }
 
@@ -1576,7 +1263,7 @@ mod tests {
             let mut b = [0u8; 512];
             let n = t.encode(&mut b, txn).unwrap();
             let m = Message::parse(&b[..n]).unwrap();
-            prop_assert_eq!(m.result().unwrap(), Ok(()));
+            prop_assert_eq!(m.status(), Ok(Status::OK));
             prop_assert_eq!(TargetCap::decode(&m).unwrap(), t);
         }
 
@@ -1605,7 +1292,7 @@ mod tests {
 
         #[test]
         fn decoders_never_panic(body in proptest::collection::vec(any::<u8>(), 0..200), id: u16) {
-            let mut b = vec![QMI_RESPONSE, 0, 0];
+            let mut b = vec![Kind::Response as u8, 0, 0];
             b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&(body.len() as u16).to_le_bytes());
             b.extend_from_slice(&body);
@@ -1618,32 +1305,6 @@ mod tests {
                 let _ = decode_m3_info(&m);
                 let mut out = [MemGrant::default(); 4];
                 let _ = decode_respond_mem(&m, &mut out);
-            }
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn parse_never_panics(b in proptest::collection::vec(any::<u8>(), 0..64), ty: u8) {
-            if let Ok(m) = Message::parse(&b) {
-                let _ = m.tlv(ty);
-                let _ = m.result();
-            }
-        }
-        #[test]
-        fn writer_round_trips(txn: u16, id: u16, vals in proptest::collection::vec((any::<u8>(), any::<u32>()), 0..8)) {
-            let mut b = [0u8; 128];
-            let mut w = Writer::new(&mut b, QMI_RESPONSE, txn, id);
-            for (t, v) in &vals { w.u32(*t, *v); }
-            let n = w.finish().unwrap();
-            let m = Message::parse(&b[..n]).unwrap();
-            prop_assert_eq!(m.hdr.txn, txn);
-            prop_assert_eq!(m.hdr.msg, id);
-            for (t, v) in &vals {
-                // First occurrence wins.
-                let first = vals.iter().find(|(x, _)| x == t).unwrap().1;
-                prop_assert_eq!(m.tlv(*t).unwrap(), Some(&first.to_le_bytes()[..]));
-                let _ = v;
             }
         }
     }

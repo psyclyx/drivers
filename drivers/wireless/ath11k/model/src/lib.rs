@@ -42,13 +42,14 @@ use ath11k::wire::board::{self, BoardId, Ie, NameKind};
 use ath11k::wire::ce::{DstDesc, SrcDesc, StatusDesc};
 use ath11k::wire::htc::{self, ConnectResponse, ConnectService, Frame, Header, Ready, svc};
 use ath11k::wire::qmi::{
-    self as q, HostCap, MemGrant, MemSeg, Message, PhyCap, QmiStr, TargetCap, mem_type,
+    self as q, HostCap, MemGrant, MemSeg, PhyCap, QmiStr, TargetCap, mem_type,
 };
 use ath11k::wire::wmi::{self, ReadyEvent};
 use hw::pci::{PciId, vendor};
 use hw::{BusAddr, Instant};
 use mhi::Ee;
 use mhi_model::{Downlink, Firmware, MhiEngine};
+use qmi::{Header as QmiHeader, Message, Status};
 use qrtr::{Address, Command, Kind, Server};
 use sim::pci::ConfigBytes;
 use sim::{Ctx, Device, Presence, Width};
@@ -506,23 +507,15 @@ impl Wlfw {
 
     fn respond(&mut self, dl: &mut Downlink, txn: u16, msg: u16, err: Option<u16>) {
         let mut b = [0u8; 32];
-        let mut w = q::Writer::new(&mut b, q::QMI_RESPONSE, txn, msg);
-        let r = match err {
-            None => [0, 0, 0, 0],
-            Some(e) => {
-                let e = e.to_le_bytes();
-                [1, 0, e[0], e[1]]
-            }
-        };
-        w.tlv(q::RESULT_TLV, &[&r]);
-        let n = w.finish().expect("room");
+        let s = err.map_or(Status::OK, Status::failure);
+        let n = qmi::respond(&mut b, QmiHeader::request(txn, msg), s).expect("room");
         self.send_data(dl, &b[..n]);
     }
 
     fn indicate(&mut self, dl: &mut Downlink, msg: u16) {
         let mut b = [0u8; 16];
-        let n = q::Writer::new(&mut b, q::QMI_INDICATION, 0, msg)
-            .finish()
+        let n = QmiHeader::indication(msg)
+            .encode(&mut b, &[])
             .expect("room");
         self.send_data(dl, &b[..n]);
     }
@@ -710,10 +703,10 @@ impl Firmware for Wlfw {
         let Ok(m) = Message::parse(f.payload) else {
             return;
         };
-        if m.hdr.ty != q::QMI_REQUEST {
+        if m.header.kind != qmi::Kind::Request {
             return;
         }
-        let (txn, id) = (m.hdr.txn, m.hdr.msg);
+        let (txn, id) = (m.header.transaction, m.header.id);
         self.requests.push(id);
         if self.refuse == Some(id) {
             self.respond(dl, txn, id, Some(qmi_err::OUT_OF_ORDER));
@@ -721,9 +714,8 @@ impl Firmware for Wlfw {
         }
         let err = match id {
             q::msg::IND_REGISTER => {
-                self.fw_ready_enable = m.u8(0x10).ok().flatten() == Some(1);
-                self.mem_indications =
-                    m.u8(0x16).ok().flatten() == Some(1) && m.u8(0x17).ok().flatten() == Some(1);
+                self.fw_ready_enable = m.u8(0x10) == Ok(1);
+                self.mem_indications = m.u8(0x16) == Ok(1) && m.u8(0x17) == Ok(1);
                 None
             }
             q::msg::PHY_CAP => match self.expect.phy_cap {
@@ -805,11 +797,11 @@ impl Firmware for Wlfw {
                 None
             }
             q::msg::WLAN_CFG if self.ready => {
-                if let Ok(Some(v)) = m.tlv(0x11) {
+                if let Ok(Some(v)) = m.get(0x11) {
                     self.pipes = v.first().copied().unwrap_or(0) as usize;
                 }
                 let shadow = if self.ath12k { 0x17 } else { 0x14 };
-                if let Ok(Some(v)) = m.tlv(shadow) {
+                if let Ok(Some(v)) = m.get(shadow) {
                     self.shadow = v[1..]
                         .as_chunks::<4>()
                         .0
@@ -820,7 +812,7 @@ impl Firmware for Wlfw {
                 None
             }
             q::msg::WLAN_MODE if self.ready && self.pipes != 0 => {
-                if m.u32(0x01).ok().flatten() == Some(q::mode::NORMAL) {
+                if m.u32(0x01) == Ok(q::mode::NORMAL) {
                     self.mode_on = true;
                 }
                 None
