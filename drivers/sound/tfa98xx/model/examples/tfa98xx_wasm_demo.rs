@@ -11,11 +11,11 @@ fn main() {
     let mut c = Controller::new(CONFIG).unwrap();
     s.run(c.reset(&mut Outputs::default(), &s, RESET)).unwrap();
     let found = s.run(c.probe(&mut b, &s)).unwrap();
-    let music = device.find(b"music", 48_000).unwrap();
+    let music = tuning.find(b"music", 48_000).unwrap();
     s.run(c.start(&mut b, &s, &device, music)).unwrap();
     let mut messages = 0;
     device.messages(&device.profile(music).unwrap(), 0, |_| messages += 1);
-    let receiver = device.find(b"receiver", 48_000).unwrap();
+    let receiver = tuning.find(b"receiver", 48_000).unwrap();
     s.run(c.select(&mut b, &s, &device, receiver, 0)).unwrap();
     assert!(s.run(c.status(&mut b, &s)).unwrap().amplifier);
     s.run(c.stop(&mut b, &s)).unwrap();

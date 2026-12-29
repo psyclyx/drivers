@@ -64,6 +64,13 @@ impl ModelConfig {
         version: 0x0500,
         trim: [1 << 9, 1 << 11, 0],
     };
+    /// TFA9865 MN1A3, the part the stock tuning file of the OnePlus 15
+    /// names.
+    pub const TFA9865_MN1A3: Self = Self {
+        revision: 0x9866,
+        version: 0x3000,
+        trim: [0, 1 << 11, 0],
+    };
     /// TFA9873, second revision.
     pub const TFA9873: Self = Self {
         revision: 0x0b73,

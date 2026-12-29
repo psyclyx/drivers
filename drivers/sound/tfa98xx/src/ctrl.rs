@@ -171,6 +171,7 @@ pub struct Controller {
     state: State,
     detected: Option<Detected>,
     muted: bool,
+    standby: bool,
 }
 impl Controller {
     /// Validate parameters without I/O.
@@ -183,6 +184,7 @@ impl Controller {
             state: State::Attached,
             detected: None,
             muted: false,
+            standby: false,
         })
     }
     /// Current lifecycle.
@@ -269,6 +271,7 @@ impl Controller {
     /// Power up with a profile. Run the serial clocks first. After `stop`
     /// this keeps the settings. Otherwise it resets the registers and
     /// writes the recommended values, the device's and the profile's.
+    /// A [`Profile::standby`] profile ends powered down.
     ///
     /// The DSP needs [`Device::messages`] for the same profile. An error
     /// leaves the amplifier powered down if the bus still works.
@@ -293,6 +296,7 @@ impl Controller {
         enter(hal, &mut self.state, State::Configuring);
         let mut a = self.amp(bus, hal, d);
         let r = a.start(device, &next, profile, warm).await;
+        self.standby = next.standby();
         self.settle(bus, hal, d, r).await
     }
     /// Change the profile or the volume step while running. The output
@@ -320,6 +324,7 @@ impl Controller {
         let muted = self.muted;
         let mut a = self.amp(bus, hal, d);
         let r = a.select(device, &next, profile, step, muted).await;
+        self.standby = next.standby();
         self.settle(bus, hal, d, r).await
     }
     fn pick<'c>(&self, device: &Device<'c>, profile: u8) -> Result<Profile<'c>> {
@@ -361,7 +366,8 @@ impl Controller {
             times: self.cfg.timeouts,
         }
     }
-    /// Stop or resume the output with the clocks running.
+    /// Stop or resume the output with the clocks running. A standby profile
+    /// has none to resume.
     /// linux: tfa98xx_set_mute_v6_tfa2.
     pub async fn mute<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -372,7 +378,9 @@ impl Controller {
         if self.state != State::Running {
             return Err(Error::Invalid(Invalid::State));
         }
-        self.port(bus, hal).set(AMPE, u16::from(!on)).await?;
+        if on || !self.standby {
+            self.port(bus, hal).set(AMPE, u16::from(!on)).await?;
+        }
         self.muted = on;
         Ok(())
     }
@@ -497,7 +505,11 @@ impl<B: I2c + ?Sized, H: Sleep + Diag + ?Sized> Amp<'_, B, H> {
                 self.record(index, 0).await?;
             }
         }
-        self.run().await
+        if next.standby() {
+            self.park().await
+        } else {
+            self.run().await
+        }
     }
     /// The profile in the scratch register.
     async fn active<'c>(&mut self, device: &Device<'c>) -> Result<Option<(u8, Profile<'c>)>> {
@@ -627,7 +639,9 @@ impl<B: I2c + ?Sized, H: Sleep + Diag + ?Sized> Amp<'_, B, H> {
             None => return Err(Error::Invalid(Invalid::State)),
         }
         self.record(index, step).await?;
-        if !muted {
+        if next.standby() {
+            self.park().await?;
+        } else if !muted {
             self.port.set(AMPE, 1).await?;
         }
         Ok(())
@@ -642,7 +656,7 @@ impl<B: I2c + ?Sized, H: Sleep + Diag + ?Sized> Amp<'_, B, H> {
         step: u8,
         down: bool,
     ) -> Result<()> {
-        let cycle = down || old.group == 0 || old.group != new.group;
+        let cycle = down || old.group == 0 || old.group != new.group || old.standby();
         if cycle && !down && self.port.get(self.map().state).await? >= CLOCKED {
             self.off().await?;
             self.wait_down().await?;
@@ -699,6 +713,11 @@ impl<B: I2c + ?Sized, H: Sleep + Diag + ?Sized> Amp<'_, B, H> {
         // linux: tfa_get_noclk.
         self.status().await?;
         Ok(())
+    }
+    /// Power down with the settings, for a standby profile.
+    async fn park(&mut self) -> Result<()> {
+        self.off().await?;
+        self.wait_down().await
     }
     /// linux: tfa98xx_powerdown_v6.
     async fn off(&mut self) -> Result<()> {
