@@ -83,6 +83,40 @@ fn restart_requires_three_independent_acks() {
     assert_eq!(c.outstanding(), 0);
 }
 #[test]
+fn acknowledgement_without_waiting_for_its_reply() {
+    let s = world();
+    let mut entries = [Receipt::EMPTY];
+    let mut c = listener(&mut entries).without_ack_replies();
+    let mut p = Model::listener(domain());
+    c.start(&s).unwrap();
+    for (id, state) in [(1, State::Up), (2, State::Down)] {
+        p.update(state);
+        assert_eq!(c.step(&mut p, &s, &mut ignored), Ok(Event::Update(id)));
+        assert_eq!(c.outstanding(), 1);
+        assert_eq!(c.step(&mut p, &s, &mut ignored), Ok(Event::Sent(id)));
+        assert_eq!(c.outstanding(), 0);
+        // Even a rejection comes too late to matter.
+        let header = *p.history.last().unwrap();
+        assert_eq!(header.id, notify::ACK);
+        p.queue.clear();
+        p.queue.push_back(reply(
+            header,
+            Status {
+                result: 1,
+                error: 3,
+            },
+            None,
+        ));
+        assert_eq!(c.step(&mut p, &s, &mut ignored), Ok(Event::Progress));
+    }
+    assert_eq!(c.current(), State::Down);
+    let result = s
+        .run(c.execute(&mut p, &s, Request::Restart, &mut ignored))
+        .unwrap();
+    assert_eq!(result.request, Request::Restart);
+    assert_eq!(c.state(), Link::Online);
+}
+#[test]
 fn stale_query_must_not_override_an_update() {
     let s = world();
     let mut entries = [Receipt::EMPTY; 2];
