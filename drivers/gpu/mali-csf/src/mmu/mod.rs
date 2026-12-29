@@ -228,7 +228,9 @@ impl<M: Mmio> Mmu<M> {
     // ---- residency -----------------------------------------------------------
 
     /// Bring a space into a slot, putting out the least recently used one
-    /// if need be. `None` while groups run in all of them.
+    /// if need be. `None` while groups run in all of them, or still run in
+    /// the one that was taken from this space after a fault. Those groups
+    /// have failed: the tick ends them, or the GPU is reset.
     ///
     /// linux: `panthor_vm_active()`
     pub(crate) async fn bind<H: Hal>(

@@ -148,7 +148,7 @@ Tiers as in `ARCHITECTURE.md`. T0 holds for the whole crate.
 
 T4 (equivalence of register traces with Linux) is not claimed.
 
-* **Scenarios**: 126 tests here, 96 of the model. Every scenario ends
+* **Scenarios**: 128 tests here, 96 of the model. Every scenario ends
   by checking that the model saw no violation.
 * **Interruption** (`tests/recovery.rs`): start, tick, attach, detach, map,
   unmap, suspend, resume and recover, each dropped at every await and then
@@ -170,7 +170,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
 ### Hazards, seen failing
 
 Each line was checked by removing the fix and watching a test fail
-(74 mutations).
+(75 mutations).
 
 * Memory: firmware sections or interface words not cleaned; interface words or
   `EXTRACT` read from a stale CPU cache; slot 0 not enabled.
@@ -181,9 +181,10 @@ Each line was checked by removing the fix and watching a test fail
   the firmware is dead; a stale flush id; pages reused before the edit is over.
 * MMU: `FLUSH_MEM`; no lock; lock region of 4 KiB, or off by one; no flush on
   unmap; no invalidation on map; no wait for the cores; an interrupted edit
-  forgotten; 2 MiB blocks; a retired slot given away while pinned; a faulted
-  space not shut; a detached group's memory left mapped for the firmware; cached
-  memory private to each core.
+  forgotten; 2 MiB blocks; a retired slot given away while pinned; a second slot
+  for a space whose first is not cleared yet; a faulted space not shut; a
+  detached group's memory left mapped for the firmware; cached memory private to
+  each core.
 * Power: MCU off before L2; L2 hash not enabled, or written once only; reset
   interrupt masked; no hard reset; registers or interrupts handled without
   power; protected mode not refused.
@@ -290,11 +291,5 @@ bound. Keep DVFS at a low fixed step and do not suspend until the end works.
 * Page faults are only heard through the MMU interrupt. It is a level, so it is
   not lost, but if the line is dead the group runs into its progress timeout or
   the caller's deadline instead.
-* A space whose slot was retired by a fault can get a second slot if a group in it
-  runs again before the first is cleared. `Mmu::unmap` then flushes only the
-  lower of the two, and the GPU may keep using the pages. Nothing stops this if the
-  group was detached between the two halves of the interrupt: no report names the
-  space then. Until it is fixed, do not attach a group to a space again after a
-  page fault.
 * Above 8 group slots in use, two groups can share a priority for a moment during
   a rotation, as in Linux.

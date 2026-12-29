@@ -307,18 +307,15 @@ fn slots() {
 /// number of pins. What a step may do depends on the slot alone, a stale or
 /// wrong name does nothing, and the other slot is as before. By induction:
 ///
-/// * an owner is in one usable slot at most;
+/// * an owner is in one slot at most, whatever the state of the slot;
 /// * a pinned slot is neither offered nor cleared, only a reset clears it;
-/// * an owner is in one slot at most, until it acquires while its slot is
-///   being cleared. Then it may be given a second one.
-///
-/// `slots` shows that the last case takes a [`Slots::retire`].
+/// * an owner whose slot is being cleared is offered that slot or none.
 #[kani::proof]
 #[kani::unwind(3)]
 fn slots_any_step() {
     use crate::slots::State::{Claimed, Live, Retiring, Vacant};
     let new = Slots::<2>::new(0b11);
-    assert!(new.sound() && new.one_each());
+    assert!(new.sound());
 
     let mut s = Slots::<2>::any();
     kani::assume(s.sound());
@@ -328,11 +325,12 @@ fn slots_any_step() {
     // More pins than there can be groups.
     kani::assume(was.is_none_or(|(.., pins)| pins < u32::MAX));
 
-    let (mut touched, mut second) = (Some(slot.index()), false);
+    let mut touched = Some(slot.index());
     let step: u8 = kani::any();
     match step {
         0 => {
-            second = old.retiring(owner);
+            let mine = old.held_by(owner);
+            let retiring = mine.filter(|x| matches!(old.seen(*x), Some((Retiring, ..))));
             touched = match s.acquire(owner) {
                 Acquire::Hit(x) => {
                     assert!(matches!(old.seen(x), Some((Live, o, _)) if o == owner));
@@ -350,12 +348,16 @@ fn slots_any_step() {
                     let Some((state, whose, 0)) = old.seen(x) else {
                         panic!("a pinned slot was offered")
                     };
-                    assert!(state != Vacant);
+                    assert!(state != Vacant && (mine.is_none() || retiring == Some(x)));
                     assert_eq!(s.seen(x), Some((Retiring, whose, 0)));
                     Some(x.index())
                 }
                 Acquire::Busy => {
-                    assert!(old.lookup(owner).is_none());
+                    let pinned = |x| old.pins(x) > 0;
+                    assert!(match mine {
+                        Some(x) => retiring == mine && pinned(x),
+                        None => old.all_pinned(),
+                    });
                     None
                 }
             };
@@ -402,14 +404,14 @@ fn slots_any_step() {
         }
     }
     assert!(s.sound());
-    assert!(s.one_each() || second || !old.one_each());
 
-    // Whatever may be left of an owner is found. With one slot at most, that
-    // is the slot it uses.
-    let owner = kani::any();
-    let live = s.lookup(owner);
-    assert!(s.held_by(owner).is_some() || live.is_none() && !s.retiring(owner));
-    assert!(live.is_none() || !s.one_each() || s.held_by(owner) == live);
+    // Whoever is in a slot is found there, and nowhere else.
+    if let Some((state, owner, _)) = s.seen(slot)
+        && state != Vacant
+    {
+        assert_eq!(s.held_by(owner), Some(slot));
+        assert_eq!(s.lookup(owner).is_some(), state == Live);
+    }
 }
 
 /// The name of a cleared slot stays refused after the slot is in use again.

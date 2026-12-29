@@ -13,7 +13,7 @@ use mali_csf::heap::oom::Limits;
 use mali_csf::iface;
 use mali_csf::mmu::Attributes;
 use mali_csf::regs;
-use mali_csf::sched::{Class, Phase, Report, Seen};
+use mali_csf::sched::{Class, Endpoints, Group, Phase, Queue, Report, Seen};
 use mali_csf::{Config, Escalation, Fault, Rails, wire::timer::Source};
 use probe::{DmaOp, Record, query};
 
@@ -837,4 +837,75 @@ fn an_old_offset_does_not_make_a_group_busy() {
     assert!(w.until(ms(20), |w| w.idle).unwrap());
     w.clients[a] = client;
     w.clean();
+}
+
+/// Run a fresh group in the space of a client whose first group ended by a
+/// page fault, and take pages from under it. The space must be known to be
+/// where it runs, or the GPU keeps their translations.
+fn a_faulted_space_runs_again(late: bool) {
+    let mut w = world().up();
+    let a = w.client(Class::Medium);
+    w.submit(a, 0, &store(SPARE, 1));
+    w.sim.advance(us(100));
+    w.tick().unwrap();
+    w.sim.advance(us(300));
+    let held = if late {
+        Some(w.mmu.take_irq().expect("a page fault"))
+    } else {
+        w.take_interrupts().unwrap();
+        w.tick().unwrap();
+        None
+    };
+    let mut c = w.clients[a].take().unwrap();
+    w.sim.run(w.c.detach(&w.sim, &mut w.g, c.group)).unwrap();
+    // The caller hears of the fault, and does not tell the space.
+    let heard = core::iter::from_fn(|| w.g.report()).any(
+        |(_, r)| matches!(r, Report::Ended(f) if matches!(f.cause, Cause::Translation { .. })),
+    );
+    assert_eq!(heard, !late);
+    let (state, _) = w.g.remove(c.group).unwrap().into_buffers();
+    if let Some(irq) = held {
+        // No group is left that could tell.
+        let seen = w.c.on_mmu_irq(&w.sim, &mut w.g, &irq).unwrap();
+        assert!(seen.tick);
+        assert!(w.g.report().is_none());
+    }
+    assert!(c.space.fault().is_none());
+
+    let mut group = Group::new(state, Class::Medium, Endpoints::all(w.c.chip().unwrap()));
+    let pages = w.sim.alloc(2 * PAGE, PAGE as u64);
+    let queue = Queue::new(pages, RING + 0x1_0000, RING_BYTES, 1).map_err(|(e, _)| e);
+    group.set_queue(1, queue.unwrap()).map_err(drop).unwrap();
+    c.group = w.g.insert(group).map_err(drop).unwrap();
+    w.sim
+        .run(w.c.attach(&w.sim, &mut w.g, c.group, &mut c.space))
+        .unwrap();
+    w.clients[a] = Some(c);
+    w.submit(a, 1, &[store(DATA, 9), spin()].concat());
+    for _ in 0..3 {
+        w.tick().unwrap();
+        w.sim.advance(us(200));
+    }
+    assert_eq!(w.group(a).phase(), Phase::Running);
+
+    let mut c = w.clients[a].take().unwrap();
+    w.sim
+        .run(w.c.unmap(&w.sim, &mut c.space, DATA, 4 * 4096))
+        .unwrap();
+    w.freed(&c.data);
+    w.clients[a] = Some(c);
+    w.clean();
+}
+
+/// The group is detached between the two halves of the interrupt, so nobody
+/// can say that the space has faulted.
+#[test]
+fn a_fault_heard_after_its_group_left() {
+    a_faulted_space_runs_again(true);
+}
+
+/// The report says so, and the caller does not call `Space::fail`.
+#[test]
+fn a_fault_the_caller_keeps_to_itself() {
+    a_faulted_space_runs_again(false);
 }
