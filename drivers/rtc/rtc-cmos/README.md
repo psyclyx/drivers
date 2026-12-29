@@ -86,7 +86,7 @@ writes no register.
 | Whole stack | T2+ | `rtc_cmos_wasm_demo` under `wasmtime` |
 
 Counts: 48 tests (the calendar and BCD tests moved to `halos-rtc`): 11 unit/proptest in `src/`, 4 in the model, 33 scenario,
-property and audit in `tests/`; `scripts/kani.sh -p halos-rtc-cmos` runs 6
+property and audit in `tests/`; `scripts/kani.sh -p halos-rtc-cmos` runs 8
 harnesses.
 
 ## Performance
