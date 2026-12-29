@@ -24,7 +24,7 @@ header, but leaves this part to a kernel module without source there.
 
 ## Verification
 
-Ten native tests, one of them a property over arbitrary messages. Six Kani
+Ten native tests, one of them a property over arbitrary messages. Seven Kani
 harnesses: header packing, the number of parts, bounds of events, replies
 and foreign requests, and short buffers.
 
