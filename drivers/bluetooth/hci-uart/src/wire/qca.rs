@@ -1,4 +1,4 @@
-//! Qualcomm WCN3990 EDL version, patch and NVM formats.
+//! Qualcomm EDL version, patch and NVM formats of WCN3990 and WCN7850.
 //!
 //! linux: btqca.h, btqca.c, qca_read_soc_version, qca_tlv_check_data,
 //! qca_download_firmware and qca_uart_setup. The caller authenticates
@@ -68,6 +68,17 @@ impl Version {
         let [0, 2, data @ ..] = params else {
             return Err(Fault::Reply.into());
         };
+        Self::decode(data)
+    }
+    /// Decode the return parameters of a WCN7850 command completion. The
+    /// version follows the status, the echoed request and one more byte.
+    pub fn parse_complete(params: &[u8]) -> Result<Self> {
+        let [0, 0x19, _, data @ ..] = params else {
+            return Err(Fault::Reply.into());
+        };
+        Self::decode(data)
+    }
+    fn decode(data: &[u8]) -> Result<Self> {
         if data.len() != 12 {
             return Err(Fault::Reply.into());
         }
@@ -82,11 +93,31 @@ impl Version {
         }
         Ok(id)
     }
-    /// ROM suffix of `crbtfw%02x.tlv` and `crnv%02x.bin`.
+    /// ROM suffix of `crbtfw%02x.tlv` and `crnv%02x.bin`, on WCN7850 of
+    /// `hmtbtfw%02x.tlv` and `hmtnv%02x`.
     #[must_use]
     pub const fn suffix(self) -> u8 {
         (((self.rom >> 4) & 0xf0) | (self.rom & 15)) as u8
     }
+}
+
+/// Board ID out of a WCN7850 command completion.
+/// linux: qca_read_fw_board_id.
+#[must_use]
+pub const fn board(params: &[u8]) -> Option<u16> {
+    match params {
+        [0, 0x23, _, high, low, ..] => Some(u16::from_be_bytes([*high, *low])),
+        _ => None,
+    }
+}
+/// Firmware label out of a WCN7850 command completion.
+/// linux: qca_read_fw_build_info.
+#[must_use]
+pub fn label(params: &[u8]) -> Option<&[u8]> {
+    let [0, 0x20, n, text @ ..] = params else {
+        return None;
+    };
+    text.get(..usize::from(*n))
 }
 
 /// Segment response policy carried by the patch header.
@@ -248,6 +279,13 @@ impl Tags {
         Ok(tags)
     }
 }
+/// Place of the line speed in the HCI tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Layout {
+    Wcn7850 = 1,
+    Wcn3990 = 2,
+}
 /// Validated NVM for one specific line configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct Nvm<'a> {
@@ -255,16 +293,24 @@ pub struct Nvm<'a> {
     factory: Option<BdAddr>,
     baud: Baud,
     ibs: bool,
+    layout: Layout,
 }
 impl<'a> Nvm<'a> {
     /// Validate the entire file before modifying any byte. WCN3990
     /// stores baud in HCI tag byte two. Set sleep flags in both tags.
     pub fn prepare(bytes: &'a mut [u8], baud: Baud, ibs: bool) -> Result<Self> {
+        Self::edit(bytes, baud, ibs, Layout::Wcn3990)
+    }
+    /// The same for WCN7850, which stores baud in HCI tag byte one.
+    pub fn prepare_wcn7850(bytes: &'a mut [u8], baud: Baud, ibs: bool) -> Result<Self> {
+        Self::edit(bytes, baud, ibs, Layout::Wcn7850)
+    }
+    fn edit(bytes: &'a mut [u8], baud: Baud, ibs: bool, layout: Layout) -> Result<Self> {
         let tags = Tags::parse(bytes)?;
         let factory = tags.address.and_then(|i| BdAddr::from_wire(&bytes[i..]));
         if let Some(i) = tags.hci {
             bytes[i] = (bytes[i] & 0x7f) | (u8::from(ibs) << 7);
-            bytes[i + 2] = baud.code();
+            bytes[i + layout as usize] = baud.code();
         }
         if let Some(i) = tags.sleep {
             bytes[i] = (bytes[i] & !1) | u8::from(ibs);
@@ -274,7 +320,11 @@ impl<'a> Nvm<'a> {
             factory,
             baud,
             ibs,
+            layout,
         })
+    }
+    pub(crate) const fn layout(self) -> Layout {
+        self.layout
     }
     /// NVM default to check against the public controller address.
     #[must_use]

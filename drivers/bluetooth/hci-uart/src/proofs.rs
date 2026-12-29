@@ -1,6 +1,8 @@
 //! Packet boundaries, firmware parsing and power arbitration.
 use crate::{
+    Unsupported,
     ibs::{Action, Ibs, Policy, Tx},
+    qca::{Carried, Chip, Versions, WCN786X},
     wire::{
         Decoder, Frame, Protocol, Signal,
         bcm::Hcd,
@@ -132,4 +134,59 @@ fn wake_requires_grant() {
     );
     assert_eq!(ibs.receiving(), byte == 0xfd);
     assert_eq!(ibs.ack_pending(), byte == 0xfd);
+}
+#[kani::proof]
+fn version_completion() {
+    let input: [u8; 15] = kani::any();
+    let rom = u16::from_le_bytes([input[9], input[10]]);
+    let soc = u32::from_le_bytes([input[11], input[12], input[13], input[14]]);
+    let result = Version::parse_complete(&input);
+    assert_eq!(
+        result.is_ok(),
+        input[0] == 0 && input[1] == 0x19 && rom != 0 && soc != 0
+    );
+    if let Ok(id) = result {
+        assert_eq!((id.rom, id.soc), (rom, soc));
+    }
+    // One byte less or a vendor event's layout is no completion.
+    assert!(Version::parse_complete(&input[..14]).is_err());
+}
+#[kani::proof]
+#[kani::unwind(21)]
+fn nvm_speed_byte_by_family() {
+    let mut input: [u8; 19] = kani::any();
+    input[..8].copy_from_slice(&[2, 15, 0, 0, 17, 0, 3, 0]);
+    let before = input;
+    let baud = Baud::parse(17).unwrap();
+    let later: bool = kani::any();
+    let prepared = if later {
+        Nvm::prepare_wcn7850(&mut input, baud, true)
+    } else {
+        Nvm::prepare(&mut input, baud, true)
+    };
+    assert!(prepared.is_ok());
+    assert_eq!(input[16], before[16] | 0x80);
+    assert_eq!(input[17], if later { 17 } else { before[17] });
+    assert_eq!(input[18], if later { before[18] } else { 17 });
+}
+#[kani::proof]
+fn carried_steps_are_opt_in() {
+    let (carried, wanted) = (Carried(kani::any()), Carried(kani::any()));
+    let any: bool = kani::any();
+    let chip = Chip::Wcn786x {
+        carried,
+        versions: if any { Versions::Any } else { Versions::Listed },
+    };
+    let granted = wanted.0 & !carried.0 == 0;
+    assert_eq!(chip.grants(wanted), granted);
+    match chip.require(wanted) {
+        Ok(()) => assert!(granted),
+        Err(e) => {
+            let missing = Carried(wanted.0 & !carried.0);
+            assert!(e == Unsupported::Carried(missing).into());
+        }
+    }
+    let soc: u32 = kani::any();
+    assert_eq!(chip.accepts(soc), any || WCN786X.contains(&soc));
+    assert!(Chip::Wcn7850.require(wanted).is_ok() && Chip::Wcn7850.accepts(soc));
 }

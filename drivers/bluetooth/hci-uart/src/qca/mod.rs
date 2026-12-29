@@ -1,9 +1,12 @@
-//! WCN3990 UART setup over Qualcomm's EDL command protocol.
+//! WCN3990 UART setup over Qualcomm's EDL command protocol. The later
+//! radios have their own path in the items of `wcn`.
 //!
 //! linux: hci_qca.c, qca_setup, qca_set_speed and qca_recv_event,
 //! btqca.c, qca_read_soc_version, qca_tlv_send_segment and qca_uart_setup.
 mod power;
+mod wcn;
 pub use power::{Level, Plan, Power, PowerState, PowerTiming, Supply};
+pub use wcn::{Board, Booted, Carried, Chip, Files, Image, Label, Versions, WCN786X};
 
 use crate::{
     Controller, Detected, Fault, Identity, Invalid, Result, State,
@@ -13,14 +16,14 @@ use crate::{
     transport::Power as Runtime,
     wire::{
         Protocol,
-        qca::{Baud, Mode, Nvm, Patch, SEGMENT, Version},
+        qca::{Baud, Layout, Mode, Nvm, Patch, SEGMENT, Version},
     },
 };
 use bt_hci::{BdAddr, Opcode, Quirks};
 use hw::{Diag, Sleep, lifecycle::enter, wait};
 use uart::{Flow, Line, Uart};
 
-const EDL: Opcode = Opcode(0xfc00);
+pub(crate) const EDL: Opcode = Opcode(0xfc00);
 const BAUD: Opcode = Opcode(0xfc48);
 const BOOT: Line = Line::new(Baud::BOOT.rate(), Flow::RtsCts);
 
@@ -79,8 +82,8 @@ impl Controller<'_> {
         if public.is_some_and(|a| a.is_any() || a == BdAddr::NONE) {
             return Err(Invalid::Address.into());
         }
-        if let Firmware::Download { patch, .. } = fw
-            && !patch.matches(version)
+        if let Firmware::Download { patch, nvm } = fw
+            && (!patch.matches(version) || nvm.layout() != Layout::Wcn3990)
         {
             return Err(Invalid::Version.into());
         }

@@ -1,4 +1,5 @@
 //! H:4 serial, firmware and power failures.
+use crate::qca::Carried;
 use bt_hci::XportError;
 use hw::{Kind, error::BusError};
 hw::errors! {
@@ -48,6 +49,12 @@ hw::errors! {
         Image(u8)=>"firmware image type {:#x}",
         /// Download event mode outside the supported set.
         Mode(u8)=>"patch event mode {:#x}",
+        /// The caller did not grant steps carried over from WCN7850.
+        Carried(Carried)=>"steps carried over from WCN7850, not granted: {:?}",
+        /// SoC ID outside the published ones.
+        Version(u32)=>"radio SoC ID {:#x}",
+        /// No NVM for this board and no default.
+        Board(u16)=>"no NVM for board {:#x}",
     }
     /// Peripheral failure.
     pub enum Fault {

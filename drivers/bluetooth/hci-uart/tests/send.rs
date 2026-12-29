@@ -50,8 +50,14 @@ fn futures_are_send() {
             None,
         ),
     );
+    measure("probe_wcn", c.probe_wcn(&mut u, &NopHal, PEACH));
+    let image = patch(64, 0);
+    let mut nvram = nvm();
+    let files = qca::Image::Files(single(&image, &mut nvram, true));
+    measure("load_wcn", c.load_wcn(&mut u, &NopHal, files, None));
     let mut p = c.port(&mut u, &NopHal, command_only, NoWake);
     measure("suspend", p.suspend(&NopHal, |_| {}));
+    measure("shutdown", p.shutdown(&NopHal));
     measure("resume", p.resume(&NopHal));
     measure("close", p.close(&NopHal));
 }

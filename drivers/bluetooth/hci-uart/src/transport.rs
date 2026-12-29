@@ -5,15 +5,19 @@
 //! always sees a single uninterrupted H:4 frame. Wake acknowledgements
 //! can preempt an unsent frame, never a partially accepted one.
 use crate::{
-    Controller, Error, Fault, Invalid, Result, State, Wait,
+    Controller, Error, Fault, Identity, Invalid, Result, State, Wait,
     ctrl::drain,
     error::{serial, transport},
     ibs::{Action, Ibs},
+    qca::Carried,
     wire::{self, Frame, Signal},
 };
-use bt_hci::{Packet, PacketType, Transport, XportError};
+use bt_hci::{Event, Opcode, Packet, PacketType, Transport, XportError, wire::cmd::CommandHeader};
 use hw::{Barrier, Clock, Hal, Instant, Segment, lifecycle::enter, wait};
 use uart::{Flow, Line, Uart};
+
+/// QCA_PRE_SHUTDOWN_CMD.
+const SHUTDOWN: Opcode = Opcode(0xfc08);
 
 /// Physical wake controls. The provider translates board polarities.
 pub trait Wake {
@@ -439,6 +443,48 @@ impl<U: Uart + ?Sized, C: Clock + ?Sized, R: FnMut(Segment, &mut [u8]) -> bool, 
         }
         enter(h, &mut self.ctrl.state, State::Suspended);
         Ok(())
+    }
+    /// Tell a WCN7850 or WCN786x that its power is about to go. The radio
+    /// needs a power cycle afterwards, also if this fails. Drop the port,
+    /// remove power and call [`Controller::after_reset`].
+    /// linux: qca_hci_shutdown, qca_send_pre_shutdown_cmd.
+    pub async fn shutdown<H: Hal>(&mut self, h: &H) -> Result<()> {
+        let Some(Identity::Wcn(chip, _)) = self.ctrl.id else {
+            return Err(Invalid::State.into());
+        };
+        chip.require(Carried::SHUTDOWN)?;
+        if self.running().is_err() || self.ctrl.queue.pending() {
+            return Err(Invalid::State.into());
+        }
+        enter(h, &mut self.ctrl.state, State::Loading);
+        let packet = CommandHeader {
+            opcode: SHUTDOWN,
+            plen: 0,
+        };
+        let queued = self.ctrl.queue.put_command(&packet.to_bytes());
+        queued.map_err(|_| Invalid::Frame)?;
+        let bound = self.ctrl.cfg.timeouts.command;
+        wait::until(h, Wait::Command, bound, || match self.acknowledged() {
+            Ok(false) => None,
+            Ok(true) => Some(Ok(())),
+            Err(e) => Some(Err(e)),
+        })
+        .await??;
+        wait::delay(h, self.ctrl.cfg.timeouts.shutdown).await;
+        Ok(())
+    }
+    fn acknowledged(&mut self) -> Result<bool> {
+        let Some(packet) = self.service(false)?.and_then(|f| self.ctrl.rx.packet(f)) else {
+            return Ok(false);
+        };
+        Ok(packet.kind == PacketType::Event
+            && matches!(
+                Event::parse(packet.bytes),
+                Ok(Event::CmdComplete {
+                    opcode: SHUTDOWN,
+                    ..
+                })
+            ))
     }
     async fn park<H: Hal>(&mut self, h: &H) -> Result<bool> {
         let line = self.ctrl.info.ok_or(Invalid::State)?.line;

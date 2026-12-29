@@ -1,10 +1,24 @@
 //! Configure Broadcom PatchRAM, open the HCI host and create a connection.
+//! Then set up a WCN786x on two wires with all steps of its predecessor.
 use bt_hci::{Control, Data, Link};
-use hci_uart::{Config, Controller, NoWake, bcm::Options, command_only, wire::bcm::Hcd};
+use hci_uart::{
+    Config, Controller, NoWake,
+    bcm::Options,
+    command_only,
+    qca::{Board, Carried, Chip, Files, Image, Versions, WCN786X},
+    wire::{
+        bcm::Hcd,
+        qca::{Baud, Nvm, Patch},
+    },
+};
 use hci_uart_model::{Model, ModelConfig, Profile};
 use sim::{DMA_BASE, FlatRegs, Sim};
 use uart::{Flow, Line};
 fn main() {
+    broadcom();
+    peach();
+}
+fn broadcom() {
     let h = Sim::new(FlatRegs::new(0), DMA_BASE);
     let mut u = Model::new(ModelConfig::new(Profile::Broadcom));
     let peer = u.config().hci.peers[0].bdaddr;
@@ -37,5 +51,44 @@ fn main() {
     h.run(control.disconnect_user(&h, &mut link, handle))
         .unwrap();
     h.run(control.close(&h, &mut link)).unwrap();
+    assert_eq!(u.serial.peer.errors, 0);
+}
+fn peach() {
+    let h = Sim::new(FlatRegs::new(0), DMA_BASE);
+    let mut cfg = ModelConfig::new(Profile::Wcn);
+    cfg.soc = WCN786X[1];
+    let mut u = Model::new(cfg);
+    let mut rx = [0; 1028];
+    let mut tx = [0; 1029];
+    let line = Line::new(115_200, Flow::Ready);
+    let mut host = Controller::new(&mut rx, &mut tx, Config::linux(line)).unwrap();
+    let chip = Chip::Wcn786x {
+        carried: Carried::WCN7850,
+        versions: Versions::Listed,
+    };
+    let version = h.run(host.probe_wcn(&mut u, &h, chip)).unwrap();
+    // Synthetic files: a streamed patch and an NVM with only the HCI tag.
+    let mut patch = [0; 328];
+    patch[..3].copy_from_slice(&[1, 0x44, 1]);
+    patch[8..10].copy_from_slice(&[0x2c, 1]);
+    patch[14] = 3;
+    let mut nvm = [2, 15, 0, 0, 17, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let baud = Baud::new(3_000_000).unwrap();
+    let files = Files {
+        patch: Patch::parse(&patch).unwrap(),
+        nvm: Some(Nvm::prepare_wcn7850(&mut nvm, baud, true).unwrap()),
+        boards: &[],
+        board: Board::Read,
+    };
+    let up = h
+        .run(host.load_wcn(&mut u, &h, Image::Files(files), None))
+        .unwrap();
+    println!(
+        "SoC {:#x}, board {:?}, firmware {:?} at {} baud",
+        version.soc,
+        up.board,
+        up.label.unwrap(),
+        up.detected.line.baud
+    );
     assert_eq!(u.serial.peer.errors, 0);
 }
