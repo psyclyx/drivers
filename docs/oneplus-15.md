@@ -54,7 +54,8 @@ No driver source is published for these, so there is nothing to follow:
   which runs them. The published tree has no driver for either. Its comments
   name other chips (`bu63169`, `sem1217s`); `camera-ctrl` drives the SEM1217S,
   which this phone probably does not have
-* the exact part among the TFA98xx amplifiers is not named
+* the exact TFA98xx amplifier, from published source. The stock tuning file
+  points to a TFA9865 MN1A3, which `tfa98xx` supports
 
 Written from the stock software, not from published source:
 
