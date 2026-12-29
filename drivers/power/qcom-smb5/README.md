@@ -240,7 +240,7 @@ transfers, 198 analog and discharge transfers, 42 input setup transfers,
 five SDAM transfers and nine termination transfers. Recharge and legacy
 reset tests interrupt the hold,
 drop PMIC replies and change the temperature or enable bit before
-expiry. Fourteen Kani harnesses cover unit
+expiry. Sixteen Kani harnesses cover unit
 conversions, CC orientation, load ceilings, budgets, gate exclusivity,
 QC steps, thermal cutoffs, cooling and gauge percentages.
 
