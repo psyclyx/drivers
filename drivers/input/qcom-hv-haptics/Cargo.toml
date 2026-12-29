@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-hv-haptics"
+name = "halos-qcom-hv-haptics"
 description = "Qualcomm PMIH010x high-voltage haptics over SPMI and SoundWire"
 version.workspace = true
 edition.workspace = true

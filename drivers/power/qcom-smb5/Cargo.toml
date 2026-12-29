@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smb5"
+name = "halos-qcom-smb5"
 description = "Qualcomm SMB5 charger, USB input and Type-C controls over SPMI"
 version.workspace = true
 edition.workspace = true

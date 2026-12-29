@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the calendar and BCD.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-rtc`. Where the proptests sample, these
+//! `scripts/kani.sh -p halos-rtc`. Where the proptests sample, these
 //! exhaust: the civil-day conversions over every day of
 //! `RTC_TIMESTAMP_BEGIN_0000..=RTC_TIMESTAMP_END_9999` and beyond, BCD
 //! over every byte.

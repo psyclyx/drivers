@@ -9,8 +9,8 @@
 //! capability header and the registers of the Skylake+ capability
 //! structures ([`caps`], [`pp`], [`spb`], [`drsm`], [`ml`]), and the Intel
 //! vendor-specific registers ([`vs`]). Each driver keeps its own
-//! `hw::regs!` map of BAR 0 under its own Linux names (`GCAP` in `pure-hda`,
-//! `SOF_HDA_GCAP` in `pure-sof`), typed with these.
+//! `hw::regs!` map of BAR 0 under its own Linux names (`GCAP` in `halos-hda`,
+//! `SOF_HDA_GCAP` in `halos-sof`), typed with these.
 
 use hda_spec::StreamFormat;
 use hw::bitfield;

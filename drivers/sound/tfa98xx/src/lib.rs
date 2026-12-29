@@ -1,4 +1,4 @@
-//! # pure-tfa98xx
+//! # halos-tfa98xx
 //!
 //! NXP/Goodix TFA986x, TFA9873 and TFA9874 speaker amplifiers: I²C
 //! control, tuning containers and speaker calibration storage. These are

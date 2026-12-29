@@ -1,9 +1,9 @@
-# pure-usb-ncm
+# halos-usb-ncm
 
 A pure, verified, `no_std` reimplementation of the Linux CDC-NCM host
 driver (`drivers/net/usb/cdc_ncm.c`) over the USB core in
-[`pure-usb`](../../../subsys/usb). No allocation, no `unsafe`, no locks, no
-atomics. Dependencies: `pure-hw` and `pure-usb` only.
+[`halos-usb`](../../../subsys/usb). No allocation, no `unsafe`, no locks, no
+atomics. Dependencies: `halos-hw` and `halos-usb` only.
 
 ## Scope
 
@@ -108,7 +108,7 @@ where the table does not bind.
 |-----------|------|-----|
 | `wire::ntb` | T0 T1 T3 | proptests: NTH/NDP/DPE round trips per format, decoder totality on arbitrary bytes and offsets, `align_pad` against a model; Kani: `nth_roundtrip`, `ndp_and_dpe_roundtrip`, `ndp_frames_formula`, `align_pad_bounds` |
 | `wire::params` | T0 T1 T3 | proptests: round trip, short reply zero-fill, input size forms; Kani: `ntb_parameters_roundtrip` |
-| `wire::cdc` | T0 T1 T3 | unit tests (NCM function, garbage, duplicates, truncation, wrong lengths); the descriptor walk is `usb::DescriptorHeaders` in CDC mode (its own proptests and Kani harness are in `pure-usb`); proptests: header-walk totality, `cdc_header_walk_matches_linux` (garbage and truncation against a transcription of `cdc_parse_cdc_header`'s loop), MAC decode against `u8::from_str_radix`, notification round trip; Kani: `cdc_header_total`, `parse_mac_total` |
+| `wire::cdc` | T0 T1 T3 | unit tests (NCM function, garbage, duplicates, truncation, wrong lengths); the descriptor walk is `usb::DescriptorHeaders` in CDC mode (its own proptests and Kani harness are in `halos-usb`); proptests: header-walk totality, `cdc_header_walk_matches_linux` (garbage and truncation against a transcription of `cdc_parse_cdc_header`'s loop), MAC decode against `u8::from_str_radix`, notification round trip; Kani: `cdc_header_total`, `parse_mac_total` |
 | `negotiate` | T0 T1 T3 | unit tests with Linux's numbers; proptests: rx/tx clamp bounds, pad and `min_tx_pkt`, `fix_modulus` remainder identity; Kani: `check_rx_max_bounds`, `check_tx_max_bounds`, `fix_modulus_sane`, `tx_datagrams_and_ndp_size` |
 | `quirks`, `ctrl::Params` | T0 T1 T3 | table size, order and matching against `cdc_ncm.c`, bit values; Kani: `params_resolve` (every flag word resolves to exactly its values) |
 | `tx` | T0 T1 T2 T3 | unit tests of Linux's byte layout (offsets, NDP, padding, short-packet byte, ZLP, `NDP_TO_END`, drop); proptest `tx_into_rx_round_trip` (random device parameters and frames: every queued frame comes back in order, NTBs within `tx_max`, payload on the divisor/remainder boundary, short-packet rule); scenarios; Kani: `tx_push_finish_in_bounds` |
@@ -120,7 +120,7 @@ where the table does not bind.
 Counts: 35 unit tests (15 of them proptests), 27 integration tests (19
 scenarios, 4 properties, 1 `Send` check, 2 audit, 1 removal sweep; 24
 before Phase 4 of cohesion pass 4); all pass under `cargo nextest run -p
-pure-usb-ncm`. The model's independent checks of host NTBs (alignment,
+halos-usb-ncm`. The model's independent checks of host NTBs (alignment,
 remainder, datagram limit, sequence) report nothing in any scenario or
 property run, which cross-checks Linux's alignment arithmetic against the
 NCM specification's statement of it.
@@ -128,9 +128,9 @@ NCM specification's statement of it.
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`.
 
-Kani (`scripts/kani.sh -p pure-usb-ncm`): 16 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest is `tx_push_finish_in_bounds`. `rx_datagrams_in_bounds` takes one step from any state the parser can be in, over a transfer of any length whose bytes are all unknown, and shows that the steps end: that covers every chain and offset in both formats. What the steps yield is compared with Linux by the `rx_matches_linux_*` proptests. `cdc_header_total` takes one step with any descriptor of up to 24 bytes, which reaches every kind the parser knows; the walk between the steps is proved in `pure-usb`.
+Kani (`scripts/kani.sh -p halos-usb-ncm`): 16 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest is `tx_push_finish_in_bounds`. `rx_datagrams_in_bounds` takes one step from any state the parser can be in, over a transfer of any length whose bytes are all unknown, and shows that the steps end: that covers every chain and offset in both formats. What the steps yield is compared with Linux by the `rx_matches_linux_*` proptests. `cdc_header_total` takes one step with any descriptor of up to 24 bytes, which reaches every kind the parser knows; the walk between the steps is proved in `halos-usb`.
 
-The model (`pure-usb-model::ncm::NcmFunction`, a `ClassFunction`) is
+The model (`halos-usb-model::ncm::NcmFunction`, a `ClassFunction`) is
 written from NCM 1.0 / CDC 1.2 / ECM 1.2: an IAD (optional), the
 communication interface with header, union (optional), Ethernet and NCM
 functional descriptors and an interrupt notification endpoint (optional,
@@ -151,7 +151,7 @@ model-only: there is no `boot-qemu` scenario.
 
 ## Performance
 
-`cargo bench -p pure-usb-ncm --bench datapath`, release profile, against
+`cargo bench -p halos-usb-ncm --bench datapath`, release profile, against
 `hw::NopHal` with `HostDma` memory, a 16 KiB NTB16 with Linux's
 default high-speed parameters.
 Measured before cohesion pass 4 and not re-run since:
@@ -172,7 +172,7 @@ is dominated by the copy and, for full NTBs, by zeroing the pad to
 
 Numbers from one run on the development machine; they move a few percent
 run to run. The per-transfer cost of the host underneath is
-`pure-xhci`'s.
+`halos-xhci`'s.
 
 ## Integrating
 

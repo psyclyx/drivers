@@ -1,4 +1,4 @@
-//! # pure-rtc
+//! # halos-rtc
 //!
 //! What every real-time clock driver needs to say about time, as pure
 //! functions: the proleptic Gregorian calendar of Linux

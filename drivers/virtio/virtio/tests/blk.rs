@@ -116,7 +116,7 @@ fn get_id_discard_write_zeroes() {
     );
     let mut s = [0u8; 20];
     id.read_bytes(0, &mut s);
-    assert_eq!(&s[..17], b"pure-virtio-model");
+    assert_eq!(&s[..18], b"halos-virtio-model");
     // Fill, then discard a range: zeros.
     w.write(0, &pattern(5, 4096)).unwrap();
     let mut ranges = w.sim.alloc(64, 16);

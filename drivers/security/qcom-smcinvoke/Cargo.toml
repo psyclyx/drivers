@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smcinvoke"
+name = "halos-qcom-smcinvoke"
 description = "Qualcomm trusted object transport, kernel client environments and callbacks"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-exynos-itmon
+//! # halos-exynos-itmon
 //!
 //! Samsung Exynos ITMON v2 AXI error logging, protocol and timeout monitoring.
 //!

@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-slc-model"
-description = "Device model for pure-gs-slc"
+name = "halos-gs-slc-model"
+description = "Device model for halos-gs-slc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_slc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-slc"
+model-of = "halos-gs-slc"
 
 [dependencies]
 hw.workspace = true

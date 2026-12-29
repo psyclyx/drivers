@@ -1,4 +1,4 @@
-# pure-smccc
+# halos-smccc
 
 Arm Secure Monitor Call Calling Convention v1.0 and v1.1. The call
 fields match `ARM_SMCCC_CALL_VAL` in Linux `include/linux/arm-smccc.h`.

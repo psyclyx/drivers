@@ -1,4 +1,4 @@
-# pure-qcom-rpm
+# halos-qcom-rpm
 
 ## Scope
 

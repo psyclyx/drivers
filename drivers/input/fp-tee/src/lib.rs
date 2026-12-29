@@ -1,4 +1,4 @@
-//! # pure-fp-tee
+//! # halos-fp-tee
 //!
 //! Trusted fingerprint sideband control for FPC1020 and Goodix sensors.
 //! linux: drivers/input/oplus_fp_drivers, fpc1020_tee.c, gf_spi.c,

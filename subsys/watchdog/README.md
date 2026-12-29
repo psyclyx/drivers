@@ -1,4 +1,4 @@
-# pure-watchdog
+# halos-watchdog
 
 A synchronous hardware refresh operation, clock conversions and an
 optional per-round liveness check. Linux references are

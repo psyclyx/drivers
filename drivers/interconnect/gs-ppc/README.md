@@ -1,4 +1,4 @@
-# pure-gs-ppc
+# halos-gs-ppc
 
 ## Scope
 

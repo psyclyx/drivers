@@ -1,7 +1,7 @@
-//! The PCI core through `pure-pci` against QEMU's PCIe host bridge, with
+//! The PCI core through `halos-pci` against QEMU's PCIe host bridge, with
 //! a `pcie-root-port` (hotplug slot) and a `pci-testdev` behind it.
 //!
-//! * `pci_port_services`: enumerate the whole hierarchy with `pure-pci`
+//! * `pci_port_services`: enumerate the whole hierarchy with `halos-pci`
 //!   (keeping the harness's bus numbers and BARs, `Config::reassign =
 //!   false`) and check it finds every function the harness found, at the
 //!   same BDF with the same BAR addresses; then, on the root port: read
@@ -11,15 +11,16 @@
 //!   its BAR cleared, and program it again. MSI-X is programmed through
 //!   the root port's own table (in its BAR0), read back and disabled.
 
-use hw::hal::block_on;
-use hw::{PciConfig, PciId};
-use pci::assign::HostWindows;
-use pci::ctrl::{Config, Controller};
-use pci::error::Reset;
-use pci::hotplug::SlotPort;
-use pci::topology::Topology;
-use pci::wire::Range;
-use pci::wire::hotplug::Indicator;
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::{PciConfig, PciId};
+use halos::pure::drivers::pci::assign::HostWindows;
+use halos::pure::drivers::pci::ctrl::{Config, Controller};
+use halos::pure::drivers::pci::error::Reset;
+use halos::pure::drivers::pci::hotplug::SlotPort;
+use halos::pure::drivers::pci::topology::Topology;
+use halos::pure::drivers::pci::wire::Range;
+use halos::pure::drivers::pci::wire::hotplug::Indicator;
+use halos::pure::drivers::{hw, pci};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;
@@ -55,7 +56,7 @@ pub fn port_services(ctx: &mut Ctx) -> Result {
         Err(e) => fail!("enumerate: {e}"),
     };
     println!(
-        "  pure-pci: {} functions on buses 00-{max:02x} (bring-up: {})",
+        "  halos-pci: {} functions on buses 00-{max:02x} (bring-up: {})",
         topo.len(),
         ctx.pci.len()
     );
@@ -182,7 +183,7 @@ pub fn port_services(ctx: &mut Ctx) -> Result {
     // message through the table, read it back, mask and disable again.
     if let (Ok(cap), Some(bar)) = (port.msix_cap(), rp.bar_mem(0)) {
         let base = bar.start + u64::from(cap.table_offset);
-        // SAFETY: the root port's BAR0 as the harness and pure-pci both
+        // SAFETY: the root port's BAR0 as the harness and halos-pci both
         // placed it, inside the PCIe MMIO window (device memory, MMU off),
         // touched only here for this scenario; the table is `table_bytes`.
         let regs = unsafe { crate::mmio::map("msix", base as *mut u8, cap.table_bytes()) };

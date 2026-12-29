@@ -1,4 +1,4 @@
-# pure-fp-tee
+# halos-fp-tee
 
 Hardware control around trusted fingerprint devices. References are the
 [FPC1020 TEE driver](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/input/oplus_fp_drivers/fpc/fpc1020_tee.c),

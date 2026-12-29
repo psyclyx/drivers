@@ -1,7 +1,7 @@
-//! # pure-mlx5-model
+//! # halos-mlx5-model
 //!
 //! A software ConnectX with a minimal firmware, implementing
-//! [`sim::Device`], for exercising `pure-mlx5` against something that
+//! [`sim::Device`], for exercising `halos-mlx5` against something that
 //! behaves like the device the PRM describes:
 //!
 //! * BAR0: the big-endian initialization segment (`fw_rev`, command

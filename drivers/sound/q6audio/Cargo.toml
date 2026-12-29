@@ -1,5 +1,5 @@
 [package]
-name = "pure-q6audio"
+name = "halos-q6audio"
 description = "Qualcomm QDSP6 audio service clients over APR"
 version.workspace = true
 edition.workspace = true

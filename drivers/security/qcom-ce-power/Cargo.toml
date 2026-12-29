@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ce-power"
+name = "halos-qcom-ce-power"
 description = "Qualcomm crypto engine resource votes, interconnect ordering and idle release"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-see
+# halos-qcom-see
 
 Qualcomm Sensor Execution Environment client over an ordered packet
 service. It supports the SNS QMI v01 service, direct GLINK sessions and

@@ -1,5 +1,5 @@
 [package]
-name = "pure-vidc-hfi"
+name = "halos-vidc-hfi"
 description = "Qualcomm VIDC Host Firmware Interface packets, rings and codec metadata"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-nvme"
+name = "halos-nvme"
 description = "Pure, verified, no_std NVMe PCIe host driver: the hardware knowledge of Linux drivers/nvme/host/pci.c without the kernel"
 version.workspace = true
 edition.workspace = true

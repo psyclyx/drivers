@@ -1,4 +1,4 @@
-# pure-qcom-gsi
+# halos-qcom-gsi
 
 Qualcomm GSI AP execution environment: GSI 2.11, as used with IPA 4.11,
 and GSI 5.x, as used with IPA 5.0 to 5.5.

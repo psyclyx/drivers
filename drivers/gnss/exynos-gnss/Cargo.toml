@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-gnss"
+name = "halos-exynos-gnss"
 description = "Samsung Kepler GNSS SPI and GPIO transport"
 version.workspace = true
 edition.workspace = true

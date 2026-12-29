@@ -1,4 +1,4 @@
-# pure-gpu
+# halos-gpu
 
 The vocabulary GPU drivers share. The rules they follow, and why so little is
 here, are in [`docs/gpu-design.md`](../../docs/gpu-design.md).

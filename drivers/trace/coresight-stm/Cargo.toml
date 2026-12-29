@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-stm"
+name = "halos-coresight-stm"
 description = "Arm CoreSight System Trace Macrocell stimulus ports, hardware events and basic STP records"
 version.workspace = true
 edition.workspace = true

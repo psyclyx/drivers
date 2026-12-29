@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-ras"
+name = "halos-arm-ras"
 description = "Arm CPU and shared cache error records on Kryo and Exynos"
 version.workspace = true
 edition.workspace = true

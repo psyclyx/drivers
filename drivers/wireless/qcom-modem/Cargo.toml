@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-modem"
+name = "halos-qcom-modem"
 description = "Qualcomm modem management, UIM, network access and telephony"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-at24"
+name = "halos-at24"
 description = "AT24 I2C EEPROM driver with banked reads and verified page writes"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-qcom-uaudio
+//! # halos-qcom-uaudio
 //!
 //! Qualcomm ADSP USB audio offload service over QMI and QRTR.
 //! Accepts stream requests, lends xHCI resources to a selected peer,

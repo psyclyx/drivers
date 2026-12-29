@@ -1,4 +1,4 @@
-# pure-cmd-db
+# halos-cmd-db
 
 The command database that the always-on processor leaves in reserved
 memory, as read by `drivers/soc/qcom/cmd-db.c` (mainline and

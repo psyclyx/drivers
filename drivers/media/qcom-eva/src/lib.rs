@@ -1,4 +1,4 @@
-//! # pure-qcom-eva
+//! # halos-qcom-eva
 //!
 //! Qualcomm EVA, the computer vision engine beside the video codec of canoe
 //! (`qcom,canoe-cvp`): motion, depth, feature and warp functions behind one

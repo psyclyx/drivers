@@ -1,5 +1,5 @@
 [package]
-name = "pure-spi"
+name = "halos-spi"
 description = "SPI transactions and full-duplex FIFO cursors"
 version.workspace = true
 edition.workspace = true

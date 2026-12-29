@@ -1,4 +1,4 @@
-# pure-qcom-tme
+# halos-qcom-tme
 
 The request channel to the Trust Management Engine of the SM8850. It checks
 firmware, keys and debug policy, and other drivers send it messages. The

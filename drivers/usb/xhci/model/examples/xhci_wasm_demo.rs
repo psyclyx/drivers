@@ -2,7 +2,7 @@
 //! that nothing in the stack assumes an operating system.
 //!
 //! ```text
-//! cargo build -p pure-xhci-model --example xhci_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-xhci-model --example xhci_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/xhci_wasm_demo.wasm
 //! ```
 //!

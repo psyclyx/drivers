@@ -1,4 +1,4 @@
-//! # pure-mali-csf
+//! # halos-mali-csf
 //!
 //! A pure, verified, `no_std` driver for Arm Mali GPUs with a command stream
 //! frontend (CSF), architecture 11: the Mali-G715 (tTUx) of the Pixel 9 Pro.

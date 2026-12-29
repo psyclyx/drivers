@@ -1,8 +1,8 @@
-//! A USB Attached SCSI disk (UAS 1.0, T10/2095-D) for `pure-usb-uas`:
+//! A USB Attached SCSI disk (UAS 1.0, T10/2095-D) for `halos-usb-uas`:
 //! interface 0 with a Bulk-Only altsetting 0 and a UAS altsetting 1
 //! (or, like QEMU's `usb-uas`, UAS alone at altsetting 0), four bulk
 //! endpoints with Pipe Usage descriptors and SuperSpeed companions
-//! carrying `MaxStreams`, and a `pure-scsi-model` target behind them.
+//! carrying `MaxStreams`, and a `halos-scsi-model` target behind them.
 //!
 //! With streams (SuperSpeed) every status and data transfer names its
 //! command's tag; the disk finishes commands when their latency elapses,
@@ -12,7 +12,7 @@
 //!
 //! IUs are decoded with the driver's `wire` module; every IU the disk sends
 //! is built here from the UAS tables, and every CDB is answered by the
-//! shared SCSI target (`pure-scsi-model`), as in the Bulk-Only disk.
+//! shared SCSI target (`halos-scsi-model`), as in the Bulk-Only disk.
 
 use std::collections::VecDeque;
 
@@ -192,7 +192,7 @@ impl UasDisk {
             blocks: cfg.blocks as u64,
             block_len: BLOCK as u32,
             // The transport tests do not exercise the power-on unit
-            // attention (`pure-scsi-model`'s own tests do).
+            // attention (`halos-scsi-model`'s own tests do).
             power_on_unit_attention: false,
             vendor: *b"PUREUAS ",
             product: *b"model uas disk  ",

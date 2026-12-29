@@ -1,4 +1,4 @@
-//! # pure-bochs
+//! # halos-bochs
 //!
 //! A pure, verified, `no_std` driver for the Bochs/QEMU DISPI display
 //! interface: QEMU's `-vga std` (`VGA`), `secondary-vga` and

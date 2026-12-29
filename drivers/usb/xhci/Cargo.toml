@@ -1,6 +1,6 @@
 [package]
-name = "pure-xhci"
-description = "Pure, verified, no_std reimplementation of the Linux xHCI (USB 3 host controller) driver over pure-hw"
+name = "halos-xhci"
+description = "Pure, verified, no_std reimplementation of the Linux xHCI (USB 3 host controller) driver over halos-hw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

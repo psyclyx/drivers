@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-eva-model"
-description = "Device model for pure-qcom-eva"
+name = "halos-qcom-eva-model"
+description = "Device model for halos-qcom-eva"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_eva_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-eva"
+model-of = "halos-qcom-eva"
 
 [dependencies]
 hw.workspace = true

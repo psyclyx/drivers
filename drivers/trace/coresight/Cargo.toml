@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight"
+name = "halos-coresight"
 description = "Arm CoreSight component management and trace identifiers"
 version.workspace = true
 edition.workspace = true

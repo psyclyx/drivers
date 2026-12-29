@@ -1,6 +1,6 @@
 [package]
-name = "pure-mhi-model"
-description = "Software MHI device (MHI/BHI/BHIe registers, PBL/SBL/AMSS boot, command, transfer and event rings, RDDM) implementing pure_sim::Device, for testing pure-mhi and embedding in controller models"
+name = "halos-mhi-model"
+description = "Software MHI device (MHI/BHI/BHIe registers, PBL/SBL/AMSS boot, command, transfer and event rings, RDDM) implementing sim::Device, for testing halos-mhi and embedding in controller models"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "mhi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-mhi"
+model-of = "halos-mhi"
 
 [dependencies]
 hw.workspace = true

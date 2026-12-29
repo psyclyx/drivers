@@ -1,6 +1,6 @@
 [package]
-name = "pure-s2mpg14-model"
-description = "Device model for pure-s2mpg14"
+name = "halos-s2mpg14-model"
+description = "Device model for halos-s2mpg14"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "s2mpg14_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-s2mpg14"
+model-of = "halos-s2mpg14"
 
 [dependencies]
 hw.workspace = true

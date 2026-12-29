@@ -1,5 +1,5 @@
 [package]
-name = "pure-trusty"
+name = "halos-trusty"
 description = "Trusty service requests and shared memory ownership"
 version.workspace = true
 edition.workspace = true

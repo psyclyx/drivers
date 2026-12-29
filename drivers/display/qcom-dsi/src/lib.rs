@@ -1,4 +1,4 @@
-//! # pure-qcom-dsi
+//! # halos-qcom-dsi
 //!
 //! Single 6G DSI v2.4 link and v3 D-PHY, or v2.10 and v7.2 ([`v7`]). The caller supplies power,
 //! byte / escape clocks, a panel's link timing and the lane map.

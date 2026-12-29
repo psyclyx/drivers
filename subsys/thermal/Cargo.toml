@@ -1,5 +1,5 @@
 [package]
-name = "pure-thermal"
+name = "halos-thermal"
 description = "Cooling devices, thermal zones and calibrated thermistor trip conversion"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-probe (`probe`)
+# halos-probe (`probe`)
 
 Observation for every driver in this workspace without any driver code:
 wrap an effect trait, get records; run pure analysers over them.
@@ -158,7 +158,7 @@ ordering it fixed.
 
 ## Findings
 
-`tests/nvme_audit.rs` runs both auditors over the pure-nvme bring-up
+`tests/nvme_audit.rs` runs both auditors over the halos-nvme bring-up
 (enable, identify, queue count, AEN, I/O queue pair) and a block write and
 read-back. When `probe` landed it found two register writes not ordered
 after the admin CQ zeroing (`CompletionQueue::new` and

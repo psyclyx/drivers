@@ -1,5 +1,5 @@
 [package]
-name = "pure-bochs"
+name = "halos-bochs"
 description = "Pure, verified, no_std driver for the Bochs/QEMU DISPI display interface (bochs-display, -vga std): the hardware knowledge of Linux drivers/gpu/drm/tiny/bochs.c without the kernel"
 version.workspace = true
 edition.workspace = true
@@ -16,7 +16,7 @@ role = "driver"
 [dependencies]
 hw.workspace = true
 # Shared framebuffer primitives (formats, geometry, EDID): a codec crate
-# like pure-scsi, not a driver.
+# like halos-scsi, not a driver.
 fb.workspace = true
 
 [dev-dependencies]

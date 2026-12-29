@@ -1,5 +1,5 @@
 [package]
-name = "pure-smartpqi"
+name = "halos-smartpqi"
 description = "Pure, verified, no_std Microchip/Adaptec SmartPQI (SmartRAID/SmartHBA) driver: the hardware knowledge of Linux drivers/scsi/smartpqi without the kernel"
 version.workspace = true
 edition.workspace = true

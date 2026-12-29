@@ -1,4 +1,4 @@
-//! # pure-fb
+//! # halos-fb
 //!
 //! The framebuffer primitives every simple display driver shares, pure and
 //! `no_std`: what `drivers/gpu/drm/drm_fourcc.c`, `drm_format_helper.c`,
@@ -6,8 +6,8 @@
 //! `drm_device`, an `fb_info` or an allocator.
 //!
 //! It is not a driver: it has no registers and no lifecycle. A display
-//! driver (`pure-bochs`, `pure-simplefb`, and a candidate for
-//! `pure-virtio`'s GPU) describes its scanout memory as a [`Geometry`],
+//! driver (`halos-bochs`, `halos-simplefb`, and a candidate for
+//! `halos-virtio`'s GPU) describes its scanout memory as a [`Geometry`],
 //! the caller maps that memory and wraps it in a [`Surface`], and drawing
 //! is plain slice work on the caller's thread.
 //!

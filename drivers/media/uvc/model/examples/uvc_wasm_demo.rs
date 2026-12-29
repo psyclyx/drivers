@@ -2,12 +2,12 @@
 //! WebAssembly.
 //!
 //! ```text
-//! cargo build -p pure-uvc-model --example uvc_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-uvc-model --example uvc_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/uvc_wasm_demo.wasm
 //! ```
 //!
 //! Plugs a high-speed camera into root port 1, enumerates and configures
-//! it (`pure-usb`), attaches the video function (`uvc_probe`), reads the
+//! it (`halos-usb`), attaches the video function (`uvc_probe`), reads the
 //! controls' capabilities, negotiates 320x240 YUYV, starts the stream on
 //! the isochronous altsetting it needs and captures three frames.
 

@@ -1,4 +1,4 @@
-# pure-bt-hci
+# halos-bt-hci
 
 A pure, verified, `no_std` Bluetooth HCI host core: what Linux's
 `net/bluetooth/hci_core.c`, `hci_sync.c` and `hci_event.c` know about
@@ -9,7 +9,7 @@ abstract [`Transport`](src/transport.rs). No allocation, no `unsafe`, no
 locks, no atomics, no workqueues, no `sk_buff`s. L2CAP and everything
 above it are out of scope.
 
-`pure-btusb` implements the transport over USB; `pure-bt-hci-model`
+`halos-btusb` implements the transport over USB; `halos-bt-hci-model`
 implements it over a software controller.
 
 ## Scope
@@ -70,7 +70,7 @@ src/data.rs       Data<N>, Inbound, TxError, DataStats
 src/demux.rs      Demux, Link
 src/error.rs      hw::errors!: Wait, Invalid, Unsupported, Fault
 src/proofs.rs     Kani harnesses
-tests/            init, discovery, faults, prop, split (pure-bt-hci-model through pure-sim)
+tests/            init, discovery, faults, prop, split (halos-bt-hci-model through halos-sim)
 benches/          criterion data path against hw::NopHal
 ```
 
@@ -105,7 +105,7 @@ shorten them.
 | `info` | T0 T1 T3 | unit tests of each fix-up; proptest: `apply` is total and a non-zero status never changes the record; Kani: `buffer_size_reply`, `le_buffer_size_reply` |
 | `init` | T0 T1 T2 T3 | unit tests against hand-computed masks; proptest over features/commands; Kani: `event_mask_essentials`, `default_phy_sane`; the scenario tests check the whole sequence |
 | `flow` | T0 T1 T2 T3 | unit tests of `handle_cmd_cnt_and_timer` cases; proptest: random add/remove/send/complete sequences keep every pool within size and free + in flight = pool; Kani: `cmd_flow_credits`, `credits_clamped`, `data_flow_conservation` |
-| `ctrl`, `data`, `demux` | T0 T1 T2 T3 | 32 scenarios against `pure-bt-hci-model`: the dual-mode bring-up equals `hci_init1..4`'s sequence opcode for opcode (40 commands) with Linux's event mask bytes; LE-only and Bluetooth 1.1 sequences; 8 quirk deviations, `FIXUP_BUFFER_SIZE`, `FIXUP_INQUIRY_MODE`, `RESET_ON_CLOSE` on close, raw and unconfigured controllers, `bluetoothd` host settings; inquiry (extended results, full duration), LE scan (active/passive, needs LE enabled), ACL credits to exhaustion and back via NOCP with echo, disconnect returning in-flight credits, page timeout status, LE connect and cancel on timeout, unsolicited traffic during commands delivered; 16 KiB of ACL data during a 5 s inquiry all delivered within one poll interval of arrival; the sync primitives (submit, ACL send while the command is outstanding, reply through `Demux::poll`); lifecycle transitions as `hw` events; faults: command timeout (credit restored, then recover), controller status and invalid buffer size, ncmd 0 then credits-only event, ncmd stuck (credit timeout), hardware error during a command and through `poll`, then recover, corrupt event, bogus NOCP, vanished controller, state checks. Proptest through the model: random send/advance/poll schedules never overrun the controller's buffers and every credit returns. Kani: `demux_data_leaves_control_alone` (a data packet of any bytes touches only `Data` and decodes only with a matching length), `submit_reply_once` (a submitted command's answer is taken exactly once; the credit follows ncmd) |
+| `ctrl`, `data`, `demux` | T0 T1 T2 T3 | 32 scenarios against `halos-bt-hci-model`: the dual-mode bring-up equals `hci_init1..4`'s sequence opcode for opcode (40 commands) with Linux's event mask bytes; LE-only and Bluetooth 1.1 sequences; 8 quirk deviations, `FIXUP_BUFFER_SIZE`, `FIXUP_INQUIRY_MODE`, `RESET_ON_CLOSE` on close, raw and unconfigured controllers, `bluetoothd` host settings; inquiry (extended results, full duration), LE scan (active/passive, needs LE enabled), ACL credits to exhaustion and back via NOCP with echo, disconnect returning in-flight credits, page timeout status, LE connect and cancel on timeout, unsolicited traffic during commands delivered; 16 KiB of ACL data during a 5 s inquiry all delivered within one poll interval of arrival; the sync primitives (submit, ACL send while the command is outstanding, reply through `Demux::poll`); lifecycle transitions as `hw` events; faults: command timeout (credit restored, then recover), controller status and invalid buffer size, ncmd 0 then credits-only event, ncmd stuck (credit timeout), hardware error during a command and through `poll`, then recover, corrupt event, bogus NOCP, vanished controller, state checks. Proptest through the model: random send/advance/poll schedules never overrun the controller's buffers and every credit returns. Kani: `demux_data_leaves_control_alone` (a data packet of any bytes touches only `Data` and decodes only with a matching length), `submit_reply_once` (a submitted command's answer is taken exactly once; the credit follows ncmd) |
 
 Surprise removal (cohesion pass 4, P4-e): `tests/gone.rs` makes the
 controller leave the bus at transport call `k`
@@ -115,7 +115,7 @@ inquiry and scan polling between (13 705 calls in a clean run): every
 run ends `Gone`, none panics or hangs (each step bounded by
 `Sim::run_within`). No finding. There is no DMA audit
 here: the core writes no DMA memory (the caller lays out ACL packets;
-`pure-btusb`'s audit covers the USB transport's buffers).
+`halos-btusb`'s audit covers the USB transport's buffers).
 
 `Connecting` (from `create_connection_start` /
 `le_create_connection_start`) is connection setup as a value: the
@@ -127,7 +127,7 @@ borrowed `Link` (scenario `connecting_is_a_value_the_data_path_runs_beside`).
 
 Counts: 37 unit tests, 34 integration tests (9 init, 9 discovery, 10
 faults, 1 property, 4 split, 1 removal sweep; 32 before Phase 4 of
-cohesion pass 4); all pass under `cargo nextest run -p pure-bt-hci`.
+cohesion pass 4); all pass under `cargo nextest run -p halos-bt-hci`.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`. The core, the model
@@ -135,7 +135,7 @@ and the simulator build for `wasm32-wasip1` and run under wasmtime
 (`subsys/bt-hci/model/examples/bt_hci_wasm_demo.rs`: bring-up,
 inquiry, LE scan, connect, ACL echo, disconnect).
 
-Kani (`scripts/kani.sh -p pure-bt-hci`): 16 harnesses in `src/proofs.rs`,
+Kani (`scripts/kani.sh -p halos-bt-hci`): 16 harnesses in `src/proofs.rs`,
 all verified; the longest takes about 9 s. `command_encode_roundtrip`
 uses concrete lengths 0, 3 and 8 (a symbolic-length copy ran for over ten
 minutes); the proptest covers every length to 255.
@@ -144,7 +144,7 @@ No T4 (Linux trace equivalence) beyond the bring-up sequence comparison.
 
 ## Performance
 
-`cargo bench -p pure-bt-hci --bench datapath`, release profile, x86_64,
+`cargo bench -p halos-bt-hci --bench datapath`, release profile, x86_64,
 against `hw::NopHal` and a transport that hands back a fixed packet.
 Measured before cohesion pass 4 and not re-run since:
 
@@ -163,7 +163,7 @@ Numbers from one run on the development machine; they move a few percent
 run to run. * measured as `controller_poll_*` before the Control/Data split
 (cohesion pass 4); the path is the same accounting and decode, now through
 `Demux`, and has not been re-measured. The transport's own cost (USB transfers, reassembly) is
-`pure-btusb`'s.
+`halos-btusb`'s.
 
 ## Integrating
 

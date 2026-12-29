@@ -1,5 +1,5 @@
 [package]
-name = "pure-apic"
+name = "halos-apic"
 description = "Pure, verified, no_std x86 APIC driver (local APIC in xAPIC and x2APIC modes, its timer and IPIs; the I/O APIC): the hardware knowledge of Linux arch/x86/kernel/apic without the kernel"
 version.workspace = true
 edition.workspace = true

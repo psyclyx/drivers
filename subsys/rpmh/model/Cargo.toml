@@ -1,6 +1,6 @@
 [package]
-name = "pure-rpmh-model"
-description = "Recording RPMh endpoint for pure-rpmh clients"
+name = "halos-rpmh-model"
+description = "Recording RPMh endpoint for halos-rpmh clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "rpmh_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-rpmh"
+model-of = "halos-rpmh"
 
 [dependencies]
 hw.workspace = true

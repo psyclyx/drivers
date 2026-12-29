@@ -1,4 +1,4 @@
-//! # pure-exynos-snapshot
+//! # halos-exynos-snapshot
 //!
 //! Google GS debug snapshot (DSS) firmware interface. Publishes retained
 //! memory, reset causes, per-core state and event records.

@@ -1,4 +1,4 @@
-//! The interrupt controller through `pure-gic`, with real interrupts.
+//! The interrupt controller through `halos-gic`, with real interrupts.
 //!
 //! QEMU virt's GIC is a GICv3 with `-M virt,gic-version=3` (distributor
 //! `0x08000000`, redistributors from `0x080a0000`) and a GICv2 otherwise
@@ -9,7 +9,7 @@
 //!   `gic_populate_rdist`, `gic_enable_redist`, `gic_cpu_init`), then three
 //!   interrupts delivered end to end and acknowledged through the CPU
 //!   interface: the virtual timer's PPI (INTID 27, level) raised by
-//!   `pure-arm-timer` 1 ms after arming it, an SGI this PE sends itself,
+//!   `halos-arm-timer` 1 ms after arming it, an SGI this PE sends itself,
 //!   and an SPI made pending through the distributor. Each is EOId, and
 //!   the timer's line must drop once its handler masks it.
 //!
@@ -19,15 +19,16 @@
 
 use core::arch::asm;
 use core::time::Duration;
+use halos::pure::drivers::{gic, hw};
 
-use gic::regs::{IccCtlr, IccSre, Sgi1r};
-use gic::{
+use halos::pure::drivers::gic::regs::{IccCtlr, IccSre, Sgi1r};
+use halos::pure::drivers::gic::{
     Config, CpuIf, CpuInterface, Distributor, Firmware, Priorities, Redistributor, Trigger, rdist,
     v2,
 };
-use hw::Mmio;
-use hw::hal::block_on;
-use hw::wait::{self, Bound};
+use halos::pure::drivers::hw::Mmio;
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::wait::{self, Bound};
 
 use crate::arm_timer;
 use crate::ctx::Ctx;

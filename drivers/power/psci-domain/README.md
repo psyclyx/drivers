@@ -1,11 +1,11 @@
-# pure-psci-domain
+# halos-psci-domain
 
 Idle states of CPUs and of the power domains above them, entered through
 PSCI in its OS initiated mode. The last CPU that goes idle in a cluster, or
 in the whole CPU subsystem, asks for the state of the domain.
 `Topology::CANOE` is the Qualcomm SM8850 with its C4, CL5 and SS3 states.
 
-This is a crate of its own next to `pure-qcom-lpm`. That one has a single
+This is a crate of its own next to `halos-qcom-lpm`. That one has a single
 shared level with the RIMPS timers and the RPM of older chips. Here domains
 form a tree, and the firmware does the rest.
 

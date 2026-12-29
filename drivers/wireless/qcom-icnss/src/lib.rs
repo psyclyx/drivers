@@ -1,4 +1,4 @@
-//! # pure-qcom-icnss
+//! # halos-qcom-icnss
 //!
 //! Integrated Qualcomm WLAN subsystem control. Supports the WLFW and DMS
 //! v01 startup path, firmware power and calibration requests, host-owned

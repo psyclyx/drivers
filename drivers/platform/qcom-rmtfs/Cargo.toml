@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rmtfs"
+name = "halos-qcom-rmtfs"
 description = "Qualcomm RMTFS server and guarded shared-memory transport"
 version.workspace = true
 edition.workspace = true

@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-i2c-hid`. Each harness states a property over
+//! `scripts/kani.sh -p halos-i2c-hid`. Each harness states a property over
 //! all inputs of the given width; symbolic lengths are bounded with
 //! `kani::assume` before they index anything, and loops carry an explicit
 //! `#[kani::unwind(n)]`. The quirk table lookup and whole-descriptor scans

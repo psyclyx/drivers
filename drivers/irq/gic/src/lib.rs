@@ -1,4 +1,4 @@
-//! # pure-gic
+//! # halos-gic
 //!
 //! A pure, verified, `no_std` driver for the Arm Generic Interrupt
 //! Controller: GICv3/v4 (distributor, redistributors, system-register CPU

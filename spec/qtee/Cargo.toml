@@ -1,5 +1,5 @@
 [package]
-name = "pure-qtee"
+name = "halos-qtee"
 description = "Qualcomm QTEE object invocation, callback and asynchronous release transport formats"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-at24-model"
-description = "Device model for pure-at24"
+name = "halos-at24-model"
+description = "Device model for halos-at24"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "at24_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-at24"
+model-of = "halos-at24"
 
 [dependencies]
 hw.workspace = true

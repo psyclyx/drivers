@@ -1,4 +1,4 @@
-# pure-charger
+# halos-charger
 
 ## Scope
 
@@ -118,7 +118,7 @@ entire physical lifecycle and role interlocks externally.
 ## Verification
 
 Forty-five tests including a doc test. T1 properties cover grid rounding, power arithmetic
-and ceiling intersections. T2 uses `pure-charger-model` for source and
+and ceiling intersections. T2 uses `halos-charger-model` for source and
 sink roles, PPS refresh, expiry, retries, cancellation, cable discovery,
 DP and control traffic. Shared and split buses exercise every provider
 operation with explicit ordering and a removal on one transport. A removal sweep covers twenty-one PHY operations
@@ -142,4 +142,4 @@ BIST and test-mode authorization. No EPR, multi-message extended policy,
 USB4 mode negotiation, certificate handling, analog model or physical
 cable validation. The managed display role covers DP 8b/10b source
 operation with C through F and at most one active SOP' plug. The host
-supplies mux and display actions. Generic chunk assembly lives in `pure-usb-pd`.
+supplies mux and display actions. Generic chunk assembly lives in `halos-usb-pd`.

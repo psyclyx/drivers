@@ -1,4 +1,4 @@
-//! # pure-qcom-mmrm
+//! # halos-qcom-mmrm
 //!
 //! Qualcomm multimedia resource manager: a budget for the peak current that
 //! camera, video, vision and display clocks may draw together.

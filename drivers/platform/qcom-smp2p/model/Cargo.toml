@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-smp2p-model"
-description = "Device model for pure-qcom-smp2p"
+name = "halos-qcom-smp2p-model"
+description = "Device model for halos-qcom-smp2p"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_smp2p_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-smp2p"
+model-of = "halos-qcom-smp2p"
 
 [dependencies]
 hw.workspace = true

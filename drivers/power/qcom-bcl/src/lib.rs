@@ -1,4 +1,4 @@
-//! # pure-qcom-bcl
+//! # halos-qcom-bcl
 //!
 //! Qualcomm PMIC5 battery current limiter and its revision 5.
 //!

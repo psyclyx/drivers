@@ -1,7 +1,7 @@
 //! The transport boundary: what the HCI core needs from a bus driver
 //! (Linux `hdev->open`/`close`/`flush`/`send` plus `hci_recv_frame`), as a
-//! trait the transport implements. `pure-btusb` implements it over a USB
-//! host controller; `pure-bt-hci-model` over a software controller; a
+//! trait the transport implements. `halos-btusb` implements it over a USB
+//! host controller; `halos-bt-hci-model` over a software controller; a
 //! UART (H:4), SDIO or virtio transport would implement it the same way.
 //!
 //! Commands travel as bytes the core lays out (they are a few dozen bytes

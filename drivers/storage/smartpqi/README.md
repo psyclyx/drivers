@@ -1,4 +1,4 @@
-# pure-smartpqi
+# halos-smartpqi
 
 A pure, verified, `no_std` driver for Microchip (Adaptec, Microsemi,
 PMC-Sierra) SmartRAID and SmartHBA controllers that speak PQI, the PCIe
@@ -9,7 +9,7 @@ BMIC/CISS discovery, the event queue, the configuration table and its
 heartbeat, the LUN reset ladder) as state machines over plain data, with
 every effect behind a trait the caller implements. No allocation, no
 locks, no atomics, no `unsafe`. SCSI CDBs, status and sense come from
-`pure-scsi`.
+`halos-scsi`.
 
 The crate builds for `wasm32-unknown-unknown` and the bare targets; the
 same code drives the model under `wasmtime`
@@ -57,7 +57,7 @@ src/ctrl.rs     Controller: SIS, PQI mode, queues, control channel, events, hear
 src/io.rs       IoQueue (one queue group), ErrorBuffer
 src/error.rs    the hw::errors! table
 src/proofs.rs   Kani harnesses
-model/          pure-smartpqi-model (SIS + PQI firmware, scsi-model volumes and drives)
+model/          halos-smartpqi-model (SIS + PQI firmware, scsi-model volumes and drives)
 ```
 
 * `Controller<M, D>` (control context) owns the register handle and its

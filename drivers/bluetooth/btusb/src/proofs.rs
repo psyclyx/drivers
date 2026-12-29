@@ -1,6 +1,6 @@
 //! Kani bounded proofs: reassembly, the id-match rules, the binding's
 //! request type, the ATH3012 rule, the SCO altsetting policy and the CSR
-//! clone test. Run with `scripts/kani.sh -p pure-btusb`.
+//! clone test. Run with `scripts/kani.sh -p halos-btusb`.
 
 #![allow(dead_code)]
 

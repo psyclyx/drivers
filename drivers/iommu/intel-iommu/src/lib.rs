@@ -1,4 +1,4 @@
-//! # pure-intel-iommu
+//! # halos-intel-iommu
 //!
 //! A pure, verified, `no_std` driver for Intel VT-d DMA remapping
 //! hardware: the hardware knowledge of Linux `drivers/iommu/intel/`

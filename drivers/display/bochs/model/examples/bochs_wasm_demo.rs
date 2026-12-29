@@ -4,7 +4,7 @@
 //! display shows.
 //!
 //! ```text
-//! cargo build -p pure-bochs-model --example bochs_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-bochs-model --example bochs_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/bochs_wasm_demo.wasm
 //! ```
 

@@ -1,4 +1,4 @@
-# pure-smb1396
+# halos-smb1396
 
 Single or paired Qualcomm SMB1396 divide-by-two charge pumps.
 [LineageOS smb1398-charger.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/power/supply/qcom/smb1398-charger.c) matches both SMB1396
@@ -6,12 +6,12 @@ roles. The crate covers their revision handling, input current DACs,
 overvoltage setup, software switching and synchronization, live and
 latched status, TEMP and IIN feedback, suspend and shutdown. The
 [SMB1398 ADC scale](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/iio/adc/qcom-vadc-common.c)
-lives in `pure-qcom-vadc`.
+lives in `halos-qcom-vadc`.
 
 ## Integration
 
 * Map the primary and optional secondary to slave IDs on
-  `pure-qcom-i2c-pmic`. Its interrupt domain uses `wire::IRQ_PAGES`.
+  `halos-qcom-i2c-pmic`. Its interrupt domain uses `wire::IRQ_PAGES`.
   Pass the second and third bytes to `on_irq` before acknowledging
   their individual latches. `take_irqs` consumes the raw bits.
 * Supply hard limits for this power path. Linux applies a 105 percent

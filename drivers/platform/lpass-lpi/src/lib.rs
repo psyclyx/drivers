@@ -1,4 +1,4 @@
-//! # pure-lpass-lpi
+//! # halos-lpass-lpi
 //!
 //! Qualcomm LPASS Low Power Island pad multiplexer, GPIO,
 //! drive strength and slew rate control.

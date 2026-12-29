@@ -1,5 +1,5 @@
 [package]
-name = "pure-nvme-tcp"
+name = "halos-nvme-tcp"
 description = "Pure, verified, no_std NVMe/TCP host: the protocol knowledge of Linux drivers/nvme/host/tcp.c and fabrics.c over a caller-provided byte stream"
 version.workspace = true
 edition.workspace = true

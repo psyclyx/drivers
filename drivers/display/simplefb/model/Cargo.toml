@@ -1,6 +1,6 @@
 [package]
-name = "pure-simplefb-model"
-description = "Firmware framebuffer model (UEFI GOP, VESA, device-tree simple-framebuffer handoff and the linear framebuffer memory) implementing pure_sim::Device, for testing pure-simplefb"
+name = "halos-simplefb-model"
+description = "Firmware framebuffer model (UEFI GOP, VESA, device-tree simple-framebuffer handoff and the linear framebuffer memory) implementing sim::Device, for testing halos-simplefb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "simplefb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-simplefb"
+model-of = "halos-simplefb"
 
 [dependencies]
 hw.workspace = true

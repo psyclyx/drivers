@@ -1,4 +1,4 @@
-# pure-gpio-keys
+# halos-gpio-keys
 
 Interrupt-driven physical keys, switches and one-value axis buttons.
 Reference behavior follows LineageOS
@@ -75,7 +75,7 @@ The cover sensor runs behind the SM8850 pin controller in 6 tests, with
 the cover attached at start, passing by, changed in suspend and masked,
 and with a removal sweep over 27 accesses.
 T3 covers wake triggers, event values, the cover preset and hold timing, with the debounce deadline
-proved in `pure-gpio`. The WASI demo debounces a tap. No physical tests.
+proved in `halos-gpio`. The WASI demo debounces a tap. No physical tests.
 
 Debug x86-64 Send futures with three simulated keys occupy 448 bytes
 for start and resume and 432 for service.

@@ -1,4 +1,4 @@
-# pure-gs-chipid
+# halos-gs-chipid
 
 Tensor CHIPID reader derived from [gs-chipid.c](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/soc/gs/drivers/soc/google/gs-chipid.c).
 GS101, GS201, Zuma and Zuma Pro use distinct revision layouts and

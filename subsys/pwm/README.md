@@ -1,4 +1,4 @@
-# pure-pwm
+# halos-pwm
 
 Shared PWM signals and provider operations based on Linux
 `include/linux/pwm.h`. A consumer borrows a provider and its transport.

@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-tgu-model"
-description = "Device model for pure-coresight-tgu"
+name = "halos-coresight-tgu-model"
+description = "Device model for halos-coresight-tgu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_tgu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-tgu"
+model-of = "halos-coresight-tgu"
 
 [dependencies]
 hw.workspace = true

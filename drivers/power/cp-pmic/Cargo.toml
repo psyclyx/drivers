@@ -1,5 +1,5 @@
 [package]
-name = "pure-cp-pmic"
+name = "halos-cp-pmic"
 description = "SPMI modem PMIC revision and warm reset"
 version.workspace = true
 edition.workspace = true

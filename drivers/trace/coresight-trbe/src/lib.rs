@@ -1,4 +1,4 @@
-//! # pure-coresight-trbe
+//! # halos-coresight-trbe
 //!
 //! Per-CPU Arm Trace Buffer Extension sink for authorized ETE instruction trace.
 //!

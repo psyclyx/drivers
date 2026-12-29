@@ -1,6 +1,6 @@
 [package]
-name = "pure-gcip-runtime-model"
-description = "Device model for pure-gcip-runtime"
+name = "halos-gcip-runtime-model"
+description = "Device model for halos-gcip-runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gcip_runtime_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gcip-runtime"
+model-of = "halos-gcip-runtime"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-lwis"
+name = "halos-google-lwis"
 description = "Google LWIS register I/O, image buffers and interrupt routing"
 version.workspace = true
 edition.workspace = true

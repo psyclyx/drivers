@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-tg3`
-//! driving the BCM5720/5761/5751 (and older, and the phylib 5785/57780) models through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-tg3`
+//! driving the BCM5720/5761/5751 (and older, and the phylib 5785/57780) models through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-tg3-model --example tg3_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-tg3-model --example tg3_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/tg3_wasm_demo.wasm
 
 use eth::MacAddr;

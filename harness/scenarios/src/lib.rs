@@ -18,14 +18,13 @@
 //! * **Infrastructure:** [`runner`] (the [`Scenario`] table, `fail!`,
 //!   `skip!`, `ensure!`), [`ctx`] (what a scenario can reach), [`hal`]
 //!   (`QemuHal`, `PollingQemuHal`), [`bus`] (PCI bring-up through
-//!   `pure-pci`, BAR mapping), [`dma`] (the bump allocator), [`clock`],
+//!   `halos-pci`, BAR mapping), [`dma`] (the bump allocator), [`clock`],
 //!   [`console`] (`println!`), [`board`] (the two memory maps).
 //!
 //! ## Adding a scenario
 //!
 //! 1. Write `pub fn name(ctx: &mut Ctx) -> Result` in `src/<driver>.rs`.
-//! 2. Add `<driver> = ["dep:<driver>"]` (and the optional dependency) to
-//!    this crate's `Cargo.toml`, the forwarding feature to the boot
+//! 2. Add `<driver> = ["halos/<driver>"]` to this crate's `Cargo.toml`, the forwarding feature to the boot
 //!    crate(s) that run it, and the feature to `scripts/qemu-run*.sh`.
 //! 3. Add the `mod` line and one [`Scenario`] row to [`ALL`] below, behind
 //!    the same `cfg`.
@@ -48,12 +47,6 @@ pub mod stack;
 
 pub use ctx::Ctx;
 pub use runner::{Failure, Result, Scenario, Summary, run_all};
-
-// `scsi` comes with the virtio, usb and ufs features for the scenarios that
-// name SCSI types; a build in which none of those files is compiled (q35:
-// the virtio-scsi scenario is virt-only) still links it, so mark it used.
-#[cfg(any(feature = "virtio", feature = "usb", feature = "ufs"))]
-use scsi as _;
 
 pub mod basics;
 

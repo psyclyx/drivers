@@ -1,6 +1,6 @@
 [package]
-name = "pure-iommu-model"
-description = "Translation and invalidation model for pure-iommu clients"
+name = "halos-iommu-model"
+description = "Translation and invalidation model for halos-iommu clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "iommu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-iommu"
+model-of = "halos-iommu"
 
 [dependencies]
 hw.workspace = true

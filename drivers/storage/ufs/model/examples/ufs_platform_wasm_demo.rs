@@ -3,7 +3,7 @@
 //! They exercise a synthetic RAM image with no hardware side effects.
 //! All clock rates and lane limits here are model properties.
 //!
-//!     cargo build -p pure-ufs-model --example ufs_platform_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ufs-model --example ufs_platform_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ufs_platform_wasm_demo.wasm
 
 use gsa::kdn::{Slot, Update, Wrapped};

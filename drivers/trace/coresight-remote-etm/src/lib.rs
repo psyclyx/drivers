@@ -1,4 +1,4 @@
-//! # pure-coresight-remote-etm
+//! # halos-coresight-remote-etm
 //!
 //! Qualcomm remote processor trace output over QMI.
 //!

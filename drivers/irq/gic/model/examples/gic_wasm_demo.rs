@@ -3,7 +3,7 @@
 //! second PE and an SGI; then the same on a GICv2.
 //!
 //! ```text
-//! cargo build -p pure-gic-model --example gic_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-gic-model --example gic_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/gic_wasm_demo.wasm
 //! ```
 

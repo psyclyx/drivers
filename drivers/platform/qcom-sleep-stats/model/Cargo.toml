@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-sleep-stats-model"
-description = "Device model for pure-qcom-sleep-stats"
+name = "halos-qcom-sleep-stats-model"
+description = "Device model for halos-qcom-sleep-stats"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_sleep_stats_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-sleep-stats"
+model-of = "halos-qcom-sleep-stats"
 
 [dependencies]
 hw.workspace = true

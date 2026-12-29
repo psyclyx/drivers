@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-color"
+name = "halos-exynos-color"
 description = "Samsung CAL scaler taps, polyphase selection and HDR transfer data"
 version.workspace = true
 edition.workspace = true

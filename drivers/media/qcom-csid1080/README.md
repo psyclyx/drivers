@@ -1,9 +1,9 @@
-# pure-qcom-csid1080
+# halos-qcom-csid1080
 
 Qualcomm CSID 10.8.0, the CSI-2 decoder of the full (`qcom,csid1080`) and
 lite (`qcom,csid-lite1080`) image front ends, as in SM8850. Model-only.
 
-A new crate beside `pure-qcom-csid`: the CSID 5.3.0 there resets by strobe,
+A new crate beside `halos-qcom-csid`: the CSID 5.3.0 there resets by strobe,
 halts each path by itself and leaves buffer-done to its front end. This one
 splits register and address updates, resets by command, and carries the
 front end's buffer-done interrupts.

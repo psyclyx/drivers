@@ -1,4 +1,4 @@
-# pure-tpm
+# halos-tpm
 
 A pure, verified, `no_std` TPM 2.0 driver. It is the hardware knowledge of
 Linux `drivers/char/tpm/` (the TIS/PTP FIFO and CRB register interfaces, the
@@ -77,7 +77,7 @@ src/ctrl.rs       Interface trait, Controller<X>, Config, Timeouts, Retries (asy
 src/quirks.rs     DidVid, TisFlags (hw::flags!), vendor tables
 src/error.rs      hw::errors!: Wait, Invalid, Unsupported, Fault { Rc, Canceled, Io, BadResponse }; Error = hw::Error<Vocab>
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario, fault and property tests against pure-tpm-model through pure-sim
+tests/            scenario, fault and property tests against halos-tpm-model through halos-sim
 benches/          criterion data-path benchmark against ArrayMmio
 ```
 
@@ -124,8 +124,8 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | whole stack | T2+ | 2 property tests (`GetRandom` of any length over any burst count on TIS and CRB; PCR extend chains); runs under `wasmtime` (`tpm_wasm_demo`) and against QEMU `tpm-tis` + `swtpm` (`boot-qemu-x86`, `tpm_startup_random_extend`: probe, self test, 4 PCR banks, `GetRandom`, `TPM_PT_MANUFACTURER`, PCR 16 extend in every bank, `Shutdown`) |
 | `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over bring-up (init, start, probe, auto startup, PCR allocation) and a `GetCapability` on TIS (against `regs::TIS`) and CRB (empty map: every write a doorbell); every `CTRL_START` write directly follows a `Fence::DmaWrite` (`crb_send`'s `wmb()`); `probe::Faulty` + `GoneAfter { accesses: k }` for every `k` of attach, bring-up and the first command on both interfaces (324 TIS / 166 CRB accesses, exhaustive) and of the probe handshakes alone (TIS init, CRB `crb_map_io` with and without a head): `Gone` or the intact result, never a timeout, a cancel or an all-ones decode |
 
-* Tests: 87 (`pure-tpm` 28 unit + 54 integration across `tis`/`crb`/`faults`/`audit`/`prop`/`wire`/`send`; `pure-tpm-model` 5). Fault tests assert the `hw` wait events (`tpm: wait CrbLocality timed out ...`) rather than driver log lines.
-* Kani: `scripts/kani.sh -p pure-tpm` → 16 harnesses, 16 verified, 0 failures.
+* Tests: 87 (`halos-tpm` 28 unit + 54 integration across `tis`/`crb`/`faults`/`audit`/`prop`/`wire`/`send`; `halos-tpm-model` 5). Fault tests assert the `hw` wait events (`tpm: wait CrbLocality timed out ...`) rather than driver log lines.
+* Kani: `scripts/kani.sh -p halos-tpm` → 16 harnesses, 16 verified, 0 failures.
 * Miri was not run separately; the crate has no `unsafe`.
 * T4 (register-trace equivalence with Linux) is not claimed: the scenario
   tests assert Linux's *ordering*, but no Linux trace was captured.
@@ -134,7 +134,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-tpm --bench datapath`, `ArrayMmio`, release profile,
+`cargo bench -p halos-tpm --bench datapath`, `ArrayMmio`, release profile,
 x86_64, one core, no device:
 
 | Benchmark | Time | Meaning |
@@ -207,7 +207,7 @@ event log and PPI.
   quirks beyond the `cmdReady` wake-up are not included.
 * SPI/I2C TIS transports (`tpm_tis_spi*`, `tpm_tis_i2c*`, vendor I2C
   drivers) are not covered: only MMIO.
-* QEMU covers TIS only; CRB has been run against `pure-tpm-model` alone.
+* QEMU covers TIS only; CRB has been run against `halos-tpm-model` alone.
 * `tpm2_get_cc_attrs_tbl` (command attribute table) is not read; the
   `TPM_PT_TOTAL_COMMANDS` count is reported.
 * Surprise removal is detected where Linux does not: the completion poll

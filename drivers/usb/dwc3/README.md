@@ -1,8 +1,8 @@
-# pure-dwc3
+# halos-dwc3
 
 A pure, verified, `no_std` reimplementation of the Linux driver for the
 Synopsys DesignWare USB3 dual-role controller (`drivers/usb/dwc3`: DWC_usb3,
-DWC_usb31, DWC_usb32/DWC_usb4) over [`pure-hw`](../../../base/hw): core
+DWC_usb31, DWC_usb32/DWC_usb4) over [`halos-hw`](../../../base/hw): core
 bring-up, the event buffer and its `GEVNTCOUNT` handshake, the dual-role
 switch, device ("gadget") mode with every endpoint command, TRB rings as
 data-path values (bulk, interrupt, isochronous started by frame number,
@@ -14,7 +14,7 @@ In host role the controller *is* an xHCI: dwc3 selects the role, powers
 the root ports off and hands the xHCI register window
 (`Controller::xhci_window`, `0x0..0x8000` of the block) and the properties
 `xhci-plat` would get (`XhciHandoff`) to the caller, whose xHCI driver
-drives it. `tests/role.rs` brings `pure-xhci` up over that window (a dev
+drives it. `tests/role.rs` brings `halos-xhci` up over that window (a dev
 dependency only: there is no driver-to-driver edge).
 
 Builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the same
@@ -76,7 +76,7 @@ of `dwc3_gadget_resize_tx_fifos`. The offload commands follow
   set_halt, clear_halt, reply}`, `Endpoint::{queue, on_event}`,
   `Handled`/`Setup`/`Reply`/`Completion`. Lift when a second UDC (cdns3,
   chipidea, dwc2) or a gadget function crate arrives. dwc3 depends on
-  `pure-usb` (no default features) for chapter 9 only (`SetupPacket`,
+  `halos-usb` (no default features) for chapter 9 only (`SetupPacket`,
   `EndpointDescriptor`, `Speed`, request and feature numbers).
 * **Every SETUP the driver does not answer itself is delegated and
   answered with `Gadget::reply`.** Linux calls the gadget driver's
@@ -181,7 +181,7 @@ src/gadget.rs     Gadget, GadgetInfo, GadgetState (staged!), UsbState, PhyGuard,
 src/gadget/       startup, transfer stops, power and external DMA
 src/ep.rs         Endpoint<D, N>, Request, RequestShape, TrbFlags, Completion, Status, EpUpdate
 src/proofs.rs     Kani harnesses
-model/            pure-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, HostResult, pci_config
+model/            halos-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, HostResult, pci_config
 ```
 
 | Context | Value | Calls |
@@ -208,7 +208,7 @@ ring per endpoint, all given back by `into_buffer`.
 | `ep::RequestShape`, `ep::TrbFlags`, `gadget::PhyGuard` | T3 | proptests of the bracket, every TRB control-word combination, isochronous shapes ignoring `zero`; unit tests of high-speed isochronous TRBs (`PCM1`), the reported frame, stream TRBs (`SID_SOFN`, `LST`, MST's `CSP`), StreamEvt priming; Kani `request_shape` (every packet size), `request_shape_isoc`, `trb_flags_rules`, `phy_guard_balanced` |
 | `wire::isoc`, `wire::fifo` | T3 | Linux's worked values; proptests (alignment, refresh never backwards, the probe decision against a model of the erratum, FIFOs inside the RAM); Kani `isoc_align_frame`, `isoc_refresh_frame`, `isoc_quirk_combo`, `isoc_pcm1`, `fifo_resize_in_ram` |
 | `quirks` | T1 | 40 Intel ids, unique; AMD, Mendocino, HAPS (class match) rows |
-| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (13 tests covering a foreign controller, gone at attach, event DMA and IRQ shutdown on removal, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs), `tests/isoc.rs` (8: high-speed IN started from XferNotReady at an interval-aligned frame and refilled with Update Transfer, each request's frame, the dry-ring End Transfer; SuperSpeed OUT one packet per microframe; XferNotReady with nothing queued then `Kick::IsocStart`; five Bus Expiries, End Transfer and the restart on the next XferNotReady; a missed interval `-EXDEV`; STAR 9001202023 with the true bits 'b00, 'b01, 'b10; the wrong bits without the workaround; no halts), `tests/streams.rs` (5: IN stream found and ended by `LST`, then the next stream; refusal behind `is_last`; OUT stream; a priming host; a host that never primes and Linux's End Transfer restart; DWC_usb32 Set Endpoint Prime), `tests/fifo.rs` (3: `check_config`, the SET_CONFIGURATION clear and the resized FIFO after ep0's with one and two packets, untouched without the property). The model refuses (and the tests assert none of) isochronous Start Transfer without XferNotReady, an interval not starting `ISOCHRONOUS_FIRST`, stream ids not matching the TRBs, FIFOs outside the RAM |
+| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `halos-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (13 tests covering a foreign controller, gone at attach, event DMA and IRQ shutdown on removal, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs), `tests/isoc.rs` (8: high-speed IN started from XferNotReady at an interval-aligned frame and refilled with Update Transfer, each request's frame, the dry-ring End Transfer; SuperSpeed OUT one packet per microframe; XferNotReady with nothing queued then `Kick::IsocStart`; five Bus Expiries, End Transfer and the restart on the next XferNotReady; a missed interval `-EXDEV`; STAR 9001202023 with the true bits 'b00, 'b01, 'b10; the wrong bits without the workaround; no halts), `tests/streams.rs` (5: IN stream found and ended by `LST`, then the next stream; refusal behind `is_last`; OUT stream; a priming host; a host that never primes and Linux's End Transfer restart; DWC_usb32 Set Endpoint Prime), `tests/fifo.rs` (3: `check_config`, the SET_CONFIGURATION clear and the resized FIFO after ep0's with one and two packets, untouched without the property). The model refuses (and the tests assert none of) isochronous Start Transfer without XferNotReady, an interval not starting `ISOCHRONOUS_FIRST`, stream ids not matching the TRBs, FIFOs outside the RAM |
 | Role changes | T1 / T2 / T3 | Nine tests in `tests/transition.rs` include cancellation during both resets, refused stores, halted-owner checks, retry, 165 handoff accesses, 17 host-only capability accesses and comparison against `xhci::regs::Portsc`. Kani checks neutral power writes and register bounds. |
 | Interrupted gadget startup | T2 | Four tests in `tests/startup.rs` resume and abort at the soft reset and all six EP0 commands. They check retained PHY guards, ring identity, late completion, DMA audits and 41 removal points. |
 | EP0 races and command lifetime | T2 | `tests/stop.rs` covers SETUP preemption of data and status, two deferred stops, late command rejection, cancellation during Run/Stop, transfer starts, interrupting and silent ends, unpolled kicks, pinned rings after timeout, external DMA commands and barrier audits |
@@ -217,7 +217,7 @@ ring per endpoint, all given back by `into_buffer`.
 | Burst selection, offload fields, fixed TX FIFO arithmetic | T3 | 2 property tests in `tests/mobile.rs` and 3 Kani harnesses |
 | audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; and over an isochronous IN transfer (XferNotReady start, Update Transfer refills, the dry-ring End Transfer) and a bulk stream from enable to `LST`; surprise removal at every one of the 259 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `PresetMmio`/`ZeroMmio` + `HostDma` + `NopHal` |
-| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the driver and all integration suites (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3`) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the driver and all integration suites (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-dwc3`) |
 
 42 unit tests (19 proptests), 91 integration tests (12 gadget,
 7 role, 13 faults, 1 property, 3 audit, 1 send, 8 isoc, 5 streams, 3

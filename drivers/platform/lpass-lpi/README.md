@@ -1,4 +1,4 @@
-# pure-lpass-lpi
+# halos-lpass-lpi
 
 ## Scope and Linux sources
 

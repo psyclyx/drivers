@@ -1,4 +1,4 @@
-//! `pure-bochs` + `pure-fb`, one scenario per machine:
+//! `halos-bochs` + `halos-fb`, one scenario per machine:
 //!
 //! * `bochs_display` (aarch64 `virt`): `-device bochs-display` through its
 //!   MMIO BAR.
@@ -21,7 +21,7 @@ fn err(what: &str, e: impl core::fmt::Display) -> crate::runner::Failure {
 
 #[cfg(target_arch = "aarch64")]
 mod display {
-    //! `pure-bochs` + `pure-fb` against QEMU's `-device bochs-display`
+    //! `halos-bochs` + `halos-fb` against QEMU's `-device bochs-display`
     //! (`xres=800,yres=600`): probe the DISPI interface through the MMIO BAR,
     //! read and decode the EDID, set the preferred mode, draw a test pattern
     //! into VRAM with `fb` and read it back, flip to a second page and
@@ -29,10 +29,10 @@ mod display {
     //! `scripts/qemu-screendump.sh` compares with a QEMU `screendump`.
 
     use crate::mmio::map;
-    use bochs::{Config, Controller, MmioTransport};
-    use fb::fourcc::DRM_FORMAT_XRGB8888;
-    use fb::{Edid, MonoImage, Rect, Rgb, Rop, Surface};
-    use hw::PciKey;
+    use halos::pure::drivers::bochs::{Config, Controller, MmioTransport};
+    use halos::pure::drivers::fb::fourcc::DRM_FORMAT_XRGB8888;
+    use halos::pure::drivers::fb::{Edid, MonoImage, Rect, Rgb, Rop, Surface};
+    use halos::pure::drivers::hw::{PciId, PciKey};
 
     use crate::bus::FunctionConfig;
     use crate::ctx::Ctx;
@@ -82,7 +82,7 @@ mod display {
     pub fn display(ctx: &mut Ctx) -> Result {
         let Some(func) = ctx
             .pci
-            .find(hw::PciId::new(VENDOR_BOCHS, DEVICE_BOCHS))
+            .find(PciId::new(VENDOR_BOCHS, DEVICE_BOCHS))
             .copied()
         else {
             skip!("no bochs-display on the bus");
@@ -293,7 +293,7 @@ mod display {
     /// `screendump` and compare it with the checksum printed above.
     #[cfg(feature = "bochs-hold")]
     fn hold(ctx: &Ctx) {
-        use hw::Hal;
+        use halos::pure::drivers::hw::Hal;
         println!("BOCHS_HOLD");
         let until = ctx.hal.now() + core::time::Duration::from_secs(4);
         while ctx.hal.now() < until {
@@ -307,7 +307,7 @@ mod display {
 
 #[cfg(target_arch = "x86_64")]
 mod vga {
-    //! `pure-bochs` + `pure-fb` against QEMU's `-device VGA` (the `-vga std`
+    //! `halos-bochs` + `halos-fb` against QEMU's `-device VGA` (the `-vga std`
     //! card) on q35, through the legacy DISPI I/O ports `0x1ce`/`0x1cf` and the
     //! VGA attribute controller at `0x3c0` (`PortTransport` over
     //! `PortWindow::new(ports, 0)`); the same device's MMIO BAR is probed too
@@ -316,10 +316,10 @@ mod vga {
     //! flip.
 
     use crate::mmio::map;
-    use bochs::{Config, Controller, MmioTransport, PortTransport};
-    use fb::fourcc::DRM_FORMAT_XRGB8888;
-    use fb::{Edid, Rect, Rgb, Rop, Surface};
-    use hw::{PciConfig, PciKey, PortWindow};
+    use halos::pure::drivers::bochs::{Config, Controller, MmioTransport, PortTransport};
+    use halos::pure::drivers::fb::fourcc::DRM_FORMAT_XRGB8888;
+    use halos::pure::drivers::fb::{Edid, Rect, Rgb, Rop, Surface};
+    use halos::pure::drivers::hw::{PciConfig, PciId, PciKey, PortWindow};
 
     use crate::bus::FunctionConfig;
     use crate::ctx::Ctx;
@@ -337,7 +337,7 @@ mod vga {
     pub fn vga_ports(ctx: &mut Ctx) -> Result {
         let Some(func) = ctx
             .pci
-            .find(hw::PciId::new(VENDOR_BOCHS, DEVICE_BOCHS))
+            .find(PciId::new(VENDOR_BOCHS, DEVICE_BOCHS))
             .copied()
         else {
             skip!("no -device VGA on the bus");

@@ -1,4 +1,4 @@
-# pure-qcom-smp2p
+# halos-qcom-smp2p
 
 SMP2P v1 and v2 interprocessor state signaling over Qualcomm SMEM and IPCC.
 Supplies named 32-bit output registers, dynamic subscriptions, per-bit

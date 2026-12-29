@@ -1,4 +1,4 @@
-//! # pure-spi-nor
+//! # halos-spi-nor
 //!
 //! What every SPI NOR flash says about itself and how a host talks to it,
 //! as pure functions: the JEDEC JESD216 Serial Flash Discoverable
@@ -7,7 +7,7 @@
 //! erase command selection of `drivers/mtd/spi-nor/core.c`. No registers,
 //! no waiting, no allocation: a `spec` crate (one external specification)
 //! that any SPI controller driver uses to drive the flash behind it
-//! (`pure-intel-spi` is the first).
+//! (`halos-intel-spi` is the first).
 //!
 //! | Module | Contents | Linux |
 //! |--------|----------|-------|

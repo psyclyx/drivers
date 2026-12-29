@@ -1,11 +1,11 @@
-# pure-ufs
+# halos-ufs
 
 A `no_std` UFS host controller driver for standard UFSHCI and PCI,
 Qualcomm QUniPro with a QMP v3 or v4 PHY, and Samsung Exynos GS with its
 embedded M-PHY. The control path covers UIC and DME, link training,
 enumeration, power modes and recovery. The request path owns the legacy
 or MCQ descriptors and doorbells. SCSI commands and sense data come
-from `pure-scsi`. The driver uses no allocation, locks, atomics or
+from `halos-scsi`. The driver uses no allocation, locks, atomics or
 `unsafe`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`.
@@ -37,7 +37,7 @@ standard controller.
 | QUniPro v2–v4 revision fields, gated clocks, host and device reset, interconnect votes, reference clock control, AHIT and frequency scaling. QMP v3 calibration for series A/B with one or two lanes through HS-G3 | `qcom/` |
 | SM8850: QUniPro v6 and later, QMP v4 (canoe) calibration through HS-G5, multi-queue with per-queue interrupts, shared inline-engine cores and the vendor kernel's device fixups | `qcom/`, `qcom/phy/canoe.rs`, `qcom/shared.rs` |
 | Exynos GS vendor HCI, UniPro 1.8, PCS selector and PMA calibration. Connected and available lane validation, up to two lanes through HS-G4, explicit Hibern8, per-task nexus and both request-list revisions | `exynos/`, `tmf.rs` |
-| Encrypted descriptor submission with externally provisioned slots. Qualcomm ICE uses standard UTRD fields, on the legacy list and on hardware queues. Exynos KDN uses extended PRDT entries. | `list.rs`, `mcq/ice.rs`, `ucd.rs`, `exynos/fmp.rs`, [`pure-qcom-ice`](../qcom-ice/README.md) |
+| Encrypted descriptor submission with externally provisioned slots. Qualcomm ICE uses standard UTRD fields, on the legacy list and on hardware queues. Exynos KDN uses extended PRDT entries. | `list.rs`, `mcq/ice.rs`, `ucd.rs`, `exynos/fmp.rs`, [`halos-qcom-ice`](../qcom-ice/README.md) |
 | Query management including UFS 4 quad-word attributes, full-length descriptor validation and cancellation recovery | `ctrl.rs`, `queue.rs`, `mcq.rs` |
 | Well-known units, REPORT LUNS, capacity, provisioning, checked ordinary reads and writes, exact UNMAP, cache flush, device power and RPMB | `service.rs`, `service/`, [SCSI](../../../spec/scsi/README.md), [RPMB](../../../spec/rpmb/README.md) |
 | ICC selection, health, temperature, events, automatic background operations, WriteBooster, RTC and timestamp updates | `maintenance.rs`, `maintenance/`, `wire/power.rs` |
@@ -130,7 +130,7 @@ src/supplies.rs UFS device supply votes, retention and recovery
 src/qcom/       clocks, resources, QMP v3 and v4 PHYs, register maps and ICE integration
 src/exynos/     vendor HCI, UniPro, embedded PCS and PMA calibration, FMP descriptors
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario and property tests against pure-ufs-model through pure-sim
+tests/          scenario and property tests against halos-ufs-model through halos-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 ```
 
@@ -627,7 +627,7 @@ connects the real mailbox transport and host through independent models.
 | `irq` (classification) | T3 | Kani: `irq_classification` (error bits, control-path bits, all-ones) |
 | `mcq::cqe_index` | T3 | Kani: `cqe_task_tag_in_range` |
 | `eh` (UIC flags, record, escalation) | T1, T2, T3 | 3 unit tests, 15 fault scenarios (incl. `Recovery::Manual` stopping before a reset); Kani: `uic_error_flags`, `error_plan` |
-| `list`, `mcq`, `tmf`, `ctrl` | T2 | 44 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 14 I/O incl. MCQ and a dedicated device-management queue, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
+| `list`, `mcq`, `tmf`, `ctrl` | T2 | 44 scenario tests against `halos-ufs-model` (15 bring-up incl. the `Send` check, 14 I/O incl. MCQ and a dedicated device-management queue, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
 | `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `probe::fault::Removal::after(k)` (`probe::Faulty`) for every `k` over attach, bring-up and device services including live protection probes and retention policy (713 accesses legacy, 861 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard (`sim::Sim::run_within`), never a panic |
 | Platform fields, timing, power-mode limits and KDN PRDT | T1, T3 | Fifteen properties in `tests/prop_platform.rs`, ten Kani proofs for idle fields, activation, limits, bandwidth keys, IOCC, clock fields, reset intervals, adaptation, nexus bits and PRDT encoding |
 | QUniPro and Exynos GS | T2 | 21 Qualcomm and 12 Exynos controller scenarios including retries, partial power changes, calibration faults, clock-rate rollback, malformed metadata, provider failures and slot restoration |
@@ -729,7 +729,7 @@ These sizes were measured on x86_64 in debug builds.
 These historical results predate the platform integrations and
 cohesion pass 4. The new paths have no measured timings.
 
-`cargo bench -p pure-ufs` (criterion, release, `NopHal` + `ArrayMmio` +
+`cargo bench -p halos-ufs` (criterion, release, `NopHal` + `ArrayMmio` +
 `HostDma`; the fake controller's writes are inside the measured loop):
 
 | Benchmark | Time |

@@ -1,6 +1,6 @@
 [package]
-name = "pure-s5910-model"
-description = "Device model for pure-s5910"
+name = "halos-s5910-model"
+description = "Device model for halos-s5910"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "s5910_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-s5910"
+model-of = "halos-s5910"
 
 [dependencies]
 hw.workspace = true

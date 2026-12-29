@@ -1,5 +1,5 @@
 [package]
-name = "pure-bolero"
+name = "halos-bolero"
 description = "Qualcomm Bolero 2.x LPASS receive, transmit and voice-activation macros"
 version.workspace = true
 edition.workspace = true

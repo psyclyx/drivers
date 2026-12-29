@@ -1,4 +1,4 @@
-# pure-gs-acpm
+# halos-gs-acpm
 
 Google ACPM mailbox and SRAM queues, based on the firmware ABI in
 LineageOS `android_kernel_google_gs-6.1_google-modules`,

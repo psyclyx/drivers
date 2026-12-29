@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-intel-spi`
+//! The whole stack with no operating system underneath: `halos-intel-spi`
 //! driving the PCH SPI controller model (and the flash behind it) through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-intel-spi-model --example intel_spi_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-intel-spi-model --example intel_spi_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/intel_spi_wasm_demo.wasm
 
 use intel_spi::{Config, Controller, Kind};

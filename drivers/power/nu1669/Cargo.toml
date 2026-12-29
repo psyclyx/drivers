@@ -1,5 +1,5 @@
 [package]
-name = "pure-nu1669"
+name = "halos-nu1669"
 description = "NuVolta NU1669 wireless power receiver and transmitter"
 version.workspace = true
 edition.workspace = true

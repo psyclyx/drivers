@@ -1,4 +1,4 @@
-# pure-qcom-dsp-dma
+# halos-qcom-dsp-dma
 
 Data-buffer mappings for Qualcomm audio and FastRPC clients. Linux
 references include

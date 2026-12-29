@@ -1,12 +1,12 @@
-//! The whole driver with no operating system underneath: `pure-mlx5`'s
+//! The whole driver with no operating system underneath: `halos-mlx5`'s
 //! controller, command queue, firmware pages, event queues and one
 //! Ethernet queue pair driving the ConnectX model's firmware through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively). Bring-up, a page request served while a command waits, a
 //! frame out and back in over loopback, a health syndrome and Linux's
 //! recovery, then teardown with every firmware page returned.
 //!
-//!     cargo build -p pure-mlx5-model --example mlx5_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mlx5-model --example mlx5_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mlx5_wasm_demo.wasm
 
 use hw::{DmaBuffer, PciId, PciKey, Segment};

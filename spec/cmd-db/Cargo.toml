@@ -1,5 +1,5 @@
 [package]
-name = "pure-cmd-db"
+name = "halos-cmd-db"
 description = "Qualcomm RPMh command database"
 version.workspace = true
 edition.workspace = true

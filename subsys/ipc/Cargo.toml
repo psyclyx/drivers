@@ -1,5 +1,5 @@
 [package]
-name = "pure-ipc"
+name = "halos-ipc"
 description = "Nonblocking coprocessor packet and byte-stream endpoints"
 version.workspace = true
 edition.workspace = true

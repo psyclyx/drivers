@@ -16,7 +16,7 @@ publish = false
 
 [dependencies]
 # Everything but the CPU bring-up: the scenarios, their runner, the console,
-# the clock, PCI bring-up through pure-pci, DMA memory.
+# the clock, PCI bring-up through halos-pci, DMA memory.
 scenarios = { package = "qemu-scenarios", path = "../scenarios" }
 
 [features]

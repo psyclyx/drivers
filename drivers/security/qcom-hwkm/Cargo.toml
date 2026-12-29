@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-hwkm"
+name = "halos-qcom-hwkm"
 description = "Qualcomm HWKM transport and wrapped storage key provisioning for ICE"
 version.workspace = true
 edition.workspace = true

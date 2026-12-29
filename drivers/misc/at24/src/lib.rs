@@ -1,4 +1,4 @@
-//! # pure-at24
+//! # halos-at24
 //!
 //! Banked AT24 serial EEPROM over [`i2c::I2c`], including 24C08.
 //!

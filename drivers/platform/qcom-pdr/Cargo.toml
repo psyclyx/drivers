@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pdr"
+name = "halos-qcom-pdr"
 description = "Qualcomm protection-domain discovery and restart notifications"
 version.workspace = true
 edition.workspace = true

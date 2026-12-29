@@ -1,4 +1,4 @@
-# pure-ipa
+# halos-ipa
 
 Qualcomm IPA 4.11 and 5.5 wire formats. The crate has no device or allocator and
 takes no references to live descriptors. All wire words are little-endian.

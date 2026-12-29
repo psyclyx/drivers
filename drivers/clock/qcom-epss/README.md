@@ -1,4 +1,4 @@
-# pure-qcom-epss
+# halos-qcom-epss
 
 ## Scope
 

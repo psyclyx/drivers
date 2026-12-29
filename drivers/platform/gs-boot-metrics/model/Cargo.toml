@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-boot-metrics-model"
-description = "Device model for pure-gs-boot-metrics"
+name = "halos-gs-boot-metrics-model"
+description = "Device model for halos-gs-boot-metrics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_boot_metrics_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-boot-metrics"
+model-of = "halos-gs-boot-metrics"
 
 [dependencies]
 hw.workspace = true

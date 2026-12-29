@@ -1,4 +1,4 @@
-# pure-apr
+# halos-apr
 
 Qualcomm Asynchronous Packet Router v2 wire codec. The caller supplies
 packet storage, channel routing, tokens and outstanding request state.

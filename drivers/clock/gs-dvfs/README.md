@@ -1,4 +1,4 @@
-# pure-gs-dvfs
+# halos-gs-dvfs
 
 ACPM rate requests, policies, margins, fast votes and frequency
 constraints. The firmware protocols follow [acpm_dvfs.c](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/soc/gs/drivers/soc/google/cal-if/acpm_dvfs.c),

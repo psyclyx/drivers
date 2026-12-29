@@ -1,4 +1,4 @@
-//! # pure-qcom-sleep-stats
+//! # halos-qcom-sleep-stats
 //!
 //! Qualcomm subsystem sleep accounting from SMEM. Acquire remote
 //! residency counters around a common timer read, include open sleep

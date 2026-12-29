@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-qmi-thermal-model"
-description = "Device model for pure-qcom-qmi-thermal"
+name = "halos-qcom-qmi-thermal-model"
+description = "Device model for halos-qcom-qmi-thermal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_qmi_thermal_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-qmi-thermal"
+model-of = "halos-qcom-qmi-thermal"
 
 [dependencies]
 hw.workspace = true

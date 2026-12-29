@@ -1,5 +1,5 @@
 [package]
-name = "pure-uart"
+name = "halos-uart"
 description = "8N1 UART ports, line discipline and resumable byte transfers"
 version.workspace = true
 edition.workspace = true

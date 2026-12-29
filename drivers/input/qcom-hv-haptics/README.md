@@ -1,4 +1,4 @@
-# pure-qcom-hv-haptics
+# halos-qcom-hv-haptics
 
 ## Scope
 

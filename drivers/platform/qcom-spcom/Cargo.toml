@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-spcom"
+name = "halos-qcom-spcom"
 description = "Qualcomm Secure Processor message channels, image choice and measurement table"
 version.workspace = true
 edition.workspace = true

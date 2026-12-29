@@ -2,7 +2,7 @@
 //! decisions, a whole Read Byte Data against registers that are a plain
 //! `ArrayMmio` (the status word preset to "done", so the wait returns at
 //! its first poll), the Host Notify poll, and, for scale, transactions
-//! against the controller model in pure-sim.
+//! against the controller model in halos-sim.
 
 #![allow(missing_docs)]
 
@@ -56,7 +56,7 @@ fn bench(c: &mut Criterion) {
         b.iter(|| black_box(probe_take_irq(&irq)));
     });
 
-    // Whole transactions against the model: driver + model + pure-sim's
+    // Whole transactions against the model: driver + model + halos-sim's
     // executor (an upper bound on the driver's share).
     let mut m = I801Model::q35();
     m.bus_mut().attach(Addr::new(0x50), Eeprom::from_fn(|i| i));

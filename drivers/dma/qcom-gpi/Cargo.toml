@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-gpi"
+name = "halos-qcom-gpi"
 description = "Qualcomm GPI paired serial DMA channels, event rings and QUP sequencer commands"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rotator"
+name = "halos-qcom-rotator"
 description = "Qualcomm SDE R3 rotator, downscaler and register DMA queues"
 version.workspace = true
 edition.workspace = true

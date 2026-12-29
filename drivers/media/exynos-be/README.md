@@ -1,4 +1,4 @@
-# pure-exynos-be
+# halos-exynos-be
 
 Samsung RGBP 1.1 Bayer processing, MCFP 10.1 temporal mixing and
 YUVP 1.1 color processing. Use one controller per powered aperture.

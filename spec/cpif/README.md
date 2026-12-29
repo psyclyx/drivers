@@ -1,6 +1,6 @@
 # Samsung CPIF formats
 
-`pure-cpif` describes the shared-memory wire formats used by Samsung
+`halos-cpif` describes the shared-memory wire formats used by Samsung
 modem interface drivers. It depends on `hw` for `ByteSource`, typed
 fields and flag sets. All storage is caller-owned.
 

@@ -1,7 +1,7 @@
 //! Data-path cost with no device behind it: the register
 //! pair is an array, so what remains is the driver's own work: one
 //! `take_irq` (index write, data read, decode), the BCD and hours
-//! decoders, the calendar arithmetic (`pure-rtc`). The benchmark ids keep
+//! decoders, the calendar arithmetic (`halos-rtc`). The benchmark ids keep
 //! Linux's names (`handle_irq` is `cmos_interrupt`, `time64_to_tm` is
 //! `rtc_time64_to_tm`) so the README's numbers stay comparable.
 

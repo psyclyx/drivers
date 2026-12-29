@@ -1,6 +1,6 @@
 [package]
-name = "pure-chre-model"
-description = "Device model for pure-chre"
+name = "halos-chre-model"
+description = "Device model for halos-chre"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "chre_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-chre"
+model-of = "halos-chre"
 
 [dependencies]
 hw.workspace = true

@@ -51,9 +51,9 @@ caller's) · ✗ out of scope (see end).
 | LSI mpt3sas, megaraid_sas F | drivers/scsi | ✓ megaraid_sas (MFI and Fusion: Thunderbolt..Aero, model only; mpt3sas: ✓ SAS2008..SAS3916, model only) | Q (megasas, MFI), M (Fusion, mpt3sas) |
 | smartpqi F | drivers/scsi/smartpqi | ✓ SIS → PQI, admin + operational queues, RAID/AIO paths, BMIC discovery, events, heartbeat, LUN reset (RAID bypass, OFA, resume not done; model only) | M |
 | IPMI (KCS/BT interface) | drivers/char/ipmi | ✓ | Q |
-| NVMe over TCP (host) | drivers/nvme/host/tcp.c | ✓ (pure-nvme-tcp: PDUs + CRC32C digests, ICReq/ICResp, Connect, property bring-up, in-capsule/R2T writes, C2H reads, keep-alive, reconnect policy; NVMe codecs lifted to spec/nvme) | M |
+| NVMe over TCP (host) | drivers/nvme/host/tcp.c | ✓ (halos-nvme-tcp: PDUs + CRC32C digests, ICReq/ICResp, Connect, property bring-up, in-capsule/R2T writes, C2H reads, keep-alive, reconnect policy; NVMe codecs lifted to spec/nvme) | M |
 | Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | ✓ intel-iommu, ✓ smmu-v3, ✓ amd-iommu (IVRS, EFR/PCI cap + errata, DTEs, command buffer + COMPLETION_WAIT, event log, v1 tables all page sizes, enable/disable; no IRQ remapping/v2/PPR) | Q (smmuv3, intel-iommu, amd-iommu in its own x86 run) |
-| AMD/Intel SATA/USB chipset quirks | spread | ✓ (audit table in subsys/pci/README.md "Chipset quirks"; pure-pci: MSI/INTx, D3/D3hot delay, ASPM, retrain, FLR, DMA-alias, ROM-overlap, MRRS rows + AMD/JMicron SATA mode, NVIDIA HDA, AMD DWC3 class fixups; xhci: Intel EHCI→xHCI port switching, ASMedia flow control; ahci: BAR index, port maps, ICH6 combined mode, MCP89 Apple, PCS, RST remap) | Q (existing scenarios) + M |
+| AMD/Intel SATA/USB chipset quirks | spread | ✓ (audit table in subsys/pci/README.md "Chipset quirks"; halos-pci: MSI/INTx, D3/D3hot delay, ASPM, retrain, FLR, DMA-alias, ROM-overlap, MRRS rows + AMD/JMicron SATA mode, NVIDIA HDA, AMD DWC3 class fixups; xhci: Intel EHCI→xHCI port switching, ASMedia flow control; ahci: BAR index, port maps, ICH6 combined mode, MCP89 Apple, PCS, RST remap) | Q (existing scenarios) + M |
 
 ## Tier 3: wireless and firmware-heavy (host side only)
 

@@ -1,5 +1,5 @@
 [package]
-name = "pure-i2c-i801"
+name = "halos-i2c-i801"
 description = "Pure, verified, no_std driver for the Intel ICH/PCH SMBus host controller (Linux drivers/i2c/busses/i2c-i801.c): quick/byte/word/process-call/block/I2C-block transfers in block-buffer and byte-by-byte modes, hardware PEC, host notify, the kill sequence and the PCI id/feature table"
 version.workspace = true
 edition.workspace = true

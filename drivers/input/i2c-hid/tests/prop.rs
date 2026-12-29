@@ -169,7 +169,7 @@ proptest! {
 
     /// The I2C-HID length of every report a generated descriptor defines
     /// is its data, its id and the 2-byte length field; the buffer holds
-    /// the longest. (The descriptor scan itself is `pure-hid`'s, tested
+    /// the longest. (The descriptor scan itself is `halos-hid`'s, tested
     /// there.)
     #[test]
     fn wire_lengths_add_the_length_field(

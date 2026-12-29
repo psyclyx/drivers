@@ -1,4 +1,4 @@
-//! # pure-coresight-tgu
+//! # halos-coresight-tgu
 //!
 //! CoreSight trigger generation unit (TGU).
 //!

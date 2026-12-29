@@ -1,11 +1,11 @@
-//! The whole stack with no operating system underneath: `pure-mhi`
-//! booting the MHI device model in `pure-sim` the way ath11k does (SBL
+//! The whole stack with no operating system underneath: `halos-mhi`
+//! booting the MHI device model in `halos-sim` the way ath11k does (SBL
 //! over BHI, the firmware over BHIe once the device reports SBL), opening
 //! the two IPCR channels and echoing a message through the loopback
 //! firmware; built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-mhi-model --example mhi_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mhi-model --example mhi_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mhi_wasm_demo.wasm
 
 use hw::{DmaBuffer, Segment};

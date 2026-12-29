@@ -1,6 +1,6 @@
 [package]
-name = "pure-soundwire-model"
-description = "Device model for pure-soundwire"
+name = "halos-soundwire-model"
+description = "Device model for halos-soundwire"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "soundwire_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-soundwire"
+model-of = "halos-soundwire"
 
 [dependencies]
 hw.workspace = true

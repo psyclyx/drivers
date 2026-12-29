@@ -1,5 +1,5 @@
 [package]
-name = "pure-rtc-cmos"
+name = "halos-rtc-cmos"
 description = "Pure, verified, no_std MC146818 real-time clock / CMOS driver: the hardware knowledge of Linux drivers/rtc/rtc-cmos.c and rtc-mc146818-lib.c without the kernel"
 version.workspace = true
 edition.workspace = true

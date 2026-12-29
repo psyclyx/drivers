@@ -1,6 +1,6 @@
 [package]
-name = "pure-usb-ncm"
-description = "Pure, verified, no_std CDC-NCM host driver (drivers/net/usb/cdc_ncm.c without the kernel): NTB16/NTB32 framing, parameter negotiation, an allocation-free tx aggregator and a zero-copy rx parser over pure-usb"
+name = "halos-usb-ncm"
+description = "Pure, verified, no_std CDC-NCM host driver (drivers/net/usb/cdc_ncm.c without the kernel): NTB16/NTB32 framing, parameter negotiation, an allocation-free tx aggregator and a zero-copy rx parser over halos-usb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

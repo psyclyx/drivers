@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpmh-rsc"
+name = "halos-qcom-rpmh-rsc"
 description = "Qualcomm resource state coordinator and its trigger command sets"
 version.workspace = true
 edition.workspace = true

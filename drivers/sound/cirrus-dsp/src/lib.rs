@@ -1,4 +1,4 @@
-//! # pure-cirrus-dsp
+//! # halos-cirrus-dsp
 //!
 //! Shared HALO memory and control protocol for Cirrus amplifiers.
 //!

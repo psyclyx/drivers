@@ -14,7 +14,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal_baremetal::{VolatileMmio, X86PortIo};
-use hw::{Mmio, PortIo, Reg};
+use halos::pure::drivers::hw::{Mmio, PortIo, Reg};
 
 pub use crate::board::q35::HPET_BASE;
 const HPET_LEN: usize = 0x400;

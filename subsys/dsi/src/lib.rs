@@ -1,4 +1,4 @@
-//! # pure-dsi
+//! # halos-dsi
 //!
 //! MIPI Display Serial Interface and Display Command Set.
 //!

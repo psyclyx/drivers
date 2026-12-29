@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-pktproc"
+name = "halos-exynos-pktproc"
 description = "Samsung CPIF shared-memory packet queues"
 version.workspace = true
 edition.workspace = true

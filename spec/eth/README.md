@@ -1,4 +1,4 @@
-# pure-eth (`eth`)
+# halos-eth (`eth`)
 
 IEEE 802.3 and Internet-protocol codecs that every NIC driver, NIC model
 and NIC test shares and no one vendor owns. A `spec` crate

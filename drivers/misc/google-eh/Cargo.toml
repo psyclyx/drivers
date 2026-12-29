@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-eh"
+name = "halos-google-eh"
 description = "Google Emerald Hill DMA page compression and decompression"
 version.workspace = true
 edition.workspace = true

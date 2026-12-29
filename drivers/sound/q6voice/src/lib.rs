@@ -1,4 +1,4 @@
-//! # pure-q6voice
+//! # halos-q6voice
 //!
 //! Qualcomm ADSP Common Voice Driver (CVD) client.
 //! Linux sequencing follows `techpack/audio/dsp/q6voice.c` and

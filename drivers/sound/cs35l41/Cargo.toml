@@ -1,5 +1,5 @@
 [package]
-name = "pure-cs35l41"
+name = "halos-cs35l41"
 description = "Cirrus Logic CS35L41 smart amplifier with SPI and HALO speaker protection"
 version.workspace = true
 edition.workspace = true

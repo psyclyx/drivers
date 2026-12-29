@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-refgen"
+name = "halos-qcom-refgen"
 description = "Qualcomm reference voltage generator"
 version.workspace = true
 edition.workspace = true

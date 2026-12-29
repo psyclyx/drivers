@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-tpda-model"
-description = "Device model for pure-coresight-tpda"
+name = "halos-coresight-tpda-model"
+description = "Device model for halos-coresight-tpda"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_tpda_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-tpda"
+model-of = "halos-coresight-tpda"
 
 [dependencies]
 hw.workspace = true

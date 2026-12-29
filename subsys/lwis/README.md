@@ -1,4 +1,4 @@
-# pure-lwis
+# halos-lwis
 
 Event fan-out, transaction triggers and periodic scheduling for the
 Google Lightweight Imaging Subsystem.

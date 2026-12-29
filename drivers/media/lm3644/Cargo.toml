@@ -1,5 +1,5 @@
 [package]
-name = "pure-lm3644"
+name = "halos-lm3644"
 description = "TI LM3644 and LM3644TT dual LED flash and torch driver"
 version.workspace = true
 edition.workspace = true

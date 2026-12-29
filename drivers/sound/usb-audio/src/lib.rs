@@ -1,10 +1,10 @@
-//! # pure-usb-audio
+//! # halos-usb-audio
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux USB
 //! Audio Class host driver (`sound/usb`: `card.c`, `stream.c`,
 //! `format.c`, `clock.c`, and the sizing and synchronisation parts of
 //! `endpoint.c` and `pcm.c`) for Audio Device Class 1.0 and 2.0, over
-//! `pure-usb`'s [`HostController`](usb::HostController).
+//! `halos-usb`'s [`HostController`](usb::HostController).
 //!
 //! It finds an audio function's streaming interfaces and every usable
 //! altsetting (format, channels, rates, endpoint, sync endpoint), walks

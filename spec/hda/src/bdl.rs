@@ -8,8 +8,8 @@
 //! bits are reserved) and holds at most 256 entries (`LVI` is 8 bits).
 //!
 //! How a driver splits its buffer into entries is the driver's: periods
-//! and segments for a PCM stream (`pure-hda`'s `build_bdl`), two halves
-//! for a code-loader stream (`pure-sof`'s `cl_plan`).
+//! and segments for a PCM stream (`halos-hda`'s `build_bdl`), two halves
+//! for a code-loader stream (`halos-sof`'s `cl_plan`).
 
 /// Bytes per entry (`sizeof(struct sof_intel_dsp_bdl)`).
 pub const BDL_ENTRY_SIZE: usize = 16;

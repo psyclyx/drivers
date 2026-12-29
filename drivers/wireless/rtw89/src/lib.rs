@@ -1,4 +1,4 @@
-//! # pure-rtw89
+//! # halos-rtw89
 //!
 //! A pure, verified, `no_std` transport for Realtek's rtw89 PCIe Wi-Fi
 //! parts (RTL8852AE, RTL8852BE, RTL8851BE, RTL8852CE, RTL8922AE): the
@@ -33,7 +33,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over BAR2, [`DmaBuffer`](hw::DmaBuffer) over memory the device can
 //! reach, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for waits and logs and
 //! [`Barrier`](hw::Barrier) for the data path's fences. Every mutable

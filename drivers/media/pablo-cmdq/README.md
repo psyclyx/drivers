@@ -1,4 +1,4 @@
-# pure-pablo-cmdq
+# halos-pablo-cmdq
 
 Samsung Pablo common camera control for IPs with the shared three-word
 command, 16-bit frame ID and queue-zero register layout. The client

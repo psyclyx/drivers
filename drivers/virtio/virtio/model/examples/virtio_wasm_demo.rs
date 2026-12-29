@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-virtio`
-//! driving the virtio model through `pure-sim`, built for `wasm32-wasip1`
+//! The whole stack with no operating system underneath: `halos-virtio`
+//! driving the virtio model through `halos-sim`, built for `wasm32-wasip1`
 //! and run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-virtio-model --example virtio_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-virtio-model --example virtio_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/virtio_wasm_demo.wasm
 //!
 //! A virtio-blk device: discover the capabilities, bring the device up,
@@ -251,7 +251,7 @@ fn net_demo() {
 }
 
 fn main() {
-    println!("pure-virtio on pure-sim (wasm demo)");
+    println!("halos-virtio on halos-sim (wasm demo)");
     blk_demo();
     net_demo();
     println!("ok");

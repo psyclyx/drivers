@@ -1,9 +1,9 @@
-# pure-qcom-cci
+# halos-qcom-cci
 
 A Qualcomm camera control interface driver with two I²C masters and two
 command queues per master. It runs without allocation, unsafe code or
-kernel services. Its only normal dependencies are `pure-hw` and
-`pure-i2c`.
+kernel services. Its only normal dependencies are `halos-hw` and
+`halos-i2c`.
 
 ## Scope
 
@@ -75,7 +75,7 @@ the generic `i2c::I2c` path.
 | Component | Tier | Evidence |
 | --- | --- | --- |
 | Wire arithmetic | T3 | Five properties plus five Kani harnesses for packet lanes, FIFO counts, status masks, timing fields and device delay rounding |
-| Controller and adapter | T2 | Sixteen scenarios over `pure-qcom-cci-model` and `pure-i2c-model`, including concurrent masters, 20 KiB reads, NACK, corrupt counts, dropped commands, timer conflicts, sequencer cancellation, halt and reset timeouts |
+| Controller and adapter | T2 | Sixteen scenarios over `halos-qcom-cci-model` and `halos-i2c-model`, including concurrent masters, 20 KiB reads, NACK, corrupt counts, dropped commands, timer conflicts, sequencer cancellation, halt and reset timeouts |
 | Audit and ownership | T2 | Three tests covering fence and sync audits, removal at every one of 401 accesses, and `Send` control futures |
 
 On x86-64 debug with `ZeroMmio` and `NopHal`, `start` uses 456 B,

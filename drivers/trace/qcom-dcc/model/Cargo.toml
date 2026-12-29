@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-dcc-model"
-description = "Device model for pure-qcom-dcc"
+name = "halos-qcom-dcc-model"
+description = "Device model for halos-qcom-dcc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_dcc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-dcc"
+model-of = "halos-qcom-dcc"
 
 [dependencies]
 hw.workspace = true

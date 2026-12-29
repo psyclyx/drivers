@@ -1,11 +1,11 @@
-# pure-rtc (`rtc`)
+# halos-rtc (`rtc`)
 
 What every real-time-clock driver says about time, as pure functions: the
 proleptic Gregorian calendar of Linux `drivers/rtc/lib.c` and the
 binary-coded decimal of `include/linux/bcd.h`. `no_std`, no dependencies,
 `#![forbid(unsafe_code)]`, no allocation. A `spec` crate (cohesion pass 4
-D1): one external specification, shared by `pure-rtc-cmos` and
-`pure-pl031`, and the BCD of `pure-ipmi`'s Get Device ID firmware
+D1): one external specification, shared by `halos-rtc-cmos` and
+`halos-pl031`, and the BCD of `halos-ipmi`'s Get Device ID firmware
 revision (`DeviceId::firmware_minor`).
 
 ## Scope
@@ -24,8 +24,8 @@ revision (`DeviceId::firmware_minor`).
 Not `struct rtc_time`'s offsets: a register layer that stores Linux's
 `tm_year`/`tm_mon` form (the MC146818's two-digit year) converts at the
 register, where the offset is a hardware fact. Linux's `tm_year >= 70`
-refusal is policy of its RTC core: `pure-rtc-cmos` applies it,
-`pure-pl031`'s ST v2 range starts at year 0.
+refusal is policy of its RTC core: `halos-rtc-cmos` applies it,
+`halos-pl031`'s ST v2 range starts at year 0.
 
 The day arithmetic is Hinnant's closed-form `days_from_civil` /
 `civil_from_days` over `i64` days (Linux uses the equivalent
@@ -42,13 +42,13 @@ Neri–Schneider form over `u32`), so negative years and the whole
 | BCD | T3 | Kani `bcd_roundtrip` (every byte); proptests against a digit model |
 
 Counts: 12 tests (11 unit tests and proptests, 1 doctest); 7 Kani harnesses
-(`scripts/kani.sh -p pure-rtc`, all successful). The harnesses came from
-`pure-pl031` and `pure-rtc-cmos` with the code (their duplicates merged).
+(`scripts/kani.sh -p halos-rtc`, all successful). The harnesses came from
+`halos-pl031` and `halos-rtc-cmos` with the code (their duplicates merged).
 
 ## Performance
 
 Every function is `const fn` and branch-light integer arithmetic. Measured
-before the move (as `pure-pl031`'s `DateTime`, criterion, x86_64):
+before the move (as `halos-pl031`'s `DateTime`, criterion, x86_64):
 `from_secs` 11.5 ns, `to_secs` 4.3 ns.
 
 ## Known gaps

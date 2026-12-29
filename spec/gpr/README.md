@@ -1,4 +1,4 @@
-# pure-gpr
+# halos-gpr
 
 Generic Packet Router wire codec, the envelope of AudioReach messages.
 It replaces APR on the SM8850 (`qcom,gpr` under the ADSP GLINK edge).
@@ -6,7 +6,7 @@ The header is 24 bytes with 32-bit ports. An opcode is a GUID whose upper
 byte gives the message class. The caller owns storage, routing, tokens
 and outstanding requests.
 
-This is a new crate and not a row of [`pure-apr`](../apr): header layout,
+This is a new crate and not a row of [`halos-apr`](../apr): header layout,
 address width, domain numbers and basic opcodes all differ.
 
 Sources: OnePlus SM8850 modules `68e2422e`,
@@ -21,4 +21,4 @@ request. The vendor clients ignore tokens and match by opcode only.
 | --- | --- | --- |
 | Header, packet, reply | T1, T3 | 4 vector tests, 3 property tests, 5 Kani harnesses |
 
-Known gaps: payloads are in [`pure-audioreach`](../audioreach).
+Known gaps: payloads are in [`halos-audioreach`](../audioreach).

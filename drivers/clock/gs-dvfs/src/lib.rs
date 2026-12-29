@@ -1,4 +1,4 @@
-//! # pure-gs-dvfs
+//! # halos-gs-dvfs
 //!
 //! Google Tensor ACPM DVFS, firmware voltage map and shared fast-rate
 //! tables. Linux cal-if/acpm_dvfs.c, fvmap.c and gs-devfreq.c.

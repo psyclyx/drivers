@@ -1,5 +1,5 @@
 [package]
-name = "pure-ath10k"
+name = "halos-ath10k"
 description = "Qualcomm WCN3990 SNOC WLAN copy engines, HTC, HTT and WMI-TLV"
 version.workspace = true
 edition.workspace = true

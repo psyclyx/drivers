@@ -33,7 +33,7 @@ const UHD: Mode = Mode {
     width_mm: 0,
     height_mm: 0,
 };
-/// Words of `pure-qcom-cesta` for a first and for a later frame.
+/// Words of `halos-qcom-cesta` for a first and for a later frame.
 const fn first(client: u8) -> Flush {
     Flush {
         client,

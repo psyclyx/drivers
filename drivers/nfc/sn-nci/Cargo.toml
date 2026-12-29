@@ -1,5 +1,5 @@
 [package]
-name = "pure-sn-nci"
+name = "halos-sn-nci"
 description = "NXP SN-series NFC controller and embedded secure element control over I2C"
 version.workspace = true
 edition.workspace = true

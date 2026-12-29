@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-boot-metrics"
+name = "halos-gs-boot-metrics"
 description = "Google SoC firmware boot, suspend and resume timing SRAM"
 version.workspace = true
 edition.workspace = true

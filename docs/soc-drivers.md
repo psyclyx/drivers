@@ -176,17 +176,17 @@ depend only on the layers described in [the architecture](../ARCHITECTURE.md#lay
 These commands run in the development shell.
 
 ```sh
-cargo test -p pure-qcom-smp2p --test smq --test audit
-cargo test -p pure-qcom-smb5 --test startup --test sdam --test termination
-cargo test -p pure-ra9530 --test alignment
-cargo test -p pure-touch-power --test incell
-cargo test -p pure-google-lwis --test pipeline --test camera
-cargo test -p pure-qcom-tfe --test sensor
-cargo test -p pure-aoc-usb --test integration
-cargo test -p pure-exynos-snapshot --test audit
-cargo test -p pure-ath10k --test wdi --test management --test adrastea
-cargo test -p pure-google-aoc --test control --test recovery
-cargo test -p pure-qcom-cc --test control
+cargo test -p halos-qcom-smp2p --test smq --test audit
+cargo test -p halos-qcom-smb5 --test startup --test sdam --test termination
+cargo test -p halos-ra9530 --test alignment
+cargo test -p halos-touch-power --test incell
+cargo test -p halos-google-lwis --test pipeline --test camera
+cargo test -p halos-qcom-tfe --test sensor
+cargo test -p halos-aoc-usb --test integration
+cargo test -p halos-exynos-snapshot --test audit
+cargo test -p halos-ath10k --test wdi --test management --test adrastea
+cargo test -p halos-google-aoc --test control --test recovery
+cargo test -p halos-qcom-cc --test control
 ```
 
 ## Differences from the reference drivers

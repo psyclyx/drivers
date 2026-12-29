@@ -1,5 +1,5 @@
 [package]
-name = "pure-watchdog"
+name = "halos-watchdog"
 description = "Watchdog refresh and liveness checks"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-dvfs-model"
-description = "Device model for pure-gs-dvfs"
+name = "halos-gs-dvfs-model"
+description = "Device model for halos-gs-dvfs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_dvfs_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-dvfs"
+model-of = "halos-gs-dvfs"
 
 [dependencies]
 hw.workspace = true

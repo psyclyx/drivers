@@ -1,4 +1,4 @@
-# pure-qcom-rpm-regulator
+# halos-qcom-rpm-regulator
 
 ## Scope
 

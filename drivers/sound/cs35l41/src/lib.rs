@@ -1,4 +1,4 @@
-//! # pure-cs35l41
+//! # halos-cs35l41
 //!
 //! Cirrus Logic CS35L41 smart amplifier with SPI control, ASP audio and
 //! optional CSPL speaker protection.

@@ -1,5 +1,5 @@
 [package]
-name = "pure-oplus-sensors"
+name = "halos-oplus-sensors"
 description = "Oplus SSC sensor configuration and shared memory feedback"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-flash"
+name = "halos-qcom-flash"
 description = "Qualcomm PM6150L three-channel MV flash and torch"
 version.workspace = true
 edition.workspace = true

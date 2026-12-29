@@ -1,5 +1,5 @@
 [package]
-name = "pure-binary64"
+name = "halos-binary64"
 description = "Integer conversion of IEEE 754 binary64 fields"
 version.workspace = true
 edition.workspace = true

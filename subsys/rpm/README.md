@@ -1,4 +1,4 @@
-# pure-rpm
+# halos-rpm
 
 Qualcomm RPM resource votes as in `include/soc/qcom/rpm-smd.h`.
 A client supplies already aggregated active and sleep values for one

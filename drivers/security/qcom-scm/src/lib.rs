@@ -1,4 +1,4 @@
-//! # pure-qcom-scm
+//! # halos-qcom-scm
 //!
 //! Secure Channel Manager transport for Qualcomm Arm firmware.
 //!

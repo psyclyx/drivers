@@ -1,6 +1,6 @@
 [package]
-name = "pure-usb-model"
-description = "Software USB bus model for pure-usb: a HostController with root ports, external hubs, HID boot keyboards/mice and Bulk-Only mass-storage devices, with fault injection"
+name = "halos-usb-model"
+description = "Software USB bus model for halos-usb: a HostController with root ports, external hubs, HID boot keyboards/mice and Bulk-Only mass-storage devices, with fault injection"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "usb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-usb"
+model-of = "halos-usb"
 
 [dependencies]
 hw.workspace = true
@@ -25,7 +25,7 @@ usb = { workspace = true, default-features = false }
 usb-audio.workspace = true
 usb-ncm.workspace = true
 usb-uas.workspace = true
-# SCSI opcodes the BOT and UAS devices answer (was `pure_usb::scsi`).
+# SCSI opcodes the BOT and UAS devices answer (was `usb::scsi`).
 scsi.workspace = true
 # The SCSI target behind the Bulk-Only and UAS transports.
 scsi-model.workspace = true

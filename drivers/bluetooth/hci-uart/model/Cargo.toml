@@ -1,6 +1,6 @@
 [package]
-name = "pure-hci-uart-model"
-description = "Device model for pure-hci-uart"
+name = "halos-hci-uart-model"
+description = "Device model for halos-hci-uart"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "hci_uart_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-hci-uart"
+model-of = "halos-hci-uart"
 
 [dependencies]
 hw.workspace = true

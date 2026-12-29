@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-mpt3sas`
-//! driving the MPI 2.5 IOC model through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-mpt3sas`
+//! driving the MPI 2.5 IOC model through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
-//!     cargo build -p pure-mpt3sas-model --example mpt3sas_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mpt3sas-model --example mpt3sas_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mpt3sas_wasm_demo.wasm
 
 use core::time::Duration;

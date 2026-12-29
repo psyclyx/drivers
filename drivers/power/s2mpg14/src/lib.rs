@@ -1,4 +1,4 @@
-//! # pure-s2mpg14
+//! # halos-s2mpg14
 //!
 //! Samsung S2MPG14 and S2MPG15 power management ICs on a banked
 //! bus. The caller supplies one bus per PMIC. Its address selects a

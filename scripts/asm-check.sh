@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assert that the pure-hw abstractions compile to single memory instructions
+# Assert that the halos-hw abstractions compile to single memory instructions
 # on x86_64. Fails if any probe contains more than a handful of instructions
 # or any call.
 set -euo pipefail

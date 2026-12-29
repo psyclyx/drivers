@@ -1,4 +1,4 @@
-//! # pure-cdm
+//! # halos-cdm
 //!
 //! Qualcomm camera command dispatcher instruction words.
 //!

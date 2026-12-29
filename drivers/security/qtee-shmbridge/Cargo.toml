@@ -1,5 +1,5 @@
 [package]
-name = "pure-qtee-shmbridge"
+name = "halos-qtee-shmbridge"
 description = "Qualcomm QTEE shared-memory bridge registry and contiguous communication pool"
 version.workspace = true
 edition.workspace = true

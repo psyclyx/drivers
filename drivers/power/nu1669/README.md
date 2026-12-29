@@ -1,9 +1,9 @@
-# pure-nu1669
+# halos-nu1669
 
 NuVolta NU1669 wireless power receiver. It charges through a regulator or
 a direct path and can transmit to another device. The OnePlus 15 has it on
 I²C at 0x36. This is a new crate because the chip's shared-memory firmware
-protocol has nothing in common with `pure-ra9530`.
+protocol has nothing in common with `halos-ra9530`.
 
 ## Scope
 
@@ -92,6 +92,6 @@ supervise, service, shutdown and program. All are `Send`.
 - The size of the program memory is not in the source. The image length is
   checked for shape only.
 - On the OnePlus 15 the boost supply is controlled through the charger
-  firmware, and `pure-qcom-pmic-glink` does not offer it.
+  firmware, and `halos-qcom-pmic-glink` does not offer it.
 - The authentication with OnePlus transmitters, fast charging strategy and
   coil alignment are policy in `oplus_chg_wls.c` and are left out.

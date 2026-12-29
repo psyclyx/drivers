@@ -1,4 +1,4 @@
-# pure-dsc
+# halos-dsc
 
 VESA DSC 1.1 and 1.2 RGB parameter sets at 8 compressed bits per pixel,
 for 8 bits per component and for 10 with `Profile::Deep`. Computes rate-control delays, slice geometry, chunk size and

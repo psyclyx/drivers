@@ -1,4 +1,4 @@
-# pure-qcom-ipclite
+# halos-qcom-ipclite
 
 Qualcomm IPCLite 1.0: shared memory through which the processors that signal
 fences for each other (SoCCP, GPU, CDSP, vision, camera) exchange 64-bit
@@ -40,7 +40,7 @@ such a feature mask is refused.
    | `Gpu` | `0x04` | | | |
 
    `To::All` is client `0xf000`. The signal number is that of `Signal`.
-   Implement `Bell` with a [`pure-qcom-ipcc`](../qcom-ipcc) doorbell per route.
+   Implement `Bell` with a [`halos-qcom-ipcc`](../qcom-ipcc) doorbell per route.
 3. `start`, before any of the processors is released from reset.
 4. Pass each interrupt to `on_signal`, and after `Event::Messages` call
    `receive` until it returns `None`.
@@ -75,13 +75,13 @@ bell and the ready mark, the order of channel states and ready mark, the index
 check, and each step of `recover`. The fence between reading a message and
 giving its space back did not: the model does not reorder reads.
 
-`cargo run -p pure-qcom-ipclite-model --example qcom_ipclite_wasm_demo`
+`cargo run -p halos-qcom-ipclite-model --example qcom_ipclite_wasm_demo`
 exchanges a message each way and survives a crash.
 
 ## Known gaps
 
 * synx, whose table is in the region (`Controller::region`) and whose messages
-  these are, is a crate of its own: `pure-qcom-synx`.
+  these are, is a crate of its own: `halos-qcom-synx`.
 * That a processor adds one to the status and empties its own halves of the
   queues when it comes back is what `ipclite_recover_v0()` leaves for it to do;
   its firmware is not in the sources.

@@ -1,11 +1,11 @@
-# pure-pci
+# halos-pci
 
 A pure, verified, `no_std` PCI / PCI Express core: what Linux's
 `drivers/pci` knows about finding functions, numbering buses, sizing and
 placing BARs and bridge windows, and running the PCIe port services
 (AER, hotplug, ASPM, DPC, PTM), without the kernel's device model,
 resource tree or port-service framework. Zero dependencies beyond
-`pure-hw`, `#![forbid(unsafe_code)]`, no allocation.
+`halos-hw`, `#![forbid(unsafe_code)]`, no allocation.
 
 ## Scope
 
@@ -120,12 +120,12 @@ private back-off loop to `hw::wait::backoff` in cohesion pass 4 Phase 5).
 Counts: 84 unit tests (16 of them proptests), 58 scenario tests plus the
 random-hierarchy property test (19 of them the chipset quirks in
 `tests/quirks.rs`, wave 9), 27 Kani harnesses (all pass:
-`scripts/kani.sh -p pure-pci`; new in wave 9: `quirk_jmicron_ata()`'s
+`scripts/kani.sh -p halos-pci`; new in wave 9: `quirk_jmicron_ata()`'s
 rewrite keeps firmware's other bits, a DMA alias is always another
 function of the same slot; new in cohesion pass 4: Linux's three
 back-offs look as often as Linux under `hw::wait::Backoff`, the ECAM maps
 resolve every header offset within its own function). Miri
-(`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-pci`): the 81 unit
+(`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-pci`): the 81 unit
 tests are clean, re-run in cohesion pass 4 Phase 5 (659 s), and so are the
 four non-sweep `tests/audit.rs` tests (345 s); the other scenario tests
 and the removal sweeps were clean before the pass and were not re-run
@@ -133,7 +133,7 @@ and the removal sweeps were clean before the pass and were not re-run
 
 QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
 the `virt` machine with a `pcie-root-port` and a `pci-testdev` behind it:
-pure-pci enumerates the real hierarchy keeping the harness's layout and
+halos-pci enumerates the real hierarchy keeping the harness's layout and
 finds every function and BAR the harness placed, reads the link, decodes
 the slot, runs slot commands through QEMU's command-completed handshake,
 enables AER root reporting and ACS, programs MSI-X through the root
@@ -145,11 +145,11 @@ reads zero after, and is reprogrammed).
 The wave 9 audit of Linux's chipset-level quirks against this workspace:
 each Linux fixup that matters to enumeration or to a device driven here,
 where it lives, or why it does not apply. Everything is decided once at
-enumeration (`pure-pci`) or attach (the drivers); nothing changes a
+enumeration (`halos-pci`) or attach (the drivers); nothing changes a
 quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
 `drivers/usb/xhci/tests/pci.rs`, `drivers/storage/ahci/tests/chipset.rs`.
 
-### `drivers/pci/quirks.c` (here, `pure-pci`)
+### `drivers/pci/quirks.c` (here, `halos-pci`)
 
 | Linux | Here |
 |-------|------|
@@ -165,19 +165,19 @@ quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
 | `quirk_disable_aspm_l0s()` (82575/82598 family, RTS525A), `quirk_disable_aspm_l0s_l1()` (ASM1083/1085, Freescale, PA Semi, HiSilicon) | `ASPM_NO_L0S`, `ASPM_NO_L1`: `aspm::read`/`configure` mask that end's `LNKCAP` (`pcie_aspm_remove_cap()`) |
 | `quirk_enable_clear_retrain_link()` (Pericom PI7C9X110/111SL/130) | `CLEAR_RETRAIN_LINK`: `retrain_link` clears `LNKCTL.RL` again |
 | `quirk_dma_func0_alias()` (Ricoh, Glenfly), `quirk_dma_func1_alias()` (Marvell 88SE91xx/92xx SATA, HighPoint, JMB388, Plextor M6E) | `DMA_ALIAS_FN0`/`FN1`: `quirks::dma_alias` / `Function::dma_alias()` for the IOMMU's mapping |
-| `pci_dev_reset_methods[]`: `delay_250ms_after_flr()` (Intel 750/`0a54`, Solidigm `f1ac`), `nvme_disable_and_flr()` (Samsung SM961) | `FLR_DELAY_250MS`: `Device::flr` waits `Timeouts::flr_quirk` more; `NVME_DISABLE_BEFORE_FLR`: flagged, the caller disables the controller with `pure-nvme` before `flr` (pure-pci does not map BARs) |
+| `pci_dev_reset_methods[]`: `delay_250ms_after_flr()` (Intel 750/`0a54`, Solidigm `f1ac`), `nvme_disable_and_flr()` (Samsung SM961) | `FLR_DELAY_250MS`: `Device::flr` waits `Timeouts::flr_quirk` more; `NVME_DISABLE_BEFORE_FLR`: flagged, the caller disables the controller with `halos-nvme` before `flr` (halos-pci does not map BARs) |
 | `rom_bar_overlap_defect()` (I210/I211) | `ROM_BAR_OVERLAP`: `program` writes the disabled ROM BAR anyway |
 | `quirk_brcm_5719_limit_mrrs()` (BCM5719 A0, `0xf4` = `0x05719000`) | `MRRS_2048`: `Device::enable` cuts MRRS above 2048 |
 | `quirk_amd_ide_mode()` (SB600/SB700/SB800/Hudson-2/`7900` SATA in IDE mode) | `header_fixups`: class switched to AHCI through the 0x40 unlock bit before the header is read (class-early fixups still see the IDE class, as in Linux) |
 | `quirk_jmicron_ata()` (JMB360-369 function 0) | `header_fixups` + `jmicron_conf` (Kani-proved): AHCI on fn 0, IDE on fn 1 where there is PATA |
 | `quirk_nvidia_hda()` (GeForce 320M and later) | `header_fixups`: 0x488 bit 25, so the HDA function is found |
 | `quirk_amd_dwc_class()` (AMD NL/VanGogh USB) | `class_override`: recorded as `0x0c03fe` so a DWC3 driver, not xHCI, binds it |
-| `quirk_usb_early_handoff()` (class-final, every USB controller) | the xHCI part is `pure-xhci`'s `bios_handoff`, below; no UHCI/OHCI/EHCI driver here |
+| `quirk_usb_early_handoff()` (class-final, every USB controller) | the xHCI part is `halos-xhci`'s `bios_handoff`, below; no UHCI/OHCI/EHCI driver here |
 | `quirk_fixed_dma_alias()` (Adaptec 3405/3805), `quirk_use_pcie_bridge_dma_alias()`, `quirk_pex_vca_alias()`, `quirk_mic_x200_dma_alias()`, NTB aliases, `quirk_aspeed_pci_bridge_no_alias()` | not landed: no device in this workspace, and the requester-id alias walk through bridges is the IOMMU caller's |
 | ACS: `pci_dev_acs_enabled[]` (`pci_quirk_*_acs`), `pci_dev_specific_enable_acs()`, `pci_fixup_pericom_acs_store_forward()`, IDT ACS SV erratum | not applicable: IOMMU groups are not computed here; `Device::enable_acs` programs the standard capability |
 | `quirk_amd_harvest_no_ats()`, `quirk_intel_e2000_no_ats()`, `quirk_no_ats()` | not applicable: ATS/PRI/PASID are not implemented |
-| `quirk_relaxedordering_disable()` | not applicable: pure-pci never configures Relaxed Ordering (`DEVCTL.RELAX_EN` keeps its value), and Linux's rows are class-keyed on `PCI_CLASS_NOT_DEFINED` |
-| `quirk_no_ext_tags()` | not applicable: pure-pci does not enable Extended Tags |
+| `quirk_relaxedordering_disable()` | not applicable: halos-pci never configures Relaxed Ordering (`DEVCTL.RELAX_EN` keeps its value), and Linux's rows are class-keyed on `PCI_CLASS_NOT_DEFINED` |
+| `quirk_no_ext_tags()` | not applicable: halos-pci does not enable Extended Tags |
 | `aspm_l1_acceptable_latency()` | not applicable: `aspm` does not apply the acceptable-latency check the override relaxes |
 | `dpc_log_size()` | not applicable: `dpc` does not read the RP PIO log (`wire::dpc::rp_pio_log_size` is the caller's, and reports size 0 as `None`) |
 | `fixup_mpss_256()` (Solarflare), `quirk_intel_qat_vf_cap()`, `quirk_cavium_sriov_rnm_link()`, `quirk_nfp6000()`, `quirk_huawei_pcie_sva()`, `quirk_chelsio_*`, `quirk_intel_ntb()`, Switchtec, `quirk_tw686x_class()`, `fixup_ti816x_class()`, `apex_pci_fixup_class()`, `quirk_synopsys_haps()`, `of_pci_make_dev_node()` | not applicable: devices not driven here |
@@ -187,10 +187,10 @@ quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
 | HyperTransport MSI: `quirk_msi_ht_cap()`, `quirk_nvidia_ck804_msi_ht_cap()`, `nv_msi_ht_cap_quirk_*()`, `ht_enable_msi_mapping()`; DMI: `nvenet_msi_disable()` | not landed: the HyperTransport capability is not walked; no DMI |
 | Interrupt routing: `quirk_reroute_to_boot_interrupts_intel()`, `quirk_disable_*_boot_interrupt()`, IOAPIC quirks, `nvbridge_check_legacy_irq_routing()`, `quirk_via_vt8237_bypass_apic_deassert()`, `quirk_e100_interrupt()`, `disable_igfx_irq()` | not applicable: interrupt routing is the platform's |
 | `pci_dev_reset_methods[]`: `reset_intel_82599_sfp_virtfn()`, `reset_ivb_igd()`, `reset_chelsio_generic_dev()`, `reset_hinic_vf_dev()`, `reset_qualcomm_wlan()`/`_modem()` | not landed: device-register resets belong to those drivers (VFs are not enumerated here) |
-| Ricoh `ricoh_mmc_fixup_*()` (hide the proprietary MMC function so SDHCI takes cards) | not landed (gap): only with `CONFIG_MMC_RICOH_MMC`; `pure-sdhci` binds the SDHCI function either way |
+| Ricoh `ricoh_mmc_fixup_*()` (hide the proprietary MMC function so SDHCI takes cards) | not landed (gap): only with `CONFIG_MMC_RICOH_MMC`; `halos-sdhci` binds the SDHCI function either way |
 | Legacy PCI/ISA and LPC: `quirk_natoma()`, `quirk_triton()`, `quirk_passive_release()`, `quirk_isa_dma_hangs()`, `quirk_vialatency()`, `quirk_via_*`, `quirk_amd_ordering()`, `quirk_amd_8131_mmrbc()`, `quirk_mediagx_master()`, `quirk_alimagik()`, `quirk_nopcipci()`, `quirk_nopciamd()`, `quirk_disable_pxb()`, `quirk_cardbus_legacy()`, `quirk_s3_64M()`, `quirk_citrine()`, `quirk_dunord()`, `quirk_cs5536_vsa()`, `quirk_tigerpoint_bm_sts()`, `quirk_ati_exploding_mce()`, `quirk_svwks_csb5ide()`, `quirk_ide_samemode()`, `quirk_tc86c001_ide()`, `fixup_rev1_53c810()`, `quirk_eisa_bridge()`, `quirk_transparent_bridge()`, `quirk_hotplug_bridge()`, `quirk_extend_bar_to_page()`, `quirk_unhide_mch_dev6()`, `quirk_sis_*`, `asus_hides_*`, `quirk_*_acpi()`/`quirk_*_lpc()` (ICH/PIIX ACPI and GPIO I/O claims), `quirk_jmicron_async_suspend()` | not applicable: pre-PCIe chipsets, ISA-era I/O, async suspend; the ICH LPC ACPI/GPIO ranges matter only with `reassign = true`, where the caller's host I/O aperture must exclude them (q35's PMBASE sits below the 0x1000 the scenarios use) |
 
-### `drivers/usb/host/pci-quirks.c` and `xhci-pci.c` (`pure-xhci`)
+### `drivers/usb/host/pci-quirks.c` and `xhci-pci.c` (`halos-xhci`)
 
 | Linux | Here |
 |-------|------|
@@ -205,7 +205,7 @@ quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
 | `usb_disable_xhci_ports()` | not applicable: only when Linux is built without xHCI |
 | `quirk_usb_early_handoff()` skips (Netlogic, Raspberry Pi 4 VL805) | the caller's (the RPi case needs the device tree) |
 
-### `drivers/ata/ahci.c` and `libata-core.c` (`pure-ahci`)
+### `drivers/ata/ahci.c` and `libata-core.c` (`halos-ahci`)
 
 | Linux | Here |
 |-------|------|
@@ -219,11 +219,11 @@ quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
 | `ahci_remap_check()` (Intel RST remapped NVMe → no MSI) | `Controller::detect` → `Detected::no_msi()` |
 | `__ata_dev_quirks[]` with `ATA_QUIRK_NO_NCQ_ON_ATI` / `NO_LPM_ON_ATI_AND_AMD` (`ata_dev_check_adapter()`) | `quirks::dev_quirks`, applied in `ata_dev_configure` against the adapter's vendor |
 | DMI-keyed (`ahci_sb600_enable_64bit`, `ahci_broken_*`, `ahci_gtf_filter_workaround`, `ahci_p5wdh_*`, `acer_sa5_271_workaround`) | not applicable: no DMI; a caller with DMI adjusts `Config` |
-| `ahci_mv_irq_handler`, ThunderX handler, `ahci_avn_hardreset()` | not implemented (`pure-ahci` Known gaps) |
+| `ahci_mv_irq_handler`, ThunderX handler, `ahci_avn_hardreset()` | not implemented (`halos-ahci` Known gaps) |
 
 ## Performance
 
-`cargo bench -p pure-pci` (`benches/datapath.rs`, `NopHal` + `ArrayMmio` +
+`cargo bench -p halos-pci` (`benches/datapath.rs`, `NopHal` + `ArrayMmio` +
 `HostDma`; one run on the authoring machine, before cohesion pass 4: these
 numbers predate the pass and were not re-measured; enumeration now makes
 one more configuration read per function found):
@@ -289,7 +289,7 @@ is in the drivers (`xhci::Controller::bios_handoff`/`init_pci`,
   it from the control context, so the two contexts never race over that
   RW1C bit (Linux sleeps on a wait queue its ISR wakes). A function that
   never leaves Configuration RRS during the scan is skipped (as Linux
-  does), where pure-pci used to abort the scan with a timeout.
+  does), where halos-pci used to abort the scan with a timeout.
 * `wire::hotplug::Slot`'s transitions are pure and take no `hal`, so
   they emit no `Event::Entered`; `SlotState` implements `Staged` for
   callers that report them.

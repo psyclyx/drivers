@@ -1,4 +1,4 @@
-# pure-google-cpm
+# halos-google-cpm
 
 ## Scope
 

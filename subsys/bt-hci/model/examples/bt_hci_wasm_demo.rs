@@ -3,7 +3,7 @@
 //! system.
 //!
 //! ```text
-//! cargo build -p pure-bt-hci-model --example bt_hci_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-bt-hci-model --example bt_hci_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/bt_hci_wasm_demo.wasm
 //! ```
 //!

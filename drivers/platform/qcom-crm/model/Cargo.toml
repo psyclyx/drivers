@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-crm-model"
-description = "Resource manager model for pure-qcom-crm"
+name = "halos-qcom-crm-model"
+description = "Resource manager model for halos-qcom-crm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_crm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-crm"
+model-of = "halos-qcom-crm"
 
 [dependencies]
 hw.workspace = true

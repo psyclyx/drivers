@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-uart8250`
-//! driving the UART model through `pure-sim`, built for `wasm32-wasip1`
+//! The whole stack with no operating system underneath: `halos-uart8250`
+//! driving the UART model through `halos-sim`, built for `wasm32-wasip1`
 //! and run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-uart8250-model --example uart8250_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-uart8250-model --example uart8250_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/uart8250_wasm_demo.wasm
 
 use core::time::Duration;

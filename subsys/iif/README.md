@@ -1,4 +1,4 @@
-# pure-iif
+# halos-iif
 
 Google direct inter-IP fence tables for accelerators, host and camera
 processors. The wire ABI comes from Linux `gcip/iif/include/iif/iif-shared.h`.

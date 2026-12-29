@@ -1,5 +1,5 @@
 [package]
-name = "pure-gpio"
+name = "halos-gpio"
 description = "Polarity, IRQ sense, reset pulses and GPIO key debounce"
 version.workspace = true
 edition.workspace = true

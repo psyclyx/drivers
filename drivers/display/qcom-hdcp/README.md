@@ -1,4 +1,4 @@
-# pure-qcom-hdcp
+# halos-qcom-hdcp
 
 HDCP 2.2 for the DisplayPort output of Qualcomm SoCs, as on the SM8850.
 The trusted application `hdcp2p2` holds the keys, checks the sink and turns
@@ -7,10 +7,10 @@ messages to the sink over the AUX channel. It contains no cryptography and
 no key provisioning.
 
 It is a crate of its own because the programming model differs from
-[`pure-exynos-hdcp`](../exynos-hdcp/). There the driver sequences single
+[`halos-exynos-hdcp`](../exynos-hdcp/). There the driver sequences single
 verification steps of a Trusty service. Here the application decides which
 message comes next. The crate does not extend
-[`pure-qcom-dp`](../qcom-dp/) since it touches no register.
+[`halos-qcom-dp`](../qcom-dp/) since it touches no register.
 
 The crate is model-only. It has not run on a phone.
 
@@ -32,7 +32,7 @@ The device tree of the phone selects the object interface
 Any failure closes the application, as in Linux, and a new attempt begins
 with `start`. The application object comes in through the `Application`
 trait. A test implements it with
-[`pure-qcom-smcinvoke`](../../security/qcom-smcinvoke/).
+[`halos-qcom-smcinvoke`](../../security/qcom-smcinvoke/).
 
 Differences from Linux:
 
@@ -67,7 +67,7 @@ Differences from Linux:
 | T1 | A property test of message lengths |
 | T2 | 14 tests of the message order, stored pairings, repeaters, changed receiver lists, refusals of every method, wrong and short answers, deadlines |
 | T2 | 4 tests of three failures at each of 69 AUX commands, cancellation at every wait, lost replies to a release and random sinks |
-| T2 | 3 tests with real neighbors: the AUX channel of `pure-qcom-dp` with ordering audits and removal at each of 2706 register accesses, and `pure-qcom-smcinvoke` with every argument compared |
+| T2 | 3 tests with real neighbors: the AUX channel of `halos-qcom-dp` with ordering audits and removal at each of 2706 register accesses, and `halos-qcom-smcinvoke` with every argument compared |
 | T3 | 4 Kani harnesses: identifiers, windows, lengths, no overlap |
 
 A `Send` test covers all futures. Sizes in bytes

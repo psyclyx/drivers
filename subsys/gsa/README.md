@@ -1,4 +1,4 @@
-# pure-gsa
+# halos-gsa
 
 Shared firmware ownership and hardware-manager protocol for Google GSA.
 The security mailbox and the Trusty service use different transports.

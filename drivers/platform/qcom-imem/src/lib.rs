@@ -1,4 +1,4 @@
-//! # pure-qcom-imem
+//! # halos-qcom-imem
 //!
 //! Words in the internal memory of Qualcomm processors through which the
 //! kernel, the boot code, the modem and debug tools leave each other notes.

@@ -3,7 +3,7 @@
 //! The client makes no register access of its own: every byte it moves
 //! goes through the adapter. So the register block audited (and taken
 //! away) is the one a real system has under it: a DesignWare controller
-//! (`pure-i2c-designware` over its model, whose bus hosts the I2C-HID
+//! (`halos-i2c-designware` over its model, whose bus hosts the I2C-HID
 //! model), as in `tests/designware.rs`.
 //!
 //! * Fences and syncs: controller attach and init, then the client's

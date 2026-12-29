@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-i8042`
-//! driving the i8042 model through `pure-sim`, built for `wasm32-wasip1`
+//! The whole stack with no operating system underneath: `halos-i8042`
+//! driving the i8042 model through `halos-sim`, built for `wasm32-wasip1`
 //! and run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-i8042-model --example i8042_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-i8042-model --example i8042_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i8042_wasm_demo.wasm
 
 use i8042::atkbd::{KbdEvent, Keyboard, Leds};

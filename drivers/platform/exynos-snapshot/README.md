@@ -1,4 +1,4 @@
-# pure-exynos-snapshot
+# halos-exynos-snapshot
 
 Exynos / Google GS debug snapshot (DSS) interface for the ARM64 firmware
 layout with nine CPU slots. This driver handles retained RAM, the early

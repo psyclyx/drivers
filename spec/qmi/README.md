@@ -1,4 +1,4 @@
-# pure-qmi
+# halos-qmi
 
 QMI service datagrams carried by QRTR. The
 [QMI header](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/include/linux/soc/qcom/qmi.h),
@@ -214,7 +214,7 @@ MAP multiplexers. `dpm` opens named and hardware-backed ports and closes
 the client session. `wda` negotiates the data format, tests loopback and
 exchanges Ethernet settings and power-save commands. `dfc` binds to a
 port, subscribes to updates, queries grants and receives bearer flow and
-link reports. The in-band MAP commands live in `pure-qmap`.
+link reports. The in-band MAP commands live in `halos-qmap`.
 
 These layouts follow the [Data Port Mapper](https://github.com/linux-mobile-broadband/libqmi/blob/1cad48593c8335b9b18992f97bf5320b110a112a/data/qmi-service-dpm.json)
 and [Wireless Data Administrative schema](https://github.com/linux-mobile-broadband/libqmi/blob/1cad48593c8335b9b18992f97bf5320b110a112a/data/qmi-service-wda.json)

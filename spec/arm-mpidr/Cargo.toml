@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-mpidr"
+name = "halos-arm-mpidr"
 description = "Arm affinity fields shared by CPU and interrupt controllers"
 version.workspace = true
 edition.workspace = true

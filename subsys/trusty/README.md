@@ -1,4 +1,4 @@
-# pure-trusty
+# halos-trusty
 
 Trusty service requests and shared-memory handles for the
 [SMC transport](../../drivers/security/trusty-smc/),

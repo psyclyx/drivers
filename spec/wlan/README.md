@@ -1,4 +1,4 @@
-# pure-wlan
+# halos-wlan
 
 Shared IEEE 802.11 byte codecs and channel arithmetic. The crate is
 `no_std` and allocation-free. It depends on `hw` for `ByteSource`.

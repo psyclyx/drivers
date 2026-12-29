@@ -1,4 +1,4 @@
-# pure-qcom-qce
+# halos-qcom-qce
 
 Qualcomm QCE v5.3 to 6.x engines, following
 [qce50.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/crypto/msm/qce50.c),
@@ -27,7 +27,7 @@ the clocks and data path before register access. A source shared with
 the core or bus can use the same clock ID. Keep this vote through
 cancelled or delayed DMA completion until the pair is quiescent.
 
-Use [pure-qcom-bam](../../dma/qcom-bam) or an equivalent paired
+Use [halos-qcom-bam](../../dma/qcom-bam) or an equivalent paired
 `dma::bam::Engine`. Select consumer 2n, producer 2n+1, and lock group n.
 Reserve a private workspace sized with `wire::workspace` and descriptor
 scratch from `Job::requirements`. Each submission accepts a synchronized

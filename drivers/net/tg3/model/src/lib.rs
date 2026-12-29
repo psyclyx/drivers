@@ -1,10 +1,10 @@
-//! # pure-tg3-model
+//! # halos-tg3-model
 //!
 //! A software Broadcom Tigon3 (the variants of [`Chip`]: among them a BCM5720 (`14e4:165f`, `ASIC_REV_5720`, revision
 //! from `TG3PCI_GEN2_PRODID_ASICREV`), BCM5761 (`14e4:1681`, revision from
 //! `TG3PCI_PRODID_ASICREV`, the legacy APE lock registers) and BCM5751
 //! (`14e4:1677`, `ASIC_REV_5750`, revision in `MISC_HOST_CTRL`))
-//! implementing [`sim::Device`], for exercising `pure-tg3` against
+//! implementing [`sim::Device`], for exercising `halos-tg3` against
 //! something that behaves like the silicon. QEMU emulates no Tigon3.
 //!
 //! What it does, from `tg3.h`'s register descriptions and the protocol

@@ -1,9 +1,9 @@
-# pure-rtw88 (`rtw88`)
+# halos-rtw88 (`rtw88`)
 
 A pure, verified, `no_std`, `forbid(unsafe_code)` transport for Realtek's
 rtw88 PCIe Wi-Fi parts: the hardware knowledge of Linux
 `drivers/net/wireless/realtek/rtw88` without the kernel. Model:
-`pure-rtw88-model` (`model/`).
+`halos-rtw88-model` (`model/`).
 
 ## Scope
 
@@ -148,7 +148,7 @@ never raises the mask); a buffer the descriptors cannot reach is
 
 Counts: 36 unit tests (incl. 15 proptests), 37 integration tests, 1 model
 test, 17 Kani harnesses (`scripts/kani.sh -p rtw88`, all verified). Miri:
-`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-rtw88
+`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-rtw88
 --lib --test bringup --test datapath --test control --test faults`: the
 unit tests pass (36); the scenario tests are slow under Miri and were
 not run to completion (the first three bring-up tests passed).

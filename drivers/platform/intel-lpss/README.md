@@ -1,4 +1,4 @@
-# pure-intel-lpss
+# halos-intel-lpss
 
 A pure, verified, `no_std` driver for the Intel Low Power Subsystem
 (LPSS) glue: the private register block wrapped around every LPSS I2C,
@@ -7,11 +7,11 @@ SoCs. The hardware knowledge of Linux `drivers/mfd/intel-lpss.c`,
 `intel-lpss-pci.c` and `intel-lpss-acpi.c`, without the kernel: no MFD
 core, no common clock framework, no PM QoS, no debugfs.
 `#![no_std]`, `#![forbid(unsafe_code)]`, no allocation, no locks, no
-dependency beyond `pure-hw`.
+dependency beyond `halos-hw`.
 
 > **Model-only.** QEMU emulates no LPSS function, so there is no
 > `boot-qemu` scenario. Everything here is verified against
-> `pure-intel-lpss-model`, composed in tests with the DesignWare I2C
+> `halos-intel-lpss-model`, composed in tests with the DesignWare I2C
 > model; nothing has run on silicon.
 
 ## Scope
@@ -75,8 +75,8 @@ bytes) is the caller's between `suspend` and `resume`.
 
 ## Composition with the host controller drivers
 
-Driver → driver edges are not allowed, so `pure-intel-lpss` does not
-depend on `pure-i2c-designware` (or `pure-uart8250`), nor they on it. The
+Driver → driver edges are not allowed, so `halos-intel-lpss` does not
+depend on `halos-i2c-designware` (or `halos-uart8250`), nor they on it. The
 caller composes them:
 
 ```text
@@ -96,8 +96,8 @@ match lpss.cells().function {
 }
 ```
 
-`tests/compose.rs` does exactly this with `pure-i2c-designware` and its
-model behind `pure-intel-lpss-model` (both dev-dependencies only): the
+`tests/compose.rs` does exactly this with `halos-i2c-designware` and its
+model behind `halos-intel-lpss-model` (both dev-dependencies only): the
 DesignWare attach fails while the block holds the function in reset
 (`COMP_TYPE` reads 0), succeeds after `init`, reads an EEPROM, and works
 again after a suspend/resume and `i2c_dw_init`. A second test composes
@@ -108,7 +108,7 @@ crate gives become the DesignWare platform configuration Linux computes
 `i2c-designware-pcidrv` id.
 
 The split follows Linux's: this crate is `intel-lpss-pci` + `intel-lpss`
-(the id table, reset, remap, clock, LTR); `pure-i2c-designware` is
+(the id table, reset, remap, clock, LTR); `halos-i2c-designware` is
 `i2c-designware-platdrv` for the function and knows nothing about LPSS.
 It takes the clock and properties as plain `Config` (`for_platform`),
 so the id table and the reset/remap live only here.
@@ -124,7 +124,7 @@ T0 (forbid unsafe, pedantic clippy clean, `wasm32-unknown-unknown` and
 | `wire::clock::set_rate`, `Divider` | T3 | Kani `divider_fields` (M and N round-trip, gate bits kept); proptest `divider_limits` (fields, never faster than the input, pass-through at or above it, within 0.1 % of the rate times the prescale); unit tests (115200 baud from 120 MHz exactly, the 1 kHz prescale) |
 | `wire::ltr` | T3 | Kani `ltr_encoding` (every register value and tolerance: only REQ/SCALE/VALUE touched, the reported tolerance never above the asked one and within a unit of it); proptest `ltr_round_trip` |
 | `wire::Function` | T3 | Kani `function_types` |
-| `quirks` | T1 | table lookups, 393 PCI rows with no duplicate, quirk rows by subsystem, ACPI rows; the 190 I2C rows composed into `pure-i2c-designware`'s platform `Config` (`tests/compose.rs`) |
+| `quirks` | T1 | table lookups, 393 PCI rows with no duplicate, quirk rows by subsystem, ACPI rows; the 190 I2C rows composed into `halos-i2c-designware`'s platform `Config` (`tests/compose.rs`) |
 | `ctrl` | T2 | scenario and audit tests against the model (below) |
 | whole stack | T2 | `intel_lpss_wasm_demo` (LPSS + DesignWare + EEPROM) builds for `wasm32-wasip1` and runs under wasmtime |
 
@@ -141,14 +141,14 @@ clock set/enable/read for I2C (7 accesses), UART and SPI: always `Gone` or
 the clean result with no lost read), `send` 1. Model unit tests: 1.
 **25 tests** in all.
 
-* Kani: `scripts/kani.sh -p pure-intel-lpss` → **7 harnesses, 7 verified,
+* Kani: `scripts/kani.sh -p halos-intel-lpss` → **7 harnesses, 7 verified,
   0 failures**.
 * The sweep shaped `init`: the LTR cache read reports `Gone` when either
   register reads all ones (the reserved bits read zero on a present
   function), so an I2C bring-up, which reads nothing after it, cannot end
   `Ok` with a lost read.
 
-### The model (`pure-intel-lpss-model`)
+### The model (`halos-intel-lpss-model`)
 
 BAR 0 of an LPSS function, generic over the host controller model behind
 it (`LpssModel<F: sim::Device>`, `sim::FlatRegs` by default): the host

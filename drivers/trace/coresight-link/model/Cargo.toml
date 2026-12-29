@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-link-model"
-description = "Device model for pure-coresight-link"
+name = "halos-coresight-link-model"
+description = "Device model for halos-coresight-link"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_link_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-link"
+model-of = "halos-coresight-link"
 
 [dependencies]
 hw.workspace = true

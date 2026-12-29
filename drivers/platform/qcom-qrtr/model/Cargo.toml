@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-qrtr-model"
-description = "Device model for pure-qcom-qrtr"
+name = "halos-qcom-qrtr-model"
+description = "Device model for halos-qcom-qrtr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_qrtr_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-qrtr"
+model-of = "halos-qcom-qrtr"
 
 [dependencies]
 hw.workspace = true

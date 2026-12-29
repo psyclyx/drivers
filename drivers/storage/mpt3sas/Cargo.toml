@@ -1,5 +1,5 @@
 [package]
-name = "pure-mpt3sas"
+name = "halos-mpt3sas"
 description = "Pure, verified, no_std LSI/Broadcom MPT Fusion SAS 2.0/3.0 (mpt3sas: SAS2008 through SAS38xx) driver: the hardware knowledge of Linux drivers/scsi/mpt3sas without the kernel"
 version.workspace = true
 edition.workspace = true

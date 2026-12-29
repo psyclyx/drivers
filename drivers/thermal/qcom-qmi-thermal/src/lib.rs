@@ -1,4 +1,4 @@
-//! # pure-qcom-qmi-thermal
+//! # halos-qcom-qmi-thermal
 //!
 //! Temperature and mitigation services on Qualcomm remote processors.
 //! The driver enumerates sensors and cooling devices, reads temperatures,

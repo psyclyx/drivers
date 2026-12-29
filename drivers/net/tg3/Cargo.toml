@@ -1,5 +1,5 @@
 [package]
-name = "pure-tg3"
+name = "halos-tg3"
 description = "Pure, verified, no_std Broadcom Tigon3 (BCM57xx: 5705/5750/5755/5761/5784/5717/5719/5720/57765/5762) Ethernet driver: the hardware knowledge of Linux drivers/net/ethernet/broadcom/tg3.c without the kernel"
 version.workspace = true
 edition.workspace = true

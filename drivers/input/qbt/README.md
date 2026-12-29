@@ -1,4 +1,4 @@
-# pure-qbt
+# halos-qbt
 
 Qualcomm QBT sideband fingerprint signals and touch events. The reference
 is the kernel's [QFS4008 QBT handler](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/tree/25a95e4a29816368c4877c42d7c6865a75236164/fingerprint/qcom/qfs4008)

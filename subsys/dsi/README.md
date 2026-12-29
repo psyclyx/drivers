@@ -1,4 +1,4 @@
-# pure-dsi
+# halos-dsi
 
 MIPI DSI link timings, DCS and generic message construction, packet
 headers, checksum and response handling. Based on Linux
@@ -36,7 +36,7 @@ lane permutations, variable refresh and display bandwidth. Five T3 Kani
 harnesses check channel encoding, porch adjustment, lane masks,
 window coordinates and
 single-bit response rejection. T2 uses
-`pure-dsi-model` for DCS state, maximum return sizes, malformed requests
+`halos-dsi-model` for DCS state, maximum return sizes, malformed requests
 and injected failures. Read and write Send futures over the ideal host
 are 56 bytes each on debug x86-64. A timed transfer is 336 bytes.
 The WASI example reads brightness

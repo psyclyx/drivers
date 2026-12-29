@@ -1,5 +1,5 @@
-//! The whole stack with no operating system underneath: `pure-thunderbolt`
-//! bringing up the model USB4 host in `pure-sim`, finding a chain of two
+//! The whole stack with no operating system underneath: `halos-thunderbolt`
+//! bringing up the model USB4 host in `halos-sim`, finding a chain of two
 //! docks and a Thunderbolt 3 device behind it by their plug events
 //! (bonding the Thunderbolt 3 link, starting its TMU, telling its link
 //! controller), tunnelling USB3 and (on approval) PCIe, a DisplayPort
@@ -8,7 +8,7 @@
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-thunderbolt-model --example thunderbolt_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-thunderbolt-model --example thunderbolt_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/thunderbolt_wasm_demo.wasm
 
 use hw::PciKey;

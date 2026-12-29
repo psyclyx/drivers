@@ -1,4 +1,4 @@
-# pure-soundwire
+# halos-soundwire
 
 ## Scope and Linux sources
 

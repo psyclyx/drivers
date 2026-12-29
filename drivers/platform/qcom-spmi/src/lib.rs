@@ -1,4 +1,4 @@
-//! # pure-qcom-spmi
+//! # halos-qcom-spmi
 //!
 //! Qualcomm PMIC arbiter v5 (Holi), v7 and v8 (canoe).
 //!

@@ -1,4 +1,4 @@
-# pure-coresight-trbe
+# halos-coresight-trbe
 
 Arm Trace Buffer Extension sink for the local ETE source. One controller
 owns one pinned virtual mapping and the right to use a CPU's buffer

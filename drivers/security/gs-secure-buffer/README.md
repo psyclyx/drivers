@@ -1,4 +1,4 @@
-# pure-gs-secure-buffer
+# halos-gs-secure-buffer
 
 ## Scope and Linux files
 

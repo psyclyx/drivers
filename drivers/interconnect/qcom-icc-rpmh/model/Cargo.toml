@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-icc-rpmh-model"
-description = "Command database and QoS windows for pure-qcom-icc-rpmh"
+name = "halos-qcom-icc-rpmh-model"
+description = "Command database and QoS windows for halos-qcom-icc-rpmh"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_icc_rpmh_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-icc-rpmh"
+model-of = "halos-qcom-icc-rpmh"
 
 [dependencies]
 rpmh-model.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-scsi"
+name = "halos-scsi"
 description = "Pure, verified, no_std SCSI command and response codecs (the subset USB mass storage, AHCI ATAPI and RAID HBAs need), from Linux include/scsi and drivers/scsi/scsi_common.c"
 version.workspace = true
 edition.workspace = true

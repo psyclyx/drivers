@@ -1,5 +1,5 @@
 [package]
-name = "pure-lwis"
+name = "halos-lwis"
 description = "Lightweight Imaging Subsystem event fan-out and transaction scheduling"
 version.workspace = true
 edition.workspace = true

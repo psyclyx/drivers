@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-aoss"
+name = "halos-qcom-aoss"
 description = "Qualcomm AOSS mailbox and its debug clock"
 version.workspace = true
 edition.workspace = true

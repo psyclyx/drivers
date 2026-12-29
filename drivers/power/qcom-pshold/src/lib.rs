@@ -1,4 +1,4 @@
-//! # pure-qcom-pshold
+//! # halos-qcom-pshold
 //!
 //! Qualcomm PS_HOLD, retained IMEM restart codes and Gen2/Gen3 PON reset routes.
 //!

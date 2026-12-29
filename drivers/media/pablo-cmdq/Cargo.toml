@@ -1,5 +1,5 @@
 [package]
-name = "pure-pablo-cmdq"
+name = "halos-pablo-cmdq"
 description = "Samsung Pablo common camera command queue, C-loader and frame ownership"
 version.workspace = true
 edition.workspace = true

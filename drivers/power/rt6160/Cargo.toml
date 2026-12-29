@@ -1,5 +1,5 @@
 [package]
-name = "pure-rt6160"
+name = "halos-rt6160"
 description = "Richtek RT6160 buck-boost regulator with two programmable voltage selectors"
 version.workspace = true
 edition.workspace = true

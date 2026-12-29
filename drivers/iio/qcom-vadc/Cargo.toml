@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-vadc"
+name = "halos-qcom-vadc"
 description = "Qualcomm SPMI ADC5, ADC7 and ADC5 Gen3/Gen4 voltage, temperature and threshold monitoring"
 version.workspace = true
 edition.workspace = true

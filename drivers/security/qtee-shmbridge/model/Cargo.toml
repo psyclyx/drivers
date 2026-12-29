@@ -1,6 +1,6 @@
 [package]
-name = "pure-qtee-shmbridge-model"
-description = "Device model for pure-qtee-shmbridge"
+name = "halos-qtee-shmbridge-model"
+description = "Device model for halos-qtee-shmbridge"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qtee_shmbridge_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qtee-shmbridge"
+model-of = "halos-qtee-shmbridge"
 
 [dependencies]
 hw.workspace = true

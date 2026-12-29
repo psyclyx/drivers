@@ -16,10 +16,10 @@ publish = false
 
 [dependencies]
 # Everything but the CPU bring-up: the scenarios, their runner, the console,
-# the TSC clock, PCI bring-up through pure-pci, DMA memory.
+# the TSC clock, PCI bring-up through halos-pci, DMA memory.
 scenarios = { package = "qemu-scenarios", path = "../scenarios" }
 # The boot path's own port I/O (PIC mask, isa-debug-exit).
-hw = { package = "pure-hw", path = "../../base/hw" }
+halos = { path = "../../halos" }
 hal-baremetal = { path = "../hal-baremetal" }
 
 [features]

@@ -3,7 +3,7 @@
 //! `usb_stor_Bulk_reset`, `interpret_urb_result`; `usb.c`
 //! `get_transport`/`get_pipes`).
 //!
-//! The transport carries a caller's SCSI CDB (built with `pure-scsi`,
+//! The transport carries a caller's SCSI CDB (built with `halos-scsi`,
 //! [`BulkOnly::execute`]) and data segment; it knows
 //! nothing about SCSI beyond the two heuristics Linux keys on opcodes
 //! (INQUIRY and READ CAPACITY residues). The CBW and CSW go through the
@@ -221,7 +221,7 @@ impl BulkOnly {
         Ok(self.max_lun)
     }
 
-    /// [`command`](Self::command) for a `pure-scsi` [`Command`]: the CDB,
+    /// [`command`](Self::command) for a `halos-scsi` [`Command`]: the CDB,
     /// direction and length come from `cmd`, the data stage is
     /// `cmd.data_len` bytes at `data` (ignored when the command has no data
     /// stage). What `usb_stor_transparent_scsi_command` hands the transport.

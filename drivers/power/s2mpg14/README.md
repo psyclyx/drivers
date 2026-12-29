@@ -1,4 +1,4 @@
-# pure-s2mpg14
+# halos-s2mpg14
 
 Samsung S2MPG14 main and S2MPG15 secondary PMICs. Bind one banked
 I²C bus per chip. The ACPM integration test exercises both devices

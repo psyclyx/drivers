@@ -1,4 +1,4 @@
-//! # pure-lm3644
+//! # halos-lm3644
 //!
 //! Dual flash LED driver for TI LM3644 and LM3644TT on an I²C bus.
 //! Register source [TI SNVSA52E sections 8.3–8.6](https://www.ti.com/lit/ds/symlink/lm3644.pdf).

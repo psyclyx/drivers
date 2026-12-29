@@ -1,5 +1,5 @@
 [package]
-name = "pure-eth"
+name = "halos-eth"
 description = "Pure, verified, no_std IEEE 802.3 codecs every NIC driver shares: MAC addresses, the Ethernet CRC, link speed/duplex, pause resolution (Annex 28B), clause-22/45 MII registers, Ethernet/VLAN/ARP/IPv4/UDP/TCP framing and checksums, and the Toeplitz RSS hash"
 version.workspace = true
 edition.workspace = true

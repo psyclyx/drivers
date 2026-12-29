@@ -1,4 +1,4 @@
-//! # pure-exynos-csiphy
+//! # halos-exynos-csiphy
 //!
 //! Exynos camera receiver isolation, SYSREG reset, D-PHY and C-PHY.
 //!

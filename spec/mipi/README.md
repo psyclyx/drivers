@@ -1,4 +1,4 @@
-# pure-mipi
+# halos-mipi
 
 MIPI packet integrity arithmetic shared by CSI-2 and DSI. This crate
 owns no registers, lane state, clocks or DMA buffers.

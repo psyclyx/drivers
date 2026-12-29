@@ -2,7 +2,7 @@
 //! doorbell-handshake messages (IOC Facts, Port Facts), the SCSI IO and
 //! task management messages, scatter gather list layout, configuration
 //! pages and events. What MegaRAID Fusion shares (descriptors, IOC Init,
-//! element formats, the SCSI IO header) is `pure-mpi2`. Nothing here touches a
+//! element formats, the SCSI IO header) is `halos-mpi2`. Nothing here touches a
 //! register or waits; a reader of a capture or a fuzzer uses it alone.
 //!
 //! Every multi-byte field is little-endian, as the IOC sees it.

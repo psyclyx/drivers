@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ipclite-model"
-description = "Device model for pure-qcom-ipclite"
+name = "halos-qcom-ipclite-model"
+description = "Device model for halos-qcom-ipclite"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ipclite_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ipclite"
+model-of = "halos-qcom-ipclite"
 
 [dependencies]
 hw.workspace = true

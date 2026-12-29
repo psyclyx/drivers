@@ -1,5 +1,5 @@
 [package]
-name = "pure-fixed-regulator"
+name = "halos-fixed-regulator"
 description = "Fixed-voltage supplies with GPIO enable timing and shared votes"
 version.workspace = true
 edition.workspace = true

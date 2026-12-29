@@ -1,7 +1,7 @@
-# pure-rt6160
+# halos-rt6160
 
 Richtek RT6160 buck-boost regulator driver for an I²C adapter. It uses
-`pure-regulator` voltage arithmetic and `pure-gpio` for optional digital
+`halos-regulator` voltage arithmetic and `halos-gpio` for optional digital
 enable and VSEL controls.
 
 ## Scope

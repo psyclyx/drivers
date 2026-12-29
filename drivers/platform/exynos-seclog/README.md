@@ -1,4 +1,4 @@
-# pure-exynos-seclog
+# halos-exynos-seclog
 
 ## Scope and Linux files
 

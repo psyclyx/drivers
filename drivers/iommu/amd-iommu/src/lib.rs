@@ -1,4 +1,4 @@
-//! # pure-amd-iommu
+//! # halos-amd-iommu
 //!
 //! A pure, verified, `no_std` driver for AMD I/O Virtualization Technology
 //! (AMD-Vi) IOMMUs: the hardware knowledge of Linux `drivers/iommu/amd/`

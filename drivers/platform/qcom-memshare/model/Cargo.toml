@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-memshare-model"
-description = "Device model for pure-qcom-memshare"
+name = "halos-qcom-memshare-model"
+description = "Device model for halos-qcom-memshare"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_memshare_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-memshare"
+model-of = "halos-qcom-memshare"
 
 [dependencies]
 hw.workspace = true

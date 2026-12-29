@@ -1,4 +1,4 @@
-# pure-gcip
+# halos-gcip
 
 Wire formats and checked address arithmetic for the Google Common IP
 accelerator firmware interface. The library uses no allocator and performs

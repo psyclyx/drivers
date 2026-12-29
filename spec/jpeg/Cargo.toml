@@ -1,5 +1,5 @@
 [package]
-name = "pure-jpeg"
+name = "halos-jpeg"
 description = "Baseline JPEG frames, Huffman coding, markers and quantization tables"
 version.workspace = true
 edition.workspace = true

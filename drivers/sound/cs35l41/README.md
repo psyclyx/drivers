@@ -1,4 +1,4 @@
-# pure-cs35l41
+# halos-cs35l41
 
 ## Scope and Linux sources
 

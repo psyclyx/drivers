@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pcie"
+name = "halos-qcom-pcie"
 description = "Qualcomm SM8850 PCIe root complex, PHY sequence, state manager, ECAM and link power"
 version.workspace = true
 edition.workspace = true

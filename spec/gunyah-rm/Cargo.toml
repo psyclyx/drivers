@@ -1,5 +1,5 @@
 [package]
-name = "pure-gunyah-rm"
+name = "halos-gunyah-rm"
 description = "Messages of the Gunyah resource manager and of mem-buf"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-ath11k
+# halos-ath11k
 
 A pure, verified, `no_std` host transport for Qualcomm 802.11ax/be PCIe
 chips: the bus half of Linux `drivers/net/wireless/ath/ath11k` (QCA6390,
@@ -9,7 +9,7 @@ chip) as a revision of WCN7850 booted the way Qualcomm's `cnss2` boots it. No al
 
 It takes a chip from PCIe attach to "WMI ready": SoC identification, the
 BAR register window, the PCIe software reset, the firmware download and
-boot over MHI (`pure-mhi`: BHI SBL, BHIe image, mission mode), the QRTR/QMI
+boot over MHI (`halos-mhi`: BHI SBL, BHIe image, mission mode), the QRTR/QMI
 firmware boot Linux runs before the firmware works (host capabilities,
 the firmware's memory from a caller pool with Linux's "delayed" fallback,
 board data picked from `board-2.bin` down Linux's board-name ladder, the

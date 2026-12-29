@@ -1,6 +1,6 @@
 [package]
-name = "pure-bq25600-model"
-description = "Device model for pure-bq25600"
+name = "halos-bq25600-model"
+description = "Device model for halos-bq25600"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "bq25600_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-bq25600"
+model-of = "halos-bq25600"
 
 [dependencies]
 bq25600.workspace = true

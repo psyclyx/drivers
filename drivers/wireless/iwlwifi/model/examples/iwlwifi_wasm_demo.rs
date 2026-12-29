@@ -1,12 +1,12 @@
-//! The whole stack with no operating system underneath: `pure-iwlwifi`
-//! bringing up the model of an AX210 in `pure-sim` from a synthetic
+//! The whole stack with no operating system underneath: `halos-iwlwifi`
+//! bringing up the model of an AX210 in `halos-sim` from a synthetic
 //! firmware file (context info v2, IML, alive), echoing a host command,
 //! allocating a TX queue, sending a frame the firmware echoes back, then
 //! making the firmware assert and decoding its error tables, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-iwlwifi-model --example iwlwifi_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-iwlwifi-model --example iwlwifi_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/iwlwifi_wasm_demo.wasm
 
 use hw::{DmaBuffer, Instant, PciKey, Segment};

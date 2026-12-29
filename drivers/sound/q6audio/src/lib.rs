@@ -1,4 +1,4 @@
-//! # pure-q6audio
+//! # halos-q6audio
 //!
 //! Qualcomm QDSP6 audio services over APR. Linux counterparts live in
 //! techpack/audio/dsp/{q6core,q6afe,q6adm,q6asm}.c.

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-vidc-model"
-description = "Device model for pure-qcom-vidc"
+name = "halos-qcom-vidc-model"
+description = "Device model for halos-qcom-vidc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_vidc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-vidc"
+model-of = "halos-qcom-vidc"
 
 [dependencies]
 hw.workspace = true

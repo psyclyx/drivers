@@ -1,4 +1,4 @@
-# pure-slg51002
+# halos-slg51002
 
 I²C driver for the eight-channel SLG51002 camera PMIC. One controller
 owns the LDOs, mux-controlled GPIOs, sequence triggers, interrupt masks
@@ -29,7 +29,7 @@ and power transitions. No allocation, unsafe code or kernel is required.
 | `drivers/mfd/slg51002-core.c` | Probe, protected mode, revision tuning, chip power, fault log and idle interval |
 | `drivers/regulator/slg51002-regulator.c` | Voltage groups, fuse clipping, matrix enables, status and IRQ handling |
 | `drivers/pinctrl/pinctrl-slg51002.c` | GPIO direction, mux output, pin and sequence control layouts |
-| `drivers/regulator/helpers.c` | Voltage conversion through `pure-regulator` |
+| `drivers/regulator/helpers.c` | Voltage conversion through `halos-regulator` |
 
 The regulator worker in the reference has seven LDO event entries plus
 the system bank. This driver uses the separate LDO8 event registers from

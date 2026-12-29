@@ -1,4 +1,4 @@
-//! # pure-arm-ras
+//! # halos-arm-ras
 //!
 //! Arm RAS error records for Kryo and Exynos CPUs and shared caches.
 //!

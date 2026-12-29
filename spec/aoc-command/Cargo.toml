@@ -1,5 +1,5 @@
 [package]
-name = "pure-aoc-command"
+name = "halos-aoc-command"
 description = "AoC command and container headers"
 version.workspace = true
 edition.workspace = true

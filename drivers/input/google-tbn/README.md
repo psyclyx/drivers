@@ -1,4 +1,4 @@
-# pure-google-tbn
+# halos-google-tbn
 
 ## Scope and Linux sources
 

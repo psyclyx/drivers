@@ -1,4 +1,4 @@
-//! The HPET through `pure-hpet` against QEMU's `hpet` at `0xfed0_0000`,
+//! The HPET through `halos-hpet` against QEMU's `hpet` at `0xfed0_0000`,
 //! polled. The PICs are masked and the IOAPIC's entries are masked, so
 //! routed timer interrupts go nowhere; level-triggered timers latch
 //! `HPET_STATUS`, which is what this scenario watches.
@@ -13,9 +13,9 @@
 
 use core::time::Duration;
 
-use hpet::regs::TnCfg;
-use hpet::{Config, Controller, Elapsed, Trigger};
-use hw::{Hal, hal::block_on};
+use halos::pure::drivers::hpet::regs::TnCfg;
+use halos::pure::drivers::hpet::{Config, Controller, Elapsed, Trigger};
+use halos::pure::drivers::hw::{Hal, hal::block_on};
 
 use crate::clock::HPET_BASE;
 use crate::ctx::Ctx;

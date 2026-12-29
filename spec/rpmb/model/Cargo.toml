@@ -1,6 +1,6 @@
 [package]
-name = "pure-rpmb-model"
-description = "Device model for pure-rpmb"
+name = "halos-rpmb-model"
+description = "Device model for halos-rpmb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "rpmb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-rpmb"
+model-of = "halos-rpmb"
 
 [dependencies]
 rpmb.workspace = true

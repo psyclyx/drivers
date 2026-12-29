@@ -1,4 +1,4 @@
-//! # pure-gs-boot-metrics
+//! # halos-gs-boot-metrics
 //!
 //! Google SoC firmware boot, suspend and resume timestamps.
 //!

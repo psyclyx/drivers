@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-mfc"
+name = "halos-exynos-mfc"
 description = "Samsung Multi-Format Codec firmware, stateful video sessions and NAL queues"
 version.workspace = true
 edition.workspace = true

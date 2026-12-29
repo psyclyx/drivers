@@ -1,4 +1,4 @@
-# pure-dp (`dp`)
+# halos-dp (`dp`)
 
 Pure DisplayPort codecs for a single-stream 8b/10b link. See Linux
 `include/drm/display/drm_dp.h`, `include/linux/usb/typec_dp.h` and

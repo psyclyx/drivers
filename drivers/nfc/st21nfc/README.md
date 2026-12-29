@@ -1,4 +1,4 @@
-# pure-st21nfc
+# halos-st21nfc
 
 ## Scope and sources
 

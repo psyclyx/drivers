@@ -1,4 +1,4 @@
-# pure-afbc
+# halos-afbc
 
 Calculate packed AFBC v1.2 storage for the display writeback and fetch
 paths. The caller supplies stored dimensions in pixels, storage class

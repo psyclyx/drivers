@@ -1,4 +1,4 @@
-//! # pure-dwc3-model
+//! # halos-dwc3-model
 //!
 //! A software Synopsys DWC_usb3 controller implementing [`sim::Device`],
 //! with a virtual USB host on the other end of the cable:

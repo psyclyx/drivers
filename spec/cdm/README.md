@@ -1,4 +1,4 @@
-# pure-cdm
+# halos-cdm
 
 Instruction encoding and bounded decoding for the Qualcomm camera command
 dispatcher, shared by the dispatcher and its camera clients.

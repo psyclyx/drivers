@@ -1,4 +1,4 @@
-//! # pure-coresight-tpdm
+//! # halos-coresight-tpdm
 //!
 //! CoreSight Trace, Profiling and Diagnostics Monitor.
 //!

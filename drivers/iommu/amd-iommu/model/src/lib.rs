@@ -1,9 +1,9 @@
-//! # pure-amd-iommu-model
+//! # halos-amd-iommu-model
 //!
 //! A software AMD IOMMU implementing [`sim::Device`], written from the AMD
 //! IOMMU specification and checked against QEMU's `hw/i386/amd_iommu.c`
 //! (whose feature register, capability block and status masks the defaults
-//! copy), for exercising `pure-amd-iommu` against something that behaves
+//! copy), for exercising `halos-amd-iommu` against something that behaves
 //! like the hardware:
 //!
 //! * the register file: `CONTROL`, the device table, command buffer and

@@ -1,4 +1,4 @@
-# pure-cpuidle
+# halos-cpuidle
 
 The tracker records one vote per online CPU and combines limits for
 the members of any cluster or system domain. Empty groups never produce

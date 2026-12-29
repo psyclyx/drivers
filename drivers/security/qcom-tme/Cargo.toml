@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tme"
+name = "halos-qcom-tme"
 description = "Qualcomm Trust Management Engine request channel over a QMP mailbox in shared memory"
 version.workspace = true
 edition.workspace = true

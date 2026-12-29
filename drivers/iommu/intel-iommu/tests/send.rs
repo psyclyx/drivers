@@ -70,7 +70,7 @@ fn control_futures_are_send() {
         assert_send(&f);
         sizes.push(("disable_queue", size_of_val(&f)));
     }
-    // The shared contracts (`pure-iommu`).
+    // The shared contracts (`halos-iommu`).
     let mut root = root;
     let dom = intel_iommu::Domain::new(page(), 2, &ctrl.unit()).unwrap();
     let sid = intel_iommu::SourceId::new(0, 3, 0);

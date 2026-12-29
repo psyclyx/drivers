@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-remote-etm"
+name = "halos-coresight-remote-etm"
 description = "Qualcomm remote CoreSight ETM source over QMI"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-r8169
+//! # halos-r8169
 //!
 //! A pure, verified, `no_std` driver for the Realtek RTL8169/8110,
 //! RTL8168/8111, RTL8101/8102/8103/8105/8106/8107, RTL8125/8126/8127
@@ -44,7 +44,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the first memory BAR, [`DmaBuffer`](hw::DmaBuffer) over memory
 //! the device can reach, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the
 //! control path's waits and logs and [`Barrier`](hw::Barrier) for the

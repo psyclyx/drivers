@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ipclite"
+name = "halos-qcom-ipclite"
 description = "Qualcomm IPCLite: the shared memory, messages and locks that the fence processors agree on"
 version.workspace = true
 edition.workspace = true

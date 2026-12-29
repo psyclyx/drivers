@@ -1,4 +1,4 @@
-//! # pure-google-eh
+//! # halos-google-eh
 //!
 //! Emerald Hill hardware compression and decompression of 4 KiB pages.
 //!

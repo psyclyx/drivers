@@ -1,4 +1,4 @@
-# pure-i2c-hid
+# halos-i2c-hid
 
 A pure, verified, `no_std` driver for HID over I2C (Microsoft's "HID over
 I2C Protocol Specification" 1.0; ACPI `PNP0C50`/`ACPI0C50`, devicetree
@@ -14,8 +14,8 @@ locks, no atomics, no `unsafe`.
 It is a **client** driver: generic over `B: i2c::I2c` handed in by
 `&mut` on every call, so the same `I2cHid` value runs over any adapter.
 The tests run it over the ideal `i2c_model::SimI2c` and over the
-Synopsys DesignWare controller (`pure-i2c-designware` driving
-`pure-i2c-designware-model`).
+Synopsys DesignWare controller (`halos-i2c-designware` driving
+`halos-i2c-designware-model`).
 
 **Model-only.** QEMU emulates no HID-over-I2C device, so there is no
 `boot-qemu` scenario; the device side is `drivers/input/i2c-hid/model`, a
@@ -33,7 +33,7 @@ bring-up, three input reports and a feature-report round trip under
 | `HidDesc` = `struct i2c_hid_desc` (all 14 fields, decode over `hw::ByteSource`, encode), `validate` (`bcdVersion` 1.00 then `wHIDDescLength` 30, Linux's order), `report_desc_len` (0 or > `HID_MAX_DESCRIPTOR_SIZE` rejected) | `wire/desc.rs` |
 | `Opcode` (`I2C_HID_OPCODE_*`, and `Opcode::for_request(hid::Request)`), `PowerState`, `Command` = `i2c_hid_encode_command` (2 bytes, or 3 with the `0xF` escape when `report_id >= 15`) and its device-side `decode`; request builders: `command_request` (`RESET`, `SET_POWER`), `get_report_request` (`[cmd reg][cmd][data reg]`), `format_report` = `i2c_hid_format_report`, `set_report_request`, `output_report_request`, with their exact lengths | `wire/cmd.rs` |
 | Input framing: `classify` = `i2c_hid_get_input`'s length rules (0 = reset ack/empty, `0xffff` with `BOGUS_IRQ`, out-of-range dropped or clamped with `BAD_INPUT_SIZE`), `read_size` = `min(wMaxInputLength, bufsize)` | `wire/input.rs` |
-| Report lengths with the 2-byte length field over `pure-hid`'s `ReportSizes`: `wire_len` (`i2c_hid_get_report_length`), `max_wire_len` (`i2c_hid_find_max_report`), `buffer_size` (`i2c_hid_start`'s). The report-descriptor tokenizer and sizes themselves, `ReportType` and `HID_MIN_BUFFER_SIZE` moved to `pure-hid` (`spec/hid`) | `wire/input.rs` |
+| Report lengths with the 2-byte length field over `halos-hid`'s `ReportSizes`: `wire_len` (`i2c_hid_get_report_length`), `max_wire_len` (`i2c_hid_find_max_report`), `buffer_size` (`i2c_hid_start`'s). The report-descriptor tokenizer and sizes themselves, `ReportType` and `HID_MIN_BUFFER_SIZE` moved to `halos-hid` (`spec/hid`) | `wire/input.rs` |
 | `Quirks` (`I2C_HID_QUIRK_*`, Linux bit numbers), `i2c_hid_quirks[]` (13 rows, `HID_ANY_ID` as `None`), `lookup` = `i2c_hid_lookup_quirk` (last matching row wins) keyed on the descriptor's `HidId` | `quirks.rs` |
 | `I2cHid`: `new` (no I/O), `detect` (`i2c_hid_probe_address`, with the 400 µs wake retry), `fetch_descriptor` / `use_descriptor` (DMI override path) + the quirk set resolved once with the descriptor, `identify` = `__i2c_hid_core_probe`, `State` (`Attached`, `Identified`, `Resetting`, `On`, `Asleep`; `hw::staged!`, transitions through `lifecycle::enter`), `set_power` (ON retried after 400 µs, 60 ms settle), `start_reset`/`finish_reset`/`reset` (`RESET_PENDING`, 1000 ms acknowledgement wait, `NO_IRQ_AFTER_RESET` 100 ms, `NO_WAKEUP_AFTER_RESET`, clean-up to SLEEP when `RESET` fails), `parse` (reset with `tries = 3` and 1 s back-off, then the report descriptor), `start` (`RE_POWER_ON`), `on_input` (sync), `read_input`, `poll_input`, `get_report` (id check), `set_report`, `output_report` (`-ENOSYS` without an output register), `suspend` (`NO_SLEEP_ON_SUSPEND`), `resume` (`DELAY_WAKEUP_AFTER_RESUME`, `RESET_ON_RESUME`), `shutdown`; `Config` with `Timeouts::LINUX` (the reset-ack wait a `Bound`) and `Retries::LINUX` (`reset` 3, `wake` 1: every Linux retry count is configuration); the devicetree `Board` table and `board_for` | `ctrl.rs` |
 | `Error<E> = hw::Error<Vocab<E>>`: `Timeout { waiting_for: Wait, timeout }`, `Gone` (every adapter `NoAck`), `Invalid`, `Unsupported`, `Device(Fault<E>)` with `Fault::{Bus(E), Descriptor, ReportIdMismatch}`; the label tables come from `hw::errors!`, the vocabulary is generic over the adapter's error; `i2c::BusError` through `FaultKind` | `error.rs` |
@@ -146,22 +146,22 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `wire::desc` | T3 | unit tests; proptest `desc_roundtrip` (decode/encode over all bytes, validation vs a reference); Kani `desc_roundtrip_and_validate` (every 30-byte input) |
 | `wire::cmd` | T3 | unit tests (Linux's bytes); proptests against a transcription of `i2c_hid_encode_command`/`i2c_hid_format_report` (`command_matches_linux_and_decodes`, `command_decode_any_bytes`, `requests_match_linux`, `format_report_matches`); Kani `command_encode_decode_roundtrip`, `command_decode_total`, `fixed_requests_layout`, `format_report_exact`, `set_report_request_exact` |
 | `wire::input` | T3 | unit tests; proptests `classify_matches_linux`, `read_size_is_the_min`; Kani `classify_is_in_bounds` (every length, read size, quirk), `read_size_is_min` |
-| `wire::input` lengths | T3 | proptest `wire_lengths_add_the_length_field` (descriptors generated from random field lists); Kani `wire_lengths_are_total` (any report, with and without ids), `class_requests_have_opcodes`. The tokenizer and size scan are `pure-hid`'s, verified there |
+| `wire::input` lengths | T3 | proptest `wire_lengths_add_the_length_field` (descriptors generated from random field lists); Kani `wire_lengths_are_total` (any report, with and without ids), `class_requests_have_opcodes`. The tokenizer and size scan are `halos-hid`'s, verified there |
 | `quirks` | T1 | unit test of rows and bits; proptest `quirk_lookup_is_last_match` against a reference loop (a Kani harness would restate the loop) |
 | `ctrl` (sequences) | T2 | 34 scenario tests over `SimI2c`: attach touches nothing, descriptor fetch (bytes on the bus), absent device → `Gone` after two probes 400 µs apart, sleepy part answering the second probe, bad version/length/report-descriptor length, operations before the descriptor refused, reset handshake (SET_POWER ON, RESET, ack read, SET_POWER ON; 60+5+60 ms), no ack → `TimedOut` after 1000 ms, `NO_IRQ_AFTER_RESET` (Hantick row) → 100 ms, slow reset within/beyond the bound, `NO_WAKEUP_AFTER_RESET` (ELAN), report descriptor read after the reset, too-small buffer, parse retry after a failed reset (1 s back-off), parse giving up after 4 attempts with SLEEP clean-up each time, input reports in order and the line dropping, read size capping, reset ack in the input stream, the sync entry, bogus length dropped vs clamped (`BAD_INPUT_SIZE`, Legion Y720 row), `BOGUS_IRQ` storm with and without the quirk, `GET_REPORT` with short and escaped ids (bus bytes), truncation, wrong id → `ReportIdMismatch`, `SET_REPORT` and output reports (bus bytes, model storage), no output register → `Unsupported`, power sleep/wake with the 400 µs retry, suspend/resume quirks (Cirque, ALPS, Goodix), `RE_POWER_ON` (QTEC), vanish → `Gone`, adapter errors passed through, polled mode, descriptor override, devicetree boards, shortened timeouts, lifecycle transitions reported as events; `on_input` also Kani `on_input_is_total` |
-| whole client over a real controller | T2 | 2 tests (`tests/designware.rs`): bring-up, three input reports, escaped-id feature round trip, sleep; reset and vanish, all through `pure-i2c-designware` and its model |
-| audits | T2 | 3 tests (`tests/audit.rs`) over the client on `pure-i2c-designware` and its model: `probe::audit::fences`/`sync` clean against `DW_IC` over controller init, bring-up and an input report; surprise removal of the controller's registers (`probe::fault::Removal`, `Sim::run_within`) at each of the 1622 accesses of that run ends `Gone` or `Ok` with no lost read; regression `a_vanished_adapter_is_gone_not_a_bus_fault` |
+| whole client over a real controller | T2 | 2 tests (`tests/designware.rs`): bring-up, three input reports, escaped-id feature round trip, sleep; reset and vanish, all through `halos-i2c-designware` and its model |
+| audits | T2 | 3 tests (`tests/audit.rs`) over the client on `halos-i2c-designware` and its model: `probe::audit::fences`/`sync` clean against `DW_IC` over controller init, bring-up and an input report; surprise removal of the controller's registers (`probe::fault::Removal`, `Sim::run_within`) at each of the 1622 accesses of that run ends `Gone` or `Ok` with no lost read; regression `a_vanished_adapter_is_gone_not_a_bus_fault` |
 | end to end | T1 | proptests `random_reports_through_the_model` (random `wMaxInputLength` and report sequences), `set_get_roundtrip` (any type/id/data) |
 
-* Tests: 61 (6 unit, 35 scenario, 11 property, 2 DesignWare, 3 audit, 1 `Send` check, 2 model). Two unit tests and two property tests of the report descriptor moved to `pure-hid` with the code.
-* Kani: `scripts/kani.sh -p pure-i2c-hid` → 11 harnesses, 11 verified, 0 failures.
+* Tests: 61 (6 unit, 35 scenario, 11 property, 2 DesignWare, 3 audit, 1 `Send` check, 2 model). Two unit tests and two property tests of the report descriptor moved to `halos-hid` with the code.
+* Kani: `scripts/kani.sh -p halos-i2c-hid` → 11 harnesses, 11 verified, 0 failures.
 * Miri (before cohesion pass 4, not re-run): the unit and scenario tests (42) passed under `miri test` (`MIRIFLAGS=-Zmiri-disable-isolation`).
 * T4 (trace equivalence with Linux) is not claimed: the scenarios assert
   Linux's byte sequences and delays, but no Linux trace was captured.
 
 ## Performance
 
-`cargo bench -p pure-i2c-hid --bench datapath`, release profile, x86_64,
+`cargo bench -p halos-i2c-hid --bench datapath`, release profile, x86_64,
 `hw::NopHal`, on a machine shared with other builds; measured before
 cohesion pass 4 and not re-run since:
 
@@ -176,7 +176,7 @@ cohesion pass 4 and not re-run since:
 | `get_report_simi2c` | 116 ns | a whole `GET_REPORT` with an escaped id, same stack |
 
 Control futures (`tests/send.rs`, debug build; `Send` over
-`pure-i2c-designware` on `hw::testing::PresetMmio` with `NopHal`, so the
+`halos-i2c-designware` on `hw::testing::PresetMmio` with `NopHal`, so the
 sizes include the adapter's transfer future): `identify` 1320 bytes,
 `parse` 1656 bytes, `read_input` 1248 bytes.
 
@@ -186,7 +186,7 @@ is about 170 µs.
 ## Integrating
 
 The caller implements `Sleep + Diag` (clock, sleep, logs) and supplies an
-adapter (`pure-i2c-designware`'s `Controller`, or any `i2c::I2c`).
+adapter (`halos-i2c-designware`'s `Controller`, or any `i2c::I2c`).
 Discovery is the caller's: the address and the descriptor register come
 from ACPI (`PNP0C50` `_DSM`) or devicetree (`hid-descr-addr`, or
 `ctrl::board_for(compatible)`), as does the interrupt line.
@@ -217,5 +217,5 @@ from ACPI (`PNP0C50` `_DSM`) or devicetree (`hid-descr-addr`, or
 * Model-only: no QEMU device exists; the model is written from the spec,
   not captured from hardware.
 * The HID class pieces (report types, class requests, the report
-  descriptor tokenizer and sizes, boot reports) are `pure-hid`'s, shared
-  with `pure-usb`'s boot HID driver.
+  descriptor tokenizer and sizes, boot reports) are `halos-hid`'s, shared
+  with `halos-usb`'s boot HID driver.

@@ -1,4 +1,4 @@
-# pure-nvme
+# halos-nvme
 
 A pure, verified, `no_std` NVMe over PCIe host driver. It is the hardware
 knowledge of Linux `drivers/nvme/host/pci.c` and `core.c` (register map,
@@ -16,7 +16,7 @@ on bare-metal aarch64 (`harness/boot-qemu`).
 | Implemented | Where |
 |-------------|-------|
 | Controller registers: `CAP VS INTMS INTMC CC CSTS NSSR AQA ASQ ACQ CMBLOC CMBSZ BPINFO BPRSEL BPMBL CMBMSC CRTO PMR*`, doorbells with `CAP.DSTRD` stride | `regs.rs` |
-| SQE (64 B) and CQE (16 B), status codes, Identify structures, Set/Get Features payloads, admin commands (Identify, Set/Get Features, Abort, AER, Get Log Page), NVM commands, SGL descriptors, the `CAP`/`VS`/`CC`/`CSTS`/`CRTO` layouts: shared with the fabrics host | `pure-nvme-spec` (`spec/nvme`) |
+| SQE (64 B) and CQE (16 B), status codes, Identify structures, Set/Get Features payloads, admin commands (Identify, Set/Get Features, Abort, AER, Get Log Page), NVM commands, SGL descriptors, the `CAP`/`VS`/`CC`/`CSTS`/`CRTO` layouts: shared with the fabrics host | `halos-nvme-spec` (`spec/nvme`) |
 | The PCIe-only admin commands: Create/Delete I/O CQ/SQ, queue priority | `wire/admin.rs` |
 | PRP1/PRP2/PRP-list construction with page-chaining, SGL construction (data block + last segment), Linux's PRP-vs-SGL heuristic | `prp.rs` |
 | SQ/CQ ring state over `DmaBuffer`, phase-bit completion detection, `SQHD` reclaim, fenced doorbells | `queue.rs` |
@@ -55,7 +55,7 @@ src/ctrl.rs     Controller, Config, Timeouts, State, Health (async)
 src/io.rs       IoQueuePair, Completions (sync, #[inline])
 src/quirks.rs   Quirks (hw::flags!), nvme_id_table, core_quirks, DMI quirks, depth policy
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-nvme-model through pure-sim
+tests/          scenario tests against halos-nvme-model through halos-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 ```
 
@@ -109,7 +109,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `regs` (layouts, doorbell arithmetic) | T3 | unit tests against Linux values; Kani `doorbell_offsets` |
-| SQE, CQE, status, identify, features, admin and NVM commands, SGLs, properties | T3 | in `pure-nvme-spec` since wave 8, with their proptests and Kani harnesses (`sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip`, `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip`); see its README |
+| SQE, CQE, status, identify, features, admin and NVM commands, SGLs, properties | T3 | in `halos-nvme-spec` since wave 8, with their proptests and Kani harnesses (`sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip`, `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip`); see its README |
 | `wire::admin` (Create/Delete I/O queues) | T3 | proptest encode∘decode = id; Kani `queue_admin_roundtrip` |
 | `prp` (PRP list / SGL construction, format heuristic) | T3 | proptest against an independent spec walker (every page visited exactly once, chaining across list pages, random segment shapes and page sizes); Kani `prps_for_two_pages`, `prp_entry_count_bounds` |
 | `queue` (SQ/CQ rings over `hw::DescRing`/`hw::PhaseRing`, phase detection, state restore via `DescRing::restore`/`PhaseRing::restore`) | T2 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; proptests that a queue restored from its reported indices behaves as the original and that impossible indices are refused; Kani `sq_index_restore_is_consistent` (index validity and ring distance for every depth 2..=65536); Miri clean |
@@ -118,10 +118,10 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `io` (data path) | T2 | 10 scenario tests (a live pair moved between contexts as `state()` + buffers and rebuilt with `from_parts`, page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
 | whole stack | T2+ | runs under `wasmtime` (`nvme_wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`harness/boot-qemu`) |
 
-* Kani: `scripts/kani.sh -p pure-nvme` → 7 harnesses, 7 verified, 0 failures
+* Kani: `scripts/kani.sh -p halos-nvme` → 7 harnesses, 7 verified, 0 failures
   (`admin_cids_never_reach_the_aer`, `ready_and_shutdown_bounds`,
   `sq_index_restore_is_consistent` added in cohesion pass 4). Wave 8 moved
-  the seven codec harnesses to `pure-nvme-spec` (9 there, with the new
+  the seven codec harnesses to `halos-nvme-spec` (9 there, with the new
   fabrics ones) and split the Create/Delete queue part of
   `admin_encoders_roundtrip` into `queue_admin_roundtrip`: 13 became 7 + 9.
 * Audit (`tests/audit.rs`, also `base/probe/tests/nvme_audit.rs`):
@@ -145,7 +145,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
   (`tests/bringup.rs` `control_futures_are_send`); sizes in the test
   profile: `enable` 440 B, `admin_command` 576 B, `identify_controller`
   784 B, `shutdown` 400 B.
-* Miri: `miri test -p pure-nvme` → clean, 93 tests (about 30 minutes: the 2 MiB PRP-list transfer scenarios dominate; proptest case counts and one 60 s timeout are reduced under `cfg(miri)`).
+* Miri: `miri test -p halos-nvme` → clean, 93 tests (about 30 minutes: the 2 MiB PRP-list transfer scenarios dominate; proptest case counts and one 60 s timeout are reduced under `cfg(miri)`).
 * T4 (register-trace equivalence with Linux) is not claimed. The scenario tests
   assert the Linux *ordering* (EN=0 → AQA → ASQ → ACQ → CC → EN=1, CQ before
   SQ on create, SQ before CQ on delete, fence before every doorbell), but no
@@ -155,7 +155,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 
 Numbers predate cohesion pass 4 (not re-run; the data path did not change).
 
-`cargo bench -p pure-nvme --bench io`, `Hal` with array MMIO and `Vec` DMA,
+`cargo bench -p halos-nvme --bench io`, `Hal` with array MMIO and `Vec` DMA,
 release profile, x86_64 (one core, no device):
 
 | Benchmark | Time | Meaning |
@@ -166,7 +166,7 @@ release profile, x86_64 (one core, no device):
 | `poll_empty` | 0.64 ns | `has_completions()` on an idle queue: one load and a compare |
 
 The doorbell write is a single 32-bit store. `IoQueuePair::submit`
-monomorphised against the bench `Hal` (`cargo rustc -p pure-nvme --release
+monomorphised against the bench `Hal` (`cargo rustc -p halos-nvme --release
 --bench io -- --emit asm`, symbol `probe_submit`) is: the ring arithmetic
 (`cmov` for the wrap), four `movups` for the 64-byte SQE copy, one
 `movl %r9d, 104(%rdi,%rax,4)` doorbell store, and the `QueueFull` branch.

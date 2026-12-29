@@ -1,5 +1,5 @@
 [package]
-name = "pure-cs40l26"
+name = "halos-cs40l26"
 description = "Cirrus Logic CS40L26 and CS40L27 haptics with HALO firmware and ASP"
 version.workspace = true
 edition.workspace = true

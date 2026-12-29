@@ -81,6 +81,11 @@ A driver crate in this workspace:
   observation vocabulary, **and** two families use it.
 * Every crate declares `[package.metadata.drivers] role`; scripts read it,
   and `scripts/crates.sh deps` fails the gate on a forbidden edge.
+* `halos` (role `facade`) re-exports every `no_std` crate at
+  `halos::pure::drivers::<crate>`, one feature each. Kernels, harnesses and
+  other code above the drivers name them through it; crates inside the
+  layers name each other directly, because `halos` depends on them.
+  `scripts/halos.sh` writes it, and the gate fails if it is out of date.
 
 ### Composing a platform device
 
@@ -102,7 +107,7 @@ GPU drivers add rules of their own: see [GPU driver design](docs/gpu-design.md).
 ## Layers inside a driver crate
 
 ```
-drivers/<class>/<dev>/        package `pure-<dev>`, lib `<dev>`, `pub const DEVICE`
+drivers/<class>/<dev>/        package `halos-<dev>`, lib `<dev>`, `pub const DEVICE`
   src/
     lib.rs          public API; Layers, Who owns what, Concurrency, Lifecycle tables
     regs.rs         `hw::regs!` map: `Reg<_>` consts, `bitfield!` types, a `RegMap`
@@ -119,7 +124,7 @@ drivers/<class>/<dev>/        package `pure-<dev>`, lib `<dev>`, `pub const DEVI
                     surprise removal); `send.rs` or a Send test
   benches/          data path against `NopHal`
   README.md         scope, Linux files, tiers, future sizes, known gaps
-  model/            `pure-<dev>-model`: a `sim::Device`
+  model/            `halos-<dev>-model`: a `sim::Device`
 ```
 
 The `wire/` layer must be usable on its own: a reader of a packet capture or

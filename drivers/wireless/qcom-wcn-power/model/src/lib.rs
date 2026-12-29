@@ -1,4 +1,4 @@
-//! Board and chip model for `pure-qcom-wcn-power`.
+//! Board and chip model for `halos-qcom-wcn-power`.
 //!
 //! Keeps the votes, lines and AOP requests, and checks the electrical
 //! rules a real chip would punish: enables need their supplies, and BT_EN

@@ -1,4 +1,4 @@
-# pure-adc
+# halos-adc
 
 `Voltage<B>` is a unipolar channel on a host-selected bus. Supply an
 input identifier, the transport and the HAL. Each call performs a

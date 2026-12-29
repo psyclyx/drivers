@@ -1,7 +1,7 @@
-# pure-rpmb
+# halos-rpmb
 
 Wire codec for legacy JEDEC eMMC and UFS replay protected memory blocks.
-The corresponding RAM target is `pure-rpmb-model`. Both transports use the
+The corresponding RAM target is `halos-rpmb-model`. Both transports use the
 same 512-byte big-endian frame with 256 bytes of user data.
 
 ## Sources

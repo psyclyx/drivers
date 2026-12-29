@@ -7,7 +7,7 @@ name = "boot-qemu-x86"
 version = "0.1.0"
 dependencies = [
  "hal-baremetal",
- "pure-hw",
+ "halos",
  "qemu-scenarios",
 ]
 
@@ -15,310 +15,344 @@ dependencies = [
 name = "hal-baremetal"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos",
 ]
 
 [[package]]
-name = "pure-ahci"
+name = "halos"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-ahci",
+ "halos-amd-iommu",
+ "halos-apic",
+ "halos-bochs",
+ "halos-e1000e",
+ "halos-eth",
+ "halos-fb",
+ "halos-hda",
+ "halos-hpet",
+ "halos-hw",
+ "halos-i2c",
+ "halos-i2c-i801",
+ "halos-i8042",
+ "halos-intel-iommu",
+ "halos-ipmi",
+ "halos-megaraid-sas",
+ "halos-nvme",
+ "halos-nvme-spec",
+ "halos-pci",
+ "halos-pit",
+ "halos-pl011",
+ "halos-probe",
+ "halos-rtc-cmos",
+ "halos-scsi",
+ "halos-sdhci",
+ "halos-tpm",
+ "halos-uart8250",
+ "halos-virtio",
 ]
 
 [[package]]
-name = "pure-amd-iommu"
+name = "halos-ahci"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-iommu",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-apic"
+name = "halos-amd-iommu"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-iommu",
 ]
 
 [[package]]
-name = "pure-bochs"
+name = "halos-apic"
 version = "0.1.0"
 dependencies = [
- "pure-fb",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-e1000e"
+name = "halos-bochs"
 version = "0.1.0"
 dependencies = [
- "pure-eth",
- "pure-hw",
- "pure-intel-eth",
+ "halos-fb",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-eth"
+name = "halos-e1000e"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-eth",
+ "halos-hw",
+ "halos-intel-eth",
 ]
 
 [[package]]
-name = "pure-fb"
+name = "halos-eth"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda"
+name = "halos-fb"
 version = "0.1.0"
 dependencies = [
- "pure-hda-core",
- "pure-hda-spec",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda-core"
+name = "halos-hda"
 version = "0.1.0"
 dependencies = [
- "pure-hda-spec",
- "pure-hw",
+ "halos-hda-core",
+ "halos-hda-spec",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda-spec"
+name = "halos-hda-core"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hda-spec",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hpet"
+name = "halos-hda-spec"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hw"
-version = "0.1.0"
-
-[[package]]
-name = "pure-i2c"
+name = "halos-hpet"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-i2c-i801"
+name = "halos-hw"
+version = "0.1.0"
+
+[[package]]
+name = "halos-i2c"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-i2c",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-i8042"
+name = "halos-i2c-i801"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-i2c",
 ]
 
 [[package]]
-name = "pure-intel-eth"
+name = "halos-i8042"
 version = "0.1.0"
 dependencies = [
- "pure-eth",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-intel-iommu"
+name = "halos-intel-eth"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-iommu",
+ "halos-eth",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-interconnect"
+name = "halos-intel-iommu"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-iommu",
 ]
 
 [[package]]
-name = "pure-iommu"
+name = "halos-interconnect"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-ipc"
+name = "halos-iommu"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-qmi",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-ipmi"
+name = "halos-ipc"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-rtc",
+ "halos-hw",
+ "halos-qmi",
 ]
 
 [[package]]
-name = "pure-megaraid-sas"
+name = "halos-ipmi"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-mpi2",
- "pure-scsi",
+ "halos-hw",
+ "halos-rtc",
 ]
 
 [[package]]
-name = "pure-mpi2"
+name = "halos-megaraid-sas"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-mpi2",
+ "halos-scsi",
 ]
 
 [[package]]
-name = "pure-nvme"
+name = "halos-mpi2"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-nvme-spec",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-nvme-spec"
+name = "halos-nvme"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-nvme-spec",
 ]
 
 [[package]]
-name = "pure-pci"
+name = "halos-nvme-spec"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-pit"
+name = "halos-pci"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-pl011"
+name = "halos-pit"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-probe"
+name = "halos-pl011"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-qcom-ice"
+name = "halos-probe"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-qmi"
-version = "0.1.0"
-
-[[package]]
-name = "pure-regulator"
+name = "halos-qcom-ice"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-rpmb"
+name = "halos-qmi"
 version = "0.1.0"
 
 [[package]]
-name = "pure-rtc"
-version = "0.1.0"
-
-[[package]]
-name = "pure-rtc-cmos"
+name = "halos-regulator"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-rtc",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-scsi"
+name = "halos-rpmb"
+version = "0.1.0"
+
+[[package]]
+name = "halos-rtc"
+version = "0.1.0"
+
+[[package]]
+name = "halos-rtc-cmos"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-rtc",
 ]
 
 [[package]]
-name = "pure-sdhci"
+name = "halos-scsi"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-interconnect",
- "pure-qcom-ice",
- "pure-regulator",
- "pure-rpmb",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-tpm"
+name = "halos-sdhci"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-interconnect",
+ "halos-qcom-ice",
+ "halos-regulator",
+ "halos-rpmb",
 ]
 
 [[package]]
-name = "pure-trusty"
+name = "halos-tpm"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-trusty-ipc"
-version = "0.1.0"
-
-[[package]]
-name = "pure-uart8250"
+name = "halos-trusty"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-virtio"
+name = "halos-trusty-ipc"
+version = "0.1.0"
+
+[[package]]
+name = "halos-uart8250"
 version = "0.1.0"
 dependencies = [
- "pure-fb",
- "pure-hw",
- "pure-ipc",
- "pure-trusty",
- "pure-trusty-ipc",
+ "halos-hw",
+]
+
+[[package]]
+name = "halos-virtio"
+version = "0.1.0"
+dependencies = [
+ "halos-fb",
+ "halos-hw",
+ "halos-ipc",
+ "halos-trusty",
+ "halos-trusty-ipc",
 ]
 
 [[package]]
@@ -326,32 +360,5 @@ name = "qemu-scenarios"
 version = "0.1.0"
 dependencies = [
  "hal-baremetal",
- "pure-ahci",
- "pure-amd-iommu",
- "pure-apic",
- "pure-bochs",
- "pure-e1000e",
- "pure-eth",
- "pure-fb",
- "pure-hda",
- "pure-hpet",
- "pure-hw",
- "pure-i2c",
- "pure-i2c-i801",
- "pure-i8042",
- "pure-intel-iommu",
- "pure-ipmi",
- "pure-megaraid-sas",
- "pure-nvme",
- "pure-nvme-spec",
- "pure-pci",
- "pure-pit",
- "pure-pl011",
- "pure-probe",
- "pure-rtc-cmos",
- "pure-scsi",
- "pure-sdhci",
- "pure-tpm",
- "pure-uart8250",
- "pure-virtio",
+ "halos",
 ]

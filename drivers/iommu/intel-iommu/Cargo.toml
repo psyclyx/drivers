@@ -1,5 +1,5 @@
 [package]
-name = "pure-intel-iommu"
+name = "halos-intel-iommu"
 description = "Pure, verified, no_std Intel VT-d DMA remapping driver: the hardware knowledge of Linux drivers/iommu/intel (root/context tables, second-level page tables, register and queued invalidation, fault recording, the ACPI DMAR table) without the kernel"
 version.workspace = true
 edition.workspace = true

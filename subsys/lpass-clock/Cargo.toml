@@ -1,5 +1,5 @@
 [package]
-name = "pure-lpass-clock"
+name = "halos-lpass-clock"
 description = "Shared LPASS hardware, core and NPL clock voting"
 version.workspace = true
 edition.workspace = true

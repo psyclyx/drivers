@@ -1,5 +1,5 @@
 [package]
-name = "pure-rpmh-stats"
+name = "halos-rpmh-stats"
 description = "Qualcomm RPMh subsystem sleep statistics records"
 version.workspace = true
 edition.workspace = true

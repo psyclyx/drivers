@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tzlog"
+name = "halos-qcom-tzlog"
 description = "Qualcomm firmware diagnostics for HLOS"
 version.workspace = true
 edition.workspace = true

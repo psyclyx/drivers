@@ -1,5 +1,5 @@
 [package]
-name = "pure-i40e"
+name = "halos-i40e"
 description = "Pure, verified, no_std Intel i40e (X710/XL710/XXV710/X722) 40 GbE driver: the Admin Queue, Host Memory Cache and LAN queues of Linux drivers/net/ethernet/intel/i40e without the kernel"
 version.workspace = true
 edition.workspace = true

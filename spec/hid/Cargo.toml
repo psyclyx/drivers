@@ -1,5 +1,5 @@
 [package]
-name = "pure-hid"
+name = "halos-hid"
 description = "Pure, verified, no_std codecs of the USB HID 1.11 class specification shared by every HID transport: report-descriptor items and report sizes, report types and class requests, the HID class descriptor, usage pages, and the boot keyboard/mouse reports"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-sleep-stats"
+name = "halos-qcom-sleep-stats"
 description = "Qualcomm remote sleep and residency snapshots over SMEM"
 version.workspace = true
 edition.workspace = true

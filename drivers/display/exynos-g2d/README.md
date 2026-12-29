@@ -1,4 +1,4 @@
-# pure-exynos-g2d
+# halos-exynos-g2d
 
 Samsung G2D standalone composition, color conversion, polyphase scaling,
 rotation and DMA writeback. This `no_std` driver owns the job manager and
@@ -15,7 +15,7 @@ interprets each list and renders uncompressed SDR frames.
 
 Register and field references come from Samsung's Linux `exynos/g2d`
 driver. The crate is GPL-2.0-only. The default throughput profile is
-derived from `g2d_drv.c`. The filter taps in `pure-exynos-color` retain
+derived from `g2d_drv.c`. The filter taps in `halos-exynos-color` retain
 Samsung's license and provenance.
 
 | Implementation | Linux reference |
@@ -53,7 +53,7 @@ HDR implementations define bank selection, curve sizes and field widths.
   allocation. A source uses its last pixel index for width and height
   and the same pointer for header and payload registers. A destination
   uses actual dimensions and distinct header and payload pointers.
-  [pure-afbc](../../../spec/afbc) computes the shared allocation size.
+  [halos-afbc](../../../spec/afbc) computes the shared allocation size.
   For a display handoff after writeback, `Format::afbc_scanout`
   supplies the complete image mapping and matching DPP block selector.
   Validate both with the display channel and use the same color matrix
@@ -76,7 +76,7 @@ HDR implementations define bank selection, curve sizes and field widths.
   alignment. A demanding multi-layer transform can exceed that limit
   even when the individual surfaces fit.
 
-[`pure-sbwc`](../../../spec/sbwc) supplies the shared 32 by 4 block
+[`halos-sbwc`](../../../spec/sbwc) supplies the shared 32 by 4 block
 geometry. G2D lossless ten-bit storage uses 160 bytes per block and
 rounds chroma rows independently. Compare trailer offsets as well as
 strides when sharing a surface with a codec or camera.

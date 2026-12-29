@@ -1,4 +1,4 @@
-# pure-slim-ngd
+# halos-slim-ngd
 
 Qualcomm SLIMbus NGD satellite with a DSP-owned bus manager.
 Allocation-free and no_std. See [crate documentation](src/lib.rs),
@@ -17,7 +17,7 @@ Linux `drivers/slimbus/{slim-msm-ngd,slim-msm,qcom-ngd-ctrl}.c` and
    register access. For DMA, obtain a remote BAM consumer and producer.
    To discover the pair first, use `Power::acquire`, `Identity::read` and
    `Identity::pipes` before calling `Controller::with_power`. Use
-   `pure-qcom-bam` in remote ownership mode. The declared pair must match
+   `halos-qcom-bam` in remote ownership mode. The declared pair must match
    the component's status. Keep all buffers coherent, disjoint and pinned.
 3. `Queues::new` takes one transmit staging buffer of at least 32 bytes
    and packed receive slots. `Receiver::Words` needs at least eight

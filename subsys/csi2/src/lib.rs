@@ -1,4 +1,4 @@
-//! # pure-csi2
+//! # halos-csi2
 //!
 //! Shared camera link and packet values for MIPI CSI-2 receivers.
 //!

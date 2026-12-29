@@ -1,4 +1,4 @@
-//! # pure-exynos-lme
+//! # halos-exynos-lme
 //!
 //! Samsung LME 2.1 local motion estimation. A pair of luma images
 //! feeds the hardware cache. The estimator writes signed X and Y

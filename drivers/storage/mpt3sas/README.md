@@ -1,4 +1,4 @@
-# pure-mpt3sas
+# halos-mpt3sas
 
 A pure, verified, `no_std` driver for LSI/Broadcom MPT Fusion SAS 2.0 and
 3.0 host bus adapters (SAS2004/2008 through SAS3816/3916; MPI 2.0, 2.5
@@ -9,7 +9,7 @@ descriptor queues, MPI and IEEE scatter gather lists, configuration pages,
 SAS topology events, task management and the reset ladder) as state
 machines over plain data, with every effect behind a trait the caller
 implements. No allocation, no locks, no atomics, no `unsafe`. SCSI CDBs,
-LUNs and status come from `pure-scsi`.
+LUNs and status come from `halos-scsi`.
 
 The crate builds for `wasm32-unknown-unknown` and the bare targets; the
 same code drives the model under `wasmtime`
@@ -22,7 +22,7 @@ same code drives the model under `wasmtime`
 |-------------|-------|
 | `MPI2_SYSTEM_INTERFACE_REGS` as a `hw::regs!` map (`MPI2`) with the supplemental reply post host index bank; the doorbell (state, `USED`, data/fault code), `HostDiagnostic`, `HostInterruptStatus`/`Mask`, `ReplyPostHostIndex` fields; IOC states; the write-sequence keys | `regs.rs` |
 | `mpt3sas_pci_table[]` with `_scsih_determine_hba_mpi_version()` and `_scsih_probe()`'s per-id flags (`is_warpdrive`, `is_mcpu_endpoint`, `is_gen35_ioc`, `is_aero_ioc`, `combined_reply_queue` by revision, the invalid/tampered Aero and Sea ids Linux rejects, the ATTO row) | `quirks.rs` |
-| Request descriptors (SCSI IO, fast path, high priority, default), reply descriptors (success, address, unused), IOC Init and the MPI/IEEE element formats come from `pure-mpi2` (shared with MegaRAID Fusion); IOC Facts, Port Facts; SCSI IO request header, error reply and `_scsih_io_done()`'s decision; task management request/reply; MPI simple/chain and IEEE simple/chain SGLs laid out exactly as `_base_build_sg_scmd()`/`_ieee()` lay them out, and a walker that reads them back; config request/reply, IOC Page 8, SAS IO Unit Page 0, SAS Device Page 0 with `_config_request()`'s sanity checks; Event Notification, Event Ack, Port Enable, the event reply, SAS topology change lists with `_scsih_sas_topology_change_event()`'s decisions as `DeviceChange`s, discovery events, Linux's event masks | `wire/` |
+| Request descriptors (SCSI IO, fast path, high priority, default), reply descriptors (success, address, unused), IOC Init and the MPI/IEEE element formats come from `halos-mpi2` (shared with MegaRAID Fusion); IOC Facts, Port Facts; SCSI IO request header, error reply and `_scsih_io_done()`'s decision; task management request/reply; MPI simple/chain and IEEE simple/chain SGLs laid out exactly as `_base_build_sg_scmd()`/`_ieee()` lay them out, and a walker that reads them back; config request/reply, IOC Page 8, SAS IO Unit Page 0, SAS Device Page 0 with `_config_request()`'s sanity checks; Event Notification, Event Ack, Port Enable, the event reply, SAS topology change lists with `_scsih_sas_topology_change_event()`'s decisions as `DeviceChange`s, discovery events, Linux's event masks | `wire/` |
 | `_base_allocate_memory_pools()`'s arithmetic: request/reply frame sizes, chain segment size, frame and chain capacities, reply free and reply post queue depths (with the IOC's cap), SMID partitioning, the two buffers' layout, ring indices, the (supplemental) reply post host index register and value, 4 GiB windows | `queue.rs` |
 | `MessageUnit`: reply free queue and reply post queues prepared for IOC Init and handed over; `scsih_qcmd()` + `_base_put_smid_scsi_io()` (SCSI IO frame, SGL, chains, sense buffer, fenced 64-bit descriptor); `_base_process_reply_queue()` over any of up to 32 MSI-X queues (success and address replies, reply frames returned to the free queue, descriptors marked unused, host index written); internal request slots with `_base_put_smid_default()`/`_hi_priority()`; `_base_async_event()`'s automatic Event Ack; sense buffers; outstanding commands per target/LUN; state/`from_parts` | `io.rs` |
 | `mpt3sas_base_make_ioc_ready()` (RESET waited out; READY; doorbell in use, FAULT, COREDUMP → diagnostic reset; OPERATIONAL → message unit reset when `EVENT_REPLAY`, else diagnostic reset), `_base_send_ioc_reset()`, `_base_diag_reset()` (unlock sequence, `RESET_ADAPTER`, HCB restart, `HOLD_IOC_RESET`, lock, READY), `_base_handshake_req_reply_wait()` word by word, `_base_wait_for_iocstate()`, `_base_get_ioc_facts()`, `_base_get_port_facts()`, `_base_send_ioc_init()` with the retry after a reset, `_base_make_ioc_operational()`, `_base_event_notification()`, `_config_request()` and three page readers, `_base_send_port_enable()`, `mpt3sas_scsih_issue_tm()` + `scsih_tm_post_processing()`, the SCSI error handler ladder (`scsih_abort` → `scsih_dev_reset` → `scsih_target_reset` → `scsih_host_reset`) as `Recovery` + `Escalation`, `mpt3sas_base_hard_reset_handler()`, `mpt3sas_base_free_resources()`, interrupt mask/unmask, the watchdog's health look | `ctrl.rs` |
@@ -75,7 +75,7 @@ src/io.rs       MessageUnit: the message unit's host memory, data path, reply sc
 src/ctrl.rs     Controller: state machine, handshake, resets, IOC Init, requests, recovery
 src/error.rs    the hw::errors! table
 src/proofs.rs   Kani harnesses
-model/          pure-mpt3sas-model (MPI 2.x IOC + scsi-model end devices)
+model/          halos-mpt3sas-model (MPI 2.x IOC + scsi-model end devices)
 ```
 
 * `Controller<M>` (control context) owns the register handle, the
@@ -140,7 +140,7 @@ Decisions recorded here because Linux does it differently:
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| descriptors, IOC Init, SGE formats (`pure-mpi2`) | T3 | in `spec/mpi2`: Kani `request_descriptor_round_trip`, `reply_descriptor_rules` (moved from here), `request_word_round_trip`, `sge_round_trip`, `ioc_init_round_trip`; proptests and layout tests against `mpi2.h` |
+| descriptors, IOC Init, SGE formats (`halos-mpi2`) | T3 | in `spec/mpi2`: Kani `request_descriptor_round_trip`, `reply_descriptor_rules` (moved from here), `request_word_round_trip`, `sge_round_trip`, `ioc_init_round_trip`; proptests and layout tests against `mpi2.h` |
 | `wire::sgl` | T3 | Kani: `sgl_shape_fits` (every element of a valid shape lands inside its frame or segment); proptests: build → walk round trip over random shapes (MPI/IEEE, 128/256-byte frames, 64–512-byte chain segments, 0–4 chains) and 0–60 segments, the header's `ChainOffset` names the chain element, `walk` total over garbage; unit tests of Linux's capacities and both formats' first chain |
 | `wire::ioc`, `scsi_io`, `config`, `event`, `wire` | T3 | Kani: `ioc_state_round_trip` (with `TopoReason`), `unmask_one_event`; proptests: IOC/Port Facts, SCSI IO header and reply, config reply, event header round trips, parsers total; `_scsih_io_done()` decisions unit-tested arm by arm with a proptest that a clean success is always good; topology decisions (vacant, handle zero, rate changes) |
 | `queue` (depths, layout, indices) | T3 | Kani: `depths_invariants`, `next_in_ring`, `post_host_index_encoding` (plain and supplemental registers), `same_window_is_sound`; proptests: Linux's depth invariants, no region overlaps and 16-byte alignment over random facts and choices |
@@ -152,7 +152,7 @@ Decisions recorded here because Linux does it differently:
 Counts: 43 unit tests (lib) + 3 (model), 39 integration tests (audit 5,
 bringup 19, io 8, prop_io 2, recovery 5), 8 Kani harnesses
 (`scripts/kani.sh -p mpt3sas`). The descriptor codecs, IOC Init, the
-element formats and their tests and two harnesses moved to `pure-mpi2`
+element formats and their tests and two harnesses moved to `halos-mpi2`
 (cohesion pass 5).
 
 ### Control future sizes

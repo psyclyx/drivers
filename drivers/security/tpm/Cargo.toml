@@ -1,5 +1,5 @@
 [package]
-name = "pure-tpm"
+name = "halos-tpm"
 description = "Pure, verified, no_std TPM 2.0 driver: the TIS/FIFO and CRB interfaces and the TPM 2.0 command framing of Linux drivers/char/tpm without the kernel"
 version.workspace = true
 edition.workspace = true

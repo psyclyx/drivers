@@ -36,7 +36,7 @@
 //! ## Wiring it into a kernel
 //!
 //! Implement [`Application`] with the object transport, for example
-//! `pure-qcom-smcinvoke`. Once video runs, start and authenticate. On a
+//! `halos-qcom-smcinvoke`. Once video runs, start and authenticate. On a
 //! DisplayPort attention message with CP_IRQ blank protected content and
 //! call [`Controller::check`]. After a failure the application is released,
 //! so a new attempt begins with [`Controller::start`].

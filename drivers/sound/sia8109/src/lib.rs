@@ -1,4 +1,4 @@
-//! # pure-sia8109
+//! # halos-sia8109
 //!
 //! SI-IN SIA8109 analogue amplifier with OWI mode selection and I²C control.
 //!

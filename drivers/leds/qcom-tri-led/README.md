@@ -1,4 +1,4 @@
-# pure-qcom-tri-led
+# halos-qcom-tri-led
 
 Three PMIC current sinks with fixed brightness, blinking and patterned
 PWM. Register ordering and optional shared boost control follow

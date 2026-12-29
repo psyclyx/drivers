@@ -1,4 +1,4 @@
-//! # pure-ice
+//! # halos-ice
 //!
 //! A pure, verified, `no_std` driver for Intel's E800 Ethernet family
 //! (E810, E822/E823, E825, E830/E835): the hardware knowledge of Linux
@@ -28,7 +28,7 @@
 //!
 //! The caller implements [`Mmio`](hw::Mmio) over BAR0 and
 //! [`DmaBuffer`](hw::DmaBuffer) over device-visible memory, plus the
-//! clock/sleep/barrier/diagnostics traits of `pure-hw`. Values:
+//! clock/sleep/barrier/diagnostics traits of `halos-hw`. Values:
 //!
 //! * one [`Controller<M, D>`](ctrl::Controller): the register handle, the
 //!   admin [`ControlQueue<D>`] (two caller buffers: ring + command

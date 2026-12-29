@@ -1,4 +1,4 @@
-# pure-mdss-panel
+# halos-mdss-panel
 
 ## Scope and Linux files
 

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-iris"
+name = "halos-qcom-iris"
 description = "Qualcomm Iris fourth-generation video encoder and decoder"
 version.workspace = true
 edition.workspace = true

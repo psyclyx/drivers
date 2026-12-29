@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-pmu-model"
-description = "Device model for pure-exynos-pmu"
+name = "halos-exynos-pmu-model"
+description = "Device model for halos-exynos-pmu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_pmu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-pmu"
+model-of = "halos-exynos-pmu"
 
 [dependencies]
 hw.workspace = true

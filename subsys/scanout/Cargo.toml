@@ -1,5 +1,5 @@
 [package]
-name = "pure-scanout"
+name = "halos-scanout"
 description = "Display planes, DMA extents, crop, rotation and blending"
 version.workspace = true
 edition.workspace = true

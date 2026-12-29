@@ -1,5 +1,5 @@
 [package]
-name = "pure-gcip-runtime"
+name = "halos-gcip-runtime"
 description = "Google accelerator resources and DMA domains"
 version.workspace = true
 edition.workspace = true

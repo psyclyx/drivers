@@ -1,4 +1,4 @@
-//! # pure-sdhci
+//! # halos-sdhci
 //!
 //! A pure, verified, `no_std` SD Host Controller (SDHCI) driver with the
 //! SD memory card and eMMC card protocol: the hardware knowledge of Linux

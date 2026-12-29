@@ -1,5 +1,5 @@
 [package]
-name = "pure-slimbus"
+name = "halos-slimbus"
 description = "MIPI SLIMbus element access, channel scheduling and grouped stream control"
 version.workspace = true
 edition.workspace = true

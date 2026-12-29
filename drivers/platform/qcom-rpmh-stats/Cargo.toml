@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpmh-stats"
+name = "halos-qcom-rpmh-stats"
 description = "Qualcomm RPMh system sleep and DDR statistics, and the sleep violators"
 version.workspace = true
 edition.workspace = true

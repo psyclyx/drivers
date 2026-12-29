@@ -1,4 +1,4 @@
-# pure-qcom-flash
+# halos-qcom-flash
 
 PM6150L MVFLASH v2 controller for up to three LEDs.
 [LineageOS leds-qpnp-flash-v2.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/leds/leds-qpnp-flash-v2.c)

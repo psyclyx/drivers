@@ -1,4 +1,4 @@
-//! # pure-i2c-designware
+//! # halos-i2c-designware
 //!
 //! A pure, verified, `no_std` driver for the Synopsys DesignWare
 //! `DW_apb_i2c` controller as an I2C master: the hardware knowledge of
@@ -7,7 +7,7 @@
 //! firmware timings `i2c-designware-platdrv.c` takes from its parent or
 //! the firmware, without the kernel: no regmap, no completion, no
 //! runtime PM, no slave mode, no interrupt plumbing. The controller
-//! implements [`i2c::I2c`], so every `pure-i2c` client (and, through
+//! implements [`i2c::I2c`], so every `halos-i2c` client (and, through
 //! [`i2c::Emulated`], every SMBus client) runs on it.
 //!
 //! ## Layers
@@ -94,7 +94,7 @@
 //!
 //! probe (device tree / ACPI): Config::for_platform(clk_khz, &fw_timings).with_flags(match_data)
 //!
-//! client (any pure-i2c client):
+//! client (any halos-i2c client):
 //!   Client::new(Addr::new(0x50)).write_read(&mut dw, hal, &[0], &mut buf).await?;
 //!   let mut smbus = Emulated(&mut dw);                       // SMBus over I2C, RECV_LEN included
 //!

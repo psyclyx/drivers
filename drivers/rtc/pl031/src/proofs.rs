@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`). The calendar and BCD
-//! proofs live with the code in `pure-rtc` (`spec/rtc/src/proofs.rs`);
+//! proofs live with the code in `halos-rtc` (`spec/rtc/src/proofs.rs`);
 //! these cover the ST v2 packed word, its BCD year and the reset fix over
 //! every value, and the range check every write goes through.
 

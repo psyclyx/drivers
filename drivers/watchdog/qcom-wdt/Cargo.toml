@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-wdt"
+name = "halos-qcom-wdt"
 description = "Qualcomm MSM APSS watchdog"
 version.workspace = true
 edition.workspace = true

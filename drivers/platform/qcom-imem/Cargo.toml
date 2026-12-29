@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-imem"
+name = "halos-qcom-imem"
 description = "Words that a Qualcomm kernel shares with boot and crash firmware"
 version.workspace = true
 edition.workspace = true

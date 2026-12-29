@@ -1,4 +1,4 @@
-//! # pure-coresight-cti
+//! # halos-coresight-cti
 //!
 //! Arm CoreSight Cross Trigger Interface for a trace matrix.
 //!

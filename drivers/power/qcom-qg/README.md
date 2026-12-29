@@ -1,4 +1,4 @@
-# pure-qcom-qg
+# halos-qcom-qg
 
 ## Scope and layout
 
@@ -116,7 +116,7 @@ one-second intervals. Time estimates are for display.
 ## Verification
 
 65 tests and 13 Kani harnesses. T1 and T3 cover cadence, conversion,
-charge scaling and SOC. T2 uses `pure-qcom-qg-model` for both ranges,
+charge scaling and SOC. T2 uses `halos-qcom-qg-model` for both ranges,
 measurement holds, sticky interrupts, signed accumulator, absent pack,
 ESR and S7 timeout, shunt cancellation, timed scaling, cycle learning, interrupted retention
 writes, power-on selection, sleep voltage to FIFO integration and estimator resets.

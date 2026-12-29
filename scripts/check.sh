@@ -6,7 +6,7 @@
 #                                 KANI_FORCE=1 re-proves all; KANI_CORES caps the cores)
 #   scripts/check.sh --fast       fmt, deps, clippy, tests, targets; no docs, no Kani
 #   scripts/check.sh -p <crate>   scope clippy/tests/targets/Kani to <crate> (+ its models);
-#                                 <crate> is a package, lib or dependency-key name (`nvme`, `pure-nvme`)
+#                                 <crate> is a package, lib or dependency-key name (`nvme`, `halos-nvme`)
 #
 # Crate sets come from `[package.metadata.drivers]` via scripts/crates.sh.
 # Iterate with `--fast -p <crate>`; run the full gate once before declaring done.
@@ -52,6 +52,7 @@ harness_pkgs=$(for c in $harness; do printf -- '-p %s ' "$c"; done)
 if [[ "$pkgs" == --workspace ]]; then fmt_scope=--all; else fmt_scope=$pkgs; fi
 step fmt     inshell "cargo fmt $fmt_scope -- --check"
 step deps    inshell 'scripts/crates.sh deps'
+step halos   inshell 'scripts/halos.sh --check'
 step clippy  inshell "cargo clippy $pkgs --all-targets -- -D warnings"
 # nextest runs test binaries in parallel; doctests still go through cargo test.
 step tests   inshell "cargo nextest run $pkgs --no-fail-fast --no-tests=pass && cargo test $pkgs --doc"
@@ -61,6 +62,8 @@ fi
 step nostd   inshell "cargo build $nostd_pkgs $harness_pkgs --target x86_64-unknown-none"
 if [[ -z "$crate" ]]; then
   step aarch64 inshell "cargo build $harness_pkgs --target aarch64-unknown-none"
+  # Every crate at its public path. The bare targets above built them already.
+  step facade  inshell "cargo clippy -p halos --features full -- -D warnings && cargo build -p halos --features full --target wasm32-unknown-unknown && cargo build -p halos --features full --target x86_64-unknown-none"
 fi
 if (( ! fast )); then
   # Only the warnings matter here. Rendering takes half an hour: every rustdoc

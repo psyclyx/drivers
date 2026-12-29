@@ -6,7 +6,7 @@
 //! An Intel LPSS I2C function is not here: Linux binds it with
 //! `intel-lpss-pci`, which releases it from reset and hands
 //! `i2c-designware-platdrv` a clock and the `i2c-*-ns` software-node
-//! properties. That glue and its id table are `pure-intel-lpss`'s; its
+//! properties. That glue and its id table are `halos-intel-lpss`'s; its
 //! output reaches this crate as plain data through
 //! [`crate::Config::for_platform`].
 //!

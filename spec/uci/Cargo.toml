@@ -1,5 +1,5 @@
 [package]
-name = "pure-uci"
+name = "halos-uci"
 description = "UWB Controller Interface packets, sessions, ranging and data"
 version.workspace = true
 edition.workspace = true

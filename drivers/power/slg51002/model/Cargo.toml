@@ -1,6 +1,6 @@
 [package]
-name = "pure-slg51002-model"
-description = "Device model for pure-slg51002"
+name = "halos-slg51002-model"
+description = "Device model for halos-slg51002"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "slg51002_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-slg51002"
+model-of = "halos-slg51002"
 
 [dependencies]
 hw.workspace = true

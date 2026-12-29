@@ -2,7 +2,7 @@
 //!
 //! Usable without the rest of the driver (a firmware reading a CMOS dump,
 //! a model, a fuzzer). Nothing here touches hardware or waits. The
-//! calendar ([`RtcTime`], seconds ↔ date) and BCD are `pure-rtc`'s.
+//! calendar ([`RtcTime`], seconds ↔ date) and BCD are `halos-rtc`'s.
 //!
 //! | Module | Contents |
 //! |--------|----------|

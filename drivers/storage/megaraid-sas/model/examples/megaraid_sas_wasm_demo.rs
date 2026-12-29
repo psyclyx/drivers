@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-megaraid-sas`
-//! driving the controller model through `pure-sim` (gen2 MFI, then an
+//! The whole stack with no operating system underneath: `halos-megaraid-sas`
+//! driving the controller model through `halos-sim` (gen2 MFI, then an
 //! Aero Fusion controller with two reply queues), built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
-//!     cargo build -p pure-megaraid-sas-model --example megaraid_sas_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-megaraid-sas-model --example megaraid_sas_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/megaraid_sas_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names)]

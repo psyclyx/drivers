@@ -1,6 +1,6 @@
 [package]
-name = "pure-syna-tcm-model"
-description = "Device model for pure-syna-tcm"
+name = "halos-syna-tcm-model"
+description = "Device model for halos-syna-tcm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "syna_tcm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-syna-tcm"
+model-of = "halos-syna-tcm"
 
 [dependencies]
 i2c.workspace = true

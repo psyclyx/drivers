@@ -1,4 +1,4 @@
-//! # pure-bq25600
+//! # halos-bq25600
 //!
 //! BQ25600, BQ25600D and BQ25601D in parallel charger mode.
 //!

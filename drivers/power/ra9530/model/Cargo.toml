@@ -1,6 +1,6 @@
 [package]
-name = "pure-ra9530-model"
-description = "Device model for pure-ra9530"
+name = "halos-ra9530-model"
+description = "Device model for halos-ra9530"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ra9530_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ra9530"
+model-of = "halos-ra9530"
 
 [dependencies]
 hw.workspace = true

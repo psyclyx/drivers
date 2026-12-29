@@ -1,4 +1,4 @@
-# pure-qcom-ppi
+# halos-qcom-ppi
 
 Qualcomm CSI PHY protocol interface v1.0 for a shared camera link.
 

@@ -15,7 +15,7 @@
 //! freed: a boot-time test harness has no reason to.
 
 use hal_baremetal::CoherentDma;
-use hw::BusAddr;
+use halos::pure::drivers::hw::BusAddr;
 
 /// Bump allocator handing out [`CoherentDma`] buffers.
 pub struct BumpDma {

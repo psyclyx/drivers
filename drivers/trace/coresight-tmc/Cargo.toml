@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-tmc"
+name = "halos-coresight-tmc"
 description = "Arm CoreSight trace memory controller for ETB and ETF SRAM, FIFO links and ETR DMA rings"
 version.workspace = true
 edition.workspace = true

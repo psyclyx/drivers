@@ -1,4 +1,4 @@
-# pure-qusb2 (`qusb2`)
+# halos-qusb2 (`qusb2`)
 
 ## Scope and Linux sources
 

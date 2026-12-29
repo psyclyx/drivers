@@ -1,4 +1,4 @@
-//! # pure-tpm
+//! # halos-tpm
 //!
 //! A pure, verified, `no_std` TPM 2.0 driver: the hardware knowledge of
 //! Linux `drivers/char/tpm/` (`tpm_tis_core.c`, `tpm_tis.c`, `tpm_crb.c`,
@@ -22,7 +22,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the TPM's register region (the LPC window at `0xFED40000` for TIS,
 //! the ACPI `TPM2` table's region for CRB), and [`Sleep`](hw::Sleep) +
 //! [`Barrier`](hw::Barrier) + [`Diag`](hw::Diag) for the clock, sleeping,

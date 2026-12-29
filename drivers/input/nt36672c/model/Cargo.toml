@@ -1,6 +1,6 @@
 [package]
-name = "pure-nt36672c-model"
-description = "Device model for pure-nt36672c"
+name = "halos-nt36672c-model"
+description = "Device model for halos-nt36672c"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "nt36672c_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-nt36672c"
+model-of = "halos-nt36672c"
 
 [dependencies]
 sim.workspace = true

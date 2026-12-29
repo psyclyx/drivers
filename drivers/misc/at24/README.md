@@ -1,4 +1,4 @@
-# pure-at24
+# halos-at24
 
 A bank-aware I²C EEPROM driver. The driver and wire format have no
 allocator or kernel dependencies.
@@ -54,7 +54,7 @@ through a full operation. This target has no DMA, MMIO or IRQ.
 
 Using a CCI port over `ZeroMmio` and `NopHal` on x86-64 debug, the
 futures for start, read, write and stop occupy 1128, 1184, 1336 and
-1176 B. Run `at24_wasm_demo` in `pure-at24-model` to program and read
+1176 B. Run `at24_wasm_demo` in `halos-at24-model` to program and read
 across a bank boundary. The Criterion target covers chunk selection.
 No benchmark numbers are available.
 

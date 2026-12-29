@@ -3,7 +3,7 @@
 //! encode/decode over bytes and usable alone: a device model, a fuzzer or
 //! a tool reading a logic-analyser capture decodes with the same code the
 //! driver uses. What is HID rather than I2C (report types, class
-//! requests, report descriptors and their sizes) is `pure-hid`'s.
+//! requests, report descriptors and their sizes) is `halos-hid`'s.
 //!
 //! | Module | Contents |
 //! |--------|----------|

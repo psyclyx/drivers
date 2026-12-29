@@ -1,4 +1,4 @@
-# pure-raw-ip
+# halos-raw-ip
 
 Allocation-free raw IPv4 and IPv6 inspection, Internet checksums and packet reconstruction for modem offload. The parser accepts a stable `hw::ByteSource`, including a synchronized DMA view. Keep the source and any derived geometry together.
 
@@ -15,4 +15,4 @@ See [IPv4](https://www.rfc-editor.org/rfc/rfc791.html), [IPv6](https://www.rfc-e
 
 ## Verification
 
-`scripts/check.sh -p raw-ip` passes 11 tests and seven Kani harnesses. The IPv4 properties compare against `pure-eth`. Other checks include a known IPv6 UDP vector, odd scatter splits, fragments, extension chains, missing and negative-zero checksums, sequence wrap, preflight errors and arbitrary input. The suite also passes Miri with four cases per property. Proofs cover folding, byte order, scatter carry, constrained IPv4 TCP and UDP boundaries, IPv6 TCP extent and output size arithmetic.
+`scripts/check.sh -p raw-ip` passes 11 tests and seven Kani harnesses. The IPv4 properties compare against `halos-eth`. Other checks include a known IPv6 UDP vector, odd scatter splits, fragments, extension chains, missing and negative-zero checksums, sequence wrap, preflight errors and arbitrary input. The suite also passes Miri with four cases per property. Proofs cover folding, byte order, scatter carry, constrained IPv4 TCP and UDP boundaries, IPv6 TCP extent and output size arithmetic.

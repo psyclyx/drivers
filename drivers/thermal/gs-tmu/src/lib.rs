@@ -1,4 +1,4 @@
-//! # pure-gs-tmu
+//! # halos-gs-tmu
 //!
 //! Google Tensor TMU v3. Linux gs_tmu_v3.c and exynos_acpm_tmu.c.
 //!

@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-i8042`. Each harness states a property over
+//! `scripts/kani.sh -p halos-i8042`. Each harness states a property over
 //! *all* inputs of the given width, so where the proptests sample, these
 //! exhaust.
 

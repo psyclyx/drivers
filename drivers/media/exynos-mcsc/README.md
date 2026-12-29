@@ -1,4 +1,4 @@
-# pure-exynos-mcsc
+# halos-exynos-mcsc
 
 Samsung MCSC 11.0 multichannel image scaling and writeback. The driver
 targets IP ID `0x11000000`. The extra-reader event decoder also works

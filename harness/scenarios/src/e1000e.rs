@@ -1,4 +1,4 @@
-//! Ethernet through `pure-e1000e` against QEMU's
+//! Ethernet through `halos-e1000e` against QEMU's
 //! `-device e1000e` (an 82574L) on user-mode networking.
 //!
 //! Polled, no interrupts: reset, validate the NVM checksum, read the MAC
@@ -8,14 +8,15 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::{e1000e, hw};
 
-use e1000e::ctrl::{Config, Controller, LinkEvent, RxMode};
-use e1000e::irq::IntMode;
-use e1000e::rx::{Rx, RxQueue};
-use e1000e::tx::{Segment, TxFlags, TxQueue};
 use hal_baremetal::CoherentDma;
-use hw::pci::{PciKey, vendor};
-use hw::{BusAddr, DmaBuffer, PciId, hal::block_on};
+use halos::pure::drivers::e1000e::ctrl::{Config, Controller, LinkEvent, RxMode};
+use halos::pure::drivers::e1000e::irq::IntMode;
+use halos::pure::drivers::e1000e::rx::{Rx, RxQueue};
+use halos::pure::drivers::e1000e::tx::{Segment, TxFlags, TxQueue};
+use halos::pure::drivers::hw::pci::{PciKey, vendor};
+use halos::pure::drivers::hw::{BusAddr, DmaBuffer, PciId, hal::block_on};
 
 use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request};
 use crate::bus::FunctionConfig;
@@ -293,6 +294,6 @@ fn poll_for<T>(hal: &QemuHal, limit: Duration, mut probe: impl FnMut() -> Option
 }
 
 fn regs_read(ctrl: &Controller<Mapped>, offset: usize) -> u32 {
-    use hw::Mmio;
+    use halos::pure::drivers::hw::Mmio;
     ctrl.mmio().read(hw::Reg::<u32>::new(offset))
 }

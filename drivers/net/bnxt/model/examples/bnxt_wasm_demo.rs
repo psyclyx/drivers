@@ -1,13 +1,13 @@
-//! The whole driver with no operating system underneath: `pure-bnxt`'s
+//! The whole driver with no operating system underneath: `halos-bnxt`'s
 //! controller, HWRM channel, notification queue and one queue pair
-//! driving the NetXtreme model's firmware through `pure-sim`, built for
+//! driving the NetXtreme model's firmware through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively). Bring-up of a
 //! BCM57508 (P5), frames out and back over loopback with notifications
 //! routed by handle, a jumbo frame through the aggregation ring, a
 //! stopped heartbeat and Linux's recovery with the host reset, then
 //! teardown.
 //!
-//!     cargo build -p pure-bnxt-model --example bnxt_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-bnxt-model --example bnxt_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/bnxt_wasm_demo.wasm
 
 use bnxt::ctrl::{Config, Controller, Resources, RingCfg, Vnic};

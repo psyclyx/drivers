@@ -1,4 +1,4 @@
-//! # pure-scmi
+//! # halos-scmi
 //!
 //! The Arm System Control and Management Interface (SCMI): an operating
 //! system asks a platform processor for clocks and performance with short

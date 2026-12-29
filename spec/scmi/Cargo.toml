@@ -1,5 +1,5 @@
 [package]
-name = "pure-scmi"
+name = "halos-scmi"
 description = "Arm SCMI message headers, shared memory layout, base and performance protocols"
 version.workspace = true
 edition.workspace = true

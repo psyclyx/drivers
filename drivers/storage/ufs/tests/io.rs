@@ -242,7 +242,7 @@ fn issue_checks() {
 #[test]
 fn mcq_bring_up_and_io_on_two_queues() {
     let (sim, _ctrl, mut qs, _dev, _tasks, info) = ready_mcq(ModelConfig::mcq(), 2, 8);
-    assert_eq!(info.model(), "pure-ufs model");
+    assert_eq!(info.model(), "halos-ufs model");
     sim.with_device(|d, _| {
         assert!(d.mcq_mode());
         assert!(d.queue_enabled(0) && d.queue_enabled(1));

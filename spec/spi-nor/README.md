@@ -1,4 +1,4 @@
-# pure-spi-nor (`spi_nor`)
+# halos-spi-nor (`spi_nor`)
 
 What every SPI NOR flash says about itself and how a host talks to it, as
 pure functions: the JEDEC JESD216 Serial Flash Discoverable Parameters
@@ -7,10 +7,10 @@ pure functions: the JEDEC JESD216 Serial Flash Discoverable Parameters
 command selection of `drivers/mtd/spi-nor/core.c`. `no_std`,
 `#![forbid(unsafe_code)]`, no allocation, depends on `hw` only (for
 `flags!`/`bitfield!`). A `spec` crate (cohesion pass 4 D1): one external
-specification, usable by any SPI controller driver; `pure-intel-spi` is the
+specification, usable by any SPI controller driver; `halos-intel-spi` is the
 first user.
 
-Why a `spec` crate and not a module of `pure-intel-spi`: SFDP and the
+Why a `spec` crate and not a module of `halos-intel-spi`: SFDP and the
 SPI NOR command set are one external specification (JESD216 plus the de
 facto opcode set it documents), independent of any controller. Every
 future SPI controller driver (PXA2xx/LPSS SPI, DesignWare SSI, Cadence
@@ -55,9 +55,9 @@ erasing anything.
 | `proto::select_read` | T3 | Kani `select_read_is_the_fastest` |
 
 Counts: 10 unit tests, 4 proptests, 1 doctest; 10 Kani harnesses
-(`scripts/kani.sh -p pure-spi-nor`, all successful). Model: 3 unit tests.
+(`scripts/kani.sh -p halos-spi-nor`, all successful). Model: 3 unit tests.
 
-### The model (`pure-spi-nor-model`)
+### The model (`halos-spi-nor-model`)
 
 A software flash for controller models: a memory array with NOR program
 semantics (bits only clear, page wrap) and aligned block erase, JEDEC ID,

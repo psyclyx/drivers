@@ -88,7 +88,7 @@ pub struct AcpiCounts {
 /// The `struct i2c_timings` fields `i2c_parse_fw_timings` fills from the
 /// device's properties and this driver uses (0 / `None`: absent).
 /// Reading the properties is the caller's; for an Intel LPSS function they
-/// are `pure-intel-lpss`'s `Props::I2c`.
+/// are `halos-intel-lpss`'s `Props::I2c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FwTimings {
     /// `clock-frequency`.
@@ -214,7 +214,7 @@ impl Config {
     /// Linux's configuration for the PCI function `key`
     /// (`i2c_designware_pci_ids[]`); `None` if `i2c-designware-pcidrv`
     /// does not bind it. An Intel LPSS I2C function is not a `pcidrv`
-    /// function: `pure-intel-lpss` binds it, and its clock and timings
+    /// function: `halos-intel-lpss` binds it, and its clock and timings
     /// come here through [`for_platform`](Self::for_platform).
     #[must_use]
     pub fn for_pci(key: PciKey) -> Option<Self> {
@@ -228,7 +228,7 @@ impl Config {
     /// bus speed is the properties' or fast mode; the SDA hold is
     /// converted from ns with the clock (`DIV_S64_ROUND_CLOSEST(clk_khz *
     /// sda_hold_ns, MICRO)`). An Intel LPSS I2C function is this, with
-    /// `pure-intel-lpss`'s clock and `Props::I2c` timings.
+    /// `halos-intel-lpss`'s clock and `Props::I2c` timings.
     // linux: dw_i2c_plat_probe(), i2c_dw_fw_parse_and_configure()
     #[must_use]
     pub const fn for_platform(clk_khz: Option<u32>, fw: &FwTimings) -> Self {

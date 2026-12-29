@@ -1,4 +1,4 @@
-//! The Arm SMMUv3 through `pure-smmu-v3` against QEMU's `-M virt,iommu=smmuv3`.
+//! The Arm SMMUv3 through `halos-smmu-v3` against QEMU's `-M virt,iommu=smmuv3`.
 //!
 //! QEMU puts the SMMU (`VIRT_SMMU`, 128 KiB at `0x09050000`) in front of
 //! the whole PCIe root complex; it comes out of reset disabled, so every
@@ -9,8 +9,8 @@
 //!    on the machine) are all bypass STEs, so every other device keeps
 //!    working while translation is on;
 //! 2. attaches the NVMe controller's StreamID (its routing id) to a
-//!    stage-1 domain, maps every buffer `pure-nvme` uses at IOVAs far from
-//!    their physical addresses, and runs `pure-nvme` on those IOVAs:
+//!    stage-1 domain, maps every buffer `halos-nvme` uses at IOVAs far from
+//!    their physical addresses, and runs `halos-nvme` on those IOVAs:
 //!    enable, identify (the serial must read back `deadbeef`), one I/O
 //!    queue pair, an 8 KiB write and read back compared byte for byte;
 //! 3. unmaps the identify buffer, invalidates its TLB entry, identifies
@@ -24,17 +24,18 @@
 //! GIC.
 
 use core::fmt;
+use halos::pure::drivers::{hw, nvme, nvme_spec, pci, smmu_v3};
 
 use hal_baremetal::CoherentDma;
-use hw::hal::block_on;
-use hw::time::{s, us};
-use hw::{Bound, BusAddr, DmaBuffer, Mmio, PciId, PciKey, wait};
-use iommu::Prot;
-use nvme::prp::build_contiguous_prps;
-use nvme::{Completion, IoQueuePair};
-use nvme_spec::nvm::ReadWrite;
-use smmu_v3::wire::ste::S1Dss;
-use smmu_v3::{
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, BusAddr, DmaBuffer, Mmio, PciId, PciKey, wait};
+use halos::pure::drivers::iommu::Prot;
+use halos::pure::drivers::nvme::prp::build_contiguous_prps;
+use halos::pure::drivers::nvme::{Completion, IoQueuePair};
+use halos::pure::drivers::nvme_spec::nvm::ReadWrite;
+use halos::pure::drivers::smmu_v3::wire::ste::S1Dss;
+use halos::pure::drivers::smmu_v3::{
     CdTable, CmdQueue, Config, Controller, Domain, DomainConfig, EventId, EventQueue, Firmware,
     Ste, StreamTable,
 };
@@ -307,7 +308,7 @@ fn translate(
         dom.ttbr()
     );
 
-    // pure-nvme on IOVAs only.
+    // halos-nvme on IOVAs only.
     let mut space = IovaSpace { next: IOVA_BASE };
     let regs = bar0(func)?;
     let Some(ncfg) =

@@ -1,7 +1,7 @@
 //! Data-path cost: the circular-buffer primitives of `link` against a
 //! plain `ArrayMmio` (no `Hal`: none of them waits or fences), the pure
 //! codecs (header, split rule, HBM decode/encode), and, for scale, a whole
-//! echo exchange against the model in pure-sim.
+//! echo exchange against the model in halos-sim.
 
 #![allow(missing_docs)]
 

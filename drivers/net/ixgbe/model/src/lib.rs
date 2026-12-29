@@ -1,4 +1,4 @@
-//! # pure-ixgbe-model
+//! # halos-ixgbe-model
 //!
 //! A software Intel 10 GbE port implementing [`sim::Device`]: an 82599
 //! with an SFP+ cage (the default), an X540 or X550 with the internal

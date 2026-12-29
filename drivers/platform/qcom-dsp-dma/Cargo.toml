@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-dsp-dma"
+name = "halos-qcom-dsp-dma"
 description = "Qualcomm DSP DMA mappings, context tags and page retirement for audio and FastRPC"
 version.workspace = true
 edition.workspace = true

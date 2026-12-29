@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-etm"
+name = "halos-coresight-etm"
 description = "Arm ETMv4 and Embedded Trace Extension CPU sources"
 version.workspace = true
 edition.workspace = true

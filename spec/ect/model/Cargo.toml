@@ -1,5 +1,5 @@
 [package]
-name = "pure-ect-model"
+name = "halos-ect-model"
 description = "Synthetic ECT images for clock and thermal models"
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ name = "ect_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ect"
+model-of = "halos-ect"
 
 [dependencies]
 ect.workspace = true

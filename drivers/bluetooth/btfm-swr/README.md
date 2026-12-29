@@ -1,4 +1,4 @@
-# pure-btfm-swr
+# halos-btfm-swr
 
 Bluetooth and FM audio ports of Qualcomm WCN radios on a SoundWire link.
 Model-only. No on-device validation.

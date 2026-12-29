@@ -1,4 +1,4 @@
-//! # pure-coresight-uetm
+//! # halos-coresight-uetm
 //!
 //! Micro-architecture trace monitors (UETM) in the CPUs of the SM8850.
 //!

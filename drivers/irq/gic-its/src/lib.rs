@@ -1,4 +1,4 @@
-//! # pure-gic-its
+//! # halos-gic-its
 //!
 //! The interrupt translation service (ITS) of an Arm `GICv3`. A device
 //! writes the number of an event to one register, and the ITS turns device
@@ -23,7 +23,7 @@
 //!
 //! ## Concurrency contract
 //!
-//! Nothing here runs per interrupt: `pure-gic` acknowledges an LPI like any
+//! Nothing here runs per interrupt: `halos-gic` acknowledges an LPI like any
 //! other interrupt and gives its number. All methods are control path. A
 //! dropped future leaves its commands in the queue and the [`Device`] or
 //! [`Event`] marked as possibly in use, so that no memory comes back which
@@ -41,7 +41,7 @@
 //!
 //! ## Wiring it into a kernel
 //!
-//! Bring the distributor and the redistributors up with `pure-gic`. Make
+//! Bring the distributor and the redistributors up with `halos-gic`. Make
 //! one [`Properties`] table and call [`Lpis::enable`] on each CPU. Then
 //! [`Its::probe`] says which tables to allocate, [`Its::start`] takes them,
 //! and [`Its::map_collection`] adds each CPU. For a device, make a

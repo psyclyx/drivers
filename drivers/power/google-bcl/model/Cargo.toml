@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-bcl-model"
-description = "Device model for pure-google-bcl"
+name = "halos-google-bcl-model"
+description = "Device model for halos-google-bcl"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_bcl_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-bcl"
+model-of = "halos-google-bcl"
 
 [dependencies]
 hw.workspace = true

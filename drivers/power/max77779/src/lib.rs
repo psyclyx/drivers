@@ -1,4 +1,4 @@
-//! # pure-max77779
+//! # halos-max77779
 //!
 //! MAX77779 interface PMIC over I²C. Each function owns one target.
 //!

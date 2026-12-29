@@ -1,4 +1,4 @@
-//! # pure-qcom-icc-rpmh
+//! # halos-qcom-icc-rpmh
 //!
 //! Interconnect of SM8850: bandwidth requests on paths become votes for the
 //! bus clock managers, sent through RPMh or through a hardware arbiter.

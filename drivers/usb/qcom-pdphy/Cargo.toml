@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pdphy"
+name = "halos-qcom-pdphy"
 description = "Qualcomm PMIC USB Power Delivery PHY over SPMI"
 version.workspace = true
 edition.workspace = true

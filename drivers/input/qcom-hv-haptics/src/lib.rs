@@ -1,4 +1,4 @@
-//! # pure-qcom-hv-haptics
+//! # halos-qcom-hv-haptics
 //!
 //! The vibrator driver in PMIH010x (HAP530_HV). It makes up to 10 V for a
 //! linear resonant actuator (LRA) and plays from SPMI or from an audio stream on

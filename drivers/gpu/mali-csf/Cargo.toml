@@ -1,5 +1,5 @@
 [package]
-name = "pure-mali-csf"
+name = "halos-mali-csf"
 description = "Arm Mali CSF GPU (tTUx, Mali-G715) driver: power, MMU, firmware and queue groups"
 version.workspace = true
 edition.workspace = true

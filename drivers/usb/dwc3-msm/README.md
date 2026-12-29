@@ -1,4 +1,4 @@
-# pure-dwc3-msm (`dwc3_msm`)
+# halos-dwc3-msm (`dwc3_msm`)
 
 ## Scope and Linux sources
 
@@ -31,7 +31,7 @@ resources and its suspend sequence are the same. From
 
 The vendor driver turns autonomous UTMI suspend off again on every resume,
 although the quirk asks for it. This driver does the same. The analog
-switch in front of D+/D- is `pure-wcd939x-usbss`: attach USB there before
+switch in front of D+/D- is `halos-wcd939x-usbss`: attach USB there before
 `start`. This row is model-only: it has not run on the phone.
 
 ## Layout and ownership

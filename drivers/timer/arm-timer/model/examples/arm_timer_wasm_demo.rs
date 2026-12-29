@@ -3,7 +3,7 @@
 //! operating system underneath.
 //!
 //! ```text
-//! cargo build -p pure-arm-timer-model --example arm_timer_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-arm-timer-model --example arm_timer_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/arm_timer_wasm_demo.wasm
 //! ```
 

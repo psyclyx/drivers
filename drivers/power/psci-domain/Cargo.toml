@@ -1,5 +1,5 @@
 [package]
-name = "pure-psci-domain"
+name = "halos-psci-domain"
 description = "PSCI idle states of CPUs, clusters and the system"
 version.workspace = true
 edition.workspace = true

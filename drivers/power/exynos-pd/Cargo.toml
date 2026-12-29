@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-pd"
+name = "halos-exynos-pd"
 description = "Zuma PMUCAL runtime power domains, low-power modes and retention"
 version.workspace = true
 edition.workspace = true

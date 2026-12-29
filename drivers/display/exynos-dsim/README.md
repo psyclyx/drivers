@@ -1,4 +1,4 @@
-# pure-exynos-dsim
+# halos-exynos-dsim
 
 Samsung DSIM link and D-PHY for the CAL 9865 generation. The sequence
 and timing data follow

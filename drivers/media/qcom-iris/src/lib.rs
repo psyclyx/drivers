@@ -1,4 +1,4 @@
-//! # pure-qcom-iris
+//! # halos-qcom-iris
 //!
 //! Qualcomm Iris video codec of the fourth VPU generation, as in canoe v2:
 //! H.264, HEVC, VP9 and AV1 decode, H.264 and HEVC encode.

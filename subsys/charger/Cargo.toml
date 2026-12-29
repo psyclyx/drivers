@@ -1,5 +1,5 @@
 [package]
-name = "pure-charger"
+name = "halos-charger"
 description = "Charger paths, USB Power Delivery and programmable source contracts"
 version.workspace = true
 edition.workspace = true

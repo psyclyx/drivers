@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rmtfs-model"
-description = "Device model for pure-qcom-rmtfs"
+name = "halos-qcom-rmtfs-model"
+description = "Device model for halos-qcom-rmtfs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rmtfs_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rmtfs"
+model-of = "halos-qcom-rmtfs"
 
 [dependencies]
 hw.workspace = true

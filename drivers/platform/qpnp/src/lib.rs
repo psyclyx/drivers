@@ -1,4 +1,4 @@
-//! # pure-qpnp
+//! # halos-qpnp
 //!
 //! Qualcomm SPMI PMIC peripherals for the PM6350, PM7250B, PM6150L and PMK8350,
 //! and for the PMICs of SM8850 phones.

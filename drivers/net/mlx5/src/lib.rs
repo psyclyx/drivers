@@ -1,4 +1,4 @@
-//! # pure-mlx5
+//! # halos-mlx5
 //!
 //! A pure, verified, `no_std` host driver for NVIDIA (Mellanox) ConnectX-4
 //! and later NICs: the hardware knowledge of Linux

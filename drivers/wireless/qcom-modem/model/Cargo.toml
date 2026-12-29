@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-modem-model"
-description = "Device model for pure-qcom-modem"
+name = "halos-qcom-modem-model"
+description = "Device model for halos-qcom-modem"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_modem_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-modem"
+model-of = "halos-qcom-modem"
 
 [dependencies]
 hw.workspace = true

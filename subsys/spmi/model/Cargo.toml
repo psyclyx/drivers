@@ -1,6 +1,6 @@
 [package]
-name = "pure-spmi-model"
-description = "Device model for pure-spmi"
+name = "halos-spmi-model"
+description = "Device model for halos-spmi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "spmi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-spmi"
+model-of = "halos-spmi"
 
 [dependencies]
 hw.workspace = true

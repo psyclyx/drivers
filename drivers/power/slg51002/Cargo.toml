@@ -1,5 +1,5 @@
 [package]
-name = "pure-slg51002"
+name = "halos-slg51002"
 description = "SLG51002 camera PMIC, LDO, GPIO and sequencer driver"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-pl011-model
+//! # halos-pl011-model
 //!
 //! A software PL011 implementing [`sim::Device`], derived from the
 //! PrimeCell UART TRM (ARM DDI 0183) and checked against QEMU's

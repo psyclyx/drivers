@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cooling"
+name = "halos-qcom-cooling"
 description = "Qualcomm RPM temperature bands, regulator cooling and CPU isolation"
 version.workspace = true
 edition.workspace = true

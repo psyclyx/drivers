@@ -1,6 +1,6 @@
 [package]
-name = "pure-pablo-cmdq-model"
-description = "Device model for pure-pablo-cmdq"
+name = "halos-pablo-cmdq-model"
+description = "Device model for halos-pablo-cmdq"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pablo_cmdq_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pablo-cmdq"
+model-of = "halos-pablo-cmdq"
 
 [dependencies]
 hw.workspace = true

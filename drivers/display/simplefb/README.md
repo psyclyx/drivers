@@ -1,4 +1,4 @@
-# pure-simplefb
+# halos-simplefb
 
 A pure, verified, `no_std` driver for the framebuffer firmware leaves
 behind: the `simple-framebuffer` device-tree node or platform data, and the
@@ -8,7 +8,7 @@ knowledge of Linux `drivers/video/fbdev/simplefb.c`,
 `drivers/firmware/sysfb_simplefb.c`, `drivers/video/screen_info_{generic,pci}.c`
 and the EFI stub's `libstub/gop.c`: which descriptions bind, with what
 format, stride and memory range. No registers, no allocation, no `unsafe`.
-Drawing is `pure-fb`'s.
+Drawing is `halos-fb`'s.
 
 Builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; runs against
 the firmware model under `wasmtime`
@@ -88,13 +88,13 @@ mode) or the display vanish.
 | Whole stack | T2+ | `simplefb_wasm_demo` under `wasmtime` |
 
 Counts: 12 unit tests, 18 scenario/property/audit tests; `scripts/kani.sh -p
-pure-simplefb` runs 6 harnesses, the slowest 0.7 s. `size / height` with a
+halos-simplefb` runs 6 harnesses, the slowest 0.7 s. `size / height` with a
 symbolic height runs past the gate's budget in Kani, so the binding harness
 fixes the height (a power of two) and the proptests cover all heights.
 
 ## Performance
 
-`cargo bench -p pure-simplefb` (criterion, x86_64, release; measured before
+`cargo bench -p halos-simplefb` (criterion, x86_64, release; measured before
 cohesion pass 4 and not re-run since). There is no
 register path; the costs are binding once and the damage copy per frame.
 

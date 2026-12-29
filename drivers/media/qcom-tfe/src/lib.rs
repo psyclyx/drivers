@@ -1,4 +1,4 @@
-//! # pure-qcom-tfe
+//! # halos-qcom-tfe
 //!
 //! Qualcomm Titan Front End 530 camera inputs, frame events and DMA.
 //!

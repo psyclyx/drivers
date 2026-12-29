@@ -1,5 +1,5 @@
 [package]
-name = "pure-dma"
+name = "halos-dma"
 description = "DMAengine transfers, cyclic buffer geometry and asynchronous channel interface"
 version.workspace = true
 edition.workspace = true

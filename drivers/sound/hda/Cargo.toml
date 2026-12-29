@@ -1,5 +1,5 @@
 [package]
-name = "pure-hda"
+name = "halos-hda"
 description = "Pure, verified, no_std Intel High Definition Audio controller and codec driver: the hardware knowledge of Linux sound/hda/{core,common,controllers,codecs/generic.c} without the kernel"
 version.workspace = true
 edition.workspace = true

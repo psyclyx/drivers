@@ -1,4 +1,4 @@
-# pure-qcom-tlmm
+# halos-qcom-tlmm
 
 ## Scope and Linux files
 

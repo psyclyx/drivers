@@ -1,4 +1,4 @@
-//! Shared harness: a simulated bus (`pure-usb-model`) and the hub event
+//! Shared harness: a simulated bus (`halos-usb-model`) and the hub event
 //! loop a kernel would run, written once here.
 
 #![allow(dead_code, unreachable_pub, clippy::large_types_passed_by_value)]

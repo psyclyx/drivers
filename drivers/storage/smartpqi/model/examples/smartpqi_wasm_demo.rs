@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-smartpqi`
-//! driving the PQI controller model through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-smartpqi`
+//! driving the PQI controller model through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
-//!     cargo build -p pure-smartpqi-model --example smartpqi_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-smartpqi-model --example smartpqi_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/smartpqi_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names)]

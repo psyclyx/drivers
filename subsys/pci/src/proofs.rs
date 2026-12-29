@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure parts of the PCI core.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-pci`. Each harness states a property over
+//! `scripts/kani.sh -p halos-pci`. Each harness states a property over
 //! every input of the given widths (bounded where noted) that a proptest
 //! only samples.
 

@@ -1,12 +1,12 @@
 //! # hal-baremetal
 //!
-//! The caller's side of the `pure-hw` boundary, for an environment with
+//! The caller's side of the `halos-hw` boundary, for an environment with
 //! nothing underneath: a flat address space, memory-mapped device registers,
 //! and DMA memory the CPU can address directly.
 //!
 //! This crate exists for two reasons. It is a working integration anyone
 //! writing a kernel, unikernel or firmware can copy from, and it is the proof
-//! that the `pure-hw` traits compile down to exactly the volatile load or
+//! that the `halos-hw` traits compile down to exactly the volatile load or
 //! store a hand-written C driver would issue. Everything here is `unsafe` to
 //! construct and safe to use; the safety argument is the caller's promise
 //! that the addresses it hands over are mapped and belong to the device.
@@ -22,9 +22,9 @@ use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 use core::time::Duration;
 
-use hw::hal::{Barrier, Clock, Diag, Sleep};
-use hw::time::Deadline;
-use hw::{BusAddr, DmaBuffer, Fence, Instant, Mmio};
+use halos::pure::drivers::hw::hal::{Barrier, Clock, Diag, Sleep};
+use halos::pure::drivers::hw::time::Deadline;
+use halos::pure::drivers::hw::{BusAddr, DmaBuffer, Fence, Instant, Mmio};
 
 pub mod probes;
 #[cfg(target_arch = "x86_64")]
@@ -228,12 +228,12 @@ fn issue(f: Fence) {
     }
 }
 
-/// A [`Hal`](hw::Hal) for an environment with a monotonic counter and nothing else.
+/// A [`Hal`](halos::pure::drivers::hw::Hal) for an environment with a monotonic counter and nothing else.
 ///
 /// `now` is a caller-supplied function returning nanoseconds (for example a
 /// scaled TSC or a system timer). `sleep` busy-waits on that counter and
 /// resolves immediately, so control paths driven with
-/// [`hw::hal::block_on`] simply block, which is what a boot-time
+/// [`hw::hal::block_on`](halos::pure::drivers::hw::hal::block_on) simply block, which is what a boot-time
 /// environment wants. Logs and events are discarded (the defaults of
 /// [`Diag`]); wrap it to add a sink.
 #[derive(Debug, Clone, Copy)]
@@ -280,11 +280,11 @@ impl<C: Fn() -> u64> Barrier for BusyWaitHal<C> {
 
 impl<C: Fn() -> u64> Diag for BusyWaitHal<C> {}
 
-/// A [`Hal`](hw::Hal) whose `sleep` never blocks: it returns a
+/// A [`Hal`](halos::pure::drivers::hw::Hal) whose `sleep` never blocks: it returns a
 /// [`Deadline`] that is `Pending` until the counter passes it.
 ///
 /// For a boot loop that brings several devices up at once with no
-/// executor: pin each control future, wrap it in [`hw::exec::Task`], and
+/// executor: pin each control future, wrap it in [`hw::exec::Task`](halos::pure::drivers::hw::exec::Task), and
 /// poll them round-robin between other work. A driver that sleeps yields
 /// its turn instead of spinning the CPU for everyone.
 ///

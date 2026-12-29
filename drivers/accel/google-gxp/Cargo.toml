@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-gxp"
+name = "halos-google-gxp"
 description = "Google Callisto DSP management controller"
 version.workspace = true
 edition.workspace = true

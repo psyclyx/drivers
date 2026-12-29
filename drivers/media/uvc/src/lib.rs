@@ -1,11 +1,11 @@
-//! # pure-uvc
+//! # halos-uvc
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux USB
 //! Video Class driver (`drivers/media/usb/uvc`: `uvc_driver.c`'s
 //! descriptor parsing and device table, `uvc_video.c`'s probe/commit
 //! negotiation, altsetting selection and payload decoding,
 //! `uvc_ctrl.c`'s control table and queries, `uvc_status.c`) for UVC 1.0,
-//! 1.1 and 1.5 cameras, over `pure-usb`'s
+//! 1.1 and 1.5 cameras, over `halos-usb`'s
 //! [`HostController`](usb::HostController).
 //!
 //! It finds a video function's terminals and units and the chain from

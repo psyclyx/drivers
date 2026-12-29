@@ -1,4 +1,4 @@
-# pure-qcom-pdr
+# halos-qcom-pdr
 
 Qualcomm service domain discovery, subscription and restart over
 two independent QRTR endpoints. See the downstream

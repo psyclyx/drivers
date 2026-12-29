@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-eva"
+name = "halos-qcom-eva"
 description = "Qualcomm EVA computer vision engine"
 version.workspace = true
 edition.workspace = true

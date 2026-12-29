@@ -1,4 +1,4 @@
-# pure-qcom-dsi
+# halos-qcom-dsi
 
 ## Scope and Linux files
 

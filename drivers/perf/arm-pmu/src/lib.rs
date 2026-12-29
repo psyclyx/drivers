@@ -1,4 +1,4 @@
-//! # pure-arm-pmu
+//! # halos-arm-pmu
 //!
 //! AArch64 PMUv3, DynamIQ DSU counters and architectural activity monitors.
 //!

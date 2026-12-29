@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-synx"
+name = "halos-qcom-synx"
 description = "Qualcomm synx: the table of fences that the camera, vision, video and compute processors signal for each other"
 version.workspace = true
 edition.workspace = true

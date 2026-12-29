@@ -1,6 +1,6 @@
 //! Dual role: the mode `dr_mode` and the synthesised mode give, the role
 //! switch (`__dwc3_set_mode()`) both ways with the core reset between, and
-//! host role handing the xHCI window to `pure-xhci` over the same
+//! host role handing the xHCI window to `halos-xhci` over the same
 //! register block.
 
 #![allow(
@@ -70,7 +70,7 @@ fn role_switch_device_to_host_and_back() {
     // The PHY suspend bits were cleared for the switch.
     assert!(!sim.mmio().read(GUSB2PHYCFG).is_set(Gusb2phycfg::SUSPHY));
 
-    // pure-xhci drives the window dwc3 handed over.
+    // halos-xhci drives the window dwc3 handed over.
     let xq = xhci::Quirks::WRITE_64_HI_LO | xhci::Quirks::SG_TRB_CACHE_SIZE_QUIRK;
     let x = xhci::Controller::new(ctrl.xhci_window(), xhci::Config::new(xq)).expect("xhci attach");
     assert_eq!(x.capabilities().max_ports(), 2);

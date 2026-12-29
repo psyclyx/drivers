@@ -1,9 +1,9 @@
-//! # pure-ahci-model
+//! # halos-ahci-model
 //!
 //! A software AHCI HBA with SATA disks behind it, implementing
 //! [`sim::Device`], derived from AHCI 1.3.1 (§3 registers, §5 port
 //! state machines, §10 software initialisation) and SATA 3.x FIS rules,
-//! for exercising `pure-ahci` against something that behaves like silicon:
+//! for exercising `halos-ahci` against something that behaves like silicon:
 //!
 //! * the generic host registers (`CAP`, `GHC` with `HR` self-clear and
 //!   `AE`, RW1C `IS`, `PI`, `VS`, `CAP2`, `BOHC` with a BIOS that may hold

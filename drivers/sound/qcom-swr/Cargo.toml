@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-swr"
+name = "halos-qcom-swr"
 description = "Qualcomm LPASS SoundWire bus manager, command FIFO and banked streams"
 version.workspace = true
 edition.workspace = true

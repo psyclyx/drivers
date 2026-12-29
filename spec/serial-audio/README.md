@@ -1,4 +1,4 @@
-# pure-serial-audio
+# halos-serial-audio
 
 Checked geometry for one serial audio pin group. Clock phase and polarity
 follow Linux [soc-dai.h](https://github.com/torvalds/linux/blob/97d73c8251226cf27cc6656b4c542869bb8c69fa/include/sound/soc-dai.h).

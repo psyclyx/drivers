@@ -1,5 +1,5 @@
 [package]
-name = "pure-rpm"
+name = "halos-rpm"
 description = "Qualcomm Resource Power Manager vote interface"
 version.workspace = true
 edition.workspace = true

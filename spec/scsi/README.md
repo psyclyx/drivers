@@ -1,4 +1,4 @@
-# pure-scsi
+# halos-scsi
 
 Pure, verified, `no_std` SCSI command and response codecs: the subset of
 SPC/SBC a block transport needs to probe a disk and move data. CDBs are
@@ -6,14 +6,14 @@ built into a 16-byte array with their data direction and length; replies
 (sense, INQUIRY, READ CAPACITY, MODE SENSE) are decoded through
 `hw::ByteSource`, so the same accessor runs over a `DmaBuffer` the
 device wrote and over a `&[u8]`. No state, no allocation, no `unsafe`, no
-dependency beyond `pure-hw`.
+dependency beyond `halos-hw`.
 
 It is not a driver: it has no registers, no queues and no lifecycle. A
 transport wraps the CDB in its own protocol and hands the device's reply to
-the decoders. Today that transport is `pure-virtio`'s virtio-scsi
+the decoders. Today that transport is `halos-virtio`'s virtio-scsi
 (`virtio::scsi`, which depends on this crate; callers name `scsi`
 directly). Other candidates: USB mass storage (Bulk-Only and UAS) in
-`pure-usb`, and ATAPI packet commands in `pure-ahci`, which today builds
+`halos-usb`, and ATAPI packet commands in `halos-ahci`, which today builds
 its own CDB for IDENTIFY PACKET only (`ahci` `Command::cdb`).
 
 ## Scope
@@ -74,10 +74,10 @@ Nothing owns anything: every type is `Copy` data and every function is pure.
 | `capacity` | T3 | Kani: READ CAPACITY (10)/(16) round trips; the fix-ups take off at most one block and never the last (`capacity_roundtrip_and_fixups`) |
 | `lun`, `status` | T3 | Kani: `int_to_scsilun`/`scsilun_to_int` inverse for every `u64`; status byte round trip (`lun_and_status_roundtrip`) |
 | `inquiry`, `mode` | T1 | proptests: INQUIRY and MODE SENSE header round trips; Caching page found after other pages, missing page reported |
-| Against a device | T2 | Through `pure-virtio`'s virtio-scsi scenario tests (the model's `scsi-hd` decodes CDBs with this crate's accessors and answers with its encoders) and, in QEMU, `boot-qemu`'s virtio-scsi scenario against QEMU's `scsi-hd` |
+| Against a device | T2 | Through `halos-virtio`'s virtio-scsi scenario tests (the model's `scsi-hd` decodes CDBs with this crate's accessors and answers with its encoders) and, in QEMU, `boot-qemu`'s virtio-scsi scenario against QEMU's `scsi-hd` |
 
-25 unit and property tests via `cargo test -p pure-scsi`. The same suite
-runs with `miri test -p pure-scsi --lib`. Kani verifies seven harnesses. Builds for `wasm32-unknown-unknown`
+25 unit and property tests via `cargo test -p halos-scsi`. The same suite
+runs with `miri test -p halos-scsi --lib`. Kani verifies seven harnesses. Builds for `wasm32-unknown-unknown`
 and `x86_64-unknown-none`.
 
 ## Ordinary reads and writes
@@ -96,10 +96,10 @@ transport owns all DMA, completion checks, retries and progress.
 Check write protection and FUA support separately. The plan covers
 ordinary I/O without interleaved protection information.
 
-## The disk target model (`model/`, `pure-scsi-model`, lib `scsi_model`)
+## The disk target model (`model/`, `halos-scsi-model`, lib `scsi_model`)
 
 A software SCSI disk target for the transport models (USB Bulk-Only and
-UAS in `pure-usb-model`, `pure-virtio-model`'s virtio-scsi, the UFS
+UAS in `halos-usb-model`, `halos-virtio-model`'s virtio-scsi, the UFS
 model's logical units; they adopt it in cohesion pass 4 phase 4). It knows
 no bus: a transport model unwraps the CDB from its framing, calls
 `ScsiModel::execute(lun, cdb, data_out) -> Option<Response>` and wraps
@@ -151,7 +151,7 @@ allocation length and every CHECK CONDITION's sense normalises).
 
 ## Performance
 
-`cargo bench -p pure-scsi` (criterion, x86_64, release, one operation per
+`cargo bench -p halos-scsi` (criterion, x86_64, release, one operation per
 iteration; measured on a loaded machine before cohesion pass 4 and not
 re-run since, so upper bounds):
 

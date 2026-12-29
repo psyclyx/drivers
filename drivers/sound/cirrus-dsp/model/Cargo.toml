@@ -1,6 +1,6 @@
 [package]
-name = "pure-cirrus-dsp-model"
-description = "Device model for pure-cirrus-dsp"
+name = "halos-cirrus-dsp-model"
+description = "Device model for halos-cirrus-dsp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "cirrus_dsp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-cirrus-dsp"
+model-of = "halos-cirrus-dsp"
 
 [dependencies]
 hw.workspace = true

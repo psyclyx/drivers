@@ -1,5 +1,5 @@
 [package]
-name = "pure-touch-power"
+name = "halos-touch-power"
 description = "Touchscreen GPIO, reset, interrupt and supply sequencer"
 version.workspace = true
 edition.workspace = true

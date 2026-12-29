@@ -1,5 +1,5 @@
 [package]
-name = "pure-qmp-usbdp"
+name = "halos-qmp-usbdp"
 description = "Qualcomm QMP v3 USB3 and DisplayPort combo PHY"
 version.workspace = true
 edition.workspace = true

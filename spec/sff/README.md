@@ -1,4 +1,4 @@
-# pure-sff (`sff`)
+# halos-sff (`sff`)
 
 What an SFP or SFP+ module says about itself: the SFF-8472 serial ID page
 (the 256-byte page SFF-8079 defined first) at I2C address `0xA0`, the

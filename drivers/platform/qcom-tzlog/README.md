@@ -1,4 +1,4 @@
-# pure-qcom-tzlog
+# halos-qcom-tzlog
 
 Qualcomm host-visible TrustZone, hypervisor and QSEE application
 diagnostics. A reader holds a private scratch buffer and cursor. The

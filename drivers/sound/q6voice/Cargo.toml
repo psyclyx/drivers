@@ -1,5 +1,5 @@
 [package]
-name = "pure-q6voice"
+name = "halos-q6voice"
 description = "Qualcomm ADSP CVD voice manager, vocoder stream and voice processor"
 version.workspace = true
 edition.workspace = true

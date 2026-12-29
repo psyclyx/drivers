@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-cesta-model"
-description = "Voter model for pure-qcom-cesta"
+name = "halos-qcom-cesta-model"
+description = "Voter model for halos-qcom-cesta"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_cesta_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-cesta"
+model-of = "halos-qcom-cesta"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! MegaRAID SAS through `pure-megaraid-sas` against QEMU's
+//! MegaRAID SAS through `halos-megaraid-sas` against QEMU's
 //! `-device megasas-gen2` with a `scsi-hd` on its bus.
 //!
 //! The bring-up sequence from the crate docs, polled: firmware to READY,
@@ -10,15 +10,18 @@
 //! segments and read back with READ (16), compared; a cache flush.
 
 use core::fmt;
+use halos::pure::drivers::{hw, megaraid_sas};
 
 use hal_baremetal::CoherentDma;
-use hw::time::{s, us};
-use hw::{Bound, DmaBuffer, PciId, PciKey, Segment, hal::block_on, wait};
-use megaraid_sas::ctrl::{Config, Controller, IrqHandle};
-use megaraid_sas::io::{Completion, IoQueue, Request, Target, frame_pool_bytes};
-use megaraid_sas::quirks::{LSI_LOGIC, id};
-use megaraid_sas::wire::dcmd::LD_LIST_SIZE;
-use scsi::{Command, Inquiry, ReadCapacity10};
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, PciKey, Segment, hal::block_on, wait};
+use halos::pure::drivers::megaraid_sas::ctrl::{Config, Controller, IrqHandle};
+use halos::pure::drivers::megaraid_sas::io::{
+    Completion, IoQueue, Request, Target, frame_pool_bytes,
+};
+use halos::pure::drivers::megaraid_sas::quirks::{LSI_LOGIC, id};
+use halos::pure::drivers::megaraid_sas::wire::dcmd::LD_LIST_SIZE;
+use halos::pure::drivers::scsi::{Command, Inquiry, ReadCapacity10};
 
 use crate::bus::{FunctionConfig, bar};
 use crate::ctx::Ctx;

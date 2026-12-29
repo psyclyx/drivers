@@ -1,4 +1,4 @@
-//! # pure-mpt3sas
+//! # halos-mpt3sas
 //!
 //! A pure, verified, `no_std` driver for LSI/Broadcom MPT Fusion SAS 2.0
 //! and 3.0 host bus adapters (SAS2004/2008 through SAS3816/3916; MPI 2.0,
@@ -7,7 +7,7 @@
 //! message unit and diagnostic resets, the request and reply descriptor
 //! queues, the message layouts, configuration pages, SAS topology events,
 //! task management and the reset ladder are Linux's, cited where used;
-//! SCSI CDBs, LUNs and status come from `pure-scsi`.
+//! SCSI CDBs, LUNs and status come from `halos-scsi`.
 //!
 //! ## Layers
 //!

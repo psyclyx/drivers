@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-mailbox"
+name = "halos-gs-mailbox"
 description = "Google Whitechapel dual-bank mailbox register family"
 version.workspace = true
 edition.workspace = true

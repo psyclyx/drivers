@@ -1,5 +1,5 @@
 [package]
-name = "pure-sysmmu-v9"
+name = "halos-sysmmu-v9"
 description = "Samsung SysMMU v9 and PCIe SysMMU DMA translation and fault handling"
 version.workspace = true
 edition.workspace = true

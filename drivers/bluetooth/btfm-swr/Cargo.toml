@@ -1,5 +1,5 @@
 [package]
-name = "pure-btfm-swr"
+name = "halos-btfm-swr"
 description = "Qualcomm WCN Bluetooth and FM audio ports over SoundWire"
 version.workspace = true
 edition.workspace = true

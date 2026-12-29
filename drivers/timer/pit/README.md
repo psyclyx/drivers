@@ -1,10 +1,10 @@
-# pure-pit
+# halos-pit
 
 A pure, verified, `no_std` driver for the Intel 8253/8254 Programmable
 Interval Timer: the hardware knowledge of Linux's i8253 clockevent and
 clocksource, the "is the PIT usable" decision and the channel-2 TSC
 calibration, as plain functions over four byte registers. No allocation,
-no locks, no atomics, no `unsafe`, no dependencies beyond `pure-hw`.
+no locks, no atomics, no `unsafe`, no dependencies beyond `halos-hw`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the 8254 model under `wasmtime`
@@ -47,7 +47,7 @@ src/wire/         ctl.rs clock.rs calibrate.rs gate.rs: pure codecs and arithmet
 src/ctrl.rs       Controller<M: Mmio>, Config, Timeouts::LINUX
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            bringup.rs faults.rs prop.rs against pure-pit-model via pure-sim
+tests/            bringup.rs faults.rs prop.rs against halos-pit-model via halos-sim
 benches/          criterion data path against ArrayMmio
 ```
 
@@ -77,9 +77,9 @@ benches/          criterion data path against ArrayMmio
 
 Counts: 12 unit tests in the crate, 8 bring-up, 10 fault, 6 property and
 2 audit scenario tests, 5 model unit tests; 7 Kani harnesses, each under 3 s
-(`scripts/kani.sh -p pure-pit`, all successful).
+(`scripts/kani.sh -p halos-pit`, all successful).
 
-The model (`pure-pit-model`) computes every count and OUT level from
+The model (`halos-pit-model`) computes every count and OUT level from
 `cx.now()` at the access, so it needs no tick schedule; its time-dependent
 accessors (`count`, `out`, `events`, `nmi_sc`, `set_gate2`) take the
 instant explicitly.
@@ -88,7 +88,7 @@ instant explicitly.
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-pit` (criterion, `ArrayMmio<1>`, x86_64, release
+`cargo bench -p halos-pit` (criterion, `ArrayMmio<1>`, x86_64, release
 profile). The PIT data path never waits, so no `Hal` is involved.
 
 | Benchmark | What it measures | Time |
@@ -152,6 +152,6 @@ such check, so this is the bound a boot-time probe needs, not Linux's.
 * The calibration sampling loops (`pit_expect_msb`, the `pit_calibrate_tsc`
   spin) are the caller's; only their arithmetic and bounds are here.
 * HPET/LAPIC "legacy replacement" interplay (`hpet_enable` disabling the PIT
-  route) lives in `pure-hpet` and the caller.
+  route) lives in `halos-hpet` and the caller.
 * No T4 trace comparison against Linux yet; QEMU scenario is in
   `harness/boot-qemu-x86` (owned by that harness, not this crate).

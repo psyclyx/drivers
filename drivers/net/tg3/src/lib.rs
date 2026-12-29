@@ -1,4 +1,4 @@
-//! # pure-tg3
+//! # halos-tg3
 //!
 //! A pure, verified, `no_std` driver for the Broadcom Tigon3 Ethernet
 //! family (BCM5701/5702/5703/5704 and the 5700 B-step, the 5701 A0 with
@@ -53,7 +53,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over BAR0 (and BAR2 when the bootcode enables the APE),
 //! [`DmaBuffer`](hw::DmaBuffer) over memory the device can reach,
 //! [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the control path,

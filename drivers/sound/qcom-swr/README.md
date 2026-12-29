@@ -1,4 +1,4 @@
-# pure-qcom-swr
+# halos-qcom-swr
 
 ## Scope and Linux sources
 

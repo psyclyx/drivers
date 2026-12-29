@@ -1,4 +1,4 @@
-# pure-exynos-dpp
+# halos-exynos-dpp
 
 Samsung CAL 9865 display preprocessor. A channel reads graphics, video
 or a round-corner mask, or writes mixer output to memory. Select the
@@ -43,14 +43,14 @@ before changing the display window. It clips a one-to-one source
 and rechecks fetch restrictions. Omit hidden inputs, and fall back to
 full refresh on incompatible scaling, rotation, chroma or size.
 
-Packed AFBC storage uses [pure-afbc](../../../spec/afbc).
+Packed AFBC storage uses [halos-afbc](../../../spec/afbc).
 The body reservation for P010 is 512 bytes per block. The display
 decodes payload offsets in the trusted producer's header. Keep the
 entire allocation mapped, including any additional producer padding.
 `exynos_g2d::Format::afbc_scanout` produces the image and block selector
 for supported common formats.
 
-SBWC storage is checked with [`pure-sbwc`](../../../spec/sbwc).
+SBWC storage is checked with [`halos-sbwc`](../../../spec/sbwc).
 The ten-bit 32-byte-alignment flag changes payload size and the start
 of the header. The fetch pitch still uses the 64-byte-aligned block
 unit from `exynos_drm_dpp.c`.

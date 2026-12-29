@@ -6,7 +6,7 @@
 //! command line and the scenario list.
 //!
 //! Control flow: `_start` (boot.rs) → [`rust_entry`] → PCI bring-up through
-//! `pure-pci` → the scenarios of `harness/scenarios` → semihosting exit with
+//! `halos-pci` → the scenarios of `harness/scenarios` → semihosting exit with
 //! 0 if nothing failed. Everything but the CPU bring-up, the MMU and the
 //! exit path lives in `harness/scenarios` (package `qemu-scenarios`).
 
@@ -85,7 +85,7 @@ pub extern "C" fn rust_entry() -> ! {
     );
 
     // SAFETY: the ECAM window of the `virt` machine's host bridge, device
-    // memory with the MMU off, touched only through `pure-pci` and the
+    // memory with the MMU off, touched only through `halos-pci` and the
     // scenarios' `FunctionConfig`s (one function at a time).
     let cfg = unsafe { bus::ecam(virt::PCIE_ECAM_BASE, virt::PCIE_ECAM_SIZE) };
     let hal = QemuHal::new();

@@ -1,4 +1,4 @@
-# pure-qcom-pshold
+# halos-qcom-pshold
 
 Qualcomm reset and shutdown over PS_HOLD, IMEM and SPMI. The caller
 supplies separate mappings for PS_HOLD and the retained reason word,

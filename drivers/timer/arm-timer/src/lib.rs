@@ -1,4 +1,4 @@
-//! # pure-arm-timer
+//! # halos-arm-timer
 //!
 //! A pure, verified, `no_std` driver for the Arm Generic Timer (the
 //! "architected timer" every ARMv7/ARMv8 core carries): the hardware

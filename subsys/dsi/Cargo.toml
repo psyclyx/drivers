@@ -1,5 +1,5 @@
 [package]
-name = "pure-dsi"
+name = "halos-dsi"
 description = "MIPI DSI link, packet, display timing and DCS operations"
 version.workspace = true
 edition.workspace = true

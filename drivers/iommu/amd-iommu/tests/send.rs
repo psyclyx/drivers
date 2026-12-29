@@ -54,7 +54,7 @@ fn control_futures_are_send() {
         assert_send(&f);
         sizes.push(("CmdBuffer::flush_all", size_of_val(&f)));
     }
-    // The shared contracts (`pure-iommu`).
+    // The shared contracts (`halos-iommu`).
     {
         let f = iommu::Attach::attach_device(&mut table, &hal, &mut cmd, 0x18, &dom);
         assert_send(&f);

@@ -1,5 +1,5 @@
 //! The i8042 keyboard controller, an AT keyboard and a PS/2 mouse through
-//! `pure-i8042` against QEMU's `i8042` at ports `0x60`/`0x64`, polled (IRQ 1
+//! `halos-i8042` against QEMU's `i8042` at ports `0x60`/`0x64`, polled (IRQ 1
 //! and 12 are masked).
 //!
 //! The crate's "wiring it into a kernel" sequence: `i8042_probe()` (check,
@@ -10,9 +10,10 @@
 //! then the reverse: both devices quiesced and the controller returned to
 //! the CTR the firmware left (`i8042_controller_reset`).
 
-use hw::{PortWindow, hal::block_on};
-use i8042::regs::Ctr;
-use i8042::{Config, Controller, Keyboard, Mouse, MouseProtocol, Port};
+use halos::pure::drivers::hw::{PortWindow, hal::block_on};
+use halos::pure::drivers::i8042;
+use halos::pure::drivers::i8042::regs::Ctr;
+use halos::pure::drivers::i8042::{Config, Controller, Keyboard, Mouse, MouseProtocol, Port};
 
 use crate::ctx::Ctx;
 use crate::runner::{Failure, Result};

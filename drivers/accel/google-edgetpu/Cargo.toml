@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-edgetpu"
+name = "halos-google-edgetpu"
 description = "Google Rio Edge TPU control and submission engine"
 version.workspace = true
 edition.workspace = true

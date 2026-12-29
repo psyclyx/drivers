@@ -1,7 +1,7 @@
-# pure-xhci
+# halos-xhci
 
 A pure, verified, `no_std` reimplementation of the Linux xHCI (USB 3 host
-controller) driver over [`pure-hw`](../../../base/hw). No allocation, no
+controller) driver over [`halos-hw`](../../../base/hw). No allocation, no
 `unsafe`, no locks, no atomics; every register, every byte of shared
 memory and every wait goes through a trait the caller implements.
 
@@ -9,8 +9,8 @@ It is the hardware half of a USB stack: it brings a controller up,
 enumerates devices far enough to run control and bulk/interrupt transfers
 on them, and recovers from the errors the controller reports. Hubs, class
 drivers and request queueing policy belong to a USB core on top: with feature
-`usb`, module `hcd` (`XhciHost`) implements [`pure-usb`](../../../subsys/usb)'s
-`HostController` over this crate (moved here from `pure-usb` in cohesion
+`usb`, module `hcd` (`XhciHost`) implements [`halos-usb`](../../../subsys/usb)'s
+`HostController` over this crate (moved here from `halos-usb` in cohesion
 pass 4: a driver may depend on a subsystem, not the reverse).
 
 ## Scope
@@ -52,7 +52,7 @@ src/quirks.rs   Quirks (hw::flags!), the PCI_QUIRKS table, quirks_for(PciKey, hc
 src/hcd.rs      XhciHost, SlotMemory, HostParts (feature "usb")
 src/error.rs    hw::errors! vocabulary (Wait, Invalid, Fault)
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-xhci-model through pure-sim
+tests/          scenario tests against halos-xhci-model through halos-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 ```
 
@@ -189,7 +189,7 @@ prove that a timed-out device command had no effect.
 | `ring::RingIndex` | T0 T1 T3 | proptest vs. a walk model; Kani: `ring_index_push_invariants`, `ring_index_distance_matches_walk` |
 | `ring::TrbRing`, `ring::EventRing` | T0 T1 T2 | unit tests over `HostDma`; every scenario test |
 | `regs`, `quirks` | T0 T1 | unit tests; `hw::regs!` maps (`XHCI_CAP`, `XHCI_OP` with the port sets, `XHCI_RT` with the interrupter sets, `XHCI_DB`), whose offsets the model uses; quirk table spot-checked against `xhci-pci.c` and proptested against the if-chain it replaced |
-| `hcd` (feature `usb`) | T0 T2 | 2 unit tests (PORTSC -> ch11, completion codes), 27 scenarios against `pure-xhci-model` through `pure-usb`: full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse, streams, isochronous, `ZERO_PACKET`, a 2-entry completion queue under 4 completions (`Backpressure`, each exactly once, also through `IrqHandle` + `on_irq`), cancel one of three queued transfers, suspend and restart both links, replacement during sleep and failed suspend rollback, slot MEL updates and external isochronous traffic to a secondary event ring; `Send` of the main futures (`tests/send.rs`) |
+| `hcd` (feature `usb`) | T0 T2 | 2 unit tests (PORTSC -> ch11, completion codes), 27 scenarios against `halos-xhci-model` through `halos-usb`: full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse, streams, isochronous, `ZERO_PACKET`, a 2-entry completion queue under 4 completions (`Backpressure`, each exactly once, also through `IrqHandle` + `on_irq`), cancel one of three queued transfers, suspend and restart both links, replacement during sleep and failed suspend rollback, slot MEL updates and external isochronous traffic to a secondary event ring; `Send` of the main futures (`tests/send.rs`) |
 | `power`, `lpm`, `xfer::Secondary` | T2 T3 | 13 tests including 4 property tests, retained and lost state, early wake, stuck handshakes, link timeouts, secondary ERDP bounds, DMA audits and removal at every register access. Four Kani proofs for slot retention, wake bits, HIRD and USB 3 timeouts. |
 | `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; isoch TD layout (Isoch + chained Normal, SIA vs Frame ID) and isoch completion rules (no halt, Missed Service skip, late events ignored); loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
 | `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
@@ -242,7 +242,7 @@ The gate (`scripts/check.sh`) covers tests, clippy, fmt, wasm32 and
 bare-metal builds and Kani. The `xhci_wasm_demo` example builds for `wasm32-wasip1` and enumerates and
 loops back 3000 bytes, saves and restores state and resumes on USB wake under Wasmtime.
 
-The model (`pure-xhci-model`) takes its register offsets from this
+The model (`halos-xhci-model`) takes its register offsets from this
 crate's `regs!` maps and writes every bit field, TRB and context encoding
 from the specification itself, not through this crate's `wire` module, so
 the two are independent descriptions of the same layout. It follows the
@@ -250,7 +250,7 @@ model conventions: `ModelConfig` + `config()`, `inject(Fault)`, `vanish()`
 (through `sim::Presence`). Removal also deasserts pending interrupts
 and prevents delayed port events from reaching the DMA ring.
 
-The optional `classes` feature of `pure-xhci-model` accepts a
+The optional `classes` feature of `halos-xhci-model` accepts a
 `usb_model::VirtualDevice` via `VirtualDevice::with_function`. Class
 configuration and control requests use the same handlers as the USB
 core's scenarios. Inspect state with `function_mut()` and `class_mut`.
@@ -319,7 +319,7 @@ Each was found by the tests above and is pinned by them.
   `xhci_handshake` returns `-ENODEV` for all ones and the host is marked
   dying (`-ESHUTDOWN` from then on). An all-ones `USBSTS` is now `Gone`
   (`tests/recovery.rs` `command_on_a_vanished_controller_is_gone`). With
-  `pure-usb`'s `transfer_msg` fix, a bulk transfer to a removed
+  `halos-usb`'s `transfer_msg` fix, a bulk transfer to a removed
   controller reports `ControllerGone` instead of `Timeout`.
 
 Debug futures in `tests/send.rs` use `NopHal`, `HostDma` and `Sync`
@@ -338,7 +338,7 @@ against QEMU's `qemu-xhci`. These are emulated controller tests.
 
 ## Performance
 
-`cargo bench -p pure-xhci --bench datapath`, release profile (LTO fat,
+`cargo bench -p halos-xhci --bench datapath`, release profile (LTO fat,
 codegen-units 1), x86_64, against `hw::NopHal` with `ArrayMmio` (a
 `Cell<u32>` array) and `HostDma` (a `Vec<u8>`).
 Measured before cohesion pass 4 and not re-run since:
@@ -365,7 +365,7 @@ same single instruction over a raw pointer (`scripts/asm-check.sh`).
 
 ## Integrating
 
-See the crate docs (`cargo doc -p pure-xhci --open`, module `xhci`)
+See the crate docs (`cargo doc -p halos-xhci --open`, module `xhci`)
 for the wiring sketch. The short version:
 
 1. `Controller::new(bar, Config::for_pci(PciKey::read_from(&pci_config), hciversion)?)`

@@ -1,6 +1,6 @@
 [package]
-name = "pure-btfm-swr-model"
-description = "Device model for pure-btfm-swr"
+name = "halos-btfm-swr-model"
+description = "Device model for halos-btfm-swr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "btfm_swr_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-btfm-swr"
+model-of = "halos-btfm-swr"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-# pure-nvme-spec (`nvme_spec`)
+# halos-nvme-spec (`nvme_spec`)
 
 The NVMe codecs every host shares, whatever carries its commands: the
 64-byte submission queue entry and the 16-byte completion, status codes
@@ -9,10 +9,10 @@ subtypes), the controller property layouts (`CAP`, `VS`, `CC`, `CSTS`,
 Property Set, NQNs). `no_std`, `#![forbid(unsafe_code)]`, no allocation,
 depends on `hw` only (for `bitfield!` and `ByteSource`).
 
-Lifted out of `pure-nvme`'s `wire/` in wave 8 so that the PCIe driver
-(`pure-nvme`) and the NVMe/TCP host (`pure-nvme-tcp`) use one set of
+Lifted out of `halos-nvme`'s `wire/` in wave 8 so that the PCIe driver
+(`halos-nvme`) and the NVMe/TCP host (`halos-nvme-tcp`) use one set of
 codecs, and a target model decodes with the same code. The package is
-`pure-nvme-spec` and the lib `nvme_spec` because the driver already owns
+`halos-nvme-spec` and the lib `nvme_spec` because the driver already owns
 the lib name `nvme`; the directory is `spec/nvme`.
 
 ## Scope
@@ -32,7 +32,7 @@ the lib name `nvme`; the directory is `spec/nvme`.
 
 What is not here: PRP lists, doorbells, the admin queue base registers and
 Create/Delete I/O Queue (only a memory-based controller has them; they stay
-in `pure-nvme`), and NVMe/TCP's PDUs and digests (`pure-nvme-tcp`'s
+in `halos-nvme`), and NVMe/TCP's PDUs and digests (`halos-nvme-tcp`'s
 `wire`).
 
 ## Verification
@@ -44,9 +44,9 @@ in `pure-nvme`), and NVMe/TCP's PDUs and digests (`pure-nvme-tcp`'s
 | `fabrics` | T3 | layout tests against `struct nvmf_*` offsets (Linux's admin Connect: `SQSIZE` 31, `KATO` 5000; `nvmf_reg_read64(CAP)`: `ATTRIB` 1); proptest round trips of Connect, Property Get/Set, Connect results and Connect data with arbitrary NQNs; Kani `fabrics_roundtrip`, `connect_result_roundtrip` |
 | `property` | T1 | field tests against Linux's values (`CC` = `0x460001` for a 4 KiB host) |
 
-* Tests: 40 unit and property tests (`cargo test -p pure-nvme-spec`).
+* Tests: 40 unit and property tests (`cargo test -p halos-nvme-spec`).
 * Kani: `scripts/kani.sh -p nvme-spec` → 9 harnesses, 9 verified. Seven
-  moved from `pure-nvme` with the codecs; `fabrics_roundtrip` and
+  moved from `halos-nvme` with the codecs; `fabrics_roundtrip` and
   `connect_result_roundtrip` are new.
 * wasm32 and `*-unknown-none` builds in the gate.
 

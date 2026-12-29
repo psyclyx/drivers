@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions and the state machines.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-ipmi`. Each harness states a property over all
+//! `scripts/kani.sh -p halos-ipmi`. Each harness states a property over all
 //! inputs of the given width; symbolic lengths are bounded with
 //! `kani::assume` before they index anything, and loops carry an explicit
 //! `#[kani::unwind(n)]`.

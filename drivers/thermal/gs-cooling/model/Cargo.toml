@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-cooling-model"
-description = "Device model for pure-gs-cooling"
+name = "halos-gs-cooling-model"
+description = "Device model for halos-gs-cooling"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_cooling_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-cooling"
+model-of = "halos-gs-cooling"
 
 [dependencies]
 hw.workspace = true

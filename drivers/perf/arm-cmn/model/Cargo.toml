@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-cmn-model"
-description = "Device model for pure-arm-cmn"
+name = "halos-arm-cmn-model"
+description = "Device model for halos-arm-cmn"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_cmn_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-cmn"
+model-of = "halos-arm-cmn"
 
 [dependencies]
 hw.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-cpucp-model"
-description = "Device model for pure-qcom-cpucp"
+name = "halos-qcom-cpucp-model"
+description = "Device model for halos-qcom-cpucp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_cpucp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-cpucp"
+model-of = "halos-qcom-cpucp"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-q6listen
+//! # halos-q6listen
 //!
 //! Qualcomm Listen Stream Manager (LSM) sessions over APR. Covers voice
 //! wakeup, graph-based detection, staged models, detection notifications

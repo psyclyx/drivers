@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-see-model"
-description = "Device model for pure-qcom-see"
+name = "halos-qcom-see-model"
+description = "Device model for halos-qcom-see"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_see_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-see"
+model-of = "halos-qcom-see"
 
 [dependencies]
 hw.workspace = true

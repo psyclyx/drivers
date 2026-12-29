@@ -1,4 +1,4 @@
-# pure-google-eh
+# halos-google-eh
 
 Google Emerald Hill page compressor and decompressor. Implements the
 64-bit registers, type-zero descriptors and DCMD banks described in

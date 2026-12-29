@@ -1,4 +1,4 @@
-//! # pure-qcom-pmic-glink
+//! # halos-qcom-pmic-glink
 //!
 //! Client of the charger firmware that Qualcomm runs on the ADSP or
 //! SoCCP, reached over the PMIC GLINK channels. Linux

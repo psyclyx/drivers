@@ -1,4 +1,4 @@
-//! # pure-qcom-i2c-pmic
+//! # halos-qcom-i2c-pmic
 //!
 //! Qualcomm QPNP register access over I²C and nested interrupts.
 //!

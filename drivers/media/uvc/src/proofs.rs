@@ -1,5 +1,5 @@
 //! Kani bounded proofs for the pure functions (run with
-//! `scripts/kani.sh -p pure-uvc`).
+//! `scripts/kani.sh -p halos-uvc`).
 //!
 //! Symbolic widths are bounded with `kani::assume` before any arithmetic
 //! and every harness with a loop carries an explicit unwind bound.

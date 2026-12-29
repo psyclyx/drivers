@@ -1,5 +1,5 @@
 [package]
-name = "pure-max77779"
+name = "halos-max77779"
 description = "Maxim MAX77779 interface PMIC, GPIO, fuel gauge and charger"
 version.workspace = true
 edition.workspace = true

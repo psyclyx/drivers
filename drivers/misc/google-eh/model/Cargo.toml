@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-eh-model"
-description = "Device model for pure-google-eh"
+name = "halos-google-eh-model"
+description = "Device model for halos-google-eh"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_eh_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-eh"
+model-of = "halos-google-eh"
 
 [dependencies]
 hw.workspace = true

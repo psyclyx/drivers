@@ -1,6 +1,6 @@
 [package]
-name = "pure-dma-model"
-description = "Device model for pure-dma"
+name = "halos-dma-model"
+description = "Device model for halos-dma"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dma_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dma"
+model-of = "halos-dma"
 
 [dependencies]
 hw.workspace = true

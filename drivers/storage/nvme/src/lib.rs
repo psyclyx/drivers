@@ -1,4 +1,4 @@
-//! # pure-nvme
+//! # halos-nvme
 //!
 //! A pure, verified, `no_std` NVMe over PCIe host driver: the hardware
 //! knowledge of Linux `drivers/nvme/host/pci.c` and `core.c`, without the

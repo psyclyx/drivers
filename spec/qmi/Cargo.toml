@@ -1,5 +1,5 @@
 [package]
-name = "pure-qmi"
+name = "halos-qmi"
 description = "Qualcomm QMI datagrams, responses and typed fields for QRTR"
 version.workspace = true
 edition.workspace = true

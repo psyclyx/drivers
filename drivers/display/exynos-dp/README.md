@@ -1,4 +1,4 @@
-# pure-exynos-dp
+# halos-exynos-dp
 
 Samsung Exynos LINK and SST1 DisplayPort source for the 9865 register
 layout. Supports RBR through HBR3, one, two or four active lanes, Type-C
@@ -15,12 +15,12 @@ RGB at 6, 8 or 10 bpc, and 2–8 channel linear PCM. Requires no allocator.
 | Cyclic DMA geometry and sequencing | `display/samsung/dp_audio/dp_dma.c` |
 | Protocol constants and helpers | `include/drm/display/drm_dp.h`, `drivers/gpu/drm/display/drm_dp_helper.c` |
 
-The shared `pure-dp` crate supplies wire types and masks. `pure-dp-aux`
+The shared `halos-dp` crate supplies wire types and masks. `halos-dp-aux`
 owns native transfer chunking. The source implements `dp_aux::Aux`,
-including fixed-address windows. `pure-fb`
+including fixed-address windows. `halos-fb`
 provides EDID and raster timings. LINK has one register map and owns no
 DMA allocations. The upstream display engine and combo PHY run as
-independent providers. `pure-exynos-dp-model` models register timing,
+independent providers. `halos-exynos-dp-model` models register timing,
 clock and power requests, a receiver with programmable lane quality,
 DPCD, E-DDC, interrupt acknowledgement and stream sequencing. Its VSYNC
 generator uses the programmed clock and raster and coalesces delayed
@@ -43,7 +43,7 @@ AFIFO_OVER and AFIFO_UNDER on excess or late data.
    before or after an interrupted callback's hardware effect.
 2. `start` powers the link and configures a low-rate link for AUX.
    `Request::Reserve` obtains or releases the display assignment from
-   the shared USB owner. With `pure-exynos-usbdrd` call `configure_dp`
+   the shared USB owner. With `halos-exynos-usbdrd` call `configure_dp`
    for `Configure`, `activate_dp` for `Activate`, and `drive` for `Drive`.
    LINK selects the oscillator before PLL changes, waits for lock and
    enables TX clocks before activation. Release the PHY with `leave_dp`
@@ -140,7 +140,7 @@ have been recorded.
 
 No MST payload allocation, DSC encoding, UHBR, interlace, YUV, adaptive
 sync, HDR packet policy, compressed audio or automatic mode selection.
-For firmware-managed authentication use `pure-exynos-hdcp` with
+For firmware-managed authentication use `halos-exynos-hdcp` with
 a dedicated trusted connection. Key handling and protected memory
 remain with the security owner. The model checks training and
 control ordering. Analog signal integrity, serializer jitter, FIFO

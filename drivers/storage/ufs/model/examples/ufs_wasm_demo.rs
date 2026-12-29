@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-ufs` driving
-//! the UFS host controller and device model through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-ufs` driving
+//! the UFS host controller and device model through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-ufs-model --example ufs_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ufs-model --example ufs_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ufs_wasm_demo.wasm
 
 use core::time::Duration;

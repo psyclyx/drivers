@@ -1,4 +1,4 @@
-# pure-qcom-wcn-power
+# halos-qcom-wcn-power
 
 ## Scope and Linux files
 

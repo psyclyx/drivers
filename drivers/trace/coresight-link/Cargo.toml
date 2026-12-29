@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-link"
+name = "halos-coresight-link"
 description = "CoreSight static and programmable ATB funnels and replicators"
 version.workspace = true
 edition.workspace = true

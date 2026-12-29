@@ -1,4 +1,4 @@
-//! # pure-qcom-wdt
+//! # halos-qcom-wdt
 //!
 //! Qualcomm APSS watchdog timer with bark interrupt and bite reset.
 //!

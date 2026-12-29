@@ -266,7 +266,7 @@ fn strings_read_through_the_language_table() {
     let s = usb::wire::StringDescriptor::new(&raw).unwrap();
     let mut out = [0u8; 64];
     let len = s.copy_utf8(&mut out);
-    assert_eq!(&out[..len], b"pure-usb-model");
+    assert_eq!(&out[..len], b"halos-usb-model");
     assert_eq!(dev.string_langid, Some(0x0409));
 }
 

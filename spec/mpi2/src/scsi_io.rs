@@ -1,6 +1,6 @@
 //! The SCSI IO request header (`MPI2_SCSI_IO_REQUEST`,
 //! `MPI25_SCSI_IO_REQUEST`, `mpi2_init.h`): field offsets and the
-//! `Control` and `IoFlags` values. `pure-mpt3sas` fills it for
+//! `Control` and `IoFlags` values. `halos-mpt3sas` fills it for
 //! `scsih_qcmd()`; MegaRAID Fusion's `MPI2_RAID_SCSI_IO_REQUEST` is the
 //! same header with a RAID context where the SGL would start.
 

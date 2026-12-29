@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-etr-miu"
+name = "halos-exynos-etr-miu"
 description = "Exynos ETR MIU trace to USB bridge"
 version.workspace = true
 edition.workspace = true

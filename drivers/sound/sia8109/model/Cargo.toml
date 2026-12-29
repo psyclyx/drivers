@@ -1,6 +1,6 @@
 [package]
-name = "pure-sia8109-model"
-description = "Device model for pure-sia8109"
+name = "halos-sia8109-model"
+description = "Device model for halos-sia8109"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "sia8109_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-sia8109"
+model-of = "halos-sia8109"
 
 [dependencies]
 hw.workspace = true

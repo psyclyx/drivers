@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-ipmi`
+//! The whole stack with no operating system underneath: `halos-ipmi`
 //! talking to the BMC model through a KCS and a BT interface in
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-ipmi-model --example ipmi_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ipmi-model --example ipmi_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ipmi_wasm_demo.wasm
 
 use ipmi::ctrl::{Config, Interface};

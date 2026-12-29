@@ -1,4 +1,4 @@
-//! # pure-slg51002
+//! # halos-slg51002
 //!
 //! SLG51002 camera PMIC over I²C. One serialized owner serves all eight
 //! LDO channels, GPIOs, power-sequence controls and interrupt sources.

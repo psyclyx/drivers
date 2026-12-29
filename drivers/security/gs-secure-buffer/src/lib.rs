@@ -1,4 +1,4 @@
-//! # pure-gs-secure-buffer
+//! # halos-gs-secure-buffer
 //!
 //! Secure device virtual addresses and Trusty lending for Samsung DMA heaps.
 //!

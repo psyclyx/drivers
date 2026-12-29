@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-epss-model"
-description = "Device model for pure-qcom-epss"
+name = "halos-qcom-epss-model"
+description = "Device model for halos-qcom-epss"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_epss_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-epss"
+model-of = "halos-qcom-epss"
 
 [dependencies]
 hw.workspace = true

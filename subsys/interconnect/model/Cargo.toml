@@ -1,6 +1,6 @@
 [package]
-name = "pure-interconnect-model"
-description = "Device model for pure-interconnect"
+name = "halos-interconnect-model"
+description = "Device model for halos-interconnect"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "interconnect_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-interconnect"
+model-of = "halos-interconnect"
 
 [dependencies]
 hw.workspace = true

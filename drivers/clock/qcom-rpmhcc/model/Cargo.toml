@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpmhcc-model"
-description = "Resource model for pure-qcom-rpmhcc"
+name = "halos-qcom-rpmhcc-model"
+description = "Resource model for halos-qcom-rpmhcc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpmhcc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpmhcc"
+model-of = "halos-qcom-rpmhcc"
 
 [dependencies]
 hw.workspace = true

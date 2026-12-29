@@ -8,7 +8,7 @@ submissions in per-process address spaces and recovers from hangs. The
 firmware can schedule the work, as on the phone, or the host writes the ring
 itself, or several rings of which the urgent interrupt the others. Model-only: it has never run on the phone.
 
-This is a crate of its own beside [`pure-adreno`](../adreno). Power, the ring's
+This is a crate of its own beside [`halos-adreno`](../adreno). Power, the ring's
 packets, protection, faults and completion all work differently, so the A619's
 steps do not become rows of one table. What the two share (fences, blame,
 timelines) is in `subsys/gpu`.
@@ -119,7 +119,7 @@ space do. With streams that do not, use level 0: between submissions.
 ## Hardware fences
 
 With a `Scheduler` the firmware can wait for fences of `qcom,hw-fence` and
-signal them ([`pure-qcom-hw-fence`](../../platform/qcom-hw-fence)). The two
+signal them ([`halos-qcom-hw-fence`](../../platform/qcom-hw-fence)). The two
 crates share numbers only, so the caller sits between them:
 
 1. Register the GPU there, vote for the SoCCP before each start and take the
@@ -150,7 +150,7 @@ Power up:
    GMU turns that on.
 3. Start the GPU's SMMU: `Gmu::mappings` in the GMU's bank (stream 5),
    `kernel` in the streams' (stream 0), and no stalling on faults unless you
-   handle it. `Config::canoe_gpu` in `pure-smmu-v2` has the unit's settings.
+   handle it. `Config::canoe_gpu` in `halos-smmu-v2` has the unit's settings.
 4. `Controller::start`. It asks your `Platform` for the rest at the right
    moments: the secure world's limiter registers, the system counter, a
    memory vote, the SMMU aperture, and the zap image after the microcode runs.

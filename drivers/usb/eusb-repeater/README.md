@@ -1,4 +1,4 @@
-# pure-eusb-repeater (`eusb_repeater`)
+# halos-eusb-repeater (`eusb_repeater`)
 
 ## Scope and Linux sources
 

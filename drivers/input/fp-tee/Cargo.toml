@@ -1,5 +1,5 @@
 [package]
-name = "pure-fp-tee"
+name = "halos-fp-tee"
 description = "FPC1020 and Goodix trusted fingerprint sideband control"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-aoc-channel"
+name = "halos-aoc-channel"
 description = "Google AoC numbered channel transport, queue flow control and wake reporting"
 version.workspace = true
 edition.workspace = true

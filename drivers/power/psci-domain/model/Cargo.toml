@@ -1,6 +1,6 @@
 [package]
-name = "pure-psci-domain-model"
-description = "Device model for pure-psci-domain"
+name = "halos-psci-domain-model"
+description = "Device model for halos-psci-domain"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "psci_domain_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-psci-domain"
+model-of = "halos-psci-domain"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-megaraid-sas
+//! # halos-megaraid-sas
 //!
 //! A pure, verified, `no_std` driver for LSI/Broadcom MegaRAID SAS
 //! controllers of every generation Linux's `megaraid_sas` drives: the MFI
@@ -9,7 +9,7 @@
 //! firmware state machine and its doorbells, frame and descriptor
 //! formats, the polled command protocol, the reply queues, timeouts and
 //! the reset ladder are Linux's, cited where used; SCSI CDBs and sense
-//! come from `pure-scsi`.
+//! come from `halos-scsi`.
 //!
 //! ## Layers
 //!

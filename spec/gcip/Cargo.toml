@@ -1,5 +1,5 @@
 [package]
-name = "pure-gcip"
+name = "halos-gcip"
 description = "Google common accelerator firmware image and mailbox protocols"
 version.workspace = true
 edition.workspace = true

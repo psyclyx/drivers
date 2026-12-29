@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-i2c-pmic-model"
-description = "Device model for pure-qcom-i2c-pmic"
+name = "halos-qcom-i2c-pmic-model"
+description = "Device model for halos-qcom-i2c-pmic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_i2c_pmic_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-i2c-pmic"
+model-of = "halos-qcom-i2c-pmic"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-eud
+# halos-qcom-eud
 
 Qualcomm embedded USB device mux, cable interrupts and charger gate.
 The implementation follows `drivers/soc/qcom/eud.c` and
@@ -27,7 +27,7 @@ Withdraw the listener's gate when its route is released.
 `Config::SM8850` carries the OnePlus 15 device tree: a protected mode
 manager, a UTMI switch delay of 0xff and the enable delay counter, set
 before the route is read. An active route gets the switch delay before
-its events are enabled. Pair it with `pure-m31-eusb2`, whose `start` takes
+its events are enabled. Pair it with `halos-m31-eusb2`, whose `start` takes
 the same route as its debugger flag. The tree routes the interrupt
 through the PDC, so register the listener there. The other defaults
 write neither delay.

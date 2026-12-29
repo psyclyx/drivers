@@ -1,5 +1,5 @@
 [package]
-name = "pure-usb"
+name = "halos-usb"
 description = "Pure, verified, no_std USB core: descriptor parsing with Linux's tolerant rules, the hub class driver and port state machine, device enumeration, quirks and LPM policy over an abstract HostController (drivers/usb/core without the kernel), and the HID boot and Bulk-Only storage class drivers"
 version.workspace = true
 edition.workspace = true
@@ -18,19 +18,19 @@ role = "subsys"
 # `default-features = false` and enable what they reuse.
 default = ["storage", "hid"]
 # Mass storage over the Bulk-Only Transport (`class::storage`, `BulkOnly`);
-# brings in `pure-scsi` for the commands.
+# brings in `halos-scsi` for the commands.
 storage = ["dep:scsi"]
 # HID boot keyboards and mice (`class::hid`) and `wire::hid`; brings in
-# `pure-hid` for the reports and the HID descriptor.
+# `halos-hid` for the reports and the HID descriptor.
 hid = ["dep:hid"]
 
 [dependencies]
 hw.workspace = true
 # SCSI command building and response decoding for the mass-storage class
-# (another pure codec crate with no dependency beyond pure-hw).
+# (another pure codec crate with no dependency beyond halos-hw).
 scsi = { workspace = true, optional = true }
 # The HID class codecs (boot reports, the HID descriptor), shared with
-# I2C-HID (another pure codec crate with no dependency beyond pure-hw).
+# I2C-HID (another pure codec crate with no dependency beyond halos-hw).
 hid = { workspace = true, optional = true }
 
 [dev-dependencies]

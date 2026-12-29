@@ -1,4 +1,4 @@
-//! Kani bounded proofs for the pure functions (run with `scripts/kani.sh -p pure-xhci`).
+//! Kani bounded proofs for the pure functions (run with `scripts/kani.sh -p halos-xhci`).
 //!
 //! Each harness exhausts every input of its bit width rather than sampling
 //! like the proptests. Symbolic widths are bounded before any arithmetic.

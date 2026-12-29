@@ -1,4 +1,4 @@
-# pure-qcom-smcinvoke
+# halos-qcom-smcinvoke
 
 ## Scope
 

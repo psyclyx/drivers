@@ -1,4 +1,4 @@
-# pure-ipmi
+# halos-ipmi
 
 A pure, verified, `no_std` driver for the IPMI system interfaces a host
 talks to its BMC through: KCS (Keyboard Controller Style, IPMI 2.0 §9) and
@@ -64,7 +64,7 @@ src/bt.rs         BtSm, BtState, BtTiming, MAX_BT_REQUEST (sync step)
 src/ctrl.rs       Interface<M, S> (step(now) + async), Config, Timeouts, Retries
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            kcs.rs bt.rs faults.rs prop.rs against pure-ipmi-model through pure-sim
+tests/            kcs.rs bt.rs faults.rs prop.rs against halos-ipmi-model through halos-sim
 benches/          criterion: state-machine steps and codecs over ArrayMmio; whole transactions over the model
 ```
 
@@ -100,7 +100,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 |-----------|------|----------|
 | `regs` (`RegLayout`, `kcs_state`, bitfields) | T3 | unit tests; proptests `layout_validity_and_access` (validity rule vs a reference, read/write round trip over every size/spacing/shift), `kcs_state_is_top_two_bits`; Kani `reg_layout_roundtrip` (every valid layout, every register, every value), `kcs_state_is_the_field` |
 | `wire::msg` | T3 | proptests against a reference encoder (`request_encode_matches_reference`: every error case and the exact bytes), `request_decode_any_bytes`, `response_answers_rule`, `completion_code_display`, `netfn_lun_is_bit_packing`, round trips; Kani `netfn_lun_roundtrip` (all bytes), `request_encode_decode`, `response_decode_encode`, `start_error_codes_distinct` |
-| `wire::device_id` | T3 | proptests against a byte-by-byte reference of IPMI table 20-2 (`device_id_matches_reference`, every accessor), `firmware_minor_is_the_bcd_digits`, `bt_capabilities_reference`; Kani `device_id_decode_encode` (every length 0..=15), `firmware_minor_is_bcd_or_none` (all bytes; the BCD is `pure-rtc`'s), `bt_capabilities_roundtrip` |
+| `wire::device_id` | T3 | proptests against a byte-by-byte reference of IPMI table 20-2 (`device_id_matches_reference`, every accessor), `firmware_minor_is_the_bcd_digits`, `bt_capabilities_reference`; Kani `device_id_decode_encode` (every length 0..=15), `firmware_minor_is_bcd_or_none` (all bytes; the BCD is `halos-rtc`'s), `bt_capabilities_roundtrip` |
 | `kcs` (state machine) | T3 | unit tests; Kani `kcs_start_rules`, `kcs_steps_are_total` (from *every* state of a loaded transaction, three steps over arbitrary register contents and elapsed times: no panic, buffers in bounds, `take_result` within `out` and at least 3 bytes; the harnesses drive `event(regs, elapsed)`, the body under `step(now)`); scenarios below |
 | `bt` (state machine) | T3 | unit tests; Kani `bt_start_rules` (framing, seq, `MAX_BT_REQUEST`), `bt_steps_are_total` (one step from *any* state of the machine incl. `PRINTME`/reset states, over registers that read differently each time and any elapsed time, leaves such a state; length bytes up to 6, requests up to 3 bytes), `bt_result_fits` (`take_result` from any state); scenarios below |
 | `ctrl` (transaction loop, detect, capabilities) | T2 | 12 KCS + 10 BT scenario tests: Linux's register sequence (KCS `WRITE_START` … `WRITE_END`, last byte, `READ` per byte; BT `CLR_WR_PTR`, frame, `H2B_ATN`, `H_BUSY`, `B2H_ATN`, `CLR_RD_PTR`, `H_BUSY`), `reset_flags` at detect, capabilities applied/failed, seq wrap over 300 transactions, wide/shifted layouts with no wrong-width access, attention, B2H interrupt line, truncation, caller-driven loop, reset mid-transaction, 254-byte BT limit; 15 fault tests: vanish at attach and after bring-up (→ `Gone`, mid-command within one tick), IBF stuck (3 timeouts then `Fault::Hosed`, then recovery), bogus ERROR state (→ `NotIpmi` after the abort was tried), one dropped response (abort dialogue + restart, succeeds), every response dropped (`Hosed` after 2 aborts / 3 tries), completion-code retries in `try_get_dev_id`, busy machine refused, BT dropped response retried with the same seq, early-life warm reset (`RESET1..3`) then success, wrong sequence (`bad packet` → `IPMI_TIMEOUT_ERR`), `LONG_BUSY` → `NODE_BUSY` → recovered, busy-from-start → `Timeout { Transaction }` at the computed bound, reported as one `Event::Waited` (a clean transaction reports one `ready`); 2 proptests running random requests up to 270/250 bytes over KCS and BT against the model |
@@ -109,7 +109,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 
 * Tests: 75 (18 unit, 12 KCS scenario, 10 BT scenario, 15 fault, 3 audit, 13 property, 1 `Send`, 3 model).
 * Miri: the unit, KCS, BT and fault tests (54) pass under `miri test` (`MIRIFLAGS=-Zmiri-disable-isolation`, `PROPTEST_CASES=4`).
-* Kani: `scripts/kani.sh -p pure-ipmi` → 15 harnesses (14 + `elapsed_us_is_the_microseconds_between_steps`, the clock-to-countdown conversion under `step(now)`).
+* Kani: `scripts/kani.sh -p halos-ipmi` → 15 harnesses (14 + `elapsed_us_is_the_microseconds_between_steps`, the clock-to-countdown conversion under `step(now)`).
 * Control future sizes (`tests/send.rs`, `Send` when the register type is
   `Send + Sync`): KCS `identify` 704 bytes, `command` 664, BT `identify` 704.
 * The model computes its latencies against `cx.now()` at every register
@@ -122,7 +122,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-ipmi --bench datapath`, release profile, x86_64, one
+`cargo bench -p halos-ipmi --bench datapath`, release profile, x86_64, one
 core, registers an `ArrayMmio` (the step takes no `Hal`):
 
 | Benchmark | Time | Meaning |
@@ -133,7 +133,7 @@ core, registers an `ArrayMmio` (the step takes no `Hal`):
 | `request_encode` | 3.1 ns | a 6-byte-data request framed into a buffer |
 | `response_decode` | 4.8 ns | a 14-byte Get Device ID response split into header and data |
 | `device_id_decode` | 6.6 ns | the 11-byte Get Device ID body demangled |
-| `kcs_get_device_id_sim` | 1.4 µs | a whole Get Device ID over KCS: driver + model + pure-sim executor (an upper bound on the driver's share) |
+| `kcs_get_device_id_sim` | 1.4 µs | a whole Get Device ID over KCS: driver + model + halos-sim executor (an upper bound on the driver's share) |
 | `bt_get_device_id_sim` | 0.32 µs | the same over BT |
 
 Real interfaces are bounded by the BMC, not the host: a KCS byte costs an

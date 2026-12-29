@@ -1,5 +1,5 @@
 [package]
-name = "pure-mei"
+name = "halos-mei"
 description = "Pure, verified, no_std Intel MEI (HECI) host transport: the ME circular-buffer hardware layer, the HBM protocol and per-client flow control of Linux drivers/misc/mei without the kernel"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-ucsi
+# halos-ucsi
 
 ## Scope
 
@@ -46,7 +46,7 @@ Model-only. No UCSI hardware was used.
 | T2 | Nine scenarios against [the platform model](model/src/lib.rs): startup order, version checks, acknowledgement, batches, roles, busy and lost completions, cancellation, removal at every one of 46 mailbox accesses, `Send` futures |
 | T3 | Five [Kani proofs](src/proofs.rs): indication fields, power object windows, notification masks, bit fields, version gates |
 
-The `pure-qcom-pmic-glink` tests run this crate over simulated GLINK,
+The `halos-qcom-pmic-glink` tests run this crate over simulated GLINK,
 SMEM and IPCC with the fence, DMA and removal audits. Debug x86-64
 futures: `start` 616 bytes, `change` 640 bytes. All are `Send`.
 

@@ -1,17 +1,17 @@
-# pure-intel-spi
+# halos-intel-spi
 
 A pure, verified, `no_std` driver for the Intel PCH/PCU SPI flash
 controller, the function that holds the BIOS flash: the hardware knowledge
 of Linux `drivers/spi/spi-intel.c` and `spi-intel-pci.c`, plus the part of
 the spi-nor core that drives a flash through it, without the kernel.
 `#![no_std]`, `#![forbid(unsafe_code)]`, no allocation, no locks;
-dependencies `pure-hw` and the `spec` crate `pure-spi-nor` (JESD216 SFDP,
+dependencies `halos-hw` and the `spec` crate `halos-spi-nor` (JESD216 SFDP,
 erase selection).
 
 > **Model-only.** QEMU emulates no PCH SPI controller (`q35`'s ICH9 LPC
 > bridge has no SPIBAR behind it), so there is no `boot-qemu` scenario.
-> Everything here is verified against `pure-intel-spi-model` and a
-> `pure-spi-nor-model` flash; nothing has run on silicon.
+> Everything here is verified against `halos-intel-spi-model` and a
+> `halos-spi-nor-model` flash; nothing has run on silicon.
 
 ## Scope
 
@@ -37,7 +37,7 @@ erase selection).
   `erase_64k_mem_ops[]`), `supports`/`exec` as `intel_spi_supports_mem_op`
   / `intel_spi_exec_mem_op`.
 * **The flash** (the spi-nor core's part): RDID, SFDP (header, latest BFPT,
-  4BAIT) through `pure-spi-nor`, the read the controller can carry, the
+  4BAIT) through `halos-spi-nor`, the read the controller can carry, the
   uniform erase (`MTD_SPI_NOR_USE_4K_SECTORS`), read / page program (with
   WREN and the `WIP` wait) / planned erase, each refused outside the
   writable partition.
@@ -50,7 +50,7 @@ erase selection).
 | `drivers/spi/spi-intel-pci.c` | `quirks::PCI_IDS`, `Config::for_pci`, `Controller::init_pci` (BCR) |
 | `include/linux/platform_data/x86/spi-intel.h` | `quirks::Kind` |
 | `drivers/spi/spi-intel-platform.c` | `Config::platform` (the caller finds SPIBAR) |
-| `drivers/mtd/spi-nor/core.c` (`spi_nor_scan`, `spi_nor_read`/`_write`/`_erase`, `spi_nor_wait_till_ready`) | `flash` (with `pure-spi-nor`) |
+| `drivers/mtd/spi-nor/core.c` (`spi_nor_scan`, `spi_nor_read`/`_write`/`_erase`, `spi_nor_wait_till_ready`) | `flash` (with `halos-spi-nor`) |
 
 ## Layout and ownership
 
@@ -117,19 +117,19 @@ Cannon Lake (119 accesses), Lynx Point (119) and Broxton (127), registers
 and configuration space leaving together: always `Gone` or `Ok` with no
 lost read), `send` 1. Model unit tests: 2. **54 tests** in all.
 
-* Kani: `scripts/kani.sh -p pure-intel-spi` → **9 harnesses, 9 verified,
+* Kani: `scripts/kani.sh -p halos-intel-spi` → **9 harnesses, 9 verified,
   0 failures**.
 * The removal sweep shaped one decision: an erased flash reads all ones,
   so a read cannot tell a removed controller from erased data. Linux's
   second status read after each cycle is moved after the `FDATA` drain
   (same access count), so a controller that left mid-read is `Gone`.
 
-### The model (`pure-intel-spi-model`)
+### The model (`halos-intel-spi-model`)
 
 Written from the PCH datasheets' register descriptions, decoding with
 this crate's `regs` and `Kind::layout` only: `HSFSTS_CTL` with
 write-1-to-clear status, `FSMIE`, write-once `FLOCKDN`; the hardware
-sequencer running each cycle on a `pure-spi-nor-model` chip (WREN
+sequencer running each cycle on a `halos-spi-nor-model` chip (WREN
 implied), `SCIP` held until the chip finishes; the software sequencer
 running `OPMENU[COP]` with its `OPTYPE` and the `PREOP` prefix under
 `ACS`, frozen by `FLOCKDN`; `FRACC` violations as `AEL`, protected ranges

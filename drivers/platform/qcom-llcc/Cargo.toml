@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-llcc"
+name = "halos-qcom-llcc"
 description = "Qualcomm last level cache controller v6: slices, ECC errors and read counters"
 version.workspace = true
 edition.workspace = true

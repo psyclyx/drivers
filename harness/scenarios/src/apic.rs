@@ -1,4 +1,4 @@
-//! The local APIC and the I/O APIC through `pure-apic` against QEMU's
+//! The local APIC and the I/O APIC through `halos-apic` against QEMU's
 //! `apic` (xAPIC page at `0xfee0_0000`, and x2APIC MSRs when the CPU
 //! model offers them) and `ioapic` at `0xfec0_0000`.
 //!
@@ -19,15 +19,16 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
+use halos::pure::drivers::{apic, hpet};
 
-use apic::regs::Rte;
-use apic::wire::cpuid::{CpuId, Features, Vendor};
-use apic::{
+use halos::pure::drivers::apic::regs::Rte;
+use halos::pure::drivers::apic::wire::cpuid::{CpuId, Features, Vendor};
+use halos::pure::drivers::apic::{
     Config, Dest, IoApic, Ipi, LocalApic, Msr, Polarity, Timer, Transport, Trigger, X2Apic, XApic,
     mode,
 };
-use hpet::{Route as HpetRoute, Trigger as HpetTrigger};
-use hw::{Hal, hal::block_on};
+use halos::pure::drivers::hpet::{Route as HpetRoute, Trigger as HpetTrigger};
+use halos::pure::drivers::hw::{Hal, hal::block_on};
 
 use crate::board::q35::{IOAPIC_BASE, LAPIC_BASE};
 use crate::clock::HPET_BASE;

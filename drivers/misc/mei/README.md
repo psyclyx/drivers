@@ -1,4 +1,4 @@
-# pure-mei
+# halos-mei
 
 A pure, verified, `no_std` host-side transport for the Intel Management
 Engine Interface (MEI, also HECI): the hardware knowledge of Linux
@@ -85,7 +85,7 @@ src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller
                   Escalation, IrqHandle/Irq
 src/error.rs      hw::errors! table
 src/proofs.rs     Kani harnesses
-model/            pure-mei-model: MeiModel (sim::Device), ModelConfig, Fault, App, pci_config
+model/            halos-mei-model: MeiModel (sim::Device), ModelConfig, Fault, App, pci_config
 ```
 
 Who owns what (the execution model of `ARCHITECTURE.md`):
@@ -115,7 +115,7 @@ serialises them under `device_lock`.
 | `ctrl::Controller` against the model | T2 | `tests/bringup.rs` (1: register sequence, HBM dialogue in Linux's order), `tests/clients.rs` (15: echo, fragmentation both ways, MTU, receive timeout, single-receive-buffer credits, MKHI firmware version through the fixed client, refused and timed-out connects with their escalations, firmware disconnect, vtags, notifications, dynamic clients, the sync primitives from a caller loop with no executor, stale connections after reset, state checks), `tests/faults.rs` (15: ME never ready → three resets → disabled, lost version response, newer and older HBM versions, ME reset mid-run, corrupt header, pointer overflow, unconnected traffic, ME stop, D0i3 with and without its interrupt, D0i3 unsupported, stop, PCI table and SPS exclusion, a too-small client table, stalled ME and missing credits, the IRQ handle), `tests/prop.rs` (echo of random messages through random buffer depths 4..128/10..128, fragment counts checked) |
 | audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` clean over bring-up, an echo exchange, a D0i3 round trip and the disconnect; surprise removal at every one of the 620 register accesses of that scenario ends `Gone` (or `Ok` only past the last access), never a panic, hang, wrong value or read of all ones believed |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `ZeroMmio` + `NopHal` |
-| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, bring-up, client and fault tests (`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-mei --lib --test clients --test bringup --test faults`) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, bring-up, client and fault tests (`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-mei --lib --test clients --test bringup --test faults`) |
 
 Counts: 33 unit tests (9 of them proptests), 35 scenario/property/audit
 tests, 13 Kani harnesses (`scripts/kani.sh -p mei`).

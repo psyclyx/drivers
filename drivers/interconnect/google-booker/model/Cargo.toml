@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-booker-model"
-description = "Device model for pure-google-booker"
+name = "halos-google-booker-model"
+description = "Device model for halos-google-booker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_booker_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-booker"
+model-of = "halos-google-booker"
 
 [dependencies]
 hw.workspace = true

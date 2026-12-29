@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-usbdrd"
+name = "halos-exynos-usbdrd"
 description = "Exynos USB DRD, eUSB2, Synopsys USB and DisplayPort combo PHY"
 version.workspace = true
 edition.workspace = true

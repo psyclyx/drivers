@@ -1,4 +1,4 @@
-//! # pure-qcom-pdr
+//! # halos-qcom-pdr
 //!
 //! Qualcomm service registry clients for protection-domain discovery,
 //! state observation, indication acknowledgement and restart.

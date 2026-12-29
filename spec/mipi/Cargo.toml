@@ -1,5 +1,5 @@
 [package]
-name = "pure-mipi"
+name = "halos-mipi"
 description = "Shared MIPI CSI-2 and DSI header correction and packet checksums"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-exynos-pd
+# halos-exynos-pd
 
 Runtime power islands and system sleep for Zuma PMUCAL. The 26 domain
 descriptors identify PMU_ALIVE request and status words, CMU and SYSREG

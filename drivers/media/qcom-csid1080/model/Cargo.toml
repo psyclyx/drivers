@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-csid1080-model"
-description = "Device model for pure-qcom-csid1080"
+name = "halos-qcom-csid1080-model"
+description = "Device model for halos-qcom-csid1080"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_csid1080_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-csid1080"
+model-of = "halos-qcom-csid1080"
 
 [dependencies]
 hw.workspace = true

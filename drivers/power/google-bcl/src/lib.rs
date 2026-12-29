@@ -1,4 +1,4 @@
-//! # pure-google-bcl
+//! # halos-google-bcl
 //!
 //! Google battery current limiter for the ZumaPro divider banks.
 //!

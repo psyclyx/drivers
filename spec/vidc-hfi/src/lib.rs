@@ -1,4 +1,4 @@
-//! # pure-vidc-hfi
+//! # halos-vidc-hfi
 //!
 //! Qualcomm VIDC OX Host Firmware Interface. The packet layouts and
 //! identifiers follow the Linux Qualcomm techpack video files

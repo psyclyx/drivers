@@ -1,4 +1,4 @@
-# pure-rtc-cmos
+# halos-rtc-cmos
 
 A pure, verified, `no_std` driver for the MC146818 real-time clock and its
 CMOS RAM, the clock every PC has had since the AT. It is the hardware
@@ -19,7 +19,7 @@ the same code drives the MC146818 model under `wasmtime`
 | Implemented | Where |
 |-------------|-------|
 | The 14 registers with Linux's `RTC_*` names and bits, `RegA`..`RegD` as `bitfield!` types, the index/data pair (`CMOS_READ`/`CMOS_WRITE`) with the NMI bit, bank 2 at `0x72`/`0x73` | `regs.rs` |
-| The register encodings: `Encoding` from `RTC_CONTROL` and `RTC_ALWAYS_BCD`, 12-hour PM bit, year/century split and recombination (in full years), alarm fields with the `0xC0` "don't care" rule, the `RTC_RATE_SELECT` table. BCD and the calendar (`RtcTime`, `rtc_time64_to_tm`, `rtc_valid_tm`, `rtc_month_days`) are `pure-rtc`'s | `wire/` |
+| The register encodings: `Encoding` from `RTC_CONTROL` and `RTC_ALWAYS_BCD`, 12-hour PM bit, year/century split and recombination (in full years), alarm fields with the `0xC0` "don't care" rule, the `RTC_RATE_SELECT` table. BCD and the calendar (`RtcTime`, `rtc_time64_to_tm`, `rtc_valid_tm`, `rtc_month_days`) are `halos-rtc`'s | `wire/` |
 | `mc146818_avoid_UIP` (seconds / `UIP` / seconds, callback, `UIP` / seconds, retried every `UIP_RECHECK_DELAY` on `Hal::now`), `mc146818_does_rtc_work`, `mc146818_get_time` + `rtc_valid_tm`, `mc146818_set_time` (`RTC_SET`, `RTC_DIV_RESET2` or the AMD bank-select rule, year first and seconds last), `cmos_read_alarm`, `cmos_validate_alarm`, `cmos_set_alarm`, `cmos_irq_enable`/`disable`/`checkintr`, `cmos_interrupt` (one-shot alarm), the periodic rate, `cmos_nvram_read`/`write` (skipping the FADT registers) | `ctrl.rs` |
 | `Config::pc()` (century at `0x32`, `RTC_ALWAYS_BCD`, 128 bytes) and `Config::for_fadt(century, day_alrm, mon_alrm)`; `Timeouts::LINUX` (`Bound`s: 1000 ms for time, 10 ms for alarms, polled every 100 µs) | `ctrl.rs` |
 | `hw::errors!` vocabulary: `Wait::UipClear`, `Invalid`, `Unsupported` (`Error::Gone` for an empty port) | `error.rs` |
@@ -39,7 +39,7 @@ platform's knowledge arrives through the FADT (`Config::for_fadt`).
   `cmos_nvram_write`.
 * `drivers/rtc/lib.c` (`rtc_valid_tm`'s 1970 floor; the calendar itself,
   `rtc_time64_to_tm` and friends, `mktime64` and `include/linux/bcd.h`, is
-  `pure-rtc`'s).
+  `halos-rtc`'s).
 * `include/linux/mc146818rtc.h` (register and bit names), `arch/x86/include/asm/mc146818rtc.h`
   (`RTC_ALWAYS_BCD`, `RTC_PORT`), `arch/x86/kernel/rtc.c` (the x86 usage).
 
@@ -48,11 +48,11 @@ platform's knowledge arrives through the FADT (`Config::for_fadt`).
 ```text
 src/lib.rs      crate docs: layers, ownership, concurrency contract, waiting, Lifecycle table
 src/regs.rs     register indices and bits, RegA..RegD bitfields, Regs<M> (the index/data pair)
-src/wire/       fields.rs: the register encodings, usable alone (calendar and BCD: pure-rtc)
+src/wire/       fields.rs: the register encodings, usable alone (calendar and BCD: halos-rtc)
 src/ctrl.rs     Controller<M>, Config, Timeouts, IrqStatus, Alarm (async control path, sync irq/NVRAM)
 src/error.rs    Error, Wait, Invalid, AlarmRange, Unsupported
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario and property tests against pure-rtc-cmos-model through pure-sim
+tests/          scenario and property tests against halos-rtc-cmos-model through halos-sim
 benches/        criterion: take_irq and the codecs against ArrayMmio
 ```
 
@@ -76,7 +76,7 @@ writes no register.
 | Component | Tier | How |
 |-----------|------|-----|
 | `wire::fields` (hours, year/century, alarm fields, rate table) | T3 | Kani `hours_roundtrip`, `year_roundtrip` (accepted exactly when Linux accepts), `alarm_field_roundtrip`, `rate_table`; proptests and Linux-value unit tests |
-| Calendar and BCD | T3 | In `pure-rtc` (7 Kani harnesses and proptests, including against Linux's `mktime64`) |
+| Calendar and BCD | T3 | In `halos-rtc` (7 Kani harnesses and proptests, including against Linux's `mktime64`) |
 | `IrqStatus::masked`, `alarm_limit` | T3 | Kani `irq_masking` (every flags × control byte), `alarm_reach` (one day exactly; one month 28..=31 days, one year 365..=366, for every date 1970..2200) |
 | `regs` | T1 | Unit test of Linux's constants and bitfield positions |
 | Read/set time, alarm, interrupts, NVRAM | T2 | 16 scenarios in `tests/bringup.rs`: attach reads only `RTC_VALID`, `mc146818_get_time` and `mc146818_set_time` register order, UIP window waited out, first update one second after a set, AMD register A rule, binary and 12-hour chips, with and without a century register, the NMI bit on every index write, `cmos_set_alarm` order and one-shot firing, the Day/Month/Year alarm ranges with FADT registers, periodic and update interrupts with `cmos_irq_enable`'s order, NVRAM with reserved registers and bank 2 |
@@ -85,15 +85,15 @@ writes no register.
 | Driver vs model | T1 | 3 proptests in `tests/prop.rs`: set/read round trip for any time in any chip encoding (BCD/binary × 12/24 h × century), the clock advances by virtual time, an alarm within the day fires at its second |
 | Whole stack | T2+ | `rtc_cmos_wasm_demo` under `wasmtime` |
 
-Counts: 47 tests (the calendar and BCD tests moved to `pure-rtc`): 10 unit/proptest in `src/`, 4 in the model, 33 scenario,
-property and audit in `tests/`; `scripts/kani.sh -p pure-rtc-cmos` runs 6
+Counts: 47 tests (the calendar and BCD tests moved to `halos-rtc`): 10 unit/proptest in `src/`, 4 in the model, 33 scenario,
+property and audit in `tests/`; `scripts/kani.sh -p halos-rtc-cmos` runs 6
 harnesses.
 
 ## Performance
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-rtc-cmos` (criterion, `ArrayMmio`, x86_64, release
+`cargo bench -p halos-rtc-cmos` (criterion, `ArrayMmio`, x86_64, release
 profile):
 
 | Benchmark | What it measures | Time |
@@ -109,7 +109,7 @@ the numbers as upper bounds.)
 
 The time read itself is a control-path operation (it may wait out the update
 cycle) and is not on any data path; `take_irq` is the per-interrupt cost. The
-benchmark ids keep Linux's names; the calendar rows now measure `pure-rtc`'s
+benchmark ids keep Linux's names; the calendar rows now measure `halos-rtc`'s
 `RtcTime::from_secs`/`to_secs` and were not re-measured in cohesion pass 4.
 
 ## Integrating
@@ -137,7 +137,7 @@ the bank-2 pair at 2/3 when `Config::address_space` is 256.
 * The update-cycle wait is labelled (`Wait::UipClear`): a caller observing
   `Diag::event` sees each `mc146818_avoid_UIP` with its bound and elapsed
   time; the driver logs only Linux's "invalid date/time" line.
-* The model (`pure-rtc-cmos-model`) runs its clock to `cx.now()` at every
+* The model (`halos-rtc-cmos-model`) runs its clock to `cx.now()` at every
   access (the `UIP` window is exact) and is ticked only at the next
   update or periodic flag, which raise the interrupt line.
 
@@ -145,7 +145,7 @@ the bank-2 pair at 2/3 when `Config::address_space` is 256.
 
 * HPET RTC emulation (`hpet_mask_rtc_irq_bit`, `hpet_set_alarm_time`,
   `hpet_rtc_interrupt`): Linux routes the RTC interrupt through HPET timer 1
-  on many PCs; that glue is the caller's (see `pure-hpet`).
+  on many PCs; that glue is the caller's (see `halos-hpet`).
 * ACPI wake (`rtc_wake_setup`, `cmos_wake_setup`, `use_acpi_alarm`), suspend
   and resume (`cmos_suspend`/`cmos_resume`), `RTC_DST_EN` and the square-wave
   output enable are not driven.

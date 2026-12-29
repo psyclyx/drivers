@@ -1,4 +1,4 @@
-//! # pure-apic-model
+//! # halos-apic-model
 //!
 //! Software x86 APICs implementing [`sim::Device`], written from the
 //! Intel SDM vol. 3A chapter 11 and the 82093AA I/O APIC datasheet and

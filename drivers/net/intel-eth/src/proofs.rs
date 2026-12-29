@@ -3,7 +3,7 @@
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p intel-eth`. Each harness states a property over
 //! *all* inputs of the given width, so where the proptests sample, these
-//! exhaust. Most moved here from pure-igb with the code they prove.
+//! exhaust. Most moved here from halos-igb with the code they prove.
 
 use eth::pause::FcMode;
 

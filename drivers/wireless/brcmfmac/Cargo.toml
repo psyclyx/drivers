@@ -1,5 +1,5 @@
 [package]
-name = "pure-brcmfmac"
+name = "halos-brcmfmac"
 description = "Broadcom fullmac PCIe transport, NCI, firmware IPC, flow rings and Ethernet"
 version.workspace = true
 edition.workspace = true

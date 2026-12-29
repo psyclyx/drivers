@@ -1,4 +1,4 @@
-//! # pure-qcom-tzlog
+//! # halos-qcom-tzlog
 //!
 //! Qualcomm host-visible firmware diagnostics.
 //!

@@ -1,4 +1,4 @@
-//! # pure-igc
+//! # halos-igc
 //!
 //! A pure, verified, `no_std` driver for Intel's I225/I226 2.5 GbE
 //! controllers (and the I220-V/I221-V parts that share them): the hardware
@@ -12,7 +12,7 @@
 //! Linux's structure (napi, `netdev_ops`, `sk_buff`, `dma_map_*`,
 //! workqueues, `struct igc_adapter`) is.
 //!
-//! The I225 is an igb descendant and this crate reads like `pure-igb`:
+//! The I225 is an igb descendant and this crate reads like `halos-igb`:
 //! the same layers, the same ownership, the same descriptor codecs with
 //! the I225's changes (see [`wire`]).
 //!

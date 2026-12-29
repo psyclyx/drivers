@@ -1,5 +1,5 @@
 [package]
-name = "pure-adc"
+name = "halos-adc"
 description = "Unipolar ADC channels, voltage bounds and resistive dividers"
 version.workspace = true
 edition.workspace = true

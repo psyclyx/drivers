@@ -1,4 +1,4 @@
-# pure-google-gsa
+# halos-google-gsa
 
 ## Scope and Linux files
 

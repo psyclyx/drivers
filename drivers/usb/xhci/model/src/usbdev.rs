@@ -183,7 +183,7 @@ impl VirtualDevice {
             zero_length_out: 0,
             #[cfg(feature = "classes")]
             function: None,
-            strings: vec!["pure-xhci".into(), "loopback".into(), "0001".into()],
+            strings: vec!["halos-xhci".into(), "loopback".into(), "0001".into()],
         }
     }
 

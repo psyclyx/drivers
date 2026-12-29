@@ -1,4 +1,4 @@
-# pure-s51xx-pcie
+# halos-s51xx-pcie
 
 PCIe endpoint for Samsung S51xx external modems. The controller owns
 BAR0 notifications, conventional MSI routing and recovery of a PCI

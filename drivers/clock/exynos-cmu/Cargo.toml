@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-cmu"
+name = "halos-exynos-cmu"
 description = "Exynos Zuma clock management units, serial clocks and Q-channel control"
 version.workspace = true
 edition.workspace = true

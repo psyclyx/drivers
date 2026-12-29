@@ -3,7 +3,7 @@
 //! Linux's bit numbers (the enum's ordinal values).
 //!
 //! The quirk set lives in [`Config::quirks`](crate::Config::quirks); a
-//! transport driver (`pure-btusb`'s `BTUSB_*` → `HCI_QUIRK_*` mapping) or a
+//! transport driver (`halos-btusb`'s `BTUSB_*` → `HCI_QUIRK_*` mapping) or a
 //! vendor setup hook fills it, and the bring-up sequence reads it where
 //! `hci_sync.c` calls `hci_test_quirk`.
 

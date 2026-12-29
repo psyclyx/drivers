@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-ppc-model"
-description = "Device model for pure-gs-ppc"
+name = "halos-gs-ppc-model"
+description = "Device model for halos-gs-ppc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_ppc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-ppc"
+model-of = "halos-gs-ppc"
 
 [dependencies]
 hw.workspace = true

@@ -1,7 +1,7 @@
 //! The virtio-scsi backend: one disk at a target/LUN, the request-queue
 //! protocol, the control queue (TMF and AN), event injection. Decodes the
 //! virtio framing with `virtio::scsi::wire`; the disk behind it is
-//! `pure-scsi-model`'s target (the same SCSI target the USB and UFS models
+//! `halos-scsi-model`'s target (the same SCSI target the USB and UFS models
 //! use), configured as QEMU's `scsi-hd`.
 
 use scsi_model::ScsiModel;

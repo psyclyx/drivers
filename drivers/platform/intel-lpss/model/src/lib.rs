@@ -1,4 +1,4 @@
-//! # pure-intel-lpss-model
+//! # halos-intel-lpss-model
 //!
 //! An Intel LPSS function's BAR 0, implementing [`sim::Device`]:
 //!

@@ -1,6 +1,6 @@
 //! Data-path cost of the NCM driver against `hw::NopHal` with
 //! `HostDma` memory: the crate's own work per datagram, without a host
-//! controller underneath (`pure-xhci`'s bench measures the transfer
+//! controller underneath (`halos-xhci`'s bench measures the transfer
 //! queueing).
 //!
 //! Measured (per datagram unless noted):

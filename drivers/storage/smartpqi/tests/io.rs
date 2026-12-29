@@ -1,5 +1,5 @@
 //! The data path against the model: RAID and AIO path I/O through
-//! `pure-scsi`, spanned and chained SG lists, errors with sense, the AIO
+//! `halos-scsi`, spanned and chained SG lists, errors with sense, the AIO
 //! path disabled, flow control, protocol violations, and moving a queue
 //! between contexts.
 

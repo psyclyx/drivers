@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-amd-iommu`
-//! driving the AMD IOMMU model through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-amd-iommu`
+//! driving the AMD IOMMU model through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-amd-iommu-model --example amd_iommu_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-amd-iommu-model --example amd_iommu_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/amd_iommu_wasm_demo.wasm
 
 use amd_iommu::wire::ivrs::{Ivrs, devid, example};

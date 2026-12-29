@@ -1,4 +1,4 @@
-# pure-syna-tcm
+# halos-syna-tcm
 
 Synaptics TouchComm v1 and v2 over SPI, including S3908TG, and
 legacy TCM v1 over I²C. The worker uses a caller-owned 2 KiB

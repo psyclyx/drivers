@@ -1,6 +1,6 @@
 //! A software NVMe/TCP target (an NVMe-oF subsystem with one controller
 //! per admin connection and one namespace), reached over in-memory
-//! streams, for testing `pure-nvme-tcp`.
+//! streams, for testing `halos-nvme-tcp`.
 //!
 //! The target is a [`sim::Device`] with no registers: its clock is the
 //! simulation's (`cx.now()`), so response latency, `CC.EN` → `CSTS.RDY`
@@ -951,7 +951,7 @@ impl Target {
         put(
             &mut b,
             ctrl_offset::MN,
-            b"pure-nvme-tcp-model                     ",
+            b"halos-nvme-tcp-model                    ",
         );
         put(&mut b, ctrl_offset::FR, b"1.0     ");
         b[ctrl_offset::MDTS] = self.cfg.mdts;

@@ -1,4 +1,4 @@
-//! # pure-ucsi
+//! # halos-ucsi
 //!
 //! Operating system policy manager for the USB Type-C Connector System
 //! Software Interface. Linux `drivers/usb/typec/ucsi/{ucsi.c,ucsi.h}`.

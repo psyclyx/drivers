@@ -1,4 +1,4 @@
-# pure-mali-csf
+# halos-mali-csf
 
 A pure, verified, `no_std` driver for Arm Mali GPUs with a command stream
 frontend (CSF), architecture 11: the Mali-G715 (tTUx) of the Pixel 9 Pro (Zuma
@@ -144,7 +144,7 @@ Tiers as in `ARCHITECTURE.md`. T0 holds for the whole crate.
 | `slots`, `request`, `heap::oom`, `sched::wait` | T3 | Kani; proptest against a list; equal to panthor |
 | `sched::plan` | T3 | Kani `priorities_never_meet`; proptests for soundness and against starvation; same picks as panthor's tick |
 | `jobs` | T2 | unit tests of both witnesses, wrap, reuse, abandonment; scenarios with a late `EXTRACT` |
-| `power`, `mmu`, `fw`, `sched`, `ctrl`, `irq` | T2 | scenarios below, against `pure-mali-csf-model` |
+| `power`, `mmu`, `fw`, `sched`, `ctrl`, `irq` | T2 | scenarios below, against `halos-mali-csf-model` |
 
 T4 (equivalence of register traces with Linux) is not claimed.
 
@@ -162,7 +162,7 @@ T4 (equivalence of register traces with Linux) is not claimed.
   resets at once. 64 cases per run; 5,000 were run once, and as many hostile streams.
 * **Kani**: 15 harnesses, all successful (`scripts/kani.sh -p mali-csf`).
 * **Miri**: the 39 unit tests are clean (`MIRIFLAGS=-Zmiri-disable-isolation
-  PROPTEST_CASES=4 miri test -p pure-mali-csf --lib`). The scenarios were not run
+  PROPTEST_CASES=4 miri test -p halos-mali-csf --lib`). The scenarios were not run
   under it.
 * **wasm**: `model/examples/mali_csf_wasm_demo.rs` runs under wasmtime, from
   `identify` to a job and through a power cycle.
@@ -235,7 +235,7 @@ Futures in bytes (64-bit, test profile, 8 slots, 2 queues, 16 groups): start
 map 648, unmap 680, release_space 688. `Controller` 3008, `Groups` 6080, `Space`
 312. All futures are `Send` (`tests/send.rs`).
 
-`cargo bench -p pure-mali-csf` on x86_64, no device: 14 ns to push a job.
+`cargo bench -p halos-mali-csf` on x86_64, no device: 14 ns to push a job.
 
 ## First run on silicon
 

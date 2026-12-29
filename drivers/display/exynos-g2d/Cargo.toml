@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-g2d"
+name = "halos-exynos-g2d"
 description = "Samsung Exynos G2D standalone image compositor, scaler and job manager"
 version.workspace = true
 edition.workspace = true

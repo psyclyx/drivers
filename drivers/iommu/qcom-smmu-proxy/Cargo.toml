@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smmu-proxy"
+name = "halos-qcom-smmu-proxy"
 description = "Mappings and stream IDs that a trusted VM keeps in the SMMU for this one"
 version.workspace = true
 edition.workspace = true

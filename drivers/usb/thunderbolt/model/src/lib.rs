@@ -1,6 +1,6 @@
 //! A software USB4 host: the NHI's registers and hop-0 rings, and behind
 //! them a tree of USB4 and Thunderbolt 3 routers answering the control
-//! channel, for testing `pure-thunderbolt` under `pure-sim`.
+//! channel, for testing `halos-thunderbolt` under `halos-sim`.
 //!
 //! The NHI side follows `nhi_regs.h`: ring blocks, options, the notify and
 //! interrupt-enable bit arrays (read-to-clear notify, as Intel's

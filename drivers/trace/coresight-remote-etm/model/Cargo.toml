@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-remote-etm-model"
-description = "Device model for pure-coresight-remote-etm"
+name = "halos-coresight-remote-etm-model"
+description = "Device model for halos-coresight-remote-etm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_remote_etm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-remote-etm"
+model-of = "halos-coresight-remote-etm"
 
 [dependencies]
 hw.workspace = true

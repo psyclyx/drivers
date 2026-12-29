@@ -1,4 +1,4 @@
-//! # pure-qcom-dsprm
+//! # halos-qcom-dsprm
 //!
 //! Compute and audio DSP resource control over GLINK, QRTR and SMEM.
 //!

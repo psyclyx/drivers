@@ -1,6 +1,6 @@
 [package]
-name = "pure-wondertap-model"
-description = "Device model for pure-wondertap"
+name = "halos-wondertap-model"
+description = "Device model for halos-wondertap"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "wondertap_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-wondertap"
+model-of = "halos-wondertap"
 
 [dependencies]
 hw.workspace = true

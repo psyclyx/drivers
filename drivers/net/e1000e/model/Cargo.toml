@@ -1,6 +1,6 @@
 [package]
-name = "pure-e1000e-model"
-description = "Software Intel 82574L model implementing pure_sim::Device, for testing pure-e1000e"
+name = "halos-e1000e-model"
+description = "Software Intel 82574L model implementing sim::Device, for testing halos-e1000e"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "e1000e_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-e1000e"
+model-of = "halos-e1000e"
 
 [dependencies]
 hw.workspace = true

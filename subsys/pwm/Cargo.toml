@@ -1,5 +1,5 @@
 [package]
-name = "pure-pwm"
+name = "halos-pwm"
 description = "Pulse width modulation provider and pattern requests"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-hpet
+# halos-hpet
 
 A pure, verified, `no_std` driver for the IA-PC High Precision Event Timer.
 It is the hardware knowledge of Linux `arch/x86/kernel/hpet.c` (block
@@ -47,7 +47,7 @@ src/timer.rs    Timer: one comparator (sync data path, async periodic programmin
 src/quirks.rs   Policy, pc10_damaged, identities
 src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported) and `Elapsed`, the data path's -ETIME answer
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-hpet-model through pure-sim
+tests/          scenario tests against halos-hpet-model through halos-sim
 benches/        criterion data path against ArrayMmio
 ```
 
@@ -75,9 +75,9 @@ benches/        criterion data path against ArrayMmio
 | Whole stack | T2+ | `hpet_wasm_demo` under `wasmtime` |
 
 Counts: 44 tests (12 unit/proptest in `src/`, 32 scenario/property/audit
-in `tests/`); `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
+in `tests/`); `scripts/kani.sh -p halos-hpet` runs 5 harnesses (about 10 s).
 
-The model (`pure-hpet-model`) follows QEMU `hw/timer/hpet.c` (identity
+The model (`halos-hpet-model`) follows QEMU `hw/timer/hpet.c` (identity
 `0x8086a201`, 3 timers, 100 MHz, 64-bit, legacy routing). It brings its
 counter and comparators to `cx.now()` at every register access, so a read
 sees the exact counter at any virtual time, and asks to be ticked only at
@@ -88,7 +88,7 @@ accesses).
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-hpet` (criterion, `ArrayMmio`, x86_64, release profile):
+`cargo bench -p halos-hpet` (criterion, `ArrayMmio`, x86_64, release profile):
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|

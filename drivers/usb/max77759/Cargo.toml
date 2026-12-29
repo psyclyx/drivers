@@ -1,5 +1,5 @@
 [package]
-name = "pure-max77759"
+name = "halos-max77759"
 description = "MAX77759 and MAX77779 USB Type-C port controller and BC1.2 detector"
 version.workspace = true
 edition.workspace = true

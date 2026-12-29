@@ -1,5 +1,5 @@
 [package]
-name = "pure-cpuidle"
+name = "halos-cpuidle"
 description = "Shared online and idle votes, domain deadlines and power-state timing"
 version.workspace = true
 edition.workspace = true

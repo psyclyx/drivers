@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-cpm-model"
-description = "Device model for pure-google-cpm"
+name = "halos-google-cpm-model"
+description = "Device model for halos-google-cpm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_cpm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-cpm"
+model-of = "halos-google-cpm"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-tbn"
+name = "halos-google-tbn"
 description = "Touch bus ownership arbitration with Google AoC or GPIO"
 version.workspace = true
 edition.workspace = true

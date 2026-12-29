@@ -1,6 +1,6 @@
 [package]
-name = "pure-dp-aux-model"
-description = "Device model for pure-dp-aux"
+name = "halos-dp-aux-model"
+description = "Device model for halos-dp-aux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dp_aux_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dp-aux"
+model-of = "halos-dp-aux"
 
 [dependencies]
 hw.workspace = true

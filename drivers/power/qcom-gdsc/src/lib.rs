@@ -1,4 +1,4 @@
-//! # pure-qcom-gdsc
+//! # halos-qcom-gdsc
 //!
 //! Qualcomm Global Distributed Switch Controller.
 //!

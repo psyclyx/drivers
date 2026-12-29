@@ -1,4 +1,4 @@
-# pure-gs-mailbox
+# halos-gs-mailbox
 
 ## Scope and Linux files
 

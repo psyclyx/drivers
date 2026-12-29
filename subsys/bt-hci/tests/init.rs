@@ -44,7 +44,7 @@ fn dual_mode_sequence_matches_hci_sync() {
     );
     assert_eq!((i.le_mtu, i.le_pkts), (251, 4));
     assert_eq!(i.features.max_page, 2);
-    assert_eq!(i.name_str(), Some("pure-bt-hci-model"));
+    assert_eq!(i.name_str(), Some("halos-bt-hci-model"));
     assert_eq!(i.le_accept_list_size, 0x10);
     assert_eq!(i.le_max.tx_len, 251);
     assert_eq!((hci.flow().acl.cnt, hci.flow().le.cnt), (8, 4));

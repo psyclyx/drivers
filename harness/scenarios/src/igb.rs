@@ -1,4 +1,4 @@
-//! Ethernet through `pure-igb` against QEMU's `-device igb`
+//! Ethernet through `halos-igb` against QEMU's `-device igb`
 //! (an 82576) on user-mode networking.
 //!
 //! Polled, no interrupts: reset (PHY identification, `igb_reset()`),
@@ -9,14 +9,15 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::{hw, igb};
 
 use hal_baremetal::CoherentDma;
-use hw::wait::{self, Bound};
-use hw::{BusAddr, DmaBuffer, Label, Mmio, PciId, PciKey, hal::block_on};
-use igb::ctrl::{Config, Controller, LinkEvent, RxMode};
-use igb::irq::IntMode;
-use igb::rx::{Rx, RxQueue};
-use igb::tx::{Segment, TxFlags, TxQueue};
+use halos::pure::drivers::hw::wait::{self, Bound};
+use halos::pure::drivers::hw::{BusAddr, DmaBuffer, Label, Mmio, PciId, PciKey, hal::block_on};
+use halos::pure::drivers::igb::ctrl::{Config, Controller, LinkEvent, RxMode};
+use halos::pure::drivers::igb::irq::IntMode;
+use halos::pure::drivers::igb::rx::{Rx, RxQueue};
+use halos::pure::drivers::igb::tx::{Segment, TxFlags, TxQueue};
 
 use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request};
 use crate::bus::FunctionConfig;

@@ -1,6 +1,6 @@
 [package]
-name = "pure-eusb-repeater-model"
-description = "Device model for pure-eusb-repeater"
+name = "halos-eusb-repeater-model"
+description = "Device model for halos-eusb-repeater"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "eusb_repeater_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-eusb-repeater"
+model-of = "halos-eusb-repeater"
 
 [dependencies]
 hw.workspace = true

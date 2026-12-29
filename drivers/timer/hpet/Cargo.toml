@@ -1,5 +1,5 @@
 [package]
-name = "pure-hpet"
+name = "halos-hpet"
 description = "Pure, verified, no_std IA-PC HPET (High Precision Event Timer) driver: the hardware knowledge of Linux arch/x86/kernel/hpet.c without the kernel"
 version.workspace = true
 edition.workspace = true

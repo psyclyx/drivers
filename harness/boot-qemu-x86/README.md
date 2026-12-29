@@ -9,7 +9,7 @@ live in.
 
 It boots as a Multiboot image, switches to long mode on an identity map,
 programs the Q35 `PCIEXBAR`, enumerates PCI through the ECAM with
-`pure-pci` (and cross-checks against `0xCF8`/`0xCFC`), assigns BARs, reads device registers
+`halos-pci` (and cross-checks against `0xCF8`/`0xCFC`), assigns BARs, reads device registers
 through `VolatileMmio` and ports through `PortWindow<X86PortIo>`, hands DMA
 memory to drivers as `CoherentDma`, runs a list of named scenarios, prints
 `PASS`/`FAIL`/`SKIP` for each over COM1 and exits QEMU through
@@ -135,7 +135,7 @@ page tables are an identity map. A boot prints the concrete numbers.
   path.
 * **Everything else is shared with boot-qemu** in `harness/scenarios`
   (package `qemu-scenarios`, lib `scenarios`; see its README): the
-  console (`console.rs`: the 8250 at COM1 through `pure-uart8250`'s
+  console (`console.rs`: the 8250 at COM1 through `halos-uart8250`'s
   `Regs` over a `hw::PortWindow<X86PortIo>`), the clock
   (`clock/x86_64.rs`: `rdtsc` with `lfence`, scaled by a frequency
   measured once at boot against the HPET main counter, falling back to
@@ -143,7 +143,7 @@ page tables are an identity map. A boot prints the concrete numbers.
   `BusyWaitHal`/`PollingHal` to route `log!` output to the console), PCI
   (`bus.rs`: `PortCfg`, the legacy mechanism #1 over `0xCF8`/`0xCFC`;
   `program_pciexbar`, which moves the MCH's `PCIEXBAR` to `0xB000_0000`
-  with 256 buses if it is not already there; and `bring_up`, `pure-pci`'s
+  with 256 buses if it is not already there; and `bring_up`, `halos-pci`'s
   `Controller::bring_up` over the ECAM with `reassign`: SeaBIOS has
   assigned BARs when we start and we lay everything out again, memory from
   `0x8000_0000..0xb000_0000`, I/O from `0xc000..0xffff`; then memory
@@ -156,7 +156,7 @@ page tables are an identity map. A boot prints the concrete numbers.
 
 ### What a scenario author gets
 
-`scenarios::Ctx`: `hal: QemuHal`, `pci: Devices` (`pure-pci`'s
+`scenarios::Ctx`: `hal: QemuHal`, `pci: Devices` (`halos-pci`'s
 `Topology`: `find(PciId)`, `iter()`, `find_bdf`), `dma: BumpDma`
 (`alloc(len, align)`, `alloc_pages(len)` → `Option<CoherentDma>`),
 `cfg: Ecam` (`FunctionConfig::new(&ctx.cfg, func.bdf)` is a driver's
@@ -179,13 +179,13 @@ boot-qemu); the rows below are the ones this machine runs.
 | `nvme_registers`         |         | PASS   | Reads CAP/VS/CC/CSTS through `VolatileMmio`; decodes MQES, TO, DSTRD, CSS, MPSMIN/MAX; VS must be 1.x+, NVM command set advertised. `CC.EN` is printed, not asserted: SeaBIOS's NVMe driver leaves the controller enabled |
 | `platform_registers`     |         | PASS   | HPET capabilities (period 1e5..1e8 fs, main counter advancing), LAPIC ID/version (`0x1x`), IOAPIC ID/VER (`0x11`/`0x20`, 24 RTEs), RTC register D `VRT`, i8042 status, PIT channel 0 latch |
 | `selftest_exception`     | `selftest-exception` | PASS | `ud2` reaches the IDT; run exits 2 |
-| `pit_clockevent_and_calibration` | `pit` | PASS | `pure-pit` at `0x40`: channel 0 counts (`verify_counting`), read-back status; `pit_calibrate_tsc()`'s channel-2 one-shot (10 ms, gate via port `0x61`) measures the TSC within 25 % of the HPET calibration; `pit_set_periodic(1000)` → mode 2 LSB/MSB, latch `0x4a9`; `pit_set_oneshot` + `pit_next_event(0x7fff)` → mode 4, `0x8000` rejected; `clockevent_i8253_disable` → mode 0 |
-| `hpet_clockevent`        | `hpet`  | PASS   | `pure-hpet` at `0xfed00000`: capabilities (3 timers, 64-bit, 100 MHz), `hpet_enable()` with legacy routing, 1 ms of TSC is 1 ms of HPET within 10 %; timer 0 level-triggered one-shot 1 ms fires (status bit, ack clears it), `set_next_event(0)` → `Elapsed`, periodic 1 kHz: 10 periods in 8..40 ms, shutdown |
-| `apic_ioapic_timer_ipi_delivery` | `apic` | PASS | `pure-apic` at `0xfee00000`/`0xfec00000` with `IF` = 0: `setup_local_APIC`; I/O APIC entries saved, `clear_IO_APIC`; HPET timer 2 level → pin 16 → vector 0x40 lands in IRR (TMR and remote IRR set) ~1 ms after arming, taken in one `sti; nop; cli` window under a scenario IDT (IRR → ISR), EOI broadcast clears remote IRR; self IPI; LAPIC timer calibrated (~1 GHz) and a 1 ms one-shot; TSC-deadline and x2APIC (SELF_IPI, EOI over MSRs, back to xAPIC) when the CPU model offers them (`-- -cpu qemu64,+x2apic`); entries restored, `disconnect_bsp_APIC` |
-| `rtc_cmos_clock_alarm_nvram` | `rtc-cmos` | PASS | `pure-rtc-cmos` at `0x70`: `RTC_VALID`, `does_rtc_work`, `read_time` (≥ 2024), `set_time(2038-01-19 03:14:07)` reads back within 1 s then restored, a wake alarm 2 s out fires through `handle_irq` and clears `AIE`, 4 periodic flags at 1024 Hz, one NVRAM byte written/read/restored. Takes ~1.5 s (the alarm) |
-| `i8042_keyboard_and_mouse` | `i8042` | PASS | `pure-i8042` at `0x60`/`0x64`: `probe` (CTR, AUX loopback, no MUX), AT keyboard `0xab41` (translated), scancode set 2, LEDs/repeat, enable; PS/2 mouse reset, id 0, Explorer protocol after the knock sequences, rate/resolution/scale, enable; no stray bytes; both deactivated and the firmware CTR restored |
-| `uart8250_loopback_roundtrip` | `uart8250` | PASS | `pure-uart8250` on COM2 (`0x2f8`, `-serial null`): `autoconfig` → 16550A, FIFO 16; `startup`, 115200 8N1 (divisor 1 read back); `UART_MCR_LOOP` with DTR/OUT1 → DSR/RI; 40 bytes written and read back clean; shutdown |
-| `nvme_io_roundtrip`      | `nvme`  | PASS   | The boot-qemu scenario unchanged: full `pure-nvme` bring-up against QEMU's model, Identify (`serial=deadbeef`), one polled I/O queue pair, 8 KiB write/read/compare, Flush, zero check, delete queues, shutdown, re-enable |
+| `pit_clockevent_and_calibration` | `pit` | PASS | `halos-pit` at `0x40`: channel 0 counts (`verify_counting`), read-back status; `pit_calibrate_tsc()`'s channel-2 one-shot (10 ms, gate via port `0x61`) measures the TSC within 25 % of the HPET calibration; `pit_set_periodic(1000)` → mode 2 LSB/MSB, latch `0x4a9`; `pit_set_oneshot` + `pit_next_event(0x7fff)` → mode 4, `0x8000` rejected; `clockevent_i8253_disable` → mode 0 |
+| `hpet_clockevent`        | `hpet`  | PASS   | `halos-hpet` at `0xfed00000`: capabilities (3 timers, 64-bit, 100 MHz), `hpet_enable()` with legacy routing, 1 ms of TSC is 1 ms of HPET within 10 %; timer 0 level-triggered one-shot 1 ms fires (status bit, ack clears it), `set_next_event(0)` → `Elapsed`, periodic 1 kHz: 10 periods in 8..40 ms, shutdown |
+| `apic_ioapic_timer_ipi_delivery` | `apic` | PASS | `halos-apic` at `0xfee00000`/`0xfec00000` with `IF` = 0: `setup_local_APIC`; I/O APIC entries saved, `clear_IO_APIC`; HPET timer 2 level → pin 16 → vector 0x40 lands in IRR (TMR and remote IRR set) ~1 ms after arming, taken in one `sti; nop; cli` window under a scenario IDT (IRR → ISR), EOI broadcast clears remote IRR; self IPI; LAPIC timer calibrated (~1 GHz) and a 1 ms one-shot; TSC-deadline and x2APIC (SELF_IPI, EOI over MSRs, back to xAPIC) when the CPU model offers them (`-- -cpu qemu64,+x2apic`); entries restored, `disconnect_bsp_APIC` |
+| `rtc_cmos_clock_alarm_nvram` | `rtc-cmos` | PASS | `halos-rtc-cmos` at `0x70`: `RTC_VALID`, `does_rtc_work`, `read_time` (≥ 2024), `set_time(2038-01-19 03:14:07)` reads back within 1 s then restored, a wake alarm 2 s out fires through `handle_irq` and clears `AIE`, 4 periodic flags at 1024 Hz, one NVRAM byte written/read/restored. Takes ~1.5 s (the alarm) |
+| `i8042_keyboard_and_mouse` | `i8042` | PASS | `halos-i8042` at `0x60`/`0x64`: `probe` (CTR, AUX loopback, no MUX), AT keyboard `0xab41` (translated), scancode set 2, LEDs/repeat, enable; PS/2 mouse reset, id 0, Explorer protocol after the knock sequences, rate/resolution/scale, enable; no stray bytes; both deactivated and the firmware CTR restored |
+| `uart8250_loopback_roundtrip` | `uart8250` | PASS | `halos-uart8250` on COM2 (`0x2f8`, `-serial null`): `autoconfig` → 16550A, FIFO 16; `startup`, 115200 8N1 (divisor 1 read back); `UART_MCR_LOOP` with DTR/OUT1 → DSR/RI; 40 bytes written and read back clean; shutdown |
+| `nvme_io_roundtrip`      | `nvme`  | PASS   | The boot-qemu scenario unchanged: full `halos-nvme` bring-up against QEMU's model, Identify (`serial=deadbeef`), one polled I/O queue pair, 8 KiB write/read/compare, Flush, zero check, delete queues, shutdown, re-enable |
 | `ahci_ncq_roundtrip`     | `ahci`  | PASS   | The boot-qemu scenario against q35's built-in ICH9 AHCI (`board_ahci_pcs_quirk`): HBA reset, port init, COMRESET, IDENTIFY (`QEMU HARDDISK`), configure, 4 NCQ writes / reads / compare, FLUSH, READ DMA EXT zero check |
 | `e1000e_arp_roundtrip`   | `e1000e` | PASS  | The boot-qemu scenario unchanged: reset, NVM checksum, MAC, rings, watchdog link-up, ARP for 10.0.2.2 answered by `52:55:0a:00:02:02`, statistics, down |
 | `hda_playback`           | `hda`   | PASS   | The boot-qemu scenario unchanged: `init_pci`, chip init, codec enumeration dump, parse, two-period 48 kHz playback with BCIS and position advance, clean stop, shutdown |

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-hw-fence-model"
-description = "Device model for pure-qcom-hw-fence"
+name = "halos-qcom-hw-fence-model"
+description = "Device model for halos-qcom-hw-fence"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_hw_fence_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-hw-fence"
+model-of = "halos-qcom-hw-fence"
 
 [dependencies]
 hw.workspace = true

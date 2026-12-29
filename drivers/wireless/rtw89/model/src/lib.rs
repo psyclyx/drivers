@@ -1,4 +1,4 @@
-//! # pure-rtw89-model
+//! # halos-rtw89-model
 //!
 //! A software rtw89 PCIe function behind its register file, implementing
 //! [`sim::Device`]:

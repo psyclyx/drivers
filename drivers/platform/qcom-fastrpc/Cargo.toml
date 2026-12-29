@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-fastrpc"
+name = "halos-qcom-fastrpc"
 description = "Qualcomm FastRPC DSP sessions, calls and shared memory"
 version.workspace = true
 edition.workspace = true

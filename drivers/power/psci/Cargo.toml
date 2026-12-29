@@ -1,5 +1,5 @@
 [package]
-name = "pure-psci"
+name = "halos-psci"
 description = "Arm PSCI CPU and system power management over SMCCC"
 version.workspace = true
 edition.workspace = true

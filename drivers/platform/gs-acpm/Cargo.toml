@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-acpm"
+name = "halos-gs-acpm"
 description = "Google ACPM SRAM queues and firmware service channels"
 version.workspace = true
 edition.workspace = true

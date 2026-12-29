@@ -1,5 +1,5 @@
 [package]
-name = "pure-qusb2"
+name = "halos-qusb2"
 description = "Qualcomm QUSB2 v2 UTMI PHY, calibration, power management and D+/D- wake detection"
 version.workspace = true
 edition.workspace = true

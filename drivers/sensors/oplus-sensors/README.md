@@ -1,4 +1,4 @@
-# pure-oplus-sensors
+# halos-oplus-sensors
 
 Oplus SSC sensor description and diagnostics across Qualcomm shared
 memory. Protocol references are the vendor kernel's

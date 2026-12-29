@@ -1,4 +1,4 @@
-# pure-hl7603
+# halos-hl7603
 
 HL7603 and HL7603A bypass boost converter. It passes the battery through
 and boosts when the battery falls below the target voltage. This is a new

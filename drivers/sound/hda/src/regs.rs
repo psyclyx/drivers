@@ -330,7 +330,7 @@ pub const WALLCLK_HZ: u32 = 24_000_000;
 
 // The global capability/control/interrupt layouts, the stream descriptor
 // block, the capability structures and the vendor-specific registers are
-// the same controller `pure-sof` programs; they live in `hda-core`
+// the same controller `halos-sof` programs; they live in `hda-core`
 // (`include/sound/hda_register.h`) and are re-exported here so this
 // module stays the one place a reader of this driver looks.
 pub use hda_core::regs::{

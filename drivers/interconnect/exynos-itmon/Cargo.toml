@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-itmon"
+name = "halos-exynos-itmon"
 description = "Samsung Exynos ITMON v2 interconnect transaction monitor and AXI trace decoder"
 version.workspace = true
 edition.workspace = true

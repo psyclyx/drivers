@@ -1,4 +1,4 @@
-# pure-qcom-ope
+# halos-qcom-ope
 
 Qualcomm offline image processing engine, revisions 1.0 and 1.1. One
 controller owns two disjoint DMA arenas and serializes image jobs

@@ -1,6 +1,6 @@
 [package]
-name = "pure-cp-pmic-model"
-description = "Device model for pure-cp-pmic"
+name = "halos-cp-pmic-model"
+description = "Device model for halos-cp-pmic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "cp_pmic_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-cp-pmic"
+model-of = "halos-cp-pmic"
 
 [dependencies]
 hw.workspace = true

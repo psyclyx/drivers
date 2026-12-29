@@ -1,4 +1,4 @@
-//! # pure-e1000e
+//! # halos-e1000e
 //!
 //! A pure, verified, `no_std` driver for Intel's e1000e gigabit Ethernet
 //! family (82571/82572/82573/82574/82583 and ICH8-ICH10/PCH): the hardware

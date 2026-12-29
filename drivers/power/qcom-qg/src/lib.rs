@@ -1,4 +1,4 @@
-//! # pure-qcom-qg
+//! # halos-qcom-qg
 //!
 //! Qualcomm PMIC5 QG battery monitor with the 5 A and 10 A current paths.
 //!

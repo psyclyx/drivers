@@ -1,4 +1,4 @@
-# pure-touch-power
+# halos-touch-power
 
 Touchscreen GPIO, IRQ and regulator sequencing. A single
 `touch::power::Session` drives one `touch::power::Panel` while this

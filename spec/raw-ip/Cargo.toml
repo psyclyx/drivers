@@ -1,5 +1,5 @@
 [package]
-name = "pure-raw-ip"
+name = "halos-raw-ip"
 description = "Raw IPv4 and IPv6 offload headers, scatter checksums and TCP or UDP segmentation"
 version.workspace = true
 edition.workspace = true

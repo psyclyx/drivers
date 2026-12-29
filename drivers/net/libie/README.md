@@ -1,4 +1,4 @@
-# pure-libie
+# halos-libie
 
 The admin queue protocol Intel's 40G (i40e) and E800 (ice) Ethernet
 controllers share, written once: Linux's

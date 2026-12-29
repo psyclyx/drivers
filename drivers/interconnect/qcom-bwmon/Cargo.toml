@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-bwmon"
+name = "halos-qcom-bwmon"
 description = "Qualcomm BIMC bandwidth monitors v4 and v5"
 version.workspace = true
 edition.workspace = true

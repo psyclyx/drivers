@@ -1,4 +1,4 @@
-//! # pure-st54spi
+//! # halos-st54spi
 //!
 //! ST54 secure-element SPI transport and power sequencing.
 //!

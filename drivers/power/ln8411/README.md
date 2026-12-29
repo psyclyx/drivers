@@ -1,4 +1,4 @@
-# pure-ln8411
+# halos-ln8411
 
 ## Scope
 

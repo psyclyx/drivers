@@ -1,4 +1,4 @@
-# pure-uart
+# halos-uart
 
 A no_std, allocation-free serial port boundary for 8N1 clients. See
 [the crate documentation](src/lib.rs) and Linux
@@ -19,8 +19,8 @@ A no_std, allocation-free serial port boundary for 8N1 clients. See
    `finish` again if the link is intact. A UART error may leave an
    unknown prefix in flight, so follow the provider's recovery procedure.
 4. `drain` waits for physical transmit completion. Host code owns port
-   teardown. The controller adapters in `pure-exynos-usi` and
-   `pure-qcom-geni` work directly with the trait.
+   teardown. The controller adapters in `halos-exynos-usi` and
+   `halos-qcom-geni` work directly with the trait.
 
 ## Verification
 
@@ -29,7 +29,7 @@ A no_std, allocation-free serial port boundary for 8N1 clients. See
 | Interface | T0 no_std, wasm32, bare metal, docs and clippy |
 | Rate and wire-time arithmetic | T1 property over the entire u32 domain and T3 exact match proof |
 | Incremental transfers | T1 randomized FIFO loopback and T3 checked two-step cursor proof |
-| Handshake, timeout and retry, errors and removal | T2 tests over `pure-uart-model` |
+| Handshake, timeout and retry, errors and removal | T2 tests over `halos-uart-model` |
 
 Six tests, including two properties, pass natively and under Miri with
 four property cases. Two Kani harnesses pass. The WASI example

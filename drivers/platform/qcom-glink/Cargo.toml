@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-glink"
+name = "halos-qcom-glink"
 description = "Qualcomm native GLINK over SMEM and RPM message RAM"
 version.workspace = true
 edition.workspace = true

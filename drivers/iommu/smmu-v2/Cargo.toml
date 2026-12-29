@@ -1,5 +1,5 @@
 [package]
-name = "pure-smmu-v2"
+name = "halos-smmu-v2"
 description = "Arm SMMUv2 and Qualcomm Qsmmu v500 stage-1 translation, stream matching and TBU control"
 version.workspace = true
 edition.workspace = true

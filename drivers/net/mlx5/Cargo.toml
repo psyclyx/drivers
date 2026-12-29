@@ -1,5 +1,5 @@
 [package]
-name = "pure-mlx5"
+name = "halos-mlx5"
 description = "Pure, verified, no_std Mellanox/NVIDIA ConnectX-4+ (mlx5) core and Ethernet host driver: the hardware knowledge of Linux drivers/net/ethernet/mellanox/mlx5/core without the kernel"
 version.workspace = true
 edition.workspace = true

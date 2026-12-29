@@ -1,6 +1,6 @@
 [package]
-name = "pure-s51xx-pcie-model"
-description = "Device model for pure-s51xx-pcie"
+name = "halos-s51xx-pcie-model"
+description = "Device model for halos-s51xx-pcie"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "s51xx_pcie_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-s51xx-pcie"
+model-of = "halos-s51xx-pcie"
 
 [dependencies]
 hw.workspace = true

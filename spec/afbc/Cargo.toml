@@ -1,5 +1,5 @@
 [package]
-name = "pure-afbc"
+name = "halos-afbc"
 description = "Packed AFBC superblock grids and header and payload extents"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qm35"
+name = "halos-qm35"
 description = "Qorvo QM35 UWB over high-speed SPI"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-lpg"
+name = "halos-qcom-lpg"
 description = "Qualcomm light pulse generator PWM and shared pattern RAM"
 version.workspace = true
 edition.workspace = true

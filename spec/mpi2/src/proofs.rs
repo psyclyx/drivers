@@ -2,7 +2,7 @@
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p mpi2`. `request_descriptor_round_trip` and
-//! `reply_descriptor_rules` moved here from `pure-mpt3sas` with the
+//! `reply_descriptor_rules` moved here from `halos-mpt3sas` with the
 //! descriptor codecs.
 
 use crate::desc::{ReplyDescriptor, RequestDescriptor, RequestWord};

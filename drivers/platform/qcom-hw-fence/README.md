@@ -1,4 +1,4 @@
-# pure-qcom-hw-fence
+# halos-qcom-hw-fence
 
 Qualcomm hardware fences (`qcom,msm-hw-fence`): a table of fences and a pair
 of queues per client in shared memory, through which the GPU, the display,
@@ -7,8 +7,8 @@ A small processor, the SoCCP, passes the signals on. Written for the SM8850
 (canoe). Model-only: it has never run on the phone.
 
 A crate of its own. It shares the interrupt controller with
-[`pure-qcom-ipcc`](../qcom-ipcc), in frames which that driver does not touch,
-and nothing with [`pure-qcom-ipclite`](../qcom-ipclite): that is the memory of
+[`halos-qcom-ipcc`](../qcom-ipcc), in frames which that driver does not touch,
+and nothing with [`halos-qcom-ipclite`](../qcom-ipclite): that is the memory of
 synx, another family of fences.
 
 ## Scope
@@ -106,7 +106,7 @@ the kernel ends (the count says the same), and clearing the count of parents of
 a signalled fence (nobody looks at it after the flag). Linux writes the second,
 and both are what the SoCCP may look at.
 
-`cargo run -p pure-qcom-hw-fence-model --example qcom_hw_fence_wasm_demo` lets
+`cargo run -p halos-qcom-hw-fence-model --example qcom_hw_fence_wasm_demo` lets
 the display wait for the GPU, then crashes the SoCCP.
 
 ## Known gaps

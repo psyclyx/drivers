@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-cpas-model"
-description = "Device model for pure-qcom-cpas"
+name = "halos-qcom-cpas-model"
+description = "Device model for halos-qcom-cpas"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_cpas_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-cpas"
+model-of = "halos-qcom-cpas"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-qcom-qce
+//! # halos-qcom-qce
 //!
 //! Qualcomm Crypto Engine 5.3 and later 5.x engines over BAM.
 //!

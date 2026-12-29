@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ice-model"
-description = "Device model for pure-qcom-ice"
+name = "halos-qcom-ice-model"
+description = "Device model for halos-qcom-ice"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ice_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ice"
+model-of = "halos-qcom-ice"
 
 [dependencies]
 hw.workspace = true

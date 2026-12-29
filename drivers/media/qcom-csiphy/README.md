@@ -1,4 +1,4 @@
-# pure-qcom-csiphy
+# halos-qcom-csiphy
 
 Qualcomm CSI PHY v1.2.5 and v2.4.0 for D-PHY pairs and C-PHY trios. The driver
 takes a receiver register mapping, a physical lane description and

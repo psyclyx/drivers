@@ -1,4 +1,4 @@
-# pure-q6
+# halos-q6
 
 Qualcomm Audio Voice Services payloads carried by APR. The wire
 definitions follow [apr_audio-v2.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/techpack/audio/include/dsp/apr_audio-v2.h)

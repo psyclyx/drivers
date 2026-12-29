@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-uetm"
+name = "halos-coresight-uetm"
 description = "Qualcomm micro-architecture trace monitors of CPU cores and clusters"
 version.workspace = true
 edition.workspace = true

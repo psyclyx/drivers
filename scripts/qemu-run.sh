@@ -134,13 +134,13 @@ qemu=(
   -device intel-hda,id=hda0
   -device hda-duplex,bus=hda0.0,audiodev=snd0
   -audiodev none,id=snd0
-  -device pcie-root-port,id=rp0,chassis=1,slot=1,addr=0x1e   # pure-pci: hotplug slot
+  -device pcie-root-port,id=rp0,chassis=1,slot=1,addr=0x1e   # halos-pci: hotplug slot
   -device pci-testdev,bus=rp0
-  -device ufs,serial=ufs0,id=ufs0 -device ufs-lu,drive=ufs0d,bus=ufs0   # pure-ufs: legacy doorbell
+  -device ufs,serial=ufs0,id=ufs0 -device ufs-lu,drive=ufs0d,bus=ufs0   # halos-ufs: legacy doorbell
   -drive if=none,id=ufs0d,file="$IMG_DIR/ufs.img",format=raw
-  -device ufs,serial=ufs1,id=ufs1,mcq=on,mcq-maxq=2 -device ufs-lu,drive=ufs1d,bus=ufs1   # pure-ufs: MCQ
+  -device ufs,serial=ufs1,id=ufs1,mcq=on,mcq-maxq=2 -device ufs-lu,drive=ufs1d,bus=ufs1   # halos-ufs: MCQ
   -drive if=none,id=ufs1d,file="$IMG_DIR/ufsmcq.img",format=raw
-  -device bochs-display,id=bochs0,xres=800,yres=600   # pure-bochs: DISPI over MMIO, EDID preferred 800x600
+  -device bochs-display,id=bochs0,xres=800,yres=600   # halos-bochs: DISPI over MMIO, EDID preferred 800x600
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

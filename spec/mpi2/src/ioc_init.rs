@@ -1,5 +1,5 @@
 //! `MPI2_IOC_INIT_REQUEST` (`mpi2_ioc.h`): the request that hands the IOC
-//! the host's frame, reply and sense memory. `pure-mpt3sas` sends it over
+//! the host's frame, reply and sense memory. `halos-mpt3sas` sends it over
 //! the doorbell handshake (`_base_send_ioc_init()`); MegaRAID Fusion
 //! points an MFI INIT frame at it (`megasas_ioc_init_fusion()`).
 

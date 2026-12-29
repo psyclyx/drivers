@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pdr-model"
-description = "Device model for pure-qcom-pdr"
+name = "halos-qcom-pdr-model"
+description = "Device model for halos-qcom-pdr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pdr_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pdr"
+model-of = "halos-qcom-pdr"
 
 [dependencies]
 hw.workspace = true

@@ -1,8 +1,8 @@
-//! # pure-iommu
+//! # halos-iommu
 //!
 //! The IOMMU core every IOMMU driver in this workspace implements: the
 //! contracts an embedder's DMA layer programs against, lifted from what
-//! `pure-smmu-v3` and `pure-intel-iommu` share. The vocabulary is Linux
+//! `halos-smmu-v3` and `halos-intel-iommu` share. The vocabulary is Linux
 //! `include/linux/iommu.h` (`IOMMU_READ`.., `pgsize_bitmap`, the aperture,
 //! `iommu_domain_ops::map_pages`/`unmap_pages`/`iotlb_sync`/`iova_to_phys`,
 //! `iommu_ops::attach_dev`, `report_iommu_fault()`); the IOMMU core itself

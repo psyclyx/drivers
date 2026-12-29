@@ -1,4 +1,4 @@
-# pure-exynos-decon
+# halos-exynos-decon
 
 Samsung CAL 9865 display controller for DSI, dual DSI, DisplayPort and
 writeback. Sources are assigned DPP channels or solid colors. A commit

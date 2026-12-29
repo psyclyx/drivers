@@ -1,4 +1,4 @@
-# pure-qcom-smem-mailbox
+# halos-qcom-smem-mailbox
 
 Records between Linux and the modem in one SMEM item, the
 `qcom,smem_mailbox` node of the OnePlus 15 (SM8850). The modem lays out up

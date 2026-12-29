@@ -1,4 +1,4 @@
-# pure-brcmfmac (`brcmfmac`)
+# halos-brcmfmac (`brcmfmac`)
 
 ## Scope and sources
 

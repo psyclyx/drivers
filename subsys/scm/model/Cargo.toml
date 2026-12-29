@@ -1,6 +1,6 @@
 [package]
-name = "pure-scm-model"
-description = "Device model for pure-scm"
+name = "halos-scm-model"
+description = "Device model for halos-scm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "scm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-scm"
+model-of = "halos-scm"
 
 [dependencies]
 hw.workspace = true

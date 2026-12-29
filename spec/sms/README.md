@@ -1,4 +1,4 @@
-# pure-sms
+# halos-sms
 
 Short messages of 3GPP TS 23.040 with the alphabets of TS 23.038, without allocation. A modem hands them over and takes them as these units, for example through QMI WMS.
 

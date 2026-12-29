@@ -1,10 +1,10 @@
-//! The whole driver with no operating system underneath: `pure-igc`'s
+//! The whole driver with no operating system underneath: `halos-igc`'s
 //! controller, Tx and Rx queues driving the I225 model through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively). Probe, open, a 2.5 Gb/s link, transmit, receive with an RSS
 //! hash, the I225 link debounce, then a Tx hang and Linux's recovery.
 //!
-//!     cargo build -p pure-igc-model --example igc_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-igc-model --example igc_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/igc_wasm_demo.wasm
 
 use core::time::Duration;

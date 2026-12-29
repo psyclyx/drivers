@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-pinctrl"
+name = "halos-exynos-pinctrl"
 description = "Google Zuma Pro pin banks, external interrupts and GPIO"
 version.workspace = true
 edition.workspace = true

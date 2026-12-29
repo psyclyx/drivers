@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run Kani proofs. Usage: scripts/kani.sh -p <crate> [--harness name] [kani args]
-# <crate> is a package, lib or dependency-key name (`nvme`, `pure-nvme`);
+# <crate> is a package, lib or dependency-key name (`nvme`, `halos-nvme`);
 # `--package <package>` takes the exact package name and skips the lookup
 # (scripts/check.sh uses it). Each crate gets its own target dir so crates
 # can be verified in parallel (Kani's GOTO artifacts are not safe to share),

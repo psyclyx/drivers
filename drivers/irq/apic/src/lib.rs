@@ -1,4 +1,4 @@
-//! # pure-apic
+//! # halos-apic
 //!
 //! A pure, verified, `no_std` driver for the x86 Advanced Programmable
 //! Interrupt Controllers: the local APIC in xAPIC (MMIO) and x2APIC (MSR)
@@ -14,7 +14,7 @@
 //!
 //! The x2APIC and the TSC-deadline timer are MSRs. A crate that forbids
 //! `unsafe` and builds for wasm cannot execute `rdmsr`/`wrmsr`, so those
-//! go through the caller's [`Msr`], as `pure-gic` takes its `ICC_*`
+//! go through the caller's [`Msr`], as `halos-gic` takes its `ICC_*`
 //! system registers through a `CpuIf`.
 //!
 //! ## Layers

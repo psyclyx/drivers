@@ -1,4 +1,4 @@
-//! # pure-qcom-rpmhcc
+//! # halos-qcom-rpmhcc
 //!
 //! Qualcomm RPMh clocks: the crystal oscillator, the PMIC clock buffers and
 //! the IP accelerator clock, with the bindings of `qcom,canoe-rpmh-clk`.

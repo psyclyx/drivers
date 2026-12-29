@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-tgu"
+name = "halos-coresight-tgu"
 description = "CoreSight application processor trigger generation unit"
 version.workspace = true
 edition.workspace = true

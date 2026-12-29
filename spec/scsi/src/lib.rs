@@ -1,4 +1,4 @@
-//! # pure-scsi
+//! # halos-scsi
 //!
 //! The SCSI block-command subset a transport driver in this workspace needs
 //! (USB Bulk-Only Transport and UAS now; AHCI ATAPI and RAID HBAs later),
@@ -44,7 +44,7 @@
 //!
 //! ## Lifecycle
 //!
-//! Not a device driver; see `pure-usb-storage` for the transport that
+//! Not a device driver; see the `storage` feature of `halos-usb` for the transport that
 //! carries these commands and the disk probe sequence built from them.
 
 #![no_std]

@@ -1,5 +1,5 @@
 [package]
-name = "pure-spmi-bitbang"
+name = "halos-spmi-bitbang"
 description = "GPIO-driven SPMI serial controller"
 version.workspace = true
 edition.workspace = true

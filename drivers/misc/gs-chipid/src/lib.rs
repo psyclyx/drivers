@@ -1,4 +1,4 @@
-//! # pure-gs-chipid
+//! # halos-gs-chipid
 //!
 //! Tensor chip identification and read-only calibration.
 //!

@@ -1,4 +1,4 @@
-# pure-i2c-i801
+# halos-i2c-i801
 
 A pure, verified, `no_std` driver for the Intel ICH/PCH SMBus host
 controller (82801AA through Nova Lake): the hardware knowledge of Linux
@@ -7,7 +7,7 @@ behind a trait the caller implements. No allocation, no locks, no atomics,
 no `unsafe`, no DMA.
 
 The controller is a `i2c::Smbus` adapter, so any client written against
-`pure-i2c` (an SPD reader, a hwmon sensor, an SMBus battery) runs on it. The
+`halos-i2c` (an SPD reader, a hwmon sensor, an SMBus battery) runs on it. The
 crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the model under `wasmtime`
 (`drivers/i2c/i2c-i801/model/examples/i801_wasm_demo.rs`) and QEMU q35's
@@ -38,7 +38,7 @@ scenario `i2c_i801_spd_eeprom`).
   `i801_disable_host_notify`, `i801_host_notify_isr`, `i801_setup_hstcfg`,
   `i801_restore_regs`, the hardware half of `i801_probe`/`i801_remove`.
 * `drivers/i2c/i2c-core-smbus.c`: `__i2c_smbus_xfer`'s argument check and
-  retry on `-EAGAIN` (the rest of the core is in `pure-i2c`).
+  retry on `-EAGAIN` (the rest of the core is in `halos-i2c`).
 
 Deviations from Linux, each deliberate:
 
@@ -83,7 +83,7 @@ src/ctrl.rs    Timeouts, Config, SmbusBar, Saved, HostNotify, Irq, IrqHandle, Co
 src/xfer.rs    plan(), classify() (pure); the polled transaction engine; impl Adapter + Smbus
 src/error.rs   the errors! table: Wait, Invalid, Unsupported, Fault; FaultKind
 src/proofs.rs  Kani harnesses (cfg(kani))
-tests/         smbus.rs faults.rs audit.rs prop.rs send.rs against pure-i2c-i801-model through pure-sim
+tests/         smbus.rs faults.rs audit.rs prop.rs send.rs against halos-i2c-i801-model through halos-sim
 benches/       criterion: plan/classify, a whole transaction over ArrayMmio + NopHal, transactions over the model
 ```
 
@@ -119,14 +119,14 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | whole stack | T2+ | `wasmtime` demo; QEMU q35 ICH9 SMBus (`i2c_i801_spd_eeprom`: quick scan finds 0x50..0x57, SPD header, byte/word/I2C block/SMBus block round trips, restore) |
 
 * Tests: 41 (4 unit, 16 scenario, 12 fault, 3 audit, 5 property, 1 `Send` check) plus 2 in the model.
-* Kani: `scripts/kani.sh -p pure-i2c-i801` → 5 harnesses, 5 verified, 0 failures (about 10 s).
-* Miri (before cohesion pass 4, not re-run): all 37 tests passed under `MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=4 miri test -p pure-i2c-i801` (and the 15 of `pure-i2c`).
+* Kani: `scripts/kani.sh -p halos-i2c-i801` → 5 harnesses, 5 verified, 0 failures (about 10 s).
+* Miri (before cohesion pass 4, not re-run): all 37 tests passed under `MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=4 miri test -p halos-i2c-i801` (and the 15 of `halos-i2c`).
 * T4 (register-trace equivalence with Linux) is not claimed: the scenarios
   assert Linux's ordering, but no Linux trace was captured to diff against.
 
 ## Performance
 
-`cargo bench -p pure-i2c-i801 --bench datapath`, release profile, x86_64,
+`cargo bench -p halos-i2c-i801 --bench datapath`, release profile, x86_64,
 one core; measured before cohesion pass 4 and not re-run since:
 
 | Benchmark | Time | Meaning |
@@ -135,7 +135,7 @@ one core; measured before cohesion pass 4 and not re-run since:
 | `classify_status` | 5.6 ns | the status → error ladder |
 | `read_byte_data_arraymmio` | 19 ns | a whole Read Byte Data through `Client` and `smbus_xfer` against `ArrayMmio` + `NopHal` (status preset to done): check_pre, AUXCTL, address, command, START, one poll, DAT0, release |
 | `take_irq_idle` | 1.5 ns | `IrqHandle::take_irq` when nothing arrived (one load, one test; measured as `poll_host_notify_idle` before pass 4) |
-| `read_byte_data_sim` | 0.16 µs | the same against the controller model in pure-sim (upper bound on the driver's share) |
+| `read_byte_data_sim` | 0.16 µs | the same against the controller model in halos-sim (upper bound on the driver's share) |
 | `read_i2c_block_32_sim` | 2.3 µs | a 32-byte I2C block read, byte by byte, against the model |
 
 Real transactions are bounded by the bus: at 100 kHz a Read Byte Data is

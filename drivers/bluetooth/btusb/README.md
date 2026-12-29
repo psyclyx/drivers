@@ -1,11 +1,11 @@
-# pure-btusb
+# halos-btusb
 
 A pure, verified, `no_std` reimplementation of Linux's Bluetooth USB
 transport (`drivers/bluetooth/btusb.c`, now `btusb_main.c`): which
 devices it binds and with which quirks, where HCI commands, events and
 ACL data travel over USB, how events and ACL packets are reassembled from
 interrupt and bulk transfers, and the setup hooks that need no firmware.
-It sits on `pure-usb`'s `HostController` and implements `pure-bt-hci`'s
+It sits on `halos-usb`'s `HostController` and implements `halos-bt-hci`'s
 `Transport`. No allocation, no `unsafe`, no locks, no atomics.
 
 ## Scope
@@ -57,7 +57,7 @@ src/setup.rs      csr_is_fake, csr_detected, run, SetupOutcome
 src/ctrl.rs       Config, Timeouts
 src/error.rs      hw::errors!: Wait, Invalid, Unsupported, Fault
 src/proofs.rs     Kani harnesses
-tests/            usb.rs: dongle on pure-usb-model through pure-usb, pure-btusb and pure-bt-hci; send.rs: futures are Send
+tests/            usb.rs: dongle on halos-usb-model through halos-usb, halos-btusb and halos-bt-hci; send.rs: futures are Send
 benches/          reassembly and table lookup against HostDma
 ```
 
@@ -70,9 +70,9 @@ bytes, and the two reassemblers (260 and 1028 bytes). It is the transport
 `X` the caller hands `bt_hci`'s `Data::send`, `Demux::poll` and (in a
 `Link`) the `Control` methods; `into_parts` gives back host and buffers. Outbound ACL payload stays in the caller's memory.
 
-Dependencies: `pure-hw`, `pure-usb` (the USB core this class driver binds
-through) and `pure-bt-hci` (the HCI core whose transport it is), the same
-layering as `pure-virtio` → `pure-scsi`.
+Dependencies: `halos-hw`, `halos-usb` (the USB core this class driver binds
+through) and `halos-bt-hci` (the HCI core whose transport it is), the same
+layering as `halos-virtio` → `halos-scsi`.
 
 A USB class driver has no PCI identity, so there is no `Config::for_pci`:
 `identify` keys the tables on the USB ids, and `Config::LINUX` holds the
@@ -87,7 +87,7 @@ bounds (`HCI_CMD_TIMEOUT` for a command's control transfer,
 | `reasm` | T0 T1 T3 | unit tests (split events, two events and a stray byte in one transfer, oversized ACL, empty ACL, feeding while a packet waits); proptest: any split of a stream of ACL packets reassembles to the same packets, an event cut anywhere comes out whole, garbage never overflows; Kani: `event_any_split`, `acl_never_overflows` |
 | `bind` | T0 T1 T2 T3 | unit tests of the altsetting policy; proptest of its range; Kani: `isoc_alt_policy`; scenarios read the layout off the model's descriptors |
 | `setup` | T0 T1 T2 T3 | Linux's legit CSR builds and known clones; proptest of the rules; Kani: `csr_rule`, `csr_detected_applies`; scenario: clone detected over USB (quirks changed, Reset at init) and a real CSR keeps `RESET_ON_CLOSE` |
-| `transport` | T0 T2 | 15 scenarios with `pure-btusb-model` on `pure-usb-model`'s bus, enumerated and configured by `pure-usb`: generic dongle bring-up (40 commands as class requests, the same sequence as the direct transport), events split into 1/2/5/16-byte interrupt transfers, ACL echo with whole, coalesced and 3/7-byte bulk transfers and credits back, LE scan with coalesced events, Digianswer vendor requests, CSR clone, Silicon Wave quirks, declined device, Bulk Serialization altsetting detected, SCO altsetting selection and SCO send refused, unplug → `Gone`, hardware error through the interrupt endpoint then recover (transfers cancelled and resubmitted); faults injected through `pure-btusb-model` (`inject`): a stalled command (transport fault, credit restored, next command works), a babbling interrupt endpoint (host halt, reception stops, `recover` clears the halt), a vanished function; `send.rs`: identify/open/send_command and the HCI bring-up over `BtUsb` are `Send` |
+| `transport` | T0 T2 | 15 scenarios with `halos-btusb-model` on `halos-usb-model`'s bus, enumerated and configured by `halos-usb`: generic dongle bring-up (40 commands as class requests, the same sequence as the direct transport), events split into 1/2/5/16-byte interrupt transfers, ACL echo with whole, coalesced and 3/7-byte bulk transfers and credits back, LE scan with coalesced events, Digianswer vendor requests, CSR clone, Silicon Wave quirks, declined device, Bulk Serialization altsetting detected, SCO altsetting selection and SCO send refused, unplug → `Gone`, hardware error through the interrupt endpoint then recover (transfers cancelled and resubmitted); faults injected through `halos-btusb-model` (`inject`): a stalled command (transport fault, credit restored, next command works), a babbling interrupt endpoint (host halt, reception stops, `recover` clears the halt), a vanished function; `send.rs`: identify/open/send_command and the HCI bring-up over `BtUsb` are `Send` |
 
 Fences, syncs, surprise removal (cohesion pass 4, P4-e): `tests/audit.rs`
 runs `probe::audit::sync` (and `fences`) over enumeration, `identify`,
@@ -107,7 +107,7 @@ hangs.
 
 Counts: 16 unit tests, 18 integration tests (15 in usb.rs, 1 in send.rs,
 1 audit, 1 removal sweep; 16 before Phase 4 of cohesion pass 4); all pass
-under `cargo nextest run -p pure-btusb -p pure-btusb-model`.
+under `cargo nextest run -p halos-btusb -p halos-btusb-model`.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`. The USB core, this
@@ -115,7 +115,7 @@ crate, the HCI core and both models build for `wasm32-wasip1` and run
 under wasmtime (`drivers/bluetooth/btusb/model/examples/btusb_wasm_demo.rs`:
 enumerate, identify, bring up, print BD_ADDR and version).
 
-Kani (`scripts/kani.sh -p pure-btusb`): 8 harnesses in `src/proofs.rs`,
+Kani (`scripts/kani.sh -p halos-btusb`): 8 harnesses in `src/proofs.rs`,
 all verified. `acl_never_overflows` takes one piece of a packet of any
 event, ACL, SCO or ISO kind from any state between two pieces, which
 covers streams of any length however they are split; `event_any_split`
@@ -123,7 +123,7 @@ is the longest (about 32 s).
 
 ## Performance
 
-`cargo bench -p pure-btusb --bench datapath`, release profile, x86_64,
+`cargo bench -p halos-btusb --bench datapath`, release profile, x86_64,
 from `HostDma` memory. Measured before cohesion pass 4 and not re-run
 since:
 
@@ -135,13 +135,13 @@ since:
 | `match_interface_generic` | 670 ns | bind-time lookup of an unlisted generic dongle (all 408 rows) |
 
 The USB transfers themselves cost what the host controller's driver
-costs (`pure-xhci`'s README); the HCI accounting what `pure-bt-hci`'s
+costs (`halos-xhci`'s README); the HCI accounting what `halos-bt-hci`'s
 does. Numbers from one run on the development machine.
 
 ## Integrating
 
 ```text
-after pure-usb enumerated and configured the device:
+after halos-usb enumerated and configured the device:
   (layout, binding) = btusb::identify(&mut host, hal, &Config::LINUX, &dev, &config, &mut scratch).await?
   xport = BtUsb::new(&mut host, dev, layout, binding, rx_dma, cmd_dma, Config::LINUX)?   // or an owned host
   ctl   = bt_hci::Control::new(bt_hci::Config::with_quirks(binding.quirks)); data = bt_hci::Data::<8>::new()
@@ -154,7 +154,7 @@ after pure-usb enumerated and configured the device:
 ```
 
 There is no interrupt register of its own: completions arrive through
-the host controller's interrupt (`pure-xhci`'s `IrqHandle`), so btusb has
+the host controller's interrupt (`halos-xhci`'s `IrqHandle`), so btusb has
 no `IrqHandle`.
 
 Future sizes (`tests/send.rs`, over `NopHal`, `HostDma` and a no-op
@@ -180,6 +180,6 @@ host; all `Send`): `identify` 176 bytes, `Transport::open` 240,
   anchor.
 * QEMU: no scenario. QEMU removed `-device usb-bt-dongle` with its
   Bluetooth emulation in 5.0; the installed QEMU (11.1) has none, so the
-  crate is tested against `pure-btusb-model` on `pure-usb-model`'s bus
-  only. The same transport would run over `pure-xhci`'s `hcd::XhciHost` (feature `usb`)
+  crate is tested against `halos-btusb-model` on `halos-usb-model`'s bus
+  only. The same transport would run over `halos-xhci`'s `hcd::XhciHost` (feature `usb`)
   unchanged.

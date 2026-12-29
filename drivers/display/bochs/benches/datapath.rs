@@ -2,7 +2,7 @@
 //! (`ArrayMmio` + `NopHal`): a page flip (`bochs_hw_setbase`, three DISPI
 //! stores after the pan arithmetic and the VRAM bound check), a full mode
 //! set (ten stores), the blank sequence (two stores and a load). Drawing
-//! the frame itself is `fb`'s bench (`cargo bench -p pure-fb`).
+//! the frame itself is `fb`'s bench (`cargo bench -p halos-fb`).
 
 #![allow(missing_docs)]
 

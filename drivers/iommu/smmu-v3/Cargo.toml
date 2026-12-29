@@ -1,5 +1,5 @@
 [package]
-name = "pure-smmu-v3"
+name = "halos-smmu-v3"
 description = "Pure, verified, no_std Arm SMMUv3 driver: the hardware knowledge of Linux drivers/iommu/arm/arm-smmu-v3 and io-pgtable-arm.c without the kernel"
 version.workspace = true
 edition.workspace = true

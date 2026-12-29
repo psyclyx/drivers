@@ -1,8 +1,8 @@
 //! The scenarios' register blocks, counted.
 //!
 //! Every register block a scenario hands a driver is a [`Mapped`]: a
-//! `VolatileMmio` inside a [`probe::Traced`] whose sink is the run's one
-//! [`probe::Tally`] ([`REGS`]), tagged with the device's name
+//! `VolatileMmio` inside a [`probe::Traced`](halos::pure::drivers::probe::Traced) whose sink is the run's one
+//! [`probe::Tally`](halos::pure::drivers::probe::Tally) ([`REGS`]), tagged with the device's name
 //! ([`bus::bar`](crate::bus::bar) picks it from the function's id; a
 //! platform block names it at [`map`]). On x86 every port window goes
 //! through [`Ports`] ([`Ctx::ports_for`](crate::Ctx::ports_for)) the same
@@ -17,8 +17,8 @@
 //! trapped MMIO access costs under QEMU. Observation only.
 
 use hal_baremetal::VolatileMmio;
-use hw::Instant;
-use probe::{Record, Sink, Tally, Traced};
+use halos::pure::drivers::hw::Instant;
+use halos::pure::drivers::probe::{Record, Sink, Tally, Traced};
 
 /// Distinct `(device, register)` pairs kept; accesses to more are
 /// counted as untracked and reported.

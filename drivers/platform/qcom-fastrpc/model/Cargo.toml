@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-fastrpc-model"
-description = "Device model for pure-qcom-fastrpc"
+name = "halos-qcom-fastrpc-model"
+description = "Device model for halos-qcom-fastrpc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_fastrpc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-fastrpc"
+model-of = "halos-qcom-fastrpc"
 
 [dependencies]
 hw.workspace = true

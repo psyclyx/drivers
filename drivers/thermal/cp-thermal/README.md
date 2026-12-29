@@ -1,6 +1,6 @@
 # CP thermal zones
 
-`pure-cp-thermal` implements the host-reported temperature path from
+`halos-cp-thermal` implements the host-reported temperature path from
 [cp_thermal_zone.c](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/radio/samsung/s5400/cp_thermal_zone.c). The same interface appears in
 the S5300 driver. Its input is a measurement from the modem service.
 The kernel reference provides no direct sensor bus for these zones.

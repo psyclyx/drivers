@@ -1,5 +1,5 @@
 [package]
-name = "pure-probe"
+name = "halos-probe"
 description = "Observation for pure drivers: tracing adapters over the hw effect traits, ring and log sinks, fence/sync auditors, register decoding, metrics and fault injection"
 version.workspace = true
 edition.workspace = true

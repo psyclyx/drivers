@@ -1,4 +1,4 @@
-# pure-arm-mpidr
+# halos-arm-mpidr
 
 The [interrupt controller](../../drivers/irq/gic/) and
 [PSCI](../../drivers/power/psci/) share the four Arm affinity levels.

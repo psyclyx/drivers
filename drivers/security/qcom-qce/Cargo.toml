@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qce"
+name = "halos-qcom-qce"
 description = "Qualcomm Crypto Engine v5 with BAM command and data transport"
 version.workspace = true
 edition.workspace = true

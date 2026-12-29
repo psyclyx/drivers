@@ -1,6 +1,6 @@
 [package]
-name = "pure-q6listen-model"
-description = "Device model for pure-q6listen"
+name = "halos-q6listen-model"
+description = "Device model for halos-q6listen"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "q6listen_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-q6listen"
+model-of = "halos-q6listen"
 
 [dependencies]
 hw.workspace = true

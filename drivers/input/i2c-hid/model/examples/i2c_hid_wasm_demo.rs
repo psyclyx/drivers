@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-i2c-hid`
+//! The whole stack with no operating system underneath: `halos-i2c-hid`
 //! bringing up the simulated HID-over-I2C mouse over the ideal adapter
 //! `i2c_model::SimI2c`, with a `sim::Sim` as the clock, built
 //! for `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-i2c-hid-model --example i2c_hid_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-i2c-hid-model --example i2c_hid_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i2c_hid_wasm_demo.wasm
 
 use hid::{ReportSizes, ReportType};

@@ -1,4 +1,4 @@
-# pure-qcom-smmu-proxy
+# halos-qcom-smmu-proxy
 
 Asks a trusted virtual machine to map lent memory for a camera, display or video device.
 On the SM8850 that machine owns the context banks for protected content, so

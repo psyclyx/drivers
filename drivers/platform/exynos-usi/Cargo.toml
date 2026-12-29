@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-usi"
+name = "halos-exynos-usi"
 description = "Exynos USIv2 serial engines on Google Tensor G4 (Zuma Pro)"
 version.workspace = true
 edition.workspace = true

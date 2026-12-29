@@ -1,6 +1,6 @@
 [package]
-name = "pure-dwc3-model"
-description = "Software Synopsys DWC_usb3 controller (soft resets, GHWPARAMS, event buffer with the GEVNTCOUNT handshake, device endpoint commands, TRB processing, a virtual USB host on the cable driving SETUP/data/status and bulk traffic, and the xHCI register window in host role) implementing pure_sim::Device, for testing pure-dwc3"
+name = "halos-dwc3-model"
+description = "Software Synopsys DWC_usb3 controller (soft resets, GHWPARAMS, event buffer with the GEVNTCOUNT handshake, device endpoint commands, TRB processing, a virtual USB host on the cable driving SETUP/data/status and bulk traffic, and the xHCI register window in host role) implementing sim::Device, for testing halos-dwc3"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dwc3_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dwc3"
+model-of = "halos-dwc3"
 
 [features]
 # Real DWC3/xHCI children for embedded wrapper integration tests.

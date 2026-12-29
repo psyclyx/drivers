@@ -3,7 +3,7 @@
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p nvme-spec`. Each harness states a property over
 //! *all* inputs of the given width, so where the proptests sample, these
-//! exhaust. The first seven moved here from `pure-nvme` with the codecs.
+//! exhaust. The first seven moved here from `halos-nvme` with the codecs.
 
 use crate::admin::{Abort, Identify};
 use crate::fabrics::{Connect, ConnectResult, PropertyGet, PropertySet};

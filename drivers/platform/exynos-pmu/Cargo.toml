@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-pmu"
+name = "halos-exynos-pmu"
 description = "Google Zuma Pro PMU, PHY isolation, CPU and wake control"
 version.workspace = true
 edition.workspace = true

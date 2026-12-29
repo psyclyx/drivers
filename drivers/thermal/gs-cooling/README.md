@@ -1,4 +1,4 @@
-# pure-gs-cooling
+# halos-gs-cooling
 
 Cooling devices for Exynos CPUs, the ISP and GCIP accelerators.
 The [accelerator controller](#accelerator-cooling) uses a caller's

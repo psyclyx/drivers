@@ -1,4 +1,4 @@
-# pure-qcom-bam (`qcom_bam`)
+# halos-qcom-bam (`qcom_bam`)
 
 Paired system-mode DMA queues for Qualcomm Bus Access Manager hardware.
 The runtime dependencies are `dma` and `hw`.

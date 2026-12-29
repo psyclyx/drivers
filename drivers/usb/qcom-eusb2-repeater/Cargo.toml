@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-eusb2-repeater"
+name = "halos-qcom-eusb2-repeater"
 description = "Qualcomm PMIC eUSB2 repeater enable, tuning and role workaround"
 version.workspace = true
 edition.workspace = true

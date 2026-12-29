@@ -1,5 +1,5 @@
 [package]
-name = "pure-s51xx-power"
+name = "halos-s51xx-power"
 description = "Samsung external CP GPIO power, reset, PCIe wake and shared-region ownership"
 version.workspace = true
 edition.workspace = true

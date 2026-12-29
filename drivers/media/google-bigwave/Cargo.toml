@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-bigwave"
+name = "halos-google-bigwave"
 description = "Google Bigwave and BigOcean AV1 register jobs, priority scheduling and SSMT"
 version.workspace = true
 edition.workspace = true

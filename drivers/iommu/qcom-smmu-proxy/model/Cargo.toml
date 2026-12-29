@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-smmu-proxy-model"
-description = "Device model for pure-qcom-smmu-proxy"
+name = "halos-qcom-smmu-proxy-model"
+description = "Device model for halos-qcom-smmu-proxy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_smmu_proxy_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-smmu-proxy"
+model-of = "halos-qcom-smmu-proxy"
 
 [dependencies]
 hw.workspace = true

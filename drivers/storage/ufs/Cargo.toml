@@ -1,5 +1,5 @@
 [package]
-name = "pure-ufs"
+name = "halos-ufs"
 description = "Pure, verified, no_std UFS host controller (UFSHCI) driver: the hardware knowledge of Linux drivers/ufs/core/ufshcd.c, ufs-mcq.c and ufshcd-pci.c without the kernel"
 version.workspace = true
 edition.workspace = true

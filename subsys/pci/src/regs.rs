@@ -299,7 +299,7 @@ pub const PCI_CLASS_BRIDGE_CARDBUS: u16 = 0x0607;
 pub const PCI_CLASS_SYSTEM_PIC: u16 = 0x0800;
 
 // ---------------------------------------------------------------------------
-// Standard capability ids beyond pure-hw's
+// Standard capability ids beyond halos-hw's
 // ---------------------------------------------------------------------------
 
 /// `PCI_CAP_ID_PM`.

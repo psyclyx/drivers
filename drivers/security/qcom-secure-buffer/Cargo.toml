@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-secure-buffer"
+name = "halos-qcom-secure-buffer"
 description = "Qualcomm batched physical memory assignment and VM access tracking over SCM"
 version.workspace = true
 edition.workspace = true

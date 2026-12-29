@@ -1,4 +1,4 @@
-//! Kani bounded proofs (run with `scripts/kani.sh -p pure-usb-uas`).
+//! Kani bounded proofs (run with `scripts/kani.sh -p halos-usb-uas`).
 //!
 //! Each harness exhausts its inputs rather than sampling like the
 //! proptests. Symbolic lengths are bounded with `kani::assume` before any

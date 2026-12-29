@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-timer-model"
-description = "Software Arm Generic Timer (a CNTBaseN memory frame driven by virtual time) implementing pure_sim::Device, for testing pure-arm-timer"
+name = "halos-arm-timer-model"
+description = "Software Arm Generic Timer (a CNTBaseN memory frame driven by virtual time) implementing sim::Device, for testing halos-arm-timer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_timer_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-timer"
+model-of = "halos-arm-timer"
 
 [dependencies]
 hw.workspace = true

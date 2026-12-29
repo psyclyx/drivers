@@ -10,12 +10,12 @@
 use core::time::Duration;
 
 use hal_baremetal::{BusyWaitHal, CoherentDma, PollingHal, VolatileMmio};
-use hw::bits::Field;
-use hw::event::Label;
-use hw::hal::Sleep;
-use hw::testing::{assert_send, assert_sync};
-use hw::wait::{self, Bound};
-use hw::{BusAddr, DmaBuffer, Hal, Mmio, Reg};
+use halos::pure::drivers::hw::bits::Field;
+use halos::pure::drivers::hw::event::Label;
+use halos::pure::drivers::hw::hal::Sleep;
+use halos::pure::drivers::hw::testing::{assert_send, assert_sync};
+use halos::pure::drivers::hw::wait::{self, Bound};
+use halos::pure::drivers::hw::{BusAddr, DmaBuffer, Hal, Mmio, Reg};
 
 fn clock() -> u64 {
     0

@@ -1,5 +1,5 @@
 [package]
-name = "pure-gunyah"
+name = "halos-gunyah"
 description = "Gunyah hypervisor: doorbells, message queues, resource manager and mem-buf"
 version.workspace = true
 edition.workspace = true

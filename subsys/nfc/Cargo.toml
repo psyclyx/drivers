@@ -1,5 +1,5 @@
 [package]
-name = "pure-nfc"
+name = "halos-nfc"
 description = "NFC controller and secure element ownership on a shared package"
 version.workspace = true
 edition.workspace = true

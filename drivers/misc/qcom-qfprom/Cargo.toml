@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qfprom"
+name = "halos-qcom-qfprom"
 description = "Qualcomm corrected QFPROM byte window and Holi NVMEM cells"
 version.workspace = true
 edition.workspace = true

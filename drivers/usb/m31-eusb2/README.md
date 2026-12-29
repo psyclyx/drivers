@@ -1,4 +1,4 @@
-# pure-m31-eusb2 (`m31_eusb2`)
+# halos-m31-eusb2 (`m31_eusb2`)
 
 Model-only: nothing here has run on a phone.
 
@@ -16,7 +16,7 @@ SM8850 (OnePlus 15, `hsphy@88e3000`). The sequences follow
 | `msm_m31_eusb2_phy_power`, `msm_m31_eusb2_phy_clocks` | the order of `Resource` requests |
 | `msm_m31_eusb2_phy_probe` with EUD active, `msm_m31_eusb2_phy_remove` | `start` with a live debugger, `stop` |
 
-This is a crate of its own beside `pure-qusb2`. The QUSB2 driver programs
+This is a crate of its own beside `halos-qusb2`. The QUSB2 driver programs
 a PLL and tune bank, polls a lock bit and arms line comparators. This PHY
 has none of those. It has a repeater behind it, masked writes with a
 read-back and a debugger that is handed the port through three words
@@ -41,7 +41,7 @@ outside the PHY.
    voltage and load. `EudDetect` is bit 0 of the `eud_detect_reg` word,
    which must reach the device before the answer. `Repeater` powers,
    resets and initializes the PMIC's eUSB2 repeater, or holds it in reset
-   and powers it down (`pure-eusb-repeater`). `DebuggerOff` clears the
+   and powers it down (`halos-eusb-repeater`). `DebuggerOff` clears the
    `eud_enable_reg` word through the secure monitor and its release writes
    1 again. Requests can repeat after an interruption.
 3. Sample bit 0 of `eud_enable_reg` and call `start` with it. In the

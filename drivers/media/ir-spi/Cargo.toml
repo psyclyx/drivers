@@ -1,5 +1,5 @@
 [package]
-name = "pure-ir-spi"
+name = "halos-ir-spi"
 description = "Consumer infrared transmitter driven by an SPI data line"
 version.workspace = true
 edition.workspace = true

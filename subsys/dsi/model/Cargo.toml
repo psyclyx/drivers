@@ -1,6 +1,6 @@
 [package]
-name = "pure-dsi-model"
-description = "Device model for pure-dsi"
+name = "halos-dsi-model"
+description = "Device model for halos-dsi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dsi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dsi"
+model-of = "halos-dsi"
 
 [dependencies]
 hw.workspace = true

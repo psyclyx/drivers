@@ -1,4 +1,4 @@
-# pure-gs-boot-metrics
+# halos-gs-boot-metrics
 
 ## Scope
 

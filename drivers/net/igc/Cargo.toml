@@ -1,5 +1,5 @@
 [package]
-name = "pure-igc"
+name = "halos-igc"
 description = "Pure, verified, no_std Intel igc (I225/I226 2.5GbE) Ethernet driver: the hardware knowledge of Linux drivers/net/ethernet/intel/igc without the kernel"
 version.workspace = true
 edition.workspace = true

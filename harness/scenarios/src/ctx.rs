@@ -31,7 +31,7 @@ pub const DEVICE_VIRTIO_BLK: u16 = 0x1042;
 pub struct Ctx {
     /// The Hal drivers run against.
     pub hal: QemuHal,
-    /// Every function `pure-pci` found, with the BARs it assigned.
+    /// Every function `halos-pci` found, with the BARs it assigned.
     pub pci: Devices,
     /// Device-visible memory.
     pub dma: BumpDma,
@@ -56,6 +56,6 @@ impl Ctx {
     /// (the driver's `DEVICE` name) for the end-of-run summary
     /// ([`crate::mmio`]).
     pub const fn ports_for(&self, tag: &'static str) -> crate::mmio::Ports {
-        probe::Traced::new(self.ports, tag, &crate::mmio::REGS)
+        halos::pure::drivers::probe::Traced::new(self.ports, tag, &crate::mmio::REGS)
     }
 }

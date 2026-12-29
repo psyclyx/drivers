@@ -1,4 +1,4 @@
-# pure-qcom-pmic-glink
+# halos-qcom-pmic-glink
 
 ## Scope
 

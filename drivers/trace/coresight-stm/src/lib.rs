@@ -1,4 +1,4 @@
-//! # pure-coresight-stm
+//! # halos-coresight-stm
 //!
 //! Arm CoreSight System Trace Macrocell, STM32 and STM500.
 //!

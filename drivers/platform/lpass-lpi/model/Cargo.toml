@@ -1,6 +1,6 @@
 [package]
-name = "pure-lpass-lpi-model"
-description = "Device model for pure-lpass-lpi"
+name = "halos-lpass-lpi-model"
+description = "Device model for halos-lpass-lpi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "lpass_lpi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-lpass-lpi"
+model-of = "halos-lpass-lpi"
 
 [dependencies]
 hw.workspace = true

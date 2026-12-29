@@ -1,7 +1,7 @@
-# pure-pm8008
+# halos-pm8008
 
 Seven-output Qualcomm PM8008 regulator and master enable. The caller
-assigns two logical slave IDs on `pure-qcom-i2c-pmic`. The controller
+assigns two logical slave IDs on `halos-qcom-i2c-pmic`. The controller
 adopts firmware votes, constrains and verifies setpoints, accounts for
 shared upstream inputs, selects drive from total load and waits for
 startup at the detected slew rate. It supports pull-down, OCP broadcast,

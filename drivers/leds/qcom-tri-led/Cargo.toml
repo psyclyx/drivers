@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tri-led"
+name = "halos-qcom-tri-led"
 description = "Qualcomm tri-colour LED current sinks and shared PBS control"
 version.workspace = true
 edition.workspace = true

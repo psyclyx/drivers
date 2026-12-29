@@ -1,4 +1,4 @@
-//! # pure-intel-eth
+//! # halos-intel-eth
 //!
 //! Register-level logic shared by Intel's e1000e, igb and igc Ethernet
 //! controllers: the protocols and encodings Linux implements three times

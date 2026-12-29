@@ -1,4 +1,4 @@
-# pure-binary32
+# halos-binary32
 
 IEEE 754 binary32 interchange fields for kernels that keep the floating
 point unit disabled. Preserve wire bit patterns through

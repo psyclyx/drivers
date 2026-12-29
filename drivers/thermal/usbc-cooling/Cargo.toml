@@ -1,5 +1,5 @@
 [package]
-name = "pure-usbc-cooling"
+name = "halos-usbc-cooling"
 description = "USB Type-C thermal isolation and unplug hysteresis"
 version.workspace = true
 edition.workspace = true

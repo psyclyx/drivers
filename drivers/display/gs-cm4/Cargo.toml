@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-cm4"
+name = "halos-gs-cm4"
 description = "CM4 OLED controller with DSC, variable refresh and low-power modes"
 version.workspace = true
 edition.workspace = true

@@ -1,11 +1,11 @@
-//! The whole driver with no operating system underneath: `pure-igb`'s
+//! The whole driver with no operating system underneath: `halos-igb`'s
 //! controller, Tx and Rx queues driving the 82576 model through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust). Probe, reset, configure, link up,
 //! transmit, receive, then a Tx hang and the recovery Linux's reset task
 //! would do.
 //!
-//!     cargo build -p pure-igb-model --example igb_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-igb-model --example igb_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/igb_wasm_demo.wasm
 
 use hw::PciKey;

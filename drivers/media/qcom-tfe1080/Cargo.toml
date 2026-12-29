@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tfe1080"
+name = "halos-qcom-tfe1080"
 description = "Qualcomm TFE 1080 and VFE lite 1080 write masters: raw, statistics and focus outputs to memory"
 version.workspace = true
 edition.workspace = true

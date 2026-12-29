@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-tzlog-model"
-description = "Device model for pure-qcom-tzlog"
+name = "halos-qcom-tzlog-model"
+description = "Device model for halos-qcom-tzlog"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_tzlog_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-tzlog"
+model-of = "halos-qcom-tzlog"
 
 [dependencies]
 hw.workspace = true

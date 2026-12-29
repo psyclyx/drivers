@@ -1,4 +1,4 @@
-# pure-gs-slc
+# halos-gs-slc
 
 ACPM system-level cache partition allocation, resizing and counter
 management. Derived from [slc_acpm.c](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/soc/gs/drivers/soc/google/pt/slc_acpm.c)

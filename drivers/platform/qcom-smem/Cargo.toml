@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smem"
+name = "halos-qcom-smem"
 description = "Qualcomm SMEM v11/v12 shared partitions and TCSR hardware lock"
 version.workspace = true
 edition.workspace = true

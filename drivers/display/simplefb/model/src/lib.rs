@@ -1,4 +1,4 @@
-//! # pure-simplefb-model
+//! # halos-simplefb-model
 //!
 //! Firmware that leaves a framebuffer behind, implementing
 //! [`sim::Device`] over the framebuffer memory. Written from the UEFI

@@ -1,5 +1,5 @@
 [package]
-name = "pure-fastrpc"
+name = "halos-fastrpc"
 description = "Qualcomm FastRPC scalar, message, shared memory and process service formats"
 version.workspace = true
 edition.workspace = true

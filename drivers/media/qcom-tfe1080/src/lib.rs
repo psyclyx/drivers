@@ -1,4 +1,4 @@
-//! # pure-qcom-tfe1080
+//! # halos-qcom-tfe1080
 //!
 //! The write side of the multi-context Titan front end 1080 and of the lite
 //! front end 108x (`qcom,mc_tfe1080` and `qcom,vfe-lite1080` of SM8850): the
@@ -15,7 +15,7 @@
 //! ## Who owns what
 //!
 //! The controller owns the write masters of one front end and one DMA
-//! buffer, cut into frame slots. The decoder in front (`pure-qcom-csid1080`)
+//! buffer, cut into frame slots. The decoder in front (`halos-qcom-csid1080`)
 //! owns the reset, the take-over of new addresses and the buffer-done
 //! interrupt of this front end. Its user hands the done bits to
 //! [`Controller::on_done`]. Clocks, power and the image processing modules

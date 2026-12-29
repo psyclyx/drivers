@@ -1,4 +1,4 @@
-//! Scenarios against the CDC-NCM function in `pure-usb-odel`: bind and
+//! Scenarios against the CDC-NCM function in `halos-usb-model`: bind and
 //! negotiation (defaults, NTB32, odd device parameters, missing pieces),
 //! link notifications, tx/rx round trips, aggregation, malformed NTBs,
 //! stalls, disconnect.

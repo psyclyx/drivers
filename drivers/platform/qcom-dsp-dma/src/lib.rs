@@ -1,4 +1,4 @@
-//! # pure-qcom-dsp-dma
+//! # halos-qcom-dsp-dma
 //!
 //! Qualcomm SMMU data mappings for audio and FastRPC. See
 //! techpack/audio/dsp/msm_audio_ion.c and drivers/char/adsprpc.c.

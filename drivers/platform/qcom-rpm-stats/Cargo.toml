@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpm-stats"
+name = "halos-qcom-rpm-stats"
 description = "Qualcomm RPM sleep, master and boot timing registers"
 version.workspace = true
 edition.workspace = true

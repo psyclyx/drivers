@@ -1,4 +1,4 @@
-//! # pure-aoc-audio
+//! # halos-aoc-audio
 //!
 //! Audio firmware client for Google AoC service queues and rings.
 //! Implements packed control messages, PCM playback and capture,

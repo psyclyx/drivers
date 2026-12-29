@@ -1,4 +1,4 @@
-# pure-i40e
+# halos-i40e
 
 A pure, verified, `no_std`, `#![forbid(unsafe_code)]` driver for Intel's
 40 GbE family: X710, XL710, XXV710 (`I40E_MAC_XL710`) and the X722 MAC
@@ -12,7 +12,7 @@ An i40e port is run by firmware. The driver's side is the host half of
 each conversation (wave-8 rule for firmware-protocol drivers): the
 command ring and event ring in caller memory, the context backing pages
 it lends the device, and the register-level reset, queue enables and
-tails. `pure-i40e-model` emulates a minimal firmware behind those rings.
+tails. `halos-i40e-model` emulates a minimal firmware behind those rings.
 
 ## Scope
 
@@ -192,7 +192,7 @@ Counts: 59 unit tests (the descriptor, queue and bit-string tests moved to
 `datapath` 7, `faults` 10, `filters` 11, `rss` 10, `send` 2), 2 model unit
 tests; 21 Kani harnesses (`scripts/kani.sh -p i40e`, all verified; 4 moved
 to `libie`). Miri:
-`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-i40e --lib` was clean
+`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-i40e --lib` was clean
 before wave 10 (55 unit tests, about 23 minutes; isolation off only for
 proptest's `getcwd`); not re-run for the filter and RSS codecs.
 

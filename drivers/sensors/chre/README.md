@@ -1,4 +1,4 @@
-# pure-chre
+# halos-chre
 
 ## Protocol
 

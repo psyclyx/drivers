@@ -1,4 +1,4 @@
-# pure-hda
+# halos-hda
 
 A pure, verified, `no_std` driver for Intel High Definition Audio controllers
 and the codecs behind them. It is the hardware knowledge of Linux
@@ -17,7 +17,7 @@ scenario `hda_playback`).
 
 | Implemented | Where |
 |-------------|-------|
-| Register map with Linux names, declared with `hw::regs!` (`regs::HDA` for BAR0 with the stream blocks as arrays, `regs::sd::SD` for one block), which the model and `probe` decode with: `GCAP VMIN VMAJ OUTPAY INPAY GCTL WAKEEN STATESTS GSTS GCAP2 LLCH OUTSTRMPAY INSTRMPAY INTCTL INTSTS WALLCLK OLD_SSYNC SSYNC CORB* RIRB* RINTCNT IC IR IRS DPLBASE DPUBASE`, the stream descriptor block (`SD_CTL/CTL_3B/STS/LPIB/CBL/LVI/FIFOW/FIFOSIZE/FORMAT/FIFOL/BDLPL/BDLPU`) at `0x80 + 0x20·n` as a `Window`, the Skylake capability list (`SPB`, `ML`, `GTS`, `PP`, `DRSM` offsets, `MlLctl`) and the `VS_*` registers as constants. The layouts `pure-sof` programs too (`Gcap`, `Gctl`, `Intctl`, `SdCtl`, `SdSts`, the `sd::SD` block, `CapHdr` and the capability registers, `vs`) are `hda-core`'s, re-exported here; the `HDA` map and the CORB/RIRB/immediate-command/position-buffer registers are this crate's | `regs.rs` |
+| Register map with Linux names, declared with `hw::regs!` (`regs::HDA` for BAR0 with the stream blocks as arrays, `regs::sd::SD` for one block), which the model and `probe` decode with: `GCAP VMIN VMAJ OUTPAY INPAY GCTL WAKEEN STATESTS GSTS GCAP2 LLCH OUTSTRMPAY INSTRMPAY INTCTL INTSTS WALLCLK OLD_SSYNC SSYNC CORB* RIRB* RINTCNT IC IR IRS DPLBASE DPUBASE`, the stream descriptor block (`SD_CTL/CTL_3B/STS/LPIB/CBL/LVI/FIFOW/FIFOSIZE/FORMAT/FIFOL/BDLPL/BDLPU`) at `0x80 + 0x20·n` as a `Window`, the Skylake capability list (`SPB`, `ML`, `GTS`, `PP`, `DRSM` offsets, `MlLctl`) and the `VS_*` registers as constants. The layouts `halos-sof` programs too (`Gcap`, `Gctl`, `Intctl`, `SdCtl`, `SdSts`, the `sd::SD` block, `CapHdr` and the capability registers, `vs`) are `hda-core`'s, re-exported here; the `HDA` map and the CORB/RIRB/immediate-command/position-buffer registers are this crate's | `regs.rs` |
 | CORB verbs (12/8 and 4/16 forms, every `AC_VERB_*`, `AC_PAR_*`), RIRB responses with codec address and the unsolicited tag/subtag layout, BDL entries and the stream format word with Linux's `rate_bits[]` (both `hda-spec`'s, re-exported), every codec parameter decoder (`NODE_COUNT`, `FUNCTION_TYPE`, `AUDIO_FG_CAP`, `AUDIO_WIDGET_CAP` + widget types, `PCM`, `STREAM`, `PIN_CAP`, `AMP_IN/OUT_CAP`, `CONNLIST_LEN`, `POWER_STATE`, `PROC_CAP`, `GPIO_CAP`, `VOL_KNB_CAP`), pin default configurations (device, location, connectivity, color, association/sequence, `snd_hda_get_input_pin_attr`), control payloads (amp gain/mute set and get, pin widget control with `snd_hda_correct_pin_ctl` and `snd_hda_get_default_vref`, EAPD/BTL, power state, converter stream/channel, pin sense, unsolicited enable, connection list entry forms) | `wire/` |
 | The CORB producer (`snd_hdac_bus_send_cmd_corb`: `CORBWP`/`CORBRP` full check, 4-byte entry, fence, 16-bit `CORBWP` store), the RIRB consumer with per-codec response matching and spurious detection (`snd_hdac_bus_update_rirb`), the 64-entry unsolicited queue, the immediate command interface | `cmd.rs` |
 | Control path: `Controller::new` (`GCAP`, stream counts with Linux's per-chip fallbacks, 64-bit, `SEPARATE_STREAM_TAG` forcing), `snd_hdac_bus_reset_link` with its 100 ms `CRST` waits, PLL settle and codec init delays, `snd_hdac_bus_init_cmd_io` (sizes, the `CORBRP` reset dance or `CORBRP_SELF_CLEAR`, `RIRBWP` reset, `RINTCNT = 1`, DMA + IRQ enables, `GCTL.UNSOL`), `azx_int_clear/enable/disable`, `DPLBASE` programming and enable, the CTX `RINTCNT = 0xc0`, `snd_hdac_bus_stop_chip`, `azx_probe_codecs` (`detect_codecs`) with the chip reset on a dead slot, verbs as sync primitives (`submit_verb`: `azx_send_cmd`/`azx_single_send_cmd`; `poll_verb`: one look at the RIRB or `IRS`; `escalate`: the next rung of `azx_rirb_get_response`'s ladder as an `Escalation` value with the response counter reset; `recover`: its I/O) under the `async` `exec_verb` (`snd_hdac_bus_exec_verb_unlocked` + `codec_exec_verb`: CORB-full drain, 1 s response bound, fast/slow polling, polling mode, the one bus reset, single-command mode, climbed automatically or one step at a time per `Config::verb_recovery`), `IrqHandle::take_irq` / `Controller::on_irq` / `Stream::on_irq` (the halves of `azx_interrupt`), `azx_pcm_prepare`/`azx_pcm_trigger` with `snd_hdac_stream_sync_trigger`/`snd_hdac_stream_sync` over `SSYNC`/`OLD_SSYNC`, `__azx_shutdown_chip` | `ctrl.rs` |
@@ -57,7 +57,7 @@ src/codec/        mod.rs Codec<N>/Widget; parser.rs AutoPinConfig; path.rs NidPa
 src/quirks.rs     DriverCaps (hw::flags!), DriverType, Board, AZX_IDS, denylist, position-fix policy
 src/error.rs      hw::errors!: Wait, Invalid, Unsupported, Fault (+ BadCodec)
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario tests against pure-hda-model through pure-sim; tests/fixtures the QEMU codec dump
+tests/            scenario tests against halos-hda-model through halos-sim; tests/fixtures the QEMU codec dump
 benches/          criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
 ```
 
@@ -124,14 +124,14 @@ the Skylake `CGCTL` toggle is not done.
 | Control futures | T0 | `control_futures_are_send`: `hw::testing::assert_send` on every main control future over `NopHal`, `hw::testing::ZeroMmio` and `HostDma` (sizes below) |
 | Whole stack | T2+ | `hda_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU 11.1.2's `intel-hda` + `hda-duplex`: bring-up, enumeration, parse, two-period 48 kHz playback with BCIS and position advance, clean stop |
 
-`scripts/kani.sh -p pure-hda` runs the 8 harnesses (the BDL entry and format word harnesses moved to `hda-spec` with their code). Miri runs
-the unit tests clean (`miri test -p pure-hda --lib`). The `no_std`,
+`scripts/kani.sh -p halos-hda` runs the 8 harnesses (the BDL entry and format word harnesses moved to `hda-spec` with their code). Miri runs
+the unit tests clean (`miri test -p halos-hda --lib`). The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds in `scripts/check.sh`.
 
 ## Performance
 
-`cargo bench -p pure-hda` (criterion, `NopHal`,
+`cargo bench -p halos-hda` (criterion, `NopHal`,
 x86_64, release profile, one operation per iteration):
 
 | Benchmark | What it measures | Time |
@@ -144,7 +144,7 @@ x86_64, release profile, one operation per iteration):
 | `bdl_build_2_periods` | `build_bdl` for two 4 KiB periods with a 4-byte `bdl_pos_adj` head entry (3 entries) | 12.6 ns |
 | `ack_irq` | `SD_STS` read, RW1C write, decode | 2.53 ns |
 
-`scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile
+`scripts/asm-check.sh` asserts the `halos-hw` primitives underneath compile
 to single memory instructions; `benches/datapath.rs::probe_send` is the
 `#[inline(never)]` entry a reader can inspect with `cargo asm`.
 

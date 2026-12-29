@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-cm4-model"
-description = "Device model for pure-gs-cm4"
+name = "halos-gs-cm4-model"
+description = "Device model for halos-gs-cm4"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_cm4_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-cm4"
+model-of = "halos-gs-cm4"
 
 [dependencies]
 hw.workspace = true

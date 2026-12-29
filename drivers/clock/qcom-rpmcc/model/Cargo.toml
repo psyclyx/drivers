@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpmcc-model"
-description = "Device model for pure-qcom-rpmcc"
+name = "halos-qcom-rpmcc-model"
+description = "Device model for halos-qcom-rpmcc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpmcc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpmcc"
+model-of = "halos-qcom-rpmcc"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-mhi
+//! # halos-mhi
 //!
 //! A pure, verified, `no_std` host side of the Qualcomm Modem Host
 //! Interface (MHI) bus: the core of Linux `drivers/bus/mhi/host` without

@@ -1,6 +1,6 @@
 [package]
-name = "pure-usb-uas"
-description = "Pure, verified, no_std USB Attached SCSI (drivers/usb/storage/uas.c without the kernel): Information Unit codecs, UAS detection with the Bulk-Only fallback, stream and USB 2 (Read/Write Ready) command paths over pure-usb's HostController"
+name = "halos-usb-uas"
+description = "Pure, verified, no_std USB Attached SCSI (drivers/usb/storage/uas.c without the kernel): Information Unit codecs, UAS detection with the Bulk-Only fallback, stream and USB 2 (Read/Write Ready) command paths over halos-usb's HostController"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

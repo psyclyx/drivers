@@ -1,4 +1,4 @@
-//! # pure-sim
+//! # halos-sim
 //!
 //! A deterministic world for a pure driver to run in.
 //!

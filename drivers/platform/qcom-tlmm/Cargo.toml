@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tlmm"
+name = "halos-qcom-tlmm"
 description = "Qualcomm TLMM pin controller, GPIO and interrupts (Holi, Canoe)"
 version.workspace = true
 edition.workspace = true

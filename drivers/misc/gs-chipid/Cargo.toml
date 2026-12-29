@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-chipid"
+name = "halos-gs-chipid"
 description = "Google Tensor chip identification, lot decoding and read-only calibration cells"
 version.workspace = true
 edition.workspace = true

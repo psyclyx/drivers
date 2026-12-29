@@ -1,4 +1,4 @@
-//! # pure-smartpqi
+//! # halos-smartpqi
 //!
 //! A pure, verified, `no_std` driver for Microchip (Adaptec/Microsemi/
 //! PMC-Sierra) SmartRAID and SmartHBA controllers that speak PQI, the
@@ -8,7 +8,7 @@
 //! the admin queue pair, operational inbound and outbound queues, RAID
 //! path and AIO path IUs, BMIC/CISS discovery, the event queue, the
 //! heartbeat and the LUN reset ladder are Linux's, cited where used; SCSI
-//! CDBs, status and sense come from `pure-scsi`.
+//! CDBs, status and sense come from `halos-scsi`.
 //!
 //! ## Layers
 //!

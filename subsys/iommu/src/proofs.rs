@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure pieces: the page-size choice.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-iommu`.
+//! `scripts/kani.sh -p halos-iommu`.
 
 #![allow(dead_code)]
 

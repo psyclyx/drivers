@@ -1,4 +1,4 @@
-//! # pure-sff
+//! # halos-sff
 //!
 //! What an SFP or SFP+ module says about itself, as pure functions: the
 //! serial ID page of SFF-8472 ("Management Interface for SFP+",

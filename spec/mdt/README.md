@@ -1,4 +1,4 @@
-# pure-mdt
+# halos-mdt
 
 Checked parser for Qualcomm peripheral images. References are
 [mdt_loader.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/mdt_loader.c),

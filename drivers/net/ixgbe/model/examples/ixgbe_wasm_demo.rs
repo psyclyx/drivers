@@ -1,11 +1,11 @@
-//! The whole driver with no operating system underneath: `pure-ixgbe`'s
+//! The whole driver with no operating system underneath: `halos-ixgbe`'s
 //! controller and queues driving the 82599 SFP+ model through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively). Probe (the SFP+ module identified over the bit-banged I2C
 //! bus, its init sequence run), configure, link up, a frame each way,
 //! then the module pulled and a direct-attach cable plugged in.
 //!
-//!     cargo build -p pure-ixgbe-model --example ixgbe_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ixgbe-model --example ixgbe_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ixgbe_wasm_demo.wasm
 
 use core::time::Duration;

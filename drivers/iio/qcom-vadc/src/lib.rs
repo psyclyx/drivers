@@ -1,4 +1,4 @@
-//! # pure-qcom-vadc
+//! # halos-qcom-vadc
 //!
 //! Qualcomm SPMI PMIC ADC5, ADC5 charger channels, ADC7, threshold
 //! monitors TM5 and TM7, and the ADC5 Gen3 and Gen4 mailbox.

@@ -1,4 +1,4 @@
-//! # pure-exynos-wdt
+//! # halos-exynos-wdt
 //!
 //! Samsung S3C2410 watchdog on Zuma with optional second-cluster pretimeout.
 //!

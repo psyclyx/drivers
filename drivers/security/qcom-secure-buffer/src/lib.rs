@@ -1,4 +1,4 @@
-//! # pure-qcom-secure-buffer
+//! # halos-qcom-secure-buffer
 //!
 //! Batched VM ownership transfers for contiguous and scatter-gather
 //! physical buffers. Linux reference: drivers/soc/qcom/secure_buffer.c.

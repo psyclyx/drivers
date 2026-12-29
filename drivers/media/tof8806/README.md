@@ -1,4 +1,4 @@
-# pure-tof8806
+# halos-tof8806
 
 I²C driver for the ams OSRAM TOF8806 (TMF8806), a single-zone laser
 ranging sensor. It runs the measurement application in the chip's ROM.

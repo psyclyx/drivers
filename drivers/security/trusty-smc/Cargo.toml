@@ -1,5 +1,5 @@
 [package]
-name = "pure-trusty-smc"
+name = "halos-trusty-smc"
 description = "Trusty SMCCC calls, FF-A memory transactions and shared services"
 version.workspace = true
 edition.workspace = true

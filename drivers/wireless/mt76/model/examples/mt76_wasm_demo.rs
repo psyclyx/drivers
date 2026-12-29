@@ -1,11 +1,11 @@
-//! The whole stack with no operating system underneath: `pure-mt76`
-//! bringing up the MT7921 model in `pure-sim` (ownership, subsystem
+//! The whole stack with no operating system underneath: `halos-mt76`
+//! bringing up the MT7921 model in `halos-sim` (ownership, subsystem
 //! reset, WFDMA, ROM patch and RAM code download), reading a register
 //! through the firmware, echoing a frame through the data rings, then
 //! surviving a firmware assert, built for `wasm32-wasip1` and run under
 //! wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-mt76-model --example mt76_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mt76-model --example mt76_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mt76_wasm_demo.wasm
 
 use core::time::Duration;

@@ -1,4 +1,4 @@
-//! # pure-pm8008
+//! # halos-pm8008
 //!
 //! Qualcomm PM8008 LDOs and shared chip enable.
 //!

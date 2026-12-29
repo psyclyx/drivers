@@ -1,4 +1,4 @@
-# pure-qcom-pcie (`qcom_pcie`)
+# halos-qcom-pcie (`qcom_pcie`)
 
 ## Scope and sources
 
@@ -17,7 +17,7 @@ hardware state manager may change by itself while the system sleeps.
 | `msm_pcie_drv_suspend`, `msm_pcie_drv_resume` | `power::hand_over`, `take_back` |
 | `handle_global_irq` | `irq` |
 
-A crate of its own rather than a row of `pure-exynos-pcie`: both contain a
+A crate of its own rather than a row of `halos-exynos-pcie`: both contain a
 DesignWare core, but the wrapper, the PHY program, the resource model and
 the hand-over share nothing with it.
 

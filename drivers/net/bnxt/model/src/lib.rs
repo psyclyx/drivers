@@ -1,7 +1,7 @@
-//! # pure-bnxt-model
+//! # halos-bnxt-model
 //!
 //! A software NetXtreme-C/E with a minimal HWRM firmware, implementing
-//! [`sim::Device`], for exercising `pure-bnxt` against something that
+//! [`sim::Device`], for exercising `halos-bnxt` against something that
 //! behaves like the device `hsi.h` and Linux describe:
 //!
 //! * BAR0 (offset 0): the CHIMP request window and trigger, the three GRC

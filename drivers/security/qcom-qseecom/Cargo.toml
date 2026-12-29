@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qseecom"
+name = "halos-qcom-qseecom"
 description = "Qualcomm QSEE kernel application manager, commands and listener continuations"
 version.workspace = true
 edition.workspace = true

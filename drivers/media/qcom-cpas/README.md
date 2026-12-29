@@ -1,4 +1,4 @@
-# pure-qcom-cpas
+# halos-qcom-cpas
 
 Qualcomm camera power and AHB subsystem for Titan 520 and 545 with
 CPAS 1.0 or 1.1, Titan 540 with CPAS 1.0 and, in the module `v1080`,

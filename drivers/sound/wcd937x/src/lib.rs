@@ -1,4 +1,4 @@
-//! # pure-wcd937x
+//! # halos-wcd937x
 //!
 //! WCD9370 and WCD9375 SoundWire codec. Controls the analog
 //! playback and microphone paths, Class H supplies, headset and

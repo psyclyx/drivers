@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-wcn-power"
+name = "halos-qcom-wcn-power"
 description = "WLAN and Bluetooth power sequencing of Qualcomm WCN786x combo chips"
 version.workspace = true
 edition.workspace = true

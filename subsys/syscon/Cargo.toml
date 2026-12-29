@@ -1,5 +1,5 @@
 [package]
-name = "pure-syscon"
+name = "halos-syscon"
 description = "Checked access to shared system controller register banks"
 version.workspace = true
 edition.workspace = true

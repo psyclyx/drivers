@@ -1,4 +1,4 @@
-# pure-aoc-channel
+# halos-aoc-channel
 
 ## Scope and Linux reference
 

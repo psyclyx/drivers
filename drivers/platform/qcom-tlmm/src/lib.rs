@@ -1,4 +1,4 @@
-//! # pure-qcom-tlmm
+//! # halos-qcom-tlmm
 //!
 //! Qualcomm Top Level Mode Multiplexer of Holi (SM4350) and Canoe (SM8850).
 //!

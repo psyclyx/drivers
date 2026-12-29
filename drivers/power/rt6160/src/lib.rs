@@ -1,4 +1,4 @@
-//! # pure-rt6160
+//! # halos-rt6160
 //!
 //! Richtek RT6160 buck-boost converter with an enable input and two
 //! independently programmable voltage selectors.

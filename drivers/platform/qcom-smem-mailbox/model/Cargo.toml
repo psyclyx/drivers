@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-smem-mailbox-model"
-description = "Device model for pure-qcom-smem-mailbox"
+name = "halos-qcom-smem-mailbox-model"
+description = "Device model for halos-qcom-smem-mailbox"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_smem_mailbox_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-smem-mailbox"
+model-of = "halos-qcom-smem-mailbox"
 
 [dependencies]
 hw.workspace = true

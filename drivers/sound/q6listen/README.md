@@ -1,4 +1,4 @@
-# pure-q6listen
+# halos-q6listen
 
 ## Scope
 

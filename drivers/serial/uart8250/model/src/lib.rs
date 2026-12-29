@@ -1,9 +1,9 @@
-//! # pure-uart8250-model
+//! # halos-uart8250-model
 //!
 //! A software 8250-family UART implementing [`sim::Device`], written
 //! from the PC16550D datasheet and checked against QEMU's
 //! `hw/char/serial.c` where the datasheet is silent, for exercising
-//! `pure-uart8250` against something that behaves like silicon:
+//! `halos-uart8250` against something that behaves like silicon:
 //!
 //! * the eight byte registers at `n << regshift`, `LCR.DLAB` banking of
 //!   the divisor latch, the scratch register (16450 and later), `IER`

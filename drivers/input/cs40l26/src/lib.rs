@@ -1,4 +1,4 @@
-//! # pure-cs40l26
+//! # halos-cs40l26
 //!
 //! Cirrus Logic CS40L26A and CS40L27A haptic amplifiers. Supports the
 //! I²C control port, HALO firmware, host and GPIO playback and serial audio.

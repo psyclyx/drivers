@@ -1,5 +1,5 @@
 [package]
-name = "pure-apr"
+name = "halos-apr"
 description = "Qualcomm Asynchronous Packet Router v2 headers, replies and routing"
 version.workspace = true
 edition.workspace = true

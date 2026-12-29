@@ -1,6 +1,6 @@
 # Samsung Kepler GNSS
 
-`pure-exynos-gnss` implements the SPI transport in the GS kernel's
+`halos-exynos-gnss` implements the SPI transport in the GS kernel's
 `soc/google/gnssif_spi` directory. Handshake and IRQ handling follow
 `gnss_keplerctl_device.c`. The transfer rules come from
 `gnss_link_device.c`, `gnss_spi.c` and `gnss_io_device.c`.

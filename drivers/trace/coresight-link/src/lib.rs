@@ -1,4 +1,4 @@
-//! # pure-coresight-link
+//! # halos-coresight-link
 //!
 //! Arm AMBA Trace Bus links used by the SoC-400 and SoC-600 fabrics.
 //!

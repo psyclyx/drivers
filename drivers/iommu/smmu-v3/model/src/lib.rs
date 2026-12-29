@@ -1,4 +1,4 @@
-//! # pure-smmu-v3-model
+//! # halos-smmu-v3-model
 //!
 //! A software Arm SMMUv3 implementing [`sim::Device`], derived from the
 //! architecture specification (IHI 0070) and checked against QEMU's

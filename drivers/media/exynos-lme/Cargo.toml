@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-lme"
+name = "halos-exynos-lme"
 description = "Samsung LME 2.1 local motion estimation and COREX submission"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-gcip-mailbox-model"
-description = "Device model for pure-gcip-mailbox"
+name = "halos-gcip-mailbox-model"
+description = "Device model for halos-gcip-mailbox"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gcip_mailbox_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gcip-mailbox"
+model-of = "halos-gcip-mailbox"
 
 [dependencies]
 hw.workspace = true

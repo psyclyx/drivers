@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-secure-buffer"
+name = "halos-gs-secure-buffer"
 description = "Samsung protected DMA buffers, secure IOVA reservations and Trusty memory lending"
 version.workspace = true
 edition.workspace = true

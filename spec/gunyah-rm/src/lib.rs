@@ -1,4 +1,4 @@
-//! # pure-gunyah-rm
+//! # halos-gunyah-rm
 //!
 //! Messages of the resource manager of the Gunyah hypervisor, in which
 //! virtual machines lend each other memory and interrupts, and of the

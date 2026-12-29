@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-wdt-model"
-description = "Device model for pure-exynos-wdt"
+name = "halos-exynos-wdt-model"
+description = "Device model for halos-exynos-wdt"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_wdt_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-wdt"
+model-of = "halos-exynos-wdt"
 
 [dependencies]
 hw.workspace = true

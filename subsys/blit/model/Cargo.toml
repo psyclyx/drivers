@@ -1,5 +1,5 @@
 [package]
-name = "pure-blit-model"
+name = "halos-blit-model"
 description = "Checked simulator DMA spans and linear RGB and YUV image access"
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ name = "blit_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-blit"
+model-of = "halos-blit"
 
 [dependencies]
 hw.workspace = true

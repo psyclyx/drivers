@@ -1,6 +1,6 @@
 [package]
-name = "pure-aoc-usb-model"
-description = "Device model for pure-aoc-usb"
+name = "halos-aoc-usb-model"
+description = "Device model for halos-aoc-usb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "aoc_usb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-aoc-usb"
+model-of = "halos-aoc-usb"
 
 [dependencies]
 hw.workspace = true

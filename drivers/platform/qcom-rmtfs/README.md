@@ -1,4 +1,4 @@
-# pure-qcom-rmtfs
+# halos-qcom-rmtfs
 
 Qualcomm guarded shared memory and the QMI RMTFS v01 sector service.
 The implementation follows

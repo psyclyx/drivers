@@ -1,4 +1,4 @@
-//! # pure-scsi-model
+//! # halos-scsi-model
 //!
 //! A software SCSI disk target: one or more logical units with a block
 //! store, answering the commands Linux `sd` and the usb-storage, UAS,
@@ -9,7 +9,7 @@
 //! [`Response`] (status, data-in bytes, autosense) back into its framing.
 //! Nothing here knows about a bus.
 //!
-//! Decoding and encoding go through `pure-scsi`'s codecs (`Cdb`
+//! Decoding and encoding go through `halos-scsi`'s codecs (`Cdb`
 //! accessors, `Inquiry`, `ReadCapacity10/16`, `ModeHeader`,
 //! `CachingPage`, `Lun`, `fixed_sense`); the behaviour is written from the
 //! standards:

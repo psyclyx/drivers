@@ -1,5 +1,5 @@
 [package]
-name = "pure-s51xx-pcie"
+name = "halos-s51xx-pcie"
 description = "Samsung S51xx external modem PCIe endpoint"
 version.workspace = true
 edition.workspace = true

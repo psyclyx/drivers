@@ -1,4 +1,4 @@
-//! # pure-trusty-smc
+//! # halos-trusty-smc
 //!
 //! Trusty secure monitor, FF-A memory ownership, shared log and CPU priorities.
 //!

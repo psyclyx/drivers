@@ -1,4 +1,4 @@
-//! # pure-qcom-pmic-telemetry
+//! # halos-qcom-pmic-telemetry
 //!
 //! Records that Qualcomm PMIC firmware keeps in shared memory pages (SDAM):
 //! the power of each rail, the current of the AMOLED panel, a histogram

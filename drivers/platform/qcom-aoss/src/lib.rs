@@ -1,4 +1,4 @@
-//! # pure-qcom-aoss
+//! # halos-qcom-aoss
 //!
 //! Mailbox to the always-on subsystem (AOSS), protocol QMP.
 //!

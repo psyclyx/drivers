@@ -1,6 +1,6 @@
 [package]
-name = "pure-slim-ngd-model"
-description = "Device model for pure-slim-ngd"
+name = "halos-slim-ngd-model"
+description = "Device model for halos-slim-ngd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "slim_ngd_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-slim-ngd"
+model-of = "halos-slim-ngd"
 
 [dependencies]
 hw.workspace = true

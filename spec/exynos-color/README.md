@@ -1,4 +1,4 @@
-# pure-exynos-color
+# halos-exynos-color
 
 Pure arithmetic and table formats shared by Samsung's display
 preprocessor, MCSC image scaler and 2D compositor. The GPL-2.0-only taps are from

@@ -1,6 +1,6 @@
 [package]
-name = "pure-rt6160-model"
-description = "Device model for pure-rt6160"
+name = "halos-rt6160-model"
+description = "Device model for halos-rt6160"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "rt6160_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-rt6160"
+model-of = "halos-rt6160"
 
 [dependencies]
 hw.workspace = true

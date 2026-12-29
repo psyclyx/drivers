@@ -1,6 +1,6 @@
 [package]
-name = "pure-cp-thermal-model"
-description = "Device model for pure-cp-thermal"
+name = "halos-cp-thermal-model"
+description = "Device model for halos-cp-thermal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "cp_thermal_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-cp-thermal"
+model-of = "halos-cp-thermal"
 
 [dependencies]
 hw.workspace = true

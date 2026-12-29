@@ -1,5 +1,5 @@
 [package]
-name = "pure-aoc-audio"
+name = "halos-aoc-audio"
 description = "AoC PCM, compressed audio, microphones, call and media control over service IPC"
 version.workspace = true
 edition.workspace = true

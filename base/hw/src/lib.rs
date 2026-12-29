@@ -1,4 +1,4 @@
-//! # pure-hw
+//! # halos-hw
 //!
 //! The vocabulary every driver in this workspace is written in.
 //!

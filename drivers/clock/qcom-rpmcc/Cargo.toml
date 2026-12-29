@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpmcc"
+name = "halos-qcom-rpmcc"
 description = "Qualcomm SMD RPM clock and oscillator votes"
 version.workspace = true
 edition.workspace = true

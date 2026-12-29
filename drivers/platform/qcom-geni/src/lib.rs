@@ -1,4 +1,4 @@
-//! # pure-qcom-geni
+//! # halos-qcom-geni
 //!
 //! QUPv3 serial engines on SM4350 (Holi). The firmware already in each
 //! engine selects SPI, UART or I²C. This driver checks that choice before

@@ -1,4 +1,4 @@
-//! # pure-exynos-mfc
+//! # halos-exynos-mfc
 //!
 //! Samsung Multi-Format Codec 16.6 firmware interface.
 //!

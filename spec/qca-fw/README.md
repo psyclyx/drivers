@@ -1,4 +1,4 @@
-# pure-qca-fw
+# halos-qca-fw
 
 Shared firmware wire formats for Atheros WLAN drivers. See Linux
 `drivers/net/wireless/ath/ath10k/{core.c,htc.[ch],wmi-tlv.[ch]}` and

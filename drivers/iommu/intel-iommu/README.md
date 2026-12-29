@@ -1,4 +1,4 @@
-# pure-intel-iommu
+# halos-intel-iommu
 
 A pure, verified, `no_std` driver for Intel VT-d DMA remapping hardware:
 the hardware knowledge of Linux `drivers/iommu/intel/` as values a caller
@@ -6,7 +6,7 @@ owns. Root and context tables, second-level page tables in caller-provided
 pages, register-based and queued invalidation under Linux's caching-mode
 rules, fault recording, and the ACPI DMAR table as a pure codec. No
 allocation, no locks, no atomics, no `unsafe`, no dependencies beyond
-`pure-hw`.
+`halos-hw`.
 
 The crate builds for `wasm32-unknown-unknown`, `x86_64-unknown-none` and
 `aarch64-unknown-none`; the same code drives the VT-d model under
@@ -30,7 +30,7 @@ QEMU's `-device intel-iommu` on q35
 | `Domain<D>`: one second-level table in a page pool; all-or-nothing `map` (largest pages `CAP.SLLPS` allows), `unmap` (never splits a large page), `translate` | `domain.rs` |
 | `InvQueue<M, D>`: queued invalidation as a `DescRing`, sync `submit`/`poll` with one status dword and sequence numbers, IQE drain and ITE/ICE handling (`qi_check_fault()`, `qi_drain_remaining_descs()`), `async invalidate`, `state`/`from_parts` | `qi.rs` |
 | Platform quirks keyed on other functions' `PciKey`: `rwbf_quirk`, `disable_igfx_iommu`, `iommu_skip_te_disable` | `quirks.rs` |
-| The shared IOMMU contracts (`pure-iommu`): `Domain` for `Domain`, `Invalidate` for `Controller` (registers), `Queued` (controller + queue) and `InvQueue`, `InvalidationQueue` for `InvQueue`, `Attach` for `RootTable`, `From<FaultRecord> for iommu::Fault`; `perms_for(Prot)` (`vtdss_pt_iommu_set_prot()`) | `subsys.rs` |
+| The shared IOMMU contracts (`halos-iommu`): `Domain` for `Domain`, `Invalidate` for `Controller` (registers), `Queued` (controller + queue) and `InvQueue`, `InvalidationQueue` for `InvQueue`, `Attach` for `RootTable`, `From<FaultRecord> for iommu::Fault`; `perms_for(Prot)` (`vtdss_pt_iommu_set_prot()`) | `subsys.rs` |
 
 ### Linux files covered
 
@@ -68,12 +68,12 @@ src/table.rs      RootTable<D>
 src/domain.rs     Domain<D>
 src/qi.rs         InvQueue<M, D>
 src/quirks.rs     Quirks (flags!), quirks_for, platform_quirks
-src/subsys.rs     the pure-iommu impls, Queued
+src/subsys.rs     the halos-iommu impls, Queued
 src/error.rs      hw::errors! vocabulary
 src/proofs.rs     Kani harnesses
-tests/            bringup.rs prop.rs audit.rs send.rs against pure-intel-iommu-model via pure-sim
+tests/            bringup.rs prop.rs audit.rs send.rs against halos-intel-iommu-model via halos-sim
 benches/map.rs    map/unmap/translate and a queued submit against NopHal + HostDma + ArrayMmio
-model/            pure-intel-iommu-model
+model/            halos-intel-iommu-model
 ```
 
 | Value | Owns | Context |
@@ -117,7 +117,7 @@ Decisions recorded here (not Linux's structure):
 
 ## The shared IOMMU contracts
 
-`subsys/iommu` (`pure-iommu`) states what this driver and `smmu-v3`
+`subsys/iommu` (`halos-iommu`) states what this driver and `smmu-v3`
 share; this crate implements it in `subsys.rs`:
 
 | Contract | Here |
@@ -152,13 +152,13 @@ the page pool and the DMAR table stay this driver's.
 | Whole stack | T2+ | `intel_iommu_wasm_demo` under `wasmtime`; QEMU q35 `intel_iommu_translate_nvme` |
 
 Counts: 13 unit tests, 19 scenario, 7 property, 5 audit and 1 `Send`
-test, 1 doctest (the `pure-iommu` cross-driver tests also run this driver
+test, 1 doctest (the `halos-iommu` cross-driver tests also run this driver
 through the shared traits, with register, `Queued` and sync queued
 invalidation); 14 Kani harnesses (`scripts/kani.sh -p intel-iommu`, all successful, the slowest 16 s).
 
 ### The model
 
-`pure-intel-iommu-model` is a VT-d unit with QEMU's register offsets and
+`halos-intel-iommu-model` is a VT-d unit with QEMU's register offsets and
 capability defaults (`aw-bits=48`, `FRO` 0x22, `IRO` 0xf, one fault
 record; `ModelConfig::caching_mode()` for `caching-mode=on`). Tests make
 DMA on a device's behalf through it (`dma_read`, `dma_write`,
@@ -174,7 +174,7 @@ type with `IQE`, delay the queue, or vanish.
 `size_of_val` in a debug build over `NopHal`/`PresetMmio`/`HostDma`
 (`tests/send.rs`): `handoff` 736 B, `set_root_table` 512 B, `enable_queue`
 528 B, `enable_translation` 472 B, `invalidate` 576 B, `invalidate_queued`
-552 B, `InvQueue::invalidate` 384 B, `disable_queue` 472 B; through `pure-iommu`:
+552 B, `InvQueue::invalidate` 384 B, `disable_queue` 472 B; through `halos-iommu`:
 `Attach::attach_device` 480 B, `Queued`'s `invalidate` 584 B.
 
 ## Performance

@@ -1,5 +1,5 @@
 [package]
-name = "pure-chre"
+name = "halos-chre"
 description = "Android Context Hub Runtime packet client"
 version.workspace = true
 edition.workspace = true

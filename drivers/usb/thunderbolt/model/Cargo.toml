@@ -1,6 +1,6 @@
 [package]
-name = "pure-thunderbolt-model"
-description = "Software USB4 host interface (NHI rings, control channel) and router topology implementing pure_sim::Device, for testing pure-thunderbolt"
+name = "halos-thunderbolt-model"
+description = "Software USB4 host interface (NHI rings, control channel) and router topology implementing sim::Device, for testing halos-thunderbolt"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "thunderbolt_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-thunderbolt"
+model-of = "halos-thunderbolt"
 
 [dependencies]
 hw.workspace = true

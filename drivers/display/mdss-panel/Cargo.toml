@@ -1,5 +1,5 @@
 [package]
-name = "pure-mdss-panel"
+name = "halos-mdss-panel"
 description = "Qualcomm MDSS DSI panel command sets, CABC and status reads"
 version.workspace = true
 edition.workspace = true

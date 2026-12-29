@@ -1,6 +1,6 @@
 [package]
-name = "pure-sn-nci-model"
-description = "Device model for pure-sn-nci"
+name = "halos-sn-nci-model"
+description = "Device model for halos-sn-nci"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "sn_nci_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-sn-nci"
+model-of = "halos-sn-nci"
 
 [dependencies]
 hw.workspace = true

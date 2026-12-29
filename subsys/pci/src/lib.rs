@@ -1,4 +1,4 @@
-//! # pure-pci
+//! # halos-pci
 //!
 //! A pure, verified, `no_std` PCI / PCI Express core: the hardware
 //! knowledge of Linux `drivers/pci` (`probe.c`, `setup-bus.c`,

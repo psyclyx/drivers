@@ -1,4 +1,4 @@
-# pure-ahci
+# halos-ahci
 
 A pure, verified, `no_std` AHCI (SATA host controller) driver. It is the
 hardware knowledge of Linux `drivers/ata/ahci.c`, `libahci.c` and the libata
@@ -76,7 +76,7 @@ src/ctrl.rs       Controller, Config, Timeouts, Retries, Debounce(Timing), IrqHa
 src/quirks.rs     Quirks / DevQuirks (hw::flags!), ahci_pci_tbl (pci_row, board_for), boards, CAP_MASKS,
                   __ata_dev_quirks, glob_match
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario tests against pure-ahci-model through pure-sim
+tests/            scenario tests against halos-ahci-model through halos-sim
 benches/          criterion data-path benchmark against hw::NopHal + ArrayMmio
 ```
 
@@ -148,7 +148,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `io` (data path) | T2 | DMA LBA28/LBA48/FUA round trips, PIO IDENTIFY via the data path, all 32 NCQ tags with reverse-order completion in one SDB FIS, FLUSH, TRIM zeroing, multi-segment PRDT + `PRDBC`, interrupt latching (`PxIS` → `IS`, `take_irq` acknowledging both, frozen ports), 4 KiB-sector and LBA28-only disks, SMART; plus `prop_io`: random NCQ/DMA write/read/TRIM/FLUSH sequences vs a shadow disk |
 | whole stack | T2+ | runs under `wasmtime` (`ahci_wasm_demo`) and against QEMU's `ich9-ahci` + `ide-hd` on bare-metal aarch64 (`boot-qemu`, `ahci_ncq_roundtrip`) |
 
-* Kani: `scripts/kani.sh -p pure-ahci` → 20 harnesses, 20 verified, 0 failures.
+* Kani: `scripts/kani.sh -p halos-ahci` → 20 harnesses, 20 verified, 0 failures.
 * Tests: 109 (54 unit, 17 + 12 + 12 scenario, 7 chipset, 3 audit, 1 property scenario, 3 model).
 * Audit (`tests/audit.rs`): `probe::audit::{fences, sync}` over HBA
   handoff and reset, port init, link reset, IDENTIFY, configure, and a DMA
@@ -179,7 +179,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 
 Numbers predate cohesion pass 4 (not re-run; the data path did not change).
 
-`cargo bench -p pure-ahci --bench datapath`, `NopHal` with `ArrayMmio` and
+`cargo bench -p halos-ahci --bench datapath`, `NopHal` with `ArrayMmio` and
 `Vec` DMA, release profile, x86_64 (one core, no device):
 
 | Benchmark | Time | Meaning |

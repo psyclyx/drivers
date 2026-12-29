@@ -1,4 +1,4 @@
-//! The PL031 RTC through `pure-pl031` (QEMU virt `pl031@9010000`, which
+//! The PL031 RTC through `halos-pl031` (QEMU virt `pl031@9010000`, which
 //! starts the counter at the host's time).
 //!
 //! * `pl031_rtc`: identify the cell by its PrimeCell id, enable it (`pl031_probe`),
@@ -8,10 +8,11 @@
 //!   interrupt handle clears it.
 
 use core::time::Duration;
+use halos::pure::drivers::{hw, pl031};
 
-use hw::hal::block_on;
-use hw::{Bound, wait};
-use pl031::{AmbaId, Config, Controller, RtcTime};
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::{Bound, wait};
+use halos::pure::drivers::pl031::{AmbaId, Config, Controller, RtcTime};
 
 use crate::ctx::Ctx;
 use crate::mmio::map;

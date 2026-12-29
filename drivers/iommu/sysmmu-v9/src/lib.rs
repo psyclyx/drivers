@@ -1,4 +1,4 @@
-//! # pure-sysmmu-v9
+//! # halos-sysmmu-v9
 //!
 //! Samsung SysMMU v9 and PCIe SysMMU.
 //!

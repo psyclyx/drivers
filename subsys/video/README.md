@@ -1,4 +1,4 @@
-# pure-video
+# halos-video
 
 Device-independent video session types and ownership of bounded DMA
 frame queues. Stateful decoders may need a picture long after display

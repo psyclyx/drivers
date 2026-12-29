@@ -1,4 +1,4 @@
-# pure-regulator
+# halos-regulator
 
 Use [`Settle`](src/lib.rs) across voltage and enable operations. Arm
 it with the required wait before the write. Finish after receiving a

@@ -1,9 +1,9 @@
-//! # pure-smartpqi-model
+//! # halos-smartpqi-model
 //!
 //! A software SmartPQI controller implementing [`sim::Device`], written
 //! from the firmware's side of the protocol in Linux `smartpqi.h`,
 //! `smartpqi_sis.c` and the PQI register layout, for exercising
-//! `pure-smartpqi`:
+//! `halos-smartpqi`:
 //!
 //! * SIS mode: the firmware status (`KERNEL_UP` after a configurable
 //!   boot, `KERNEL_PANIC` on injection), the mailboxes and the command

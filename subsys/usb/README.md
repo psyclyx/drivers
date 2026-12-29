@@ -1,12 +1,12 @@
-# pure-usb
+# halos-usb
 
 A pure, verified, `no_std` reimplementation of the Linux USB core
 (`drivers/usb/core`) and of the class drivers a machine needs to boot from
-and type on a USB device, over [`pure-hw`](../../base/hw). No allocation, no
+and type on a USB device, over [`halos-hw`](../../base/hw). No allocation, no
 `unsafe`, no locks, no atomics. The core sits on a `HostController` trait
-(Linux's `struct hc_driver` plus URBs); `pure-xhci`'s `hcd::XhciHost` (feature
-`usb` of [`pure-xhci`](../../drivers/usb/xhci)) implements it over xHCI.
-Features: `storage` (Bulk-Only class, pulls in `pure-scsi`) and `hid` (boot
+(Linux's `struct hc_driver` plus URBs); `halos-xhci`'s `hcd::XhciHost` (feature
+`usb` of [`halos-xhci`](../../drivers/usb/xhci)) implements it over xHCI.
+Features: `storage` (Bulk-Only class, pulls in `halos-scsi`) and `hid` (boot
 HID class), both default; class crates use `default-features = false`.
 
 ## Scope
@@ -20,10 +20,10 @@ HID class), both default; class crates use `default-features = false`.
 | Enumeration (`enumerate.rs`) | `hub_port_connect` (debounce, `PORT_INIT_TRIES` with the power cycle halfway, bus-powered hub check) and `hub_port_init` (both schemes with `use_both_schemes`, `get_bMaxPacketSize0`, ep0 fix-up, speed-change checks, SET_ISOCH_DELAY, BOS, LPM parameters and SET_SEL), descriptor reads with Linux's retries, `usb_choose_configuration`, `usb_new_device` → `configure`, SET_CONFIGURATION, SET_INTERFACE (with `NO_SET_INTF`), CLEAR_HALT, strings with the language table, disconnect. |
 | LPM (`lpm.rs`) | `usb_device_supports_lpm`, the MEL/PEL/SEL arithmetic of `usb_set_lpm_parameters`, the SET_SEL payload, USB 2 hardware LPM policy. |
 | HID boot (`class/hid.rs`) | `usb_kbd_probe`/`usb_mouse_probe` matching, start (SET_PROTOCOL boot, SET_IDLE 0), the report transfer, `usb_kbd_irq`'s key diff and status handling, LEDs via SET_REPORT, mouse reports. |
-| Mass storage (`class/storage.rs`) | `usb_stor_Bulk_transport` (CBW, data stage, CSW with the zero-length and stall retries, tag/status/learnt-signature checks, the INQUIRY/READ CAPACITY residue heuristic, babble), `interpret_urb_result` (stall → CLEAR_HALT), `usb_stor_Bulk_max_lun`, `usb_stor_Bulk_reset` run automatically on a transport error; the transport-relevant `US_FL_*` flags. SCSI commands are built and decoded with [`pure-scsi`](../../spec/scsi) (`scsi`, a direct dependency): `BulkOnly::execute` takes a `scsi::Command` and derives the data stage's direction and length from it; the residue heuristic keys on `scsi::opcode`. |
+| Mass storage (`class/storage.rs`) | `usb_stor_Bulk_transport` (CBW, data stage, CSW with the zero-length and stall retries, tag/status/learnt-signature checks, the INQUIRY/READ CAPACITY residue heuristic, babble), `interpret_urb_result` (stall → CLEAR_HALT), `usb_stor_Bulk_max_lun`, `usb_stor_Bulk_reset` run automatically on a transport error; the transport-relevant `US_FL_*` flags. SCSI commands are built and decoded with [`halos-scsi`](../../spec/scsi) (`scsi`, a direct dependency): `BulkOnly::execute` takes a `scsi::Command` and derives the data stage's direction and length from it; the residue heuristic keys on `scsi::opcode`. |
 | Port machine (`port.rs`) | `hub_port_connect` as a synchronous state machine: `hub_port_debounce` (`Debounce`, timed on the caller's clock, so the 2 s window is a deadline the caller holds) and the `PORT_INIT_TRIES` attempts with the power cycle halfway (`PortMachine`, `Action`); `enumerate::port_connect` is the async wrapper. |
 | Host contract (`host.rs`) | `HostController` with the narrowest bounds (`H: Sleep + Barrier + Diag` for control, `B: Barrier` for the data path), `impl HostController for &mut HC`, lossless completion queues (`poll -> Polled`, `Backpressure` instead of dropping), `cancel_transfer` (one URB), `TransferFlags::ZERO_PACKET`, and the halt-on-error rule (documented on the trait: a Stall/TransactionError/Babble halts a bulk or interrupt endpoint until its owner clears it). |
-| Host extensions (`host.rs`) | Additive `HostController` methods with `Unsupported` defaults: `alloc_streams`/`free_streams`/`submit_stream` (`usb_alloc_streams`, `urb->stream_id`) and `submit_isoch` (one `iso_frame_desc` per call, `IsochStart::Asap` or a frame) + `frame_number`. Implemented by `XhciHost` and by `pure-usb-model`'s host. The class drivers that use them are separate crates: [`pure-usb-uas`](../../drivers/storage/usb-uas), [`pure-usb-audio`](../../drivers/sound/usb-audio); [`pure-usb-ncm`](../../drivers/net/usb-ncm) uses bulk and interrupt only. |
+| Host extensions (`host.rs`) | Additive `HostController` methods with `Unsupported` defaults: `alloc_streams`/`free_streams`/`submit_stream` (`usb_alloc_streams`, `urb->stream_id`) and `submit_isoch` (one `iso_frame_desc` per call, `IsochStart::Asap` or a frame) + `frame_number`. Implemented by `XhciHost` and by `halos-usb-model`'s host. The class drivers that use them are separate crates: [`halos-usb-uas`](../../drivers/storage/usb-uas), [`halos-usb-audio`](../../drivers/sound/usb-audio); [`halos-usb-ncm`](../../drivers/net/usb-ncm) uses bulk and interrupt only. |
 
 Linux files covered: `drivers/usb/core/{hub.c,hub.h,message.c,config.c,quirks.c,generic.c}`,
 `include/uapi/linux/usb/{ch9.h,ch11.h}`, `include/linux/usb/quirks.h`,
@@ -58,7 +58,7 @@ src/class/        hid.rs (BootInterface, Keyboard), storage.rs (BulkOnly)
 src/port.rs       PortMachine, Debounce (sync hub_port_connect)
 src/ctrl.rs       Config { timeouts: Timeouts::LINUX, retries, policy }
 src/proofs.rs     Kani harnesses
-tests/            enumerate, hid, storage, properties, host, send (pure-usb-model; the xHCI host's tests live in pure-xhci)
+tests/            enumerate, hid, storage, properties, host, send (halos-usb-model; the xHCI host's tests live in halos-xhci)
 benches/          criterion data path against hw::NopHal + HostDma
 ```
 
@@ -72,7 +72,7 @@ or a `Keyboard` with its report buffer. Control-path functions are
 (Linux's `hub_event` workqueue); `lib.rs` shows it, and
 `tests/common/mod.rs` and the wasm demo implement it in 60 lines.
 
-`pure-usb` has no PCI identity, so there is no `Config::for_pci`; the
+`halos-usb` has no PCI identity, so there is no `Config::for_pci`; the
 host controller below it has one. `Config::LINUX` is used as is; tests
 shorten only the 6 s storage reset settle.
 
@@ -105,21 +105,21 @@ the caller can retry. `host::control_fits` validates the `wLength` DMA
 extent, and descriptor reads reject undersized scratch storage before
 publishing a request.
 
-The default build depends on `pure-hw` and `pure-scsi` (pure codecs with no
-dependency beyond `pure-hw`, shared with `pure-virtio` and `pure-ufs`), for
+The default build depends on `halos-hw` and `halos-scsi` (pure codecs with no
+dependency beyond `halos-hw`, shared with `halos-virtio` and `halos-ufs`), for
 the mass-storage class's SCSI commands (feature `storage`). With
-`--no-default-features` it depends on `pure-hw` alone.
+`--no-default-features` it depends on `halos-hw` alone.
 
 ## Verification
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and proved there: `hid_descriptor_fixup`, `keyboard_diff_transitions`, `mouse_report_total` moved to `spec/hid/src/proofs.rs` in Phase 5 of cohesion pass 4); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `bulk_endpoint`, `device_descriptor_prefix`, `hub_descriptor_total`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip` |
+| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `halos-hid`'s, re-exported, and proved there: `hid_descriptor_fixup`, `keyboard_diff_transitions`, `mouse_report_total` moved to `spec/hid/src/proofs.rs` in Phase 5 of cohesion pass 4); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `bulk_endpoint`, `device_descriptor_prefix`, `hub_descriptor_total`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip` |
 | `config` | T0 T1 T2 T3 | unit tests for each Linux fix-up; proptest: random blobs never panic and every kept interval/max-packet is legal; Kani: `interval_fixup_in_range`, `fls_matches_definition`, `maxpacket_limits_sane`; every scenario parses real blobs |
 | `quirks` | T0 T1 | table count and order against `quirks.c` (146 rows, its 4 out-of-order rows kept), spot checks, bit numbers |
 | `lpm` | T0 T1 T3 | arithmetic against hand-computed `hub.c` values; proptest monotonicity; Kani: `set_sel_payload_bounds` |
 | `host::Topology`, `host::IsochRing`, `ctrl::EnumPolicy` | T0 T1 T3 | `route_string_nibbles`, `external_hub_route_is_bounded`, `external_ring_target_and_extent`, `scheme_choice` |
-| `hub`, `enumerate` | T0 T2 | 14 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; the port machine: proptest of `Debounce` against Linux's step-counted loop, proptest of the attempt/power-cycle schedule, a scenario driving it by hand while another device's transfers run (`tests/host.rs`), Kani `port_machine_attempts_bounded`, `debounce_poll_within_deadline` |
+| `hub`, `enumerate` | T0 T2 | 14 scenarios against `halos-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; the port machine: proptest of `Debounce` against Linux's step-counted loop, proptest of the attempt/power-cycle schedule, a scenario driving it by hand while another device's transfers run (`tests/host.rs`), Kani `port_machine_attempts_bounded`, `debounce_poll_within_deadline` |
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
 | `host` contract, `DescriptorHeaders`, `common_endpoints`, `Configuration::raw` | T0 T1 T2 T3 | model scenarios: a full completion queue is `Backpressure` and nothing is lost, one transfer cancelled while the others complete, a borrowed host, raw configuration bytes walked for the HID descriptor, `Hub::irq` as `HubIrq`; proptests of `DescriptorHeaders` against `DescriptorIter` and against `cdc_parse_cdc_header`'s loop; Kani `descriptor_headers_in_range`; `Send` of the main control futures (`tests/send.rs`) |
@@ -127,10 +127,10 @@ the mass-storage class's SCSI commands (feature `storage`). With
 
 45 unit tests and 50 integration tests (14 enumerate, 2 offload, 4 hid, 11
 storage, 3 properties, 7 ownership, 6 host, 1 send, 1 audit, 1 removal sweep) pass
-under `cargo nextest run -p pure-usb -p pure-usb-model`. (84 before Phase 4
-of cohesion pass 4: the boot-report tests went to `pure-hid` with the code,
+under `cargo nextest run -p halos-usb -p halos-usb-model`. (84 before Phase 4
+of cohesion pass 4: the boot-report tests went to `halos-hid` with the code,
 `transfer_kind_agrees_with_during` and the audit and sweep came. Before the
-pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
+pass: 72, plus the 6 xHCI scenarios that now live in `halos-xhci`'s
 `tests/hcd.rs`.)
 
 ### Cohesion pass 4, Phase 4: audit and surprise-removal findings
@@ -146,7 +146,7 @@ pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
   said. Linux's `usb_start_wait_urb` maps only the kill's `-ENOENT` to
   `-ETIMEDOUT`; a URB given back because the host died (`-ESHUTDOWN`)
   or the device left reports that. It now returns the cancel's
-  `ControllerGone`/`Disconnected` (found by `pure-xhci`'s removal sweep,
+  `ControllerGone`/`Disconnected` (found by `halos-xhci`'s removal sweep,
   which is its regression test: the model host here completes transfers
   `ControllerGone` itself).
 * `TransferError::kind()` classifies a status the way
@@ -155,10 +155,10 @@ pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
   `set_configuration`, `set_interface` and the class `probe`s are generic
   over `R` (`configure::<_, _, _, I, E, R>`; a binding of type
   `Configuration<I, E, R>` infers it).
-* The HID boot code is `pure-hid`'s (`wire::hid` keeps the USB setup
+* The HID boot code is `halos-hid`'s (`wire::hid` keeps the USB setup
   packets and `find_in_extra`); feature `hid` brings it in.
-* `pure-usb-model`: the Bulk-Only disk (and the UAS disk) answer every
-  CDB through `pure-scsi-model` (no power-on unit attention, as before);
+* `halos-usb-model`: the Bulk-Only disk (and the UAS disk) answer every
+  CDB through `halos-scsi-model` (no power-on unit attention, as before);
   `ModelHost::vanish_after`/`ops` and `usb_model::sweep` for removal
   sweeps; a fence and a doorbell write per transfer handed over; host
   operations refuse with `ControllerGone` once gone (address, configure,
@@ -172,7 +172,7 @@ pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
 * The model host's doorbell carries the transfer's range (address in the
   low 32 bits, length in the high 32 bits of one 64-bit write) and
   `usb_model::published` decodes it, so a class driver's audit can apply
-  the DMA API's per-buffer read rule (`pure-btusb` does).
+  the DMA API's per-buffer read rule (`halos-btusb` does).
 * Every control-plane host operation of the model is in `UsbModel::log`
   (`ep0-max-packet`, `update-hub`, `reset-device` were missing; names are
   hyphenated: `reset-endpoint`, `cancel-transfer`).
@@ -191,14 +191,14 @@ for `wasm32-wasip1` and run under wasmtime
 and a disk behind it, INQUIRY, READ(10), one key).
 
 Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
-pure-usb --lib` is clean (42 tests).
+halos-usb --lib` is clean (42 tests).
 
-`scripts/kani.sh -p pure-usb` covers 23 harnesses in `src/proofs.rs`,
+`scripts/kani.sh -p halos-usb` covers 23 harnesses in `src/proofs.rs`,
 including `control_data_stage_within_segment` and
 `transaction_translator_inherited`.
-The related HID proofs live in `pure-hid`.
+The related HID proofs live in `halos-hid`.
 
-The model (`pure-usb-model`) is an HCD-level model: it implements
+The model (`halos-usb-model`) is an HCD-level model: it implements
 `HostController` itself (root ports with power, reset timing, enable,
 over-current and change bits; slots bound to route strings through
 external single-TT, multi-TT and SuperSpeed hubs; host-side endpoint halt after a stall; NAKing interrupt
@@ -212,7 +212,7 @@ module. Faults: `ModelHost::inject(Fault)`, per-device `DeviceFaults`,
 
 QEMU (`scripts/qemu-run.sh`, scenario `usb_storage_and_keyboard` in
 `harness/scenarios/src/usb.rs`, feature `usb`): on bare-metal
-aarch64 against `qemu-xhci`, using only `pure-xhci` + `pure-usb`, the root
+aarch64 against `qemu-xhci`, using only `halos-xhci` + `halos-usb`, the root
 hub is activated, a SuperSpeed `usb-storage` (port 1) and a high-speed
 `usb-kbd` (port 6) are enumerated and configured, the disk answers
 GET_MAX_LUN, INQUIRY ('QEMU' 'QEMU HARDDISK' '2.5+'), READ CAPACITY
@@ -223,31 +223,31 @@ report transfer that is then cancelled. PASS in about 0.5 s.
 Streams and isochronous transfers over `XhciHost` run against QEMU in
 `harness/scenarios/src/usb_classes.rs` (feature `usb-classes`):
 `usb_uas_streams` on a second `qemu-xhci` with `usb-uas` + `scsi-hd`
-(`pure-usb-uas` allocates 4 streams on each of the status, data-in and
+(`halos-usb-uas` allocates 4 streams on each of the status, data-in and
 data-out pipes from 16 spare rings; INQUIRY, READ CAPACITY, WRITE(10), then
 two READ(10)s in flight on streams 1 and 2; streams freed at unbind; about
 0.3 s), and `usb_audio_playback` with `usb-audio` on the first controller
-(`pure-usb-audio` opens 48 kHz stereo S16 and plays 60 one-packet
+(`halos-usb-audio` opens 48 kHz stereo S16 and plays 60 one-packet
 isochronous TDs in 60 ms with no errors; about 0.8 s). The UAS controller
 has one slot of 20 rings because an `XhciHost` is held by value (about
 38 KiB at that size) on a 256 KiB bare-metal stack.
 
 ## Performance
 
-`cargo bench -p pure-usb --bench datapath`, release profile (LTO fat,
+`cargo bench -p halos-usb --bench datapath`, release profile (LTO fat,
 codegen-units 1), against `hw::NopHal` with `HostDma` memory, per
 operation. Measured before cohesion pass 4 and not re-run since:
 
 | Bench | Time | What |
 |-------|------|------|
 | `kbd_report` | 22 ns | boot keyboard report from DMA memory to key events (`sync_for_cpu`, decode, `usb_kbd_irq` diff) |
-| `bot_cbw` | 20 ns | a `scsi::Command` READ(10) (opaque to the optimiser) wrapped in a CBW, written into the iobuf and handed to the device (12.8 ns before the switch to `pure-scsi`, when the bench passed a raw 10-byte CDB slice; the difference is the opaque 24-byte `Command` and its runtime CDB length) |
+| `bot_cbw` | 20 ns | a `scsi::Command` READ(10) (opaque to the optimiser) wrapped in a CBW, written into the iobuf and handed to the device (12.8 ns before the switch to `halos-scsi`, when the bench passed a raw 10-byte CDB slice; the difference is the opaque 24-byte `Command` and its runtime CDB length) |
 | `bot_csw` | 5.6 ns | CSW read back and judged (tag, signature, residue rules) |
 | `hub_status` | 1.4 ns | GET_STATUS(port) reply decode |
 | `config_parse_storage` | 173 ns | control path: a 32-byte mass-storage configuration |
 | `config_parse_composite` | 287 ns | control path: keyboard + mouse + storage with an altsetting |
 
-The per-transfer cost of the host underneath is `pure-xhci`'s (see its
+The per-transfer cost of the host underneath is `halos-xhci`'s (see its
 README). Numbers from one run on the development machine; they move a
 few percent run to run.
 
@@ -286,5 +286,5 @@ halted endpoint (Stall): enumerate::clear_halt(..); (TransactionError/Babble): h
 * Hub port handling: only `hub_port_connect` (debounce and attempts) is
   a sync machine; `hub_port_reset`'s wait loop and `port_init` stay
   `async` (they are one device's sequence of requests).
-* The xHCI host's gaps are in `pure-xhci`'s README.
+* The xHCI host's gaps are in `halos-xhci`'s README.
 * No T4 (trace equivalence with Linux) yet.

@@ -1,6 +1,6 @@
 [package]
-name = "pure-ixgbe-model"
-description = "Software Intel 82599/X540/X550 model implementing pure_sim::Device, for testing pure-ixgbe"
+name = "halos-ixgbe-model"
+description = "Software Intel 82599/X540/X550 model implementing sim::Device, for testing halos-ixgbe"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ixgbe_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ixgbe"
+model-of = "halos-ixgbe"
 
 [dependencies]
 hw.workspace = true

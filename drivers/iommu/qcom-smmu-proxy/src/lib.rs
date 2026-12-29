@@ -1,4 +1,4 @@
-//! # pure-qcom-smmu-proxy
+//! # halos-qcom-smmu-proxy
 //!
 //! Asks a trusted virtual machine to map lent memory for a device.
 //!

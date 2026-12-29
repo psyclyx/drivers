@@ -1,4 +1,4 @@
-# pure-qcom-gdsc
+# halos-qcom-gdsc
 
 ## Scope
 
@@ -112,7 +112,7 @@ removal sweep. The graphics model keeps its own offsets and records a
 missing or short reset, a clamp or reset on a running core, a missing ACD
 hold, CX switched under GX or back on too soon and a missing parent
 supply. Its tests recover 44 transitions dropped at each wait and sweep 90
-removal points. `pure-qcom-cc` tests both switches with the clocks.
+removal points. `halos-qcom-cc` tests both switches with the clocks.
 
 The canoe rows were compared with the compiled vendor tables: offsets, vote
 words, wait counts, flags, supplies and parents of all 23 were identical. The

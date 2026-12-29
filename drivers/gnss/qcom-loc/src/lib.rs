@@ -1,4 +1,4 @@
-//! # pure-qcom-loc
+//! # halos-qcom-loc
 //!
 //! Qualcomm location service v2 over one connected QMI endpoint.
 //!

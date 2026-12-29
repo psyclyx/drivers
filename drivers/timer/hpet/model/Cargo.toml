@@ -1,6 +1,6 @@
 [package]
-name = "pure-hpet-model"
-description = "Software IA-PC HPET block (main counter under virtual time, comparators, legacy and FSB routing, fault injection) implementing pure_sim::Device, for testing pure-hpet"
+name = "halos-hpet-model"
+description = "Software IA-PC HPET block (main counter under virtual time, comparators, legacy and FSB routing, fault injection) implementing sim::Device, for testing halos-hpet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "hpet_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-hpet"
+model-of = "halos-hpet"
 
 [dependencies]
 hw.workspace = true

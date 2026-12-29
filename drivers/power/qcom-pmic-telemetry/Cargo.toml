@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pmic-telemetry"
+name = "halos-qcom-pmic-telemetry"
 description = "Qualcomm PMIC rail power, panel current, battery temperature and overcurrent records"
 version.workspace = true
 edition.workspace = true

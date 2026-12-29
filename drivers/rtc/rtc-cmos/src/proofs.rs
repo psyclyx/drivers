@@ -1,8 +1,8 @@
 //! Kani bounded proofs for the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-rtc-cmos`. Where the proptests sample, these
-//! exhaust. The calendar and BCD proofs live with the code in `pure-rtc`
+//! `scripts/kani.sh -p halos-rtc-cmos`. Where the proptests sample, these
+//! exhaust. The calendar and BCD proofs live with the code in `halos-rtc`
 //! (`spec/rtc/src/proofs.rs`).
 
 #![allow(dead_code)]

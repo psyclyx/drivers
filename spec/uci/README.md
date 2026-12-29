@@ -1,6 +1,6 @@
 # UWB Controller Interface
 
-`pure-uci` is a no_std, allocation-free codec. It follows the
+`halos-uci` is a no_std, allocation-free codec. It follows the
 [AOSP wire definitions](https://android.googlesource.com/platform/external/uwb/+/ac502199f0ae0960baed4e43363bdfcee7e49c9b/src/rust/uwb_uci_packets/uci_packets.pdl)
 and [variable DL-TDoA layout](https://android.googlesource.com/platform/external/uwb/+/ac502199f0ae0960baed4e43363bdfcee7e49c9b/src/rust/uwb_uci_packets/src/lib.rs).
 It uses four-byte HAL headers on the wire. Linux `qm35s/hsspi_uci.c`

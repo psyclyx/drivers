@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-hv-haptics-model"
-description = "Device model for pure-qcom-hv-haptics"
+name = "halos-qcom-hv-haptics-model"
+description = "Device model for halos-qcom-hv-haptics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_hv_haptics_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-hv-haptics"
+model-of = "halos-qcom-hv-haptics"
 
 [dependencies]
 hw.workspace = true

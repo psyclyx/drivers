@@ -1,4 +1,4 @@
-//! Shared harness: a simulated bus (`pure-usb-model`) with one UAS disk,
+//! Shared harness: a simulated bus (`halos-usb-model`) with one UAS disk,
 //! the root-hub event loop a kernel would run, and the binding step.
 
 #![allow(dead_code, unreachable_pub, clippy::missing_panics_doc)]

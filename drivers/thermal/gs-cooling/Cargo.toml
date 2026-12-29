@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-cooling"
+name = "halos-gs-cooling"
 description = "Exynos CPU power, cluster and ISP cooling devices"
 version.workspace = true
 edition.workspace = true

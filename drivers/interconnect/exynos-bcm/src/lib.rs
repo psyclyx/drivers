@@ -1,4 +1,4 @@
-//! # pure-exynos-bcm
+//! # halos-exynos-bcm
 //!
 //! Exynos firmware bus cycle monitor and PPMU counters.
 //!

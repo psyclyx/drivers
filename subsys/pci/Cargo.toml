@@ -1,5 +1,5 @@
 [package]
-name = "pure-pci"
+name = "halos-pci"
 description = "Pure, verified, no_std PCI core: configuration header and BAR sizing, bus enumeration, resource assignment, capability walks, PCI Express, MSI/MSI-X, power management, AER, native hotplug, ASPM/L1SS, DPC, PTM/ACS/ARI, SR-IOV and the quirk table shape; the hardware knowledge of Linux drivers/pci without the kernel"
 version.workspace = true
 edition.workspace = true

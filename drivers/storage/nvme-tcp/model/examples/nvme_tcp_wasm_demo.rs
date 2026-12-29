@@ -1,9 +1,9 @@
 //! The whole NVMe/TCP stack with no operating system and no network
-//! underneath: `pure-nvme-tcp` talking to the target model over in-memory
-//! streams through `pure-sim`, built for `wasm32-wasip1` and run under
+//! underneath: `halos-nvme-tcp` talking to the target model over in-memory
+//! streams through `halos-sim`, built for `wasm32-wasip1` and run under
 //! wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-nvme-tcp-model --example nvme_tcp_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-nvme-tcp-model --example nvme_tcp_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/nvme_tcp_wasm_demo.wasm
 
 use nvme_spec::fabrics::Nqn;

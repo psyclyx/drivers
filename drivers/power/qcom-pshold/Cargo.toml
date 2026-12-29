@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pshold"
+name = "halos-qcom-pshold"
 description = "Qualcomm PS_HOLD and IMEM with SPMI PON system reset"
 version.workspace = true
 edition.workspace = true

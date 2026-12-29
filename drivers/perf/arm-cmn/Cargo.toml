@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-cmn"
+name = "halos-arm-cmn"
 description = "Arm CI-700 coherent mesh performance counters"
 version.workspace = true
 edition.workspace = true

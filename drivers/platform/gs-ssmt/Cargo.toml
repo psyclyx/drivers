@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-ssmt"
+name = "halos-gs-ssmt"
 description = "Tensor SSMT stream identity and system cache routing"
 version.workspace = true
 edition.workspace = true

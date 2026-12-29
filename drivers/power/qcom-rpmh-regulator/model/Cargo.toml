@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpmh-regulator-model"
-description = "Rail model for pure-qcom-rpmh-regulator"
+name = "halos-qcom-rpmh-regulator-model"
+description = "Rail model for halos-qcom-rpmh-regulator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpmh_regulator_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpmh-regulator"
+model-of = "halos-qcom-rpmh-regulator"
 
 [dependencies]
 hw.workspace = true

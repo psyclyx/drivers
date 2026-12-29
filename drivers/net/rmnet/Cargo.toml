@@ -1,5 +1,5 @@
 [package]
-name = "pure-rmnet"
+name = "halos-rmnet"
 description = "Qualcomm MAP data interfaces, aggregation, flow and power control"
 version.workspace = true
 edition.workspace = true

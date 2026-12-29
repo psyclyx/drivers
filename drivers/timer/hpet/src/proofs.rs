@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-hpet`. Each harness states a property over
+//! `scripts/kani.sh -p halos-hpet`. Each harness states a property over
 //! *all* inputs of the given width.
 //!
 //! `ticks_to_ns`/`ns_to_ticks` and `periodic_delta` have no harness: their

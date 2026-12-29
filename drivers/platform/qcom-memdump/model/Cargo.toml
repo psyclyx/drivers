@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-memdump-model"
-description = "Device model for pure-qcom-memdump"
+name = "halos-qcom-memdump-model"
+description = "Device model for halos-qcom-memdump"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_memdump_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-memdump"
+model-of = "halos-qcom-memdump"
 
 [dependencies]
 hw.workspace = true

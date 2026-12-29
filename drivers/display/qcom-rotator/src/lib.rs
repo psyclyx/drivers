@@ -1,4 +1,4 @@
-//! # pure-qcom-rotator
+//! # halos-qcom-rotator
 //!
 //! Qualcomm MDSS R3 2D rotator, downscaler and writeback engine.
 //! linux: techpack/display/rotator/sde_rotator_r3.c.

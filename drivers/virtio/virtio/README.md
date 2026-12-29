@@ -1,4 +1,4 @@
-# pure-virtio
+# halos-virtio
 
 A pure, verified, `no_std` virtio stack: the PCI transport (modern and
 legacy) and the virtio-mmio transport (versions 1–3), split and packed
@@ -12,15 +12,15 @@ virtio-balloon. It is the hardware knowledge of Linux `drivers/virtio/`,
 arithmetic and event suppression, header formats, every decision) expressed
 as state machines over plain data, with every effect on the world behind a
 trait the caller implements. No allocation, no locks, no atomics, no
-`unsafe`. It depends on `pure-hw` and, for virtio-gpu, `pure-fb` (pixel
+`unsafe`. It depends on `halos-hw` and, for virtio-gpu, `halos-fb` (pixel
 formats, EDID, damage). virtio-scsi carries CDBs as bytes; the
-transport-independent `pure-scsi` crate builds them (the tests and the
+transport-independent `halos-scsi` crate builds them (the tests and the
 QEMU scenario do).
 
 ## Features
 
 Each device class is a cargo feature; all nine are on by default, so
-`pure-virtio = { .. }` is the whole stack:
+`halos-virtio = { .. }` is the whole stack:
 
 | Feature | Adds | Pulls in |
 |---------|------|----------|
@@ -30,9 +30,9 @@ Each device class is a cargo feature; all nine are on by default, so
 | `console` | `console::{ConsoleDevice, control, port}` | |
 | `rng` | `rng` | |
 | `input` | `input::InputDevice` and its queues | |
-| `gpu` | `gpu::{GpuDevice, Fences, CmdBuf, exec, cursor, FORMATS, damage}` | `pure-fb` |
+| `gpu` | `gpu::{GpuDevice, Fences, CmdBuf, exec, cursor, FORMATS, damage}` | `halos-fb` |
 | `balloon` | `balloon::{BalloonDevice, tell_host, stats}` | |
-| `trusty` | `tipc::{Controller, Device, Session}` | `pure-trusty`, `pure-ipc`, `pure-trusty-ipc` |
+| `trusty` | `tipc::{Controller, Device, Session}` | `halos-trusty`, `halos-ipc`, `halos-trusty-ipc` |
 
 Without its feature a class module is absent, `wire` codecs included, and
 so are the error rows naming it (`Fault::Blk`, `Fault::Gpu`, `Fault::Scsi`,
@@ -164,7 +164,7 @@ src/features.rs   Features (hw::flags!), negotiate()
 src/quirks.rs     identify() (the id table), Quirks, DeviceType
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario tests against pure-virtio-model through pure-sim
+tests/            scenario tests against halos-virtio-model through halos-sim
 benches/          criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
 ```
 
@@ -216,7 +216,7 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | `quirks::identify` | T3 | Kani: `vp_modern_probe()`'s id arithmetic for every vendor/device/subsystem (`pci_id_arithmetic`) |
 | `net::wire` header, `net::rx` sizing | T3 | Kani: header and control header round trips (`net_header_roundtrip`); `mergeable_min_buf_len` ≥ `GOOD_PACKET_LEN` and a full ring holds the largest packet, `mergeable_buf_len` within a page and cache-line rounded (`mergeable_sizing_bounds`) |
 | `blk::wire`, `blk::Request::chain` | T3 | Kani: `OutHdr`/`DiscardSegment`/`Status` round trips; chain shape (header first, status last, data on `virtblk_add_req()`'s side) for every request type and 0..3 segments (`blk_request_chain_shape`) |
-| `hw::PciConfig` narrow defaults | T3 | Kani (`pure-hw`): 8/16-bit RMW defaults touch exactly their bytes (`pci_config_narrow_defaults`) |
+| `hw::PciConfig` narrow defaults | T3 | Kani (`halos-hw`): 8/16-bit RMW defaults touch exactly their bytes (`pci_config_narrow_defaults`) |
 | `SplitQueue`, `PackedQueue` | T2 | Scenario tests against the model's device side: wrap many times in order, indirect tables, 3-descriptor chains across the packed wrap boundary, kick suppression under the device's `Notify`/`Poll`/`Batch(n)` policies (kick count equals what the event index demands), interrupt suppression (`disable_callbacks`, `enable_callbacks`, `enable_callbacks_delayed`, `on_interrupt`), `NOTIFICATION_DATA` stores, `ORDER_PLATFORM` fences, reset; unit tests over `HostDma` for every `virtio_ring.c` path |
 | Rings under random interleavings | T1 | proptests: random add/kick/tick/poll/disable/enable sequences on 4..16-slot split and packed rings, with `EVENT_IDX` and `Batch(1..4)` devices and without `EVENT_IDX` (flags only, indirect or not): no chain lost or duplicated, order kept, free count restored |
 | `Controller` bring-up, both transports | T2 | Scenario tests: attach writes nothing, the status write sequence `0,1,3,0xb,0xf`, transport feature policy (refusing `RING_PACKED`, `VERSION_1` required, `ACCESS_PLATFORM_REQUIRED`), `FEATURES_OK` refused, `refine_features`, `virtnet_validate` (MTU < 68, control-queue dependencies), queue setup rules (index, size, enabled, lifecycle), MSI-X vectors and `NO_VECTOR` rejection, ISR vs vectors, config change with generation, `ConfigUnstable` under a storm, queue reset, legacy bring-up with the `vring_init` layout check and a request through `QUEUE_NOTIFY`, gone device, stuck reset within `Timeouts::reset`, `NEEDS_RESET` |
@@ -234,7 +234,7 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | `SplitQueue::state`/`from_parts`, `PackedQueue::state`/`from_parts` | T1 | unit tests: a queue taken apart with chains in flight (`into_buffers` + `state`) and rebuilt completes them; a short buffer is refused |
 | Control futures `Send` | T0 | `tests/futures.rs`: `hw::testing::assert_send` on ten control futures over `NopHal`, `HostDma` and `hw::testing::ZeroMmio` |
 | virtio-mmio transport | T2 | Scenario tests (8): probe reads only, `Config::for_mmio`, bad magic/version/device id/all-ones rejected; version 1 (`GuestPageSize`, `QueueNum`/`QueueAlign`/`QueuePFN`, wrong layout refused, PFN 0 on deactivate) and version 2 (64-bit addresses, `QueueReady`) register order by trace; blk round trips on both, 32-bit accesses only (`mmio_bad_width` 0); vanish; config generation storm; proptest of random I/O over either version |
-| virtio-scsi | T2 | Scenario tests (10, the disk is `pure-scsi-model`'s target): probe defaults and zero fallbacks, `configure` order, INQUIRY, READ CAPACITY (10)/(16), WRITE/READ (10)/(16) round trips, SYNCHRONIZE CACHE, `CHECK CONDITION` with sense for LBA out of range, bad opcode, `DATA PROTECT`, REQUEST SENSE, wrong LUN, bad target, transport failure, oversized CDB, TMF and AN, events held until a buffer is posted, two request queues; proptest of random READ/WRITE against a shadow disk |
+| virtio-scsi | T2 | Scenario tests (10, the disk is `halos-scsi-model`'s target): probe defaults and zero fallbacks, `configure` order, INQUIRY, READ CAPACITY (10)/(16), WRITE/READ (10)/(16) round trips, SYNCHRONIZE CACHE, `CHECK CONDITION` with sense for LBA out of range, bad opcode, `DATA PROTECT`, REQUEST SENSE, wrong LUN, bad target, transport failure, oversized CDB, TMF and AN, events held until a buffer is posted, two request queues; proptest of random READ/WRITE against a shadow disk |
 | virtio-console | T2 | Scenario tests (13): multiport and single-port probe, the full control handshake, host open/close and `RESIZE`, control messages queued without buffers, port input, `write`/`write_sync`, emergency write (and its refusal), dropped-kick timeouts, broken queue, vanish, lying lengths clamped; proptest of in-order port input |
 | virtio-rng | T2 | Scenario tests (10): `read` with exactly one notify, short and lying lengths clamped, dropped kick times out, bad used id breaks the queue, vanish, legacy transport; proptest of the clamp end to end |
 | virtio-input | T2 | Scenario tests (14): keyboard and tablet probe (name, serial, ids incl. fallback, props, bitmaps, `abs_info`, MT slots, negative minima), 200 events in order with re-posting, events waiting for buffers, LED status, bad buffer lengths, lying length, bad id, vanish, `VERSION_1` refused on mmio v1; proptest of event streams |
@@ -244,14 +244,14 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | Surprise removal | T2 | `tests/transports.rs`: `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` over attach, reset, negotiation, `FEATURES_OK`, the class's probe, queue setup, `DRIVER_OK` and a configuration read, for every class on modern PCI and virtio-mmio 1/2 and the transitional classes on legacy PCI, and over blk I/O on all four transports: always `Gone`. Found and fixed: `add_status`, `negotiate`, `features_ok`, `queue_max_size`, `setup_queue`, `notifier` and `read_config` turned all-ones reads into garbage features, `Invalid` errors or `Ok` with all-ones configuration; `MmioInfo::is_gone` only looked at the magic. A request in flight times out (the queue has no register to read); `Controller::gone_or` says why |
 | Whole stack | T2+ | `virtio_wasm_demo` under `wasmtime` (blk write/read, net loopback); `boot-qemu` on aarch64 against QEMU 11: `virtio-blk-pci` (split, and `packed=on` through a packed queue) and `virtio-net-pci` (write/flush/read/compare, ARP for the user-net gateway); over virtio-mmio version 1 (QEMU default; version 2 also passes with `-global virtio-mmio.force-legacy=false`) `virtio-rng-device` (entropy) and `virtio-blk-device` (round trip, `GET_ID`); `virtio-rng-pci`; `virtio-serial-pci` + `virtconsole` (handshake, emergency and port writes reach the chardev); `virtio-scsi-pci` + `scsi-hd` (UNIT ATTENTION cleared, INQUIRY, READ CAPACITY, write/read/compare, out-of-range sense); `virtio-keyboard-pci`/`virtio-tablet-pci` (probe, bitmaps, `ABS_X` range, LED status); `virtio-balloon-pci` (inflate/deflate 4 pages, `actual`, stats); `virtio-gpu-pci` (display info, EDID, resource/backing/scanout/transfer/flush under a fence) |
 
-`scripts/kani.sh -p pure-virtio` runs the 17 harnesses (16 before cohesion pass 4, plus the gpu format table). `miri test -p pure-virtio --lib` runs the
+`scripts/kani.sh -p halos-virtio` runs the 17 harnesses (16 before cohesion pass 4, plus the gpu format table). `miri test -p halos-virtio --lib` runs the
 unit tests and proptests (8 cases each under Miri) clean. The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds in `scripts/check.sh`.
 
 ## Performance
 
-`cargo bench -p pure-virtio` (criterion, `NopHal`,
+`cargo bench -p halos-virtio` (criterion, `NopHal`,
 x86_64, 256-entry rings with `EVENT_IDX`, one operation per iteration,
 release profile; measured before cohesion pass 4 and not re-run since):
 
@@ -288,10 +288,10 @@ of the future):
 | `console::control::send` | 352 |
 | `balloon::tell_host` | 360 |
 
-Counts: 199 tests (197 in `pure-virtio`, 2 in the model; 193 before cohesion pass 4) and 17 Kani
+Counts: 199 tests (197 in `halos-virtio`, 2 in the model; 193 before cohesion pass 4) and 17 Kani
 harnesses; no doctests.
 
-`scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile to
+`scripts/asm-check.sh` asserts the `halos-hw` primitives underneath compile to
 single memory instructions; `benches/datapath.rs::probe_split_add_kick` is the
 `#[inline(never)]` entry a reader can inspect with `cargo asm`.
 

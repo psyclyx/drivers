@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-memlat"
+name = "halos-arm-memlat"
 description = "Arm memory latency monitor and devfreq clock and bandwidth governors"
 version.workspace = true
 edition.workspace = true

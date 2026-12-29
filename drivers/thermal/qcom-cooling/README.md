@@ -1,4 +1,4 @@
-# pure-qcom-cooling
+# halos-qcom-cooling
 
 Thermal requests to the Qualcomm RPM and PMIC level regulators, plus
 the per-CPU isolation state machine. Based on

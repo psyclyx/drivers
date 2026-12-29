@@ -1,5 +1,5 @@
 [package]
-name = "pure-s2mpg14"
+name = "halos-s2mpg14"
 description = "Samsung S2MPG14 and S2MPG15 PMICs"
 version.workspace = true
 edition.workspace = true

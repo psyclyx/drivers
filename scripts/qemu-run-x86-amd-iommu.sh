@@ -66,7 +66,7 @@ truncate -s 64M "$IMG_DIR/nvme.img" "$IMG_DIR/vblk.img"
 qemu=(
   qemu-system-x86_64
   -M q35 -smp 1 -m 512M
-  -device amd-iommu,dma-remap=on,intremap=off   # pure-amd-iommu (IVRS, registers at 0xfed80000); translation stays off outside its scenario
+  -device amd-iommu,dma-remap=on,intremap=off   # halos-amd-iommu (IVRS, registers at 0xfed80000); translation stays off outside its scenario
   -display none -nodefaults -serial stdio -serial null -monitor none
   -no-reboot
   -device isa-debug-exit,iobase=0xf4,iosize=0x4

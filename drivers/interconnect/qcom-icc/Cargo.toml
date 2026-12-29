@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-icc"
+name = "halos-qcom-icc"
 description = "Qualcomm Holi RPM interconnect clocks, bandwidth and QoS"
 version.workspace = true
 edition.workspace = true

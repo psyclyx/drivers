@@ -1,5 +1,5 @@
 [package]
-name = "pure-ramoops"
+name = "halos-ramoops"
 description = "Persistent RAM console, message, trace and crash records"
 version.workspace = true
 edition.workspace = true

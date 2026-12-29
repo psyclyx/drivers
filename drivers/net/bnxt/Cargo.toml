@@ -1,5 +1,5 @@
 [package]
-name = "pure-bnxt"
+name = "halos-bnxt"
 description = "Pure, verified, no_std Broadcom NetXtreme-C/E (bnxt_en) host driver: the HWRM firmware channel, rings, doorbells and data path of Linux drivers/net/ethernet/broadcom/bnxt without the kernel"
 version.workspace = true
 edition.workspace = true

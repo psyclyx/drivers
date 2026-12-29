@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-icnss"
+name = "halos-qcom-icnss"
 description = "Qualcomm integrated WLAN subsystem controller over WLFW and DMS"
 version.workspace = true
 edition.workspace = true

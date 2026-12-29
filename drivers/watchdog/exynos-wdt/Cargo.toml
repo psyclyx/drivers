@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-wdt"
+name = "halos-exynos-wdt"
 description = "Samsung Zuma dual-cluster S3C2410 watchdog with programmable pretimeout"
 version.workspace = true
 edition.workspace = true

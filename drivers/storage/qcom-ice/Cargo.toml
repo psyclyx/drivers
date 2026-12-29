@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ice"
+name = "halos-qcom-ice"
 description = "Qualcomm inline crypto engine, UFSHCI and CQHCI capability discovery and keyslot metadata"
 version.workspace = true
 edition.workspace = true

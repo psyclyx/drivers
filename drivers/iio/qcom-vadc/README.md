@@ -1,4 +1,4 @@
-# pure-qcom-vadc
+# halos-qcom-vadc
 
 ## Scope and layout
 
@@ -104,7 +104,7 @@ phone.
 
 47 tests and twelve Kani harnesses. T1 and T3 exercise acquisition fields,
 range checks, scaling, negative currents, interpolation and inverse
-conversions. T2 uses `pure-qcom-vadc-model` to check local and remote
+conversions. T2 uses `halos-qcom-vadc-model` to check local and remote
 conversions, stalled requests, faults, comparator ownership and cleanup
 after a failed held read. The three fence and sync audits use the SPMI
 arbiter, with removal at 65, 165 and 109 MMIO accesses. Debug x86-64

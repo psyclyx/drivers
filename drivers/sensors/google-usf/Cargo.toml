@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-usf"
+name = "halos-google-usf"
 description = "Google USF sensor client over AoC channels"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-max77779
+# halos-max77779
 
 ## Scope and layout
 
@@ -213,7 +213,7 @@ wireless buck session. Call `secure` and retry the limit after cancellation.
 
 128 tests and 24 Kani harnesses cover address and threshold encoding,
 conversions, image framing, interrupt priority and power limits. Tests
-use the I²C targets in `pure-max77779-model` to exercise POR, NAK, lock
+use the I²C targets in `halos-max77779-model` to exercise POR, NAK, lock
 restoration, deadlines, capture wrap, simultaneous alarms, failure
 during source changes and interruption of firmware transfers. Split-bus
 tests pair the RA9530 with SGPIO and the AT24 with scratchpad storage.

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ipcc"
+name = "halos-qcom-ipcc"
 description = "Qualcomm IPCC mailbox, signals and interrupt domain"
 version.workspace = true
 edition.workspace = true

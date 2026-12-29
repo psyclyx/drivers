@@ -1,5 +1,5 @@
 [package]
-name = "pure-ili7807s"
+name = "halos-ili7807s"
 description = "Ilitek ILI7807S SPI touchscreen with IRAM and P5.x reports"
 version.workspace = true
 edition.workspace = true

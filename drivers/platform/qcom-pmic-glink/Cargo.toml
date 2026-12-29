@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pmic-glink"
+name = "halos-qcom-pmic-glink"
 description = "Qualcomm PMIC GLINK battery manager, fast charge, UCSI, altmode, ADC and log client"
 version.workspace = true
 edition.workspace = true

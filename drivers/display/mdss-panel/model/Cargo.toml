@@ -1,6 +1,6 @@
 [package]
-name = "pure-mdss-panel-model"
-description = "Device model for pure-mdss-panel"
+name = "halos-mdss-panel-model"
+description = "Device model for halos-mdss-panel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "mdss_panel_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-mdss-panel"
+model-of = "halos-mdss-panel"
 
 [dependencies]
 hw.workspace = true

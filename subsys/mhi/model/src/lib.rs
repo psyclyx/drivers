@@ -1,4 +1,4 @@
-//! # pure-mhi-model
+//! # halos-mhi-model
 //!
 //! A software MHI device, written from the device's side of
 //! `drivers/bus/mhi/host`:

@@ -1,7 +1,7 @@
-# pure-i2c-acpm
+# halos-i2c-acpm
 
 Speedy PMIC access over a four-word ACPM firmware service. The endpoint
-implements `ipc::Rpc<4>` and may be borrowed from `pure-gs-acpm`. The
+implements `ipc::Rpc<4>` and may be borrowed from `halos-gs-acpm`. The
 Speedy channel selects a peripheral bus independently of the mailbox
 channel. Each virtual I²C address selects a four-bit bank, including zero.
 

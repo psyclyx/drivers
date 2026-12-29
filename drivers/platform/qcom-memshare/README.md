@@ -1,4 +1,4 @@
-# pure-qcom-memshare
+# halos-qcom-memshare
 
 Qualcomm dynamic heap memory service over QRTR, with exclusive VM
 ownership transfers through SCM. References are the

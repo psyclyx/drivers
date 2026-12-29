@@ -1,11 +1,11 @@
-//! # pure-hda-spec
+//! # halos-hda-spec
 //!
 //! The Intel High Definition Audio codecs every HD Audio host shares,
 //! whatever drives the controller: the 16-byte buffer descriptor list
 //! entry a stream's DMA engine walks and the 16-bit stream format word
 //! written to `SDnFMT` (and sent to a converter with `SET_STREAM_FORMAT`).
-//! The HD Audio controller driver (`pure-hda`) builds PCM BDLs and formats
-//! with them; the Sound Open Firmware host (`pure-sof`) builds its
+//! The HD Audio controller driver (`halos-hda`) builds PCM BDLs and formats
+//! with them; the Sound Open Firmware host (`halos-sof`) builds its
 //! code-loader BDL with the same entry codec; device models decode with
 //! the same code.
 //!
@@ -21,10 +21,10 @@
 //! | [`format`] | the stream format word ([`StreamFormat`]): rate base/multiplier/divisor, bits, channels, as `snd_hdac_stream_format` computes it; Linux's `rate_bits[]` |
 //!
 //! What is **not** here: the controller's registers and the stream
-//! descriptor sequences are `pure-hda-core`'s (`drivers/sound/hda-core`,
+//! descriptor sequences are `halos-hda-core`'s (`drivers/sound/hda-core`,
 //! a family crate: a spec crate holds no device registers); the CORB
 //! verbs, RIRB responses and codec parameter decoders stay in
-//! `pure-hda`'s `wire`, the only crate that talks to codecs.
+//! `halos-hda`'s `wire`, the only crate that talks to codecs.
 //!
 //! ## Who owns what
 //!

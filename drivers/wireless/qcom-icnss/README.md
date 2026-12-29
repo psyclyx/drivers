@@ -1,4 +1,4 @@
-# pure-qcom-icnss (`qcom_icnss`)
+# halos-qcom-icnss (`qcom_icnss`)
 
 Integrated Qualcomm WLAN subsystem control, from an authenticated
 v01 QRTR service record to WLAN mode selection. The implementation

@@ -1,5 +1,5 @@
 [package]
-name = "pure-clock"
+name = "halos-clock"
 description = "Shared clock demand aggregation and provider interface"
 version.workspace = true
 edition.workspace = true

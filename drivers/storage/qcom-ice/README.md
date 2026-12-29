@@ -1,4 +1,4 @@
-# pure-qcom-ice
+# halos-qcom-ice
 
 The Qualcomm inline crypto engine (ICE) is a separate register block
 next to a UFSHCI or CQHCI storage host. This family crate owns its
@@ -104,7 +104,7 @@ checks BIST, capability discovery, interrupt delivery and shutdown.
 ## Limits
 
 The caller coordinates key lifetime with the storage queues.
-[pure-qcom-hwkm](../../security/qcom-hwkm) can provision and evict
+[halos-qcom-hwkm](../../security/qcom-hwkm) can provision and evict
 wrapped keys on hosts with dedicated key-manager banks. Firmware
 implementations use their own secure monitor protocols. ICE
 registers with secure access restrictions are outside this interface.

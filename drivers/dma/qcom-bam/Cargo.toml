@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-bam"
+name = "halos-qcom-bam"
 description = "Qualcomm BAM system DMA pipes, command lists and scatter-gather queues"
 version.workspace = true
 edition.workspace = true

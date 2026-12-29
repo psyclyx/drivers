@@ -79,7 +79,7 @@ fn control_futures_are_send() {
         assert_send(&f);
         println!("write_cd: {} bytes", size_of_val(&f));
     }
-    // The shared contracts (`pure-iommu`).
+    // The shared contracts (`halos-iommu`).
     let mut dom = smmu_v3::Domain::<_, 4>::new(
         mem(4096, 0x6_0000),
         smmu_v3::DomainConfig::s1(&caps, 1).unwrap(),

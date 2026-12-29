@@ -46,7 +46,7 @@ Process hygiene, because several authors share the machine:
 
 ## Deliverables (the shape every crate has)
 
-- `drivers/<class>/<dev>/` (package `pure-<dev>`, `[lib] name = "<dev>"`,
+- `drivers/<class>/<dev>/` (package `halos-<dev>`, `[lib] name = "<dev>"`,
   `[package.metadata.drivers] role = "driver"`), depending only on `hw`,
   `spec` crates, its family and the subsys it plugs into:
   - `lib.rs`: `pub const DEVICE: &str = "<dev>";`, the shared headings
@@ -78,8 +78,8 @@ Process hygiene, because several authors share the machine:
   - `README.md`: Scope, Linux files covered, Layout and ownership,
     Verification tier table with actual counts, control-future sizes,
     benchmark numbers where available, Integrating, Known gaps.
-- `drivers/<class>/<dev>/model/` (`pure-<dev>-model`, role `model`,
-  `model-of = "pure-<dev>"`): a `sim::Device` per the model conventions in
+- `drivers/<class>/<dev>/model/` (`halos-<dev>-model`, role `model`,
+  `model-of = "halos-<dev>"`): a `sim::Device` per the model conventions in
   CLAUDE.md, importing the driver's `regs`, plus
   `examples/<dev>_wasm_demo.rs` that builds for `wasm32-wasip1` and runs
   under `wasmtime`.

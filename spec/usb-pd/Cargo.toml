@@ -1,5 +1,5 @@
 [package]
-name = "pure-usb-pd"
+name = "halos-usb-pd"
 description = "USB Power Delivery 2.0 and 3.0 messages, extended chunks and source contracts"
 version.workspace = true
 edition.workspace = true

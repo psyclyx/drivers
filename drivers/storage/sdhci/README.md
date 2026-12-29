@@ -1,9 +1,9 @@
-# pure-sdhci
+# halos-sdhci
 
 SD Host Controller (SDHCI), SD memory card and eMMC protocols. This
 `no_std` driver supports PCI controllers and integrated Qualcomm SDCC v5
-hosts. It depends on `pure-hw`, `pure-interconnect`, `pure-rpmb` and
-`pure-qcom-ice`, forbids unsafe code,
+hosts. It depends on `halos-hw`, `halos-interconnect`, `halos-rpmb` and
+`halos-qcom-ice`, forbids unsafe code,
 and requires no allocation or locks. One
 `Controller<M: Mmio, D: DmaBuffer, P = Standard>` represents each slot.
 The caller supplies the MMIO, DMA memory and operating environment.
@@ -54,12 +54,12 @@ The caller supplies the MMIO, DMA memory and operating environment.
 | Linux | Here |
 |-------|------|
 | `drivers/mmc/host/sdhci-msm.c` (SDCC v5, integrated registers) | `msm::regs`, `Controller::power_irq_handle`, `msm/clock.rs`, `msm/dll.rs`, `msm/power.rs` |
-| `drivers/mmc/host/cqhci.c`, `cqhci.h`, `cqhci-crypto-qti.c` and `core/core.c` (`mmc_cqe_recovery`) | `cqhci`, `wire::cqhci`, `pure-qcom-ice` |
+| `drivers/mmc/host/cqhci.c`, `cqhci.h`, `cqhci-crypto-qti.c` and `core/core.c` (`mmc_cqe_recovery`) | `cqhci`, `wire::cqhci`, `halos-qcom-ice` |
 | `drivers/mmc/host/sdhci.c`, `sdhci.h` | `regs`, `ctrl`, `io`, `clock`, `wire::adma`, `wire::cmd` |
 | `drivers/mmc/host/sdhci-pci-core.c`, `sdhci-pci.h` (+ `sdhci-pci-gli.c`, `-o2micro.c`, `-arasan.c`, `-dwc-mshc.c` rows) | `quirks`, `Config::for_pci`, `Config::slot_info` |
 | `drivers/mmc/core/core.c` (`mmc_power_up/off`, `mmc_set_*`, `mmc_select_voltage`, `mmc_set_data_timeout`, `mmc_init_erase`) | `card::ops`, `card::Card::init_erase`, `clock::data_timeout` |
 | `drivers/mmc/core/host.c` (`mmc_retune`), `sd.c` and `mmc.c` (`mmc_sd_change_bus_speed`, `mmc_scale_low/high`) | `card/retune.rs`, `msm/scale.rs` |
-| `drivers/mmc/core/core.c`, `quirks.h`, `block.c` (`mmc_do_erase`, `mmc_blk_part_switch`, `mmc_route_rpmb_frames`) | `card::erase`, `card::partition`, `pure-rpmb` |
+| `drivers/mmc/core/core.c`, `quirks.h`, `block.c` (`mmc_do_erase`, `mmc_blk_part_switch`, `mmc_route_rpmb_frames`) | `card::erase`, `card::partition`, `halos-rpmb` |
 | `drivers/mmc/core/sd.c`, `sd_ops.c` | `card::sd`, `wire::{cid,csd,scr,ocr}` |
 | `drivers/mmc/core/mmc.c`, `mmc_ops.c` | `card::mmc`, `wire::ext_csd` |
 | `drivers/mmc/core/mmc.c`, `sd.c`, `mmc_ops.c` and [Qualcomm MMC extensions](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/core/mmc.c) (`_mmc_suspend`, `mmc_sleepawake`, `mmc_partial_init`, `_mmc_sd_resume`) | `card::pm` |
@@ -374,7 +374,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `msm::supplies` and PWRCTL | T2/T3 | 16 supply tests cover rail order, CMD11, settling, rollback, cancellation and retry. Kani checks I/O versus OCR selection and both acknowledgement domains. |
 | `card::pm` | T2/T3 | Ten tests in `power.rs`, including cancellation, media change, lost retention, R1 DAT0 polling and both HS400 modes. Kani checks CMD5 arguments and sleep timeout rounding. |
 | `card::erase`, `card::partition` and retuning | T2/T3 | 11 erase and 7 partition tests including failed restoration and cancellation. Seven Kani proofs cover range, timing, command fields and clock transitions |
-| `ctrl`, `io`, `card` | T2 | 57 scenario tests against `pure-sdhci-model` (below), including the `probe` fence and sync audits and a surprise removal at every register access of SD and eMMC bring-up; Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
+| `ctrl`, `io`, `card` | T2 | 57 scenario tests against `halos-sdhci-model` (below), including the `probe` fence and sync audits and a surprise removal at every register access of SD and eMMC bring-up; Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
 | whole stack | T2+ | `sdhci_wasm_demo` under wasmtime; QEMU `sdhci-pci` + `sd-card` on bare-metal x86_64 (`boot-qemu-x86`, `sdhci_sd_roundtrip`) |
 
 Scenario tests (`tests/`): `bringup` 18 (the JMicron revision-0 ADMA check resolved at attach, control futures `Send` with their sizes, attach writes nothing, RESET_ALL
@@ -455,12 +455,12 @@ ordering and remove the device at each access. The SDR104 run spans
 recovery 1,723. An all-ones queue completion mask is legal and checked
 against a live status register.
 
-* `scripts/kani.sh -p pure-sdhci` covers 33 harnesses.
+* `scripts/kani.sh -p halos-sdhci` covers 33 harnesses.
 * T4 (register-trace equivalence with Linux) is not claimed; the scenario
   tests assert Linux's ordering where it matters (reset before enables,
   identification clock first, `ARGUMENT2` carrying the Auto CMD23 count).
 
-### The model (`pure-sdhci-model`)
+### The model (`halos-sdhci-model`)
 
 A byte-lane register file (narrow writes touch only their lanes, so
 `COMMAND`'s write fires the command and the W1C status is per lane), the
@@ -480,7 +480,7 @@ CQHCI and inline-engine checks around this same slot and card model.
 
 Numbers predate cohesion pass 4 (not re-run; the data path since gained
 nothing but the lazy `COMMAND` read, which removes an MMIO access).
-`cargo bench -p pure-sdhci --bench datapath` (criterion, `NopHal` over an
+`cargo bench -p halos-sdhci --bench datapath` (criterion, `NopHal` over an
 `ArrayMmio` with `INT_STATUS` write-1-to-clear, `HostDma`; x86_64, release):
 
 | Benchmark | Time |

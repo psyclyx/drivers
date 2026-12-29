@@ -1,4 +1,4 @@
-//! # pure-qcom-lcdb
+//! # halos-qcom-lcdb
 //!
 //! Qualcomm PM6150L LCD bias boost, LDO and inverting charge pump.
 //!

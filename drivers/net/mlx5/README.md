@@ -1,4 +1,4 @@
-# pure-mlx5
+# halos-mlx5
 
 A pure, verified, `no_std` host driver for NVIDIA (Mellanox) ConnectX-4
 and later NICs (Connect-IB through ConnectX-10 and the BlueField NICs):
@@ -17,7 +17,7 @@ the same code drives the model's firmware under `wasmtime`
 (`drivers/net/mlx5/model/examples/mlx5_wasm_demo.rs`).
 
 **Model-only.** QEMU has no ConnectX, so there is no `boot-qemu`
-scenario: `pure-mlx5-model` (a minimal firmware written from the PRM
+scenario: `halos-mlx5-model` (a minimal firmware written from the PRM
 layouts in `mlx5_ifc.h` and what Linux expects of the device) is the only
 device this driver has run against. Real hardware has not been tried.
 

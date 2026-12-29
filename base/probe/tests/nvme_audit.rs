@@ -1,4 +1,4 @@
-//! End to end: the fence and sync auditors over the pure-nvme bring-up and
+//! End to end: the fence and sync auditors over the halos-nvme bring-up and
 //! I/O scenario, run against the nvme model in `sim`, which records every
 //! register access, fence, DMA access and sync as `probe` records.
 

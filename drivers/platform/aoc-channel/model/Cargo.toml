@@ -1,6 +1,6 @@
 [package]
-name = "pure-aoc-channel-model"
-description = "Device model for pure-aoc-channel"
+name = "halos-aoc-channel-model"
+description = "Device model for halos-aoc-channel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "aoc_channel_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-aoc-channel"
+model-of = "halos-aoc-channel"
 
 [dependencies]
 hw.workspace = true

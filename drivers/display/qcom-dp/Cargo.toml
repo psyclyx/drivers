@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-dp"
+name = "halos-qcom-dp"
 description = "Qualcomm DisplayPort source with the version 8 combo PHY"
 version.workspace = true
 edition.workspace = true

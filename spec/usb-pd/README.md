@@ -1,4 +1,4 @@
-# pure-usb-pd
+# halos-usb-pd
 
 USB Power Delivery over a 30-byte controller window. Headers, control
 and data packets, SOP destinations, per-destination message IDs, PD 3
@@ -19,7 +19,7 @@ need. The caller still applies cable, thermal and source power limits.
 Source Capabilities Extended. `vdm` covers structured identity and
 marked cable current, SVID and mode discovery, entry, exit, attention
 and vendor commands. Refer to Linux `usb/pd_vdo.h`, `pd_ext_sdb.h` and
-`pd_ado.h`. Power sequencing and timers live in `pure-charger`. This
+`pd_ado.h`. Power sequencing and timers live in `halos-charger`. This
 codec excludes giveback requests, EPR contracts and unchunked messages
 larger than a controller window.
 

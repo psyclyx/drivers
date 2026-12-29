@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-tsens-model"
-description = "Device model for pure-qcom-tsens"
+name = "halos-qcom-tsens-model"
+description = "Device model for halos-qcom-tsens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_tsens_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-tsens"
+model-of = "halos-qcom-tsens"
 
 [dependencies]
 hw.workspace = true

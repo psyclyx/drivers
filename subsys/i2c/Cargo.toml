@@ -1,5 +1,5 @@
 [package]
-name = "pure-i2c"
+name = "halos-i2c"
 description = "Pure, verified, no_std I2C/SMBus core: the message and SMBus protocol vocabulary of Linux include/linux/i2c.h, the adapter traits every bus driver implements and client drivers use, SMBus PEC and the SMBus-over-I2C emulation of drivers/i2c/i2c-core-smbus.c"
 version.workspace = true
 edition.workspace = true

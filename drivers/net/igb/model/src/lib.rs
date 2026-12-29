@@ -1,8 +1,8 @@
-//! # pure-igb-model
+//! # halos-igb-model
 //!
 //! A software Intel 82576 (`8086:10c9`) implementing [`sim::Device`],
 //! derived from the 82576EB datasheet (and, where the datasheet is silent
-//! on timing, from what QEMU's `igb` does), for exercising `pure-igb`
+//! on timing, from what QEMU's `igb` does), for exercising `halos-igb`
 //! against something that behaves like silicon:
 //!
 //! * a register file with the right side effects: `CTRL.RST` (full MAC

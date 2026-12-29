@@ -1,9 +1,9 @@
-//! # pure-hda-model
+//! # halos-hda-model
 //!
 //! A software Intel HD Audio controller with virtual codecs implementing
 //! [`sim::Device`], derived from the HDA 1.0a specification and
 //! checked against QEMU's `hw/audio/intel-hda.c` / `hda-codec.c`
-//! behaviour, for exercising `pure-hda` against something that behaves
+//! behaviour, for exercising `halos-hda` against something that behaves
 //! like silicon:
 //!
 //! * the register file with the spec's widths, write masks and RW1C bits

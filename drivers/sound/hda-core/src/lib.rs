@@ -1,8 +1,8 @@
-//! # pure-hda-core
+//! # halos-hda-core
 //!
 //! Register-level logic shared by the Intel High Definition Audio hosts:
-//! the HD Audio controller driver (`pure-hda`) and the Sound Open Firmware
-//! host for Intel audio DSPs (`pure-sof`), which programs the same
+//! the HD Audio controller driver (`halos-hda`) and the Sound Open Firmware
+//! host for Intel audio DSPs (`halos-sof`), which programs the same
 //! controller in BAR 0 to load its firmware. Linux shares this as
 //! `include/sound/hda_register.h` and `sound/hda/core/ext/` (the
 //! `hdac_ext` capability parsing); SOF copies the layouts under

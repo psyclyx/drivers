@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pshold-model"
-description = "Device model for pure-qcom-pshold"
+name = "halos-qcom-pshold-model"
+description = "Device model for halos-qcom-pshold"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pshold_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pshold"
+model-of = "halos-qcom-pshold"
 
 [dependencies]
 hw.workspace = true

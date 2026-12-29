@@ -1,4 +1,4 @@
-//! # pure-coresight-etm
+//! # halos-coresight-etm
 //!
 //! Arm ETMv4 and Embedded Trace Extension (ETE) CPU instruction trace.
 //!

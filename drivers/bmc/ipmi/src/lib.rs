@@ -1,4 +1,4 @@
-//! # pure-ipmi
+//! # halos-ipmi
 //!
 //! A pure, verified, `no_std` driver for the IPMI system interfaces a
 //! host CPU talks to its BMC through: the KCS (Keyboard Controller Style)
@@ -23,7 +23,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effects it uses: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effects it uses: [`Mmio`](hw::Mmio)
 //! over the two (KCS) or three (BT) byte registers, and, for the `async`
 //! API only, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the clock,
 //! sleeping and logging. On x86 the

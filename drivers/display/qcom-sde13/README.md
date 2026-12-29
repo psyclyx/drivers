@@ -1,4 +1,4 @@
-# pure-qcom-sde13
+# halos-qcom-sde13
 
 Snapdragon Display Engine 13.0 of SM8850 with the first DSI interface in
 command mode. Two mixers compose half of the panel each and two DSC 1.2
@@ -7,7 +7,7 @@ DisplayPort source or compose one into memory. The caller supplies the link, reg
 and buffers, and controls clocks, supplies, IOMMU, DSI
 host, PHY and panel.
 
-This is a separate crate from `pure-qcom-sde`. Revision 13 moves every
+This is a separate crate from `halos-qcom-sde`. Revision 13 moves every
 block, gives each rectangle of a pipe its own registers, replaces the
 stage routing of the control path by source selectors in the mixer and
 completes frames in another interrupt word. No register map is shared.
@@ -46,7 +46,7 @@ A software client of the resource manager could hold a fixed clock and
 bandwidth. Linux does so while it sets the display up. No source shows
 that frames work that way, so this crate does not claim it.
 
-`pure-qcom-cesta` drives the voter. It returns a `Flush` that `hand_over`
+`halos-qcom-cesta` drives the voter. It returns a `Flush` that `hand_over`
 of each path writes. `Monitor::arrange` also tells the client at which line
 its votes may change. Without `hand_over` this crate writes none of these registers,
 as for a display whose clock the bootloader left on.
@@ -76,7 +76,7 @@ as for a display whose clock the bootloader left on.
 * INTF1 with the wide bus, tear checker, auto-refresh and a refresh rate
   change between two frames.
 * `Monitor`: CTL1, LM2 and LM3 with their merger, and INTF0 with its
-  timing engine for `pure-qcom-dp`. One mixer up to 2560 columns, two up to
+  timing engine for `halos-qcom-dp`. One mixer up to 2560 columns, two up to
   5120, one or two pixels per clock.
 * `Writeback`: CTL2, LM4 and LM5 with their merger, and WB2. Single frames
   into a rectangle of a linear 8888, 2101010 or 565 buffer, always opaque.
@@ -88,7 +88,7 @@ as for a display whose clock the bootloader left on.
 Call `handoff` first. If the bootloader's display is live, keep its memory
 reserved until `stop` returns. Then `reset`, `configure`, enable the DSI
 host and panel, and submit. Use the same `dsi::Link` for this crate and
-`pure-qcom-dsi` with `Core::V2_10`. Set `Config::bank` by memory type.
+`halos-qcom-dsi` with `Core::V2_10`. Set `Config::bank` by memory type.
 
 The panel's tear signal is connected right after the first start, as in
 Linux. Keep both the old and the new buffers mapped until `poll`, `finish`
@@ -103,7 +103,7 @@ than the raster, up to four times. The caller votes for it.
 
 Give each path its own pipes. The paths share interrupt enables and bus
 words: never run a setup, stop or recovery of two paths at once. For a
-monitor, start the video of `pure-qcom-dp` first and pass the same mode and
+monitor, start the video of `halos-qcom-dp` first and pass the same mode and
 clock factor to `Monitor`. To end, call `idle_video` of the
 source, stop `Monitor`, then return the pixel clock with `stop_video`. If the
 clock is already gone, `stop` waits for two blanks in vain, then halts the bus

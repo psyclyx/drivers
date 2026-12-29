@@ -1,4 +1,4 @@
-//! # pure-mdss-panel
+//! # halos-mdss-panel
 //!
 //! DSI panels with MDSS command sets, including NT36672C, ILI7807S and
 //! the command-mode panels of the OnePlus 15. The caller supplies the command tables and electrical

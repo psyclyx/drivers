@@ -1,4 +1,4 @@
-# pure-sof
+# halos-sof
 
 A pure, verified, `no_std` host side for Sound Open Firmware on Intel
 audio DSPs behind HD Audio: cAVS 1.5 (Skylake, Kabylake; Apollolake,
@@ -110,7 +110,7 @@ src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller
                   CrashReport, IrqHandle/Irq
 src/error.rs      hw::errors! table
 src/proofs.rs     Kani harnesses
-model/            pure-sof-model: SofModel (sim::Device), ModelConfig, Fault, pci_config,
+model/            halos-sof-model: SofModel (sim::Device), ModelConfig, Fault, pci_config,
                   firmware_file, library_file
 ```
 
@@ -150,7 +150,7 @@ audit and `Send` tests, 16 Kani harnesses (`scripts/kani.sh -p sof`); the
 BDL entry's round trip moved with its codec to `hda-spec`, the
 capability walk's bound to `hda-core`.
 
-Miri clean on the unit, bring-up, IPC, fault, Skylake and library tests (`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-sof --lib --test bringup --test ipc --test faults --test skl --test library`).
+Miri clean on the unit, bring-up, IPC, fault, Skylake and library tests (`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-sof --lib --test bringup --test ipc --test faults --test skl --test library`).
 
 ### Control-future sizes
 
@@ -197,7 +197,7 @@ hold the whole payload; it and the BDL must be 128-byte aligned.
 
 ## The shared HD Audio layer
 
-The HD Audio controller in BAR 0 is the one `pure-hda` drives, and the
+The HD Audio controller in BAR 0 is the one `halos-hda` drives, and the
 two crates share what is the same register traffic or the same bytes
 (cohesion pass 5), the way Linux shares `include/sound/hda_register.h`
 and `sound/hda/core/ext`:
@@ -216,7 +216,7 @@ The stream reset/run/stop sequences, the link reset and `hw_params`
 stay here: SOF's `hda_dsp_stream_*` and `hda_dsp_ctrl_link_reset()`
 differ from `snd_hdac_stream_*` and `snd_hdac_bus_*_link_reset()` in
 access width (dword updates that skip an unchanged write, against
-`pure-hda`'s byte updates), wait conditions, settle delays and what a
+`halos-hda`'s byte updates), wait conditions, settle delays and what a
 timeout means. The BAR 0 map keeps SOF's `SOF_HDA_*` names, so traces
 read as `hda.h` does; `INT_ALL_STREAM` stays SOF's eight bits.
 

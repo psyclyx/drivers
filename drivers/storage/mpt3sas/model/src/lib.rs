@@ -1,9 +1,9 @@
-//! # pure-mpt3sas-model
+//! # halos-mpt3sas-model
 //!
 //! A software MPT Fusion SAS IOC with the MPI 2.x system interface,
 //! implementing [`sim::Device`], written from the MPI 2 definitions in
 //! Linux `mpi/mpi2*.h` (the firmware's side of the protocol), for
-//! exercising `pure-mpt3sas`:
+//! exercising `halos-mpt3sas`:
 //!
 //! * the IOC state machine in the doorbell (RESET → READY after a boot
 //!   time, OPERATIONAL after IOC Init, FAULT and COREDUMP on injection);

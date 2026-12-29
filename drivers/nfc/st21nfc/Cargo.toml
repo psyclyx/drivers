@@ -1,5 +1,5 @@
 [package]
-name = "pure-st21nfc"
+name = "halos-st21nfc"
 description = "ST21 NFC I2C transport and NCI controller"
 version.workspace = true
 edition.workspace = true

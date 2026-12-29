@@ -1,4 +1,4 @@
-//! # pure-psci-domain
+//! # halos-psci-domain
 //!
 //! Idle states of CPUs and of the power domains above them, such as
 //! clusters and the whole CPU subsystem, entered through PSCI. The last CPU

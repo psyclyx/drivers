@@ -1,4 +1,4 @@
-//! # pure-qcom-cpucp
+//! # halos-qcom-cpucp
 //!
 //! Control processors of the Qualcomm SM8850 (Canoe) CPU subsystem. CPUCP
 //! runs the memory latency governor and other algorithms, PDP0 the clocks
@@ -11,7 +11,7 @@
 //! protocol, [`vendor`] protocol 0x80 of Qualcomm with its parameters.
 //! [`log`] finds and copies the text logs. [`telemetry`] reads the counters
 //! of the subsystem, with its sleep statistics. Message formats of the
-//! standard are in `pure-scmi`.
+//! standard are in `halos-scmi`.
 //!
 //! ## Who owns what
 //!

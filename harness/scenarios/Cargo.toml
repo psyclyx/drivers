@@ -18,94 +18,56 @@ role = "harness"
 # of scripts/check.sh see it with no features (the runner, the basics, both
 # consoles); the boot crates build it with their scenario features on.
 [dependencies]
-hw.workspace = true
 hal-baremetal.workspace = true
-probe.workspace = true                              # metrics.rs: the end-of-run wait summary
-pci.workspace = true
-# One optional dependency per driver scenario; the feature of the same name
-# (below) turns the scenario on.
-nvme = { workspace = true, optional = true }
-nvme-spec = { workspace = true, optional = true }
-ahci = { workspace = true, optional = true }
-ufs = { workspace = true, optional = true }
-sdhci = { workspace = true, optional = true }
-xhci = { workspace = true, optional = true }
-usb = { workspace = true, optional = true, features = ["storage", "hid"] }
-usb-uas = { workspace = true, optional = true }
-megaraid-sas = { workspace = true, optional = true }
-usb-audio = { workspace = true, optional = true }
-e1000e = { workspace = true, optional = true }
-igb = { workspace = true, optional = true }
-hda = { workspace = true, optional = true }
-virtio = { workspace = true, optional = true }
-bochs = { workspace = true, optional = true }
-arm-timer = { workspace = true, optional = true }
-gic = { workspace = true, optional = true }
-pl031 = { workspace = true, optional = true }
-pit = { workspace = true, optional = true }
-hpet = { workspace = true, optional = true }
-apic = { workspace = true, optional = true }
-rtc-cmos = { workspace = true, optional = true }
-i8042 = { workspace = true, optional = true }
-ipmi = { workspace = true, optional = true }
-tpm = { workspace = true, optional = true }
-i2c = { workspace = true, optional = true }
-i2c-i801 = { workspace = true, optional = true }
-intel-iommu = { workspace = true, optional = true }
-amd-iommu = { workspace = true, optional = true }
-smmu-v3 = { workspace = true, optional = true }
-iommu = { workspace = true, optional = true }
-# The spec crates scenarios name directly.
-scsi = { workspace = true, optional = true }
-fb = { workspace = true, optional = true }
-eth = { workspace = true, optional = true }         # arp.rs, for every NIC scenario
-
+# Every driver comes through the `halos` crate: `probe` for the end-of-run wait
+# summary of metrics.rs, `pci` for bring-up, the rest with their scenario's feature.
+halos = { workspace = true, features = ["probe", "pci"] }
 # The consoles are drivers too: PL011 on virt, the 8250 at COM1 on q35.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
-pl011.workspace = true
+halos = { workspace = true, features = ["pl011"] }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-uart8250.workspace = true
+halos = { workspace = true, features = ["uart8250"] }
 
 [features]
 default = []
 # Scenarios that run on either machine.
-nvme = ["dep:nvme", "dep:nvme-spec"]
-ahci = ["dep:ahci"]
-e1000e = ["dep:e1000e", "dep:eth"]
-hda = ["dep:hda"]
-virtio = ["dep:virtio", "dep:scsi", "dep:fb", "dep:eth"]      # virtio-gpu names fb formats and EDID
-bochs = ["dep:bochs", "dep:fb"]
+nvme = ["halos/nvme", "halos/nvme-spec"]
+ahci = ["halos/ahci"]
+e1000e = ["halos/e1000e", "halos/eth"]
+hda = ["halos/hda"]
+virtio = ["halos/virtio", "halos/scsi", "halos/fb", "halos/eth"]      # virtio-gpu names fb formats and EDID
+bochs = ["halos/bochs", "halos/fb"]
 bochs-hold = ["bochs"]                              # keep the test pattern up for scripts/qemu-screendump.sh
-igb = ["dep:igb", "dep:eth"]
-xhci = ["dep:xhci"]
-usb = ["dep:usb", "dep:scsi", "xhci", "xhci/usb"]
-usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
-pci = []                                            # pure-pci is always in; this adds pci_port_services
-ufs = ["dep:ufs", "dep:scsi"]
-megaraid-sas = ["dep:megaraid-sas", "dep:scsi"]
-sdhci = ["dep:sdhci"]
+igb = ["halos/igb", "halos/eth"]
+xhci = ["halos/xhci"]
+usb = ["halos/usb.storage", "halos/usb.hid", "halos/scsi", "xhci", "halos/xhci.usb"]
+usb-classes = ["usb", "halos/usb-uas", "halos/usb-audio"]
+pci = []                                            # halos-pci is always in; this adds pci_port_services
+ufs = ["halos/ufs", "halos/scsi"]
+megaraid-sas = ["halos/megaraid-sas", "halos/scsi"]
+sdhci = ["halos/sdhci"]
 # Bring nvme + ahci + virtio-blk (virt) or nvme + ahci + hda (q35) up at once
 # on `PollingHal`, round-robin, without an executor.
 concurrent = ["nvme", "ahci", "virtio", "hda"]
 # aarch64 `virt` only.
-arm-timer = ["dep:arm-timer"]
-gic = ["dep:gic", "arm-timer"]
-smmu-v3 = ["dep:smmu-v3", "dep:iommu", "nvme"]   # translates the NVMe controller
+arm-timer = ["halos/arm-timer"]
+gic = ["halos/gic", "arm-timer"]
+smmu-v3 = ["halos/smmu-v3", "halos/iommu", "nvme"]   # translates the NVMe controller
 pl011 = []
-pl031 = ["dep:pl031"]
+pl031 = ["halos/pl031"]
 # x86 q35 only: PC platform devices at fixed ports/addresses.
-pit = ["dep:pit"]
-hpet = ["dep:hpet"]
-apic = ["dep:apic", "dep:hpet"]                    # the HPET is the interrupt source it routes
-rtc-cmos = ["dep:rtc-cmos"]
-i8042 = ["dep:i8042"]
+pit = ["halos/pit"]
+hpet = ["halos/hpet"]
+apic = ["halos/apic", "halos/hpet"]                    # the HPET is the interrupt source it routes
+rtc-cmos = ["halos/rtc-cmos"]
+i8042 = ["halos/i8042"]
 uart8250 = []
-ipmi = ["dep:ipmi"]
-tpm = ["dep:tpm"]
-i2c-i801 = ["dep:i2c-i801", "dep:i2c"]
-intel-iommu = ["dep:intel-iommu", "nvme"]           # translates the NVMe controller through VT-d
-amd-iommu = ["dep:amd-iommu", "nvme"]               # translates the NVMe controller through AMD-Vi (its own QEMU run)
+ipmi = ["halos/ipmi"]
+tpm = ["halos/tpm"]
+i2c-i801 = ["halos/i2c-i801", "halos/i2c"]
+intel-iommu = ["halos/intel-iommu", "nvme"]           # translates the NVMe controller through VT-d
+amd-iommu = ["halos/amd-iommu", "nvme"]               # translates the NVMe controller through AMD-Vi (its own QEMU run)
 # Deliberately take a CPU exception to check the vector table and the
 # exit-code plumbing; the run must end with status 2.
 selftest-exception = []

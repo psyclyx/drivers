@@ -1,4 +1,4 @@
-//! # pure-arm-timer-model
+//! # halos-arm-timer-model
 //!
 //! A software Arm Generic Timer in its memory-mapped form (a `CNTBaseN`
 //! frame, Arm ARM I5.8) implementing [`sim::Device`], driven by the

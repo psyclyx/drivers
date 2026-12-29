@@ -1,4 +1,4 @@
-# pure-qcom-ce-power
+# halos-qcom-ce-power
 
 ## Scope and sources
 

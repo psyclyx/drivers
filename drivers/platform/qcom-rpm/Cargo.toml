@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpm"
+name = "halos-qcom-rpm"
 description = "Qualcomm Resource Power Manager over the rpm_requests channel"
 version.workspace = true
 edition.workspace = true

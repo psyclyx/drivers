@@ -1,4 +1,4 @@
-//! # pure-gs-cooling
+//! # halos-gs-cooling
 //!
 //! Exynos CPU, image signal processor and Google accelerator cooling devices.
 //!

@@ -1,4 +1,4 @@
-//! # pure-i2c-hid-model
+//! # halos-i2c-hid-model
 //!
 //! A HID-over-I2C device for tests, implementing [`i2c_model::Target`]
 //! so it sits on any simulated bus ([`i2c_model::SimI2c`] directly,

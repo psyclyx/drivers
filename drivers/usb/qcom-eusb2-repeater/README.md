@@ -1,4 +1,4 @@
-# pure-qcom-eusb2-repeater
+# halos-qcom-eusb2-repeater
 
 ## Scope
 
@@ -6,7 +6,7 @@ The eUSB2 repeater of Qualcomm PMICs, compatible `qcom,pmic-eusb2-repeater`.
 On the OnePlus 15 it is in PMIH010x on the second SPMI bus. The source is
 `drivers/usb/repeater/repeater-qti-pmic-eusb2.c` of the SM8850 vendor kernel.
 
-[`pure-eusb-repeater`](../eusb-repeater) drives a separate chip over I²C with
+[`halos-eusb-repeater`](../eusb-repeater) drives a separate chip over I²C with
 different registers and supply rules, so this is a crate of its own.
 
 ## Integration

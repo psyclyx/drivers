@@ -1,5 +1,5 @@
 [package]
-name = "pure-aoc-usb"
+name = "halos-aoc-usb"
 description = "Google AoC USB service, xHCI context and isochronous ring handoff over IPC"
 version.workspace = true
 edition.workspace = true

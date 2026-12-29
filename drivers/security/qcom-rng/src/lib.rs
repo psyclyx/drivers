@@ -1,4 +1,4 @@
-//! # pure-qcom-rng
+//! # halos-qcom-rng
 //!
 //! Qualcomm MSM hardware random source with a 16-word FIFO.
 //!

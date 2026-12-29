@@ -1,4 +1,4 @@
-# pure-gs-ssmt
+# halos-gs-ssmt
 
 Google Tensor SSMT virtual IDs and system cache overrides. Allocation-free
 family code for accelerators, audio and video masters. There is no DMA,

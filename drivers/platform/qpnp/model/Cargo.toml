@@ -1,6 +1,6 @@
 [package]
-name = "pure-qpnp-model"
-description = "Device model for pure-qpnp"
+name = "halos-qpnp-model"
+description = "Device model for halos-qpnp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qpnp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qpnp"
+model-of = "halos-qpnp"
 
 [dependencies]
 hw.workspace = true

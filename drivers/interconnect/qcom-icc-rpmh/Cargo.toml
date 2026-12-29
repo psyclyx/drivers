@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-icc-rpmh"
+name = "halos-qcom-icc-rpmh"
 description = "Qualcomm RPMh interconnect paths, bandwidth votes and QoS"
 version.workspace = true
 edition.workspace = true

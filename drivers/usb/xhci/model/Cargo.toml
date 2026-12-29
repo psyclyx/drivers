@@ -1,6 +1,6 @@
 [package]
-name = "pure-xhci-model"
-description = "Software xHCI host controller model (spec-derived, with fault injection) implementing pure_sim::Device"
+name = "halos-xhci-model"
+description = "Software xHCI host controller model (spec-derived, with fault injection) implementing sim::Device"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "xhci_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-xhci"
+model-of = "halos-xhci"
 
 [features]
 # Attach USB class devices to the xHCI ring engine.

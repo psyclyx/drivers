@@ -1,4 +1,4 @@
-//! # pure-nu1669
+//! # halos-nu1669
 //!
 //! NU1669 wireless power receiver with a direct charging path and a
 //! reverse transmitter. The reference is Oplus

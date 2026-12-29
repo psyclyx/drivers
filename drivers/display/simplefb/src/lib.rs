@@ -1,4 +1,4 @@
-//! # pure-simplefb
+//! # halos-simplefb
 //!
 //! A pure, verified, `no_std` driver for the framebuffer firmware leaves
 //! behind: the `simple-framebuffer` device-tree node or platform data, the

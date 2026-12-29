@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-snapshot"
+name = "halos-exynos-snapshot"
 description = "Exynos debug snapshot retained-memory and firmware interface"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-memdump"
+name = "halos-qcom-memdump"
 description = "Qualcomm V2 crash table and SMEM minidump registration"
 version.workspace = true
 edition.workspace = true

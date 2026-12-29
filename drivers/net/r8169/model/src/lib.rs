@@ -1,9 +1,9 @@
-//! # pure-r8169-model
+//! # halos-r8169-model
 //!
 //! A software Realtek RTL8168h (`10ec:8168`, `RTL_GIGA_MAC_VER_46`),
 //! RTL8125B (`10ec:8125`, `VER_63`), RTL8169SC (`10ec:8169`, `VER_05`) or
 //! RTL8127A (`10ec:8127`, `VER_80`)
-//! implementing [`sim::Device`], for exercising `pure-r8169` against
+//! implementing [`sim::Device`], for exercising `halos-r8169` against
 //! something that behaves like the silicon. QEMU emulates no r8169, so this
 //! model is the only device the driver runs against in this repository.
 //!

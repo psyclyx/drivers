@@ -4,8 +4,9 @@
 //! QEMU's addresses and keeps the array-typed signatures the scenarios use.
 
 use core::fmt;
+use halos::pure::drivers::eth;
 
-use eth::MacAddr;
+use halos::pure::drivers::eth::MacAddr;
 
 /// QEMU user-net: our address.
 pub const OUR_IP: [u8; 4] = [10, 0, 2, 15];

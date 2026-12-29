@@ -1,4 +1,4 @@
-# pure-qcom-i2c-pmic
+# halos-qcom-i2c-pmic
 
 The bridge implements the QPNP register and interrupt portions of
 [drivers/mfd/qcom-i2c-pmic.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mfd/qcom-i2c-pmic.c).
@@ -22,7 +22,7 @@ domain assumes exclusive ownership of those pages' interrupt registers.
 ## Verification
 
 - T1 and T3 check framing, spans and summary addressing with proptest
-  and Kani. Shared polarity proofs live in `pure-spmi`.
+  and Kani. Shared polarity proofs live in `halos-spmi`.
 - T2 exercises nested latches, wake masks, interrupted STAT training,
   multiple summary bytes, address NAK retries and dropped mask and sense
   writes. The 12 tests cover 65 cancellation points and removal at each

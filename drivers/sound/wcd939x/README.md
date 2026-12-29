@@ -1,4 +1,4 @@
-# pure-wcd939x
+# halos-wcd939x
 
 Qualcomm WCD9395 headset codec on two SoundWire links: headphones, earpiece,
 four analog converters, eight digital microphones, four microphone supplies

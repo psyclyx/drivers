@@ -1,4 +1,4 @@
-# pure-dma (`dma`)
+# halos-dma (`dma`)
 
 ## Scope
 

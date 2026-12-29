@@ -1,5 +1,5 @@
-//! The whole stack with no operating system underneath: `pure-rtw88`
-//! probing an RTL8822BE model in `pure-sim` (power-on sequence, firmware
+//! The whole stack with no operating system underneath: `halos-rtw88`
+//! probing an RTL8822BE model in `halos-sim` (power-on sequence, firmware
 //! download through the reserved page and DDMA, the e-fuse and the feature
 //! report), bringing it up (TX FIFO, H2C queue, general/PHY-DM info),
 //! echoing a frame through the BE queue and the RX ring, asking the BT
@@ -7,7 +7,7 @@
 //! firmware crash; built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-rtw88-model --example rtw88_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-rtw88-model --example rtw88_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/rtw88_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names)]
@@ -93,7 +93,7 @@ fn main() {
     );
 
     // A frame out and back.
-    let frame = b"pure rtw88 over pure-sim".to_vec();
+    let frame = b"pure rtw88 over halos-sim".to_vec();
     let mut buf = sim.alloc(64, 8);
     buf.write_bytes(0, &frame);
     buf.sync_for_device(0, frame.len());

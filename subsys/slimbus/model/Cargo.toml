@@ -1,6 +1,6 @@
 [package]
-name = "pure-slimbus-model"
-description = "Device model for pure-slimbus"
+name = "halos-slimbus-model"
+description = "Device model for halos-slimbus"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "slimbus_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-slimbus"
+model-of = "halos-slimbus"
 
 [dependencies]
 hw.workspace = true

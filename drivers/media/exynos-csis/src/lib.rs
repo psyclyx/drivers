@@ -1,4 +1,4 @@
-//! # pure-exynos-csis
+//! # halos-exynos-csis
 //!
 //! Samsung CSIS camera link, packet routing and interrupt service.
 //!

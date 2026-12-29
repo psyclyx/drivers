@@ -1,4 +1,4 @@
-# pure-apic
+# halos-apic
 
 A pure, verified, `no_std` driver for the x86 Advanced Programmable
 Interrupt Controllers: the **local APIC** in xAPIC (MMIO) and x2APIC (MSR)
@@ -11,7 +11,7 @@ caller implements. No allocation, no locks, no atomics, no `unsafe`.
 
 The x2APIC register file and the TSC-deadline timer are MSRs. A crate that
 forbids `unsafe` and builds for wasm cannot execute `rdmsr`/`wrmsr`, so
-they go through a caller-implemented `Msr` trait, as `pure-gic` takes its
+they go through a caller-implemented `Msr` trait, as `halos-gic` takes its
 `ICC_*_EL1` system registers through `CpuIf`: inline assembly on bare
 metal (`harness/scenarios/src/apic.rs`), trap handlers in a
 hypervisor, `apic_model::ModelMsr` in tests.
@@ -67,7 +67,7 @@ src/timer.rs      Timer<X: Transport, R: Msr>
 src/ioapic.rs     IoApic<M: Mmio>
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault { Busy, Delivery(Esr), RemoteIrrStuck } (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario tests against pure-apic-model through pure-sim
+tests/            scenario tests against halos-apic-model through halos-sim
 benches/          criterion data-path benchmark
 ```
 
@@ -140,9 +140,9 @@ vanished.
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `LAPIC` and `IOAPIC` over bring-up, routing, IPIs, AP start, calibration and EOI; surprise removal (`probe::Faulty` + `GoneAfter`) at every access of that bring-up: always `Error::Gone` (never a timeout, a delivery fault, a stuck remote IRR or a decoded all-ones register), `Ok` only when nothing but trailing writes was lost, and then equal to the intact result |
 | Whole stack | T2+ | `apic_wasm_demo` under `wasmtime`; `boot-qemu-x86` `apic_ioapic_timer_ipi_delivery` on QEMU 11.1.2 q35 (below) |
 
-`scripts/kani.sh -p pure-apic`: 11 harnesses, 0 failures (7 s). 76 tests
+`scripts/kani.sh -p halos-apic`: 11 harnesses, 0 failures (7 s). 76 tests
 (24 unit, 48 scenario/fault/audit/property, 4 in the model). Miri runs the unit
-tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-apic
+tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-apic
 --lib`). The `no_std`, no-`unsafe`, no-allocation claim is checked by the
 `wasm32-unknown-unknown` and `x86_64-unknown-none` builds.
 
@@ -172,7 +172,7 @@ and returns to xAPIC through the disabled state. TCG does not offer
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-apic` (criterion; registers in plain memory:
+`cargo bench -p halos-apic` (criterion; registers in plain memory:
 `ArrayMmio` for the xAPIC page and the I/O APIC window, a `Cell` MSR file
 for `Msr`; x86_64, release; measured on a host busy with other builds, so
 upper bounds):

@@ -4,7 +4,7 @@
 //! * [`HDA`]: BAR 0, the HD Audio controller as SOF drives it (global
 //!   control, the capability list, interrupt control, the stream
 //!   descriptor the code loader runs on, the vendor-specific D0i3 and
-//!   power registers), typed with the layouts `pure-hda` shares through
+//!   power registers), typed with the layouts `halos-hda` shares through
 //!   `hda-core` (re-exported here).
 //! * [`DSP`]: BAR 4, the DSP itself: core control (`ADSPCS` on cAVS,
 //!   `HFDSSCS`/`DSP2CXCTL` on ACE), interrupt status, the three IPC
@@ -25,7 +25,7 @@ use hw::bitfield;
 // The HD Audio controller layouts (global capability, control and
 // interrupt words, the stream descriptor block, the capability header and
 // the processing pipe and SPIB structures, the Intel vendor-specific
-// registers) are the ones `pure-hda` programs too; they live in `hda-core`
+// registers) are the ones `halos-hda` programs too; they live in `hda-core`
 // (`include/sound/hda_register.h`, whose `SOF_HDA_*` copies `hda.h`
 // keeps) and are re-exported here. The map below keeps SOF's names.
 pub use hda_core::regs::{
@@ -34,7 +34,7 @@ pub use hda_core::regs::{
 };
 
 /// `SOF_HDA_INT_ALL_STREAM`: the stream bits SOF clears and disables
-/// (eight, where `pure-hda`'s `AZX_INT_ALL_STREAM` has thirty).
+/// (eight, where `halos-hda`'s `AZX_INT_ALL_STREAM` has thirty).
 pub const INT_ALL_STREAM: u32 = 0xff;
 /// `SOF_HDA_WAKESTS_INT_MASK`.
 pub const WAKESTS_INT_MASK: u16 = (1 << 8) - 1;

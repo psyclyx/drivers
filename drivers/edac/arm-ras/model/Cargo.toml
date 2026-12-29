@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-ras-model"
-description = "Device model for pure-arm-ras"
+name = "halos-arm-ras-model"
+description = "Device model for halos-arm-ras"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_ras_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-ras"
+model-of = "halos-arm-ras"
 
 [dependencies]
 hw.workspace = true

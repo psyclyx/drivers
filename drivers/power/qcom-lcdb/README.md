@@ -1,4 +1,4 @@
-# pure-qcom-lcdb
+# halos-qcom-lcdb
 
 PM6150L LCD bias supply, based on
 [qpnp-lcdb-regulator.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/regulator/qpnp-lcdb-regulator.c).

@@ -1,4 +1,4 @@
-//! # pure-qcom-rpmh-stats
+//! # halos-qcom-rpmh-stats
 //!
 //! What the always-on processor counts: system sleep, DDR modes, votes,
 //! and the clients that kept the system awake.

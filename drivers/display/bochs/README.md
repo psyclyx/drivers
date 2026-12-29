@@ -1,11 +1,11 @@
-# pure-bochs
+# halos-bochs
 
 A pure, verified, `no_std` driver for the Bochs/QEMU DISPI display
 interface: QEMU's `-vga std` (`VGA`), `secondary-vga` and `bochs-display`,
 real Bochs, Simics. It is the hardware knowledge of Linux
 `drivers/gpu/drm/tiny/bochs.c` without DRM: no planes, CRTCs, connectors,
 GEM objects, atomic state, fbdev emulation or vblank timer. No allocation,
-no locks, no atomics, no `unsafe`, no DMA. Pixels are `pure-fb`'s.
+no locks, no atomics, no `unsafe`, no DMA. Pixels are `halos-fb`'s.
 
 Builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; runs against
 the model under `wasmtime`
@@ -39,7 +39,7 @@ over the legacy I/O ports (`boot-qemu-x86` scenario `bochs_vga_ports`).
   `bochs_pci_tbl[]`.
 * `include/video/vga.h`: `VGA_ATT_W`, `VGA_MIS_W`, `VGA_IS1_RC`,
   `VGA_MIS_COLOR`.
-* EDID decoding is `pure-fb`'s (`drm_edid.c`).
+* EDID decoding is `halos-fb`'s (`drm_edid.c`).
 
 ## Layout and ownership
 
@@ -51,7 +51,7 @@ src/quirks.rs     bochs_pci_tbl, BochsType
 src/ctrl.rs       Config, Controller, HwInfo, ByteOrder, DispiState
 src/error.rs      hw::errors! vocabulary: Invalid, Unsupported (no Wait: nothing is waited on)
 src/proofs.rs     Kani harnesses
-tests/            scenario tests against pure-bochs-model through pure-sim
+tests/            scenario tests against halos-bochs-model through halos-sim
 benches/          criterion: the per-frame register cost against ArrayMmio
 ```
 
@@ -95,15 +95,15 @@ ignored writes, vanished device).
 | Whole stack | T2+ | `bochs_wasm_demo` under `wasmtime`; QEMU aarch64 `bochs-display` (MMIO, EDID 800x600, draw, read back, flip; screendump checksum match) and x86 `VGA` (I/O ports and MMIO agree; draw, XOR, read back, flip) |
 
 Counts: 6 unit tests, 29 scenario/property/audit tests; `scripts/kani.sh -p
-pure-bochs` runs 8 harnesses, the slowest 1.5 s. Kani with a symbolic
+halos-bochs` runs 8 harnesses, the slowest 1.5 s. Kani with a symbolic
 divisor (`fb_size / pitch`, `offset / stride`) runs far past the gate's
 budget, so those harnesses fix the width or stride; the exhaustive unit
 test and the model proptests cover the rest.
 
 ## Performance
 
-`cargo bench -p pure-bochs` (criterion, `ArrayMmio` BAR + `NopHal`, x86_64,
-release; measured before cohesion pass 4 and not re-run since). Drawing the frame is `pure-fb`'s bench.
+`cargo bench -p halos-bochs` (criterion, `ArrayMmio` BAR + `NopHal`, x86_64,
+release; measured before cohesion pass 4 and not re-run since). Drawing the frame is `halos-fb`'s bench.
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|
@@ -142,4 +142,4 @@ QEMU's `VGA` leaves I/O decoding off after a bare-metal enumerator: set
 * The `BOCHS_SIMICS`/`BOCHS_UNKNOWN` types are recorded but, as in Linux,
   change nothing.
 * The QEMU EDID's CTA/DisplayID extensions are read but not decoded
-  (`pure-fb` decodes the base block).
+  (`halos-fb` decodes the base block).

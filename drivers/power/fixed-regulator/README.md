@@ -1,4 +1,4 @@
-# pure-fixed-regulator
+# halos-fixed-regulator
 
 Fixed-voltage supplies and switch-only resources. The owner passes the
 voltage, polarity, boot and always-on policy, switch timing, pin and

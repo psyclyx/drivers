@@ -1,8 +1,8 @@
-//! # pure-rtc-cmos-model
+//! # halos-rtc-cmos-model
 //!
 //! A software MC146818 implementing [`sim::Device`], derived from the
 //! Motorola data sheet and checked against QEMU's `hw/rtc/mc146818rtc.c`
-//! (BCD, 24-hour, century at `0x32`), for exercising `pure-rtc-cmos`
+//! (BCD, 24-hour, century at `0x32`), for exercising `halos-rtc-cmos`
 //! against something that behaves like the chip:
 //!
 //! * the index/data port pair at bytes 0/1 (bit 7 of the index ignored)
@@ -20,7 +20,7 @@
 //!   reads, a seconds value that changes between the driver's two reads,
 //!   `VRT` clear, the device vanished.
 //!
-//! The model shares the calendar arithmetic (`pure-rtc`)
+//! The model shares the calendar arithmetic (`halos-rtc`)
 //! with the driver, as a model may share pure codecs; its BCD, 12-hour
 //! and alarm behaviour is written here independently so the two check
 //! each other.

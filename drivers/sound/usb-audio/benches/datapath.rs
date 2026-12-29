@@ -1,7 +1,7 @@
 //! Data-path cost of the USB audio driver against `hw::NopHal` with
 //! `HostDma` memory and a host whose `submit_isoch` only accepts: what
 //! remains is the crate's own work per packet (the HCD's queue/doorbell
-//! half is `pure-xhci`'s bench).
+//! half is `halos-xhci`'s bench).
 //!
 //! Measured:
 //!

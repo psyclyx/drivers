@@ -1,5 +1,5 @@
 [package]
-name = "pure-dwc3-msm"
+name = "halos-dwc3-msm"
 description = "Qualcomm USB3 MSM wrapper with QSCRATCH, role and power management, DBM and GSI offload"
 version.workspace = true
 edition.workspace = true

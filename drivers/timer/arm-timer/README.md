@@ -1,4 +1,4 @@
-# pure-arm-timer
+# halos-arm-timer
 
 A pure, verified, `no_std` driver for the Arm Generic Timer (the
 "architected timer" in every ARMv7/ARMv8 core) and its memory-mapped
@@ -54,7 +54,7 @@ to restore event-stream availability.
 
 One `ArchTimer<S: SysReg>` per CPU: it owns the register handle and the rate
 it read. The caller owns the PPI (enabling it in its interrupt controller;
-see `pure-gic`) and the clock-event policy. Every method is synchronous and
+see `halos-gic`) and the clock-event policy. Every method is synchronous and
 `#[inline]`-small; there is no `Timeouts` struct because the driver never
 polls a register (a timer fires or it does not). Errors are `hw::Error`
 over an `errors!` vocabulary with no `Wait` block: `Gone` (a frame
@@ -86,11 +86,11 @@ vanished frame).
 | `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over setup, the event stream, one-shot, deadline and shutdown (map `regs::frame::CNTBASE`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach, setup and the first one-shot: `Gone`, or the intact result when only the one-shot's two writes were lost |
 | Whole stack | T2+ | `arm_timer_wasm_demo` under `wasmtime`; `boot-qemu` `arm_timer_oneshot` on QEMU 11.1.2 (`CNTFRQ` 62.5 MHz, 57-bit counter, a 1 ms one-shot firing after ~1.27 ms of busy polling, masked by the handler, the event stream on and off); `gic_timer_irq` takes the timer's PPI 27 through the GIC |
 
-`scripts/kani.sh -p pure-arm-timer`: 4 harnesses. 29 driver tests (15 unit,
+`scripts/kani.sh -p halos-arm-timer`: 4 harnesses. 29 driver tests (15 unit,
 10 scenario/fault, 1 property, 3 audit) and 2 in the model.
 
 The model's counter is sampled at every register access (`sim::catch_up` at every access,
-added to `pure-sim` for this crate). Before that it only advanced when the
+added to `halos-sim` for this crate). Before that it only advanced when the
 simulator ticked it, so a read between ticks returned a stale counter and
 `set_next_event` computed `CVAL` from it; the property test caught it.
 
@@ -98,7 +98,7 @@ simulator ticked it, so a read between ticks returned a stale counter and
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-arm-timer` (criterion, registers in `ArrayMmio` through
+`cargo bench -p halos-arm-timer` (criterion, registers in `ArrayMmio` through
 `MemFrame`, x86_64, release; host busy with other builds):
 
 | Operation | Time |

@@ -1,5 +1,5 @@
 [package]
-name = "pure-tof8806"
+name = "halos-tof8806"
 description = "ams OSRAM TOF8806 single-zone time-of-flight ranging sensor driver"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tfe"
+name = "halos-qcom-tfe"
 description = "Qualcomm Titan Front End 530 camera input and DMA bus"
 version.workspace = true
 edition.workspace = true

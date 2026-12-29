@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-icnss-model"
-description = "Device model for pure-qcom-icnss"
+name = "halos-qcom-icnss-model"
+description = "Device model for halos-qcom-icnss"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_icnss_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-icnss"
+model-of = "halos-qcom-icnss"
 
 [dependencies]
 hw.workspace = true

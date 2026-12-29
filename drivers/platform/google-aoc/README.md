@@ -1,4 +1,4 @@
-# pure-google-aoc
+# halos-google-aoc
 
 The Always-on Compute processor publishes services by name after firmware
 boot. This driver handles AOC_REQ, signed superbin layout, the Trusty GSA

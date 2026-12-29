@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ppi"
+name = "halos-qcom-ppi"
 description = "Qualcomm PPI 1.0 bridge for CSI-2 camera decoders"
 version.workspace = true
 edition.workspace = true

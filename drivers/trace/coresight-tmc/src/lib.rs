@@ -1,4 +1,4 @@
-//! # pure-coresight-tmc
+//! # halos-coresight-tmc
 //!
 //! Arm Trace Memory Controller. ETB and ETF on-chip trace, hardware
 //! FIFO links and ETR trace to external memory.

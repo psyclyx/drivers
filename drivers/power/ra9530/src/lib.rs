@@ -1,4 +1,4 @@
-//! # pure-ra9530
+//! # halos-ra9530
 //!
 //! Renesas RA9530 wireless power receiver and reverse transmitter.
 //!

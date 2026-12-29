@@ -1,7 +1,7 @@
-//! # pure-pci-model
+//! # halos-pci-model
 //!
 //! A software PCI Express hierarchy behind an ECAM window, for testing
-//! `pure-pci`. Functions are described with [`Spec`] (an image plus
+//! `halos-pci`. Functions are described with [`Spec`] (an image plus
 //! write and write-one-to-clear masks, QEMU-style) and attached to buses;
 //! a bridge's secondary bus appears at whatever bus number software
 //! programs into it, configuration requests are routed by the bridges'

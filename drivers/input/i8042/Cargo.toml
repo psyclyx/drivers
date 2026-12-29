@@ -1,5 +1,5 @@
 [package]
-name = "pure-i8042"
+name = "halos-i8042"
 description = "Pure, verified, no_std i8042 keyboard/mouse controller driver with the PS/2 protocol, AT keyboard and PS/2 mouse layers: the hardware knowledge of Linux drivers/input/serio/{i8042.c,libps2.c}, keyboard/atkbd.c and mouse/psmouse-base.c without the kernel"
 version.workspace = true
 edition.workspace = true

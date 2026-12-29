@@ -1,4 +1,4 @@
-# pure-qcom-pdphy
+# halos-qcom-pdphy
 
 ## Scope and layout
 
@@ -26,7 +26,7 @@ the input through the lines provider and reset the PHY as needed.
 
 Sixteen tests. T1 compares register encodings against field arithmetic.
 Three T3 Kani harnesses check roles, filters and signal precedence.
-T2 uses `pure-qcom-pdphy-model` for window ownership, receive races,
+T2 uses `halos-qcom-pdphy-model` for window ownership, receive races,
 errors and retries, packet lengths, reset precedence, timeouts and
 BIST. A reactive source negotiates fixed and PPS agreements through
 real SPMI frames, with CC arbitration, input readback and maintenance.

@@ -1,9 +1,9 @@
-//! # pure-intel-iommu-model
+//! # halos-intel-iommu-model
 //!
 //! A software Intel VT-d remapping unit implementing [`sim::Device`],
 //! written from the VT-d specification and checked against QEMU's
 //! `hw/i386/intel_iommu.c` (whose register offsets and capability values
-//! the defaults copy), for exercising `pure-intel-iommu` against something
+//! the defaults copy), for exercising `halos-intel-iommu` against something
 //! that behaves like the hardware:
 //!
 //! * the register file: `VER`, `CAP`/`ECAP` from a [`ModelConfig`], the

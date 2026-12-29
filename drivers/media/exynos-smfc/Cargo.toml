@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-smfc"
+name = "halos-exynos-smfc"
 description = "Samsung Exynos standalone JPEG encoder and decoder with dual frame and hardware flow control"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-qbt
+//! # halos-qbt
 //!
 //! QBT fingerprint sideband signals and display touch reporting.
 //! linux: fingerprint/qcom/qfs4008/qbt_handler.c and qbt_handler.h.

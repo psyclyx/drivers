@@ -1,4 +1,4 @@
-//! # pure-gpio-keys
+//! # halos-gpio-keys
 //!
 //! GPIO keys, switches, absolute controls and interrupt-only buttons.
 //!

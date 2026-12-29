@@ -1,4 +1,4 @@
-//! # pure-qcom-wled
+//! # halos-qcom-wled
 //!
 //! Qualcomm WLED5 in PM6150L and PM8150L. Two SPMI peripherals,
 //! one boost converter, four sink strings and two brightness modulators.

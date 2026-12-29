@@ -1,4 +1,4 @@
-every run ends in `Kind::Gone` or in the clean outcome having lost no reads (only trailing writes). Finding fixed (wave 6, regression `link_up_with_ctrl_reading_all_ones_is_gone`): the watchdog's link-up step decoded an all-ones `CTRL` (read for the flow-control message after the link and PHY checks) as RX/TX and reported `LinkEvent::Up` for a departed device; it is `Gone` # pure-igb
+every run ends in `Kind::Gone` or in the clean outcome having lost no reads (only trailing writes). Finding fixed (wave 6, regression `link_up_with_ctrl_reading_all_ones_is_gone`): the watchdog's link-up step decoded an all-ones `CTRL` (read for the flow-control message after the link and PHY checks) as RX/TX and reported `LinkEvent::Up` for a departed device; it is `Gone` # halos-igb
 
 A pure, verified, `no_std` driver for Intel's igb gigabit Ethernet family
 (82575, 82576, 82580, I350, I354, I210, I211). It is the hardware knowledge of
@@ -9,8 +9,8 @@ schemes, interrupt moderation, RSS, every timeout, the PCI id table) expressed
 as state machines over plain data, with every effect on the world behind a
 trait the caller implements. The logic igb shares with e1000e and igc
 (MDIC, EERD, the semaphores, the advanced descriptors, ITR, RSS, receive
-filters) lives in `pure-intel-eth`; the IEEE pieces (pause resolution,
-link speed, CRC, frame codecs) in `pure-eth`. No allocation, no locks, no atomics, no `unsafe`.
+filters) lives in `halos-intel-eth`; the IEEE pieces (pause resolution,
+link speed, CRC, frame codecs) in `halos-eth`. No allocation, no locks, no atomics, no `unsafe`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the 82576 model under `wasmtime`
@@ -79,7 +79,7 @@ src/ctx.rs      Hw: the borrowed (hal, BAR0, bounds) a register sequence runs in
 src/quirks.rs   Quirks (hw::flags!), MacType, BoardInfo, PCI_ID_TABLE
 src/error.rs    the hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-igb-model through pure-sim; property tests
+tests/          scenario tests against halos-igb-model through halos-sim; property tests
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
 ```
 
@@ -138,7 +138,7 @@ by the `wasm32-unknown-unknown` and `x86_64-unknown-none` builds in
 
 ## Performance
 
-`cargo bench -p pure-igb` (criterion, `NopHal`,
+`cargo bench -p halos-igb` (criterion, `NopHal`,
 x86_64, one frame per iteration, release profile; measured on a loaded
 32-thread host before cohesion pass 4, so read as upper bounds; not re-run
 since):
@@ -253,7 +253,7 @@ What changed, for a reader of an older tree:
   caller as `Event::Waited` and need no log line. The two fixed IGP3 polls
   became `Timeouts::phy_force_poll_igp`; loops that cannot be a single
   register wait (autoneg, the `SW_FW_SYNC` retry) count `Bound`s.
-* **Shared code** moved to `pure-intel-eth` (see its README); 14 Kani
+* **Shared code** moved to `halos-intel-eth` (see its README); 14 Kani
   harnesses moved with it.
 * **Lifecycle.** `State` is `hw::staged!` and every transition goes through
   `lifecycle::enter`.

@@ -1,4 +1,4 @@
-# pure-coresight-uetm
+# halos-coresight-uetm
 
 Micro-architecture trace monitors (UETM) of the SM8850. Each CPU core,
 the shared part of each cluster and its matrix unit have one, twelve in all. The
@@ -8,7 +8,7 @@ reference is `drivers/hwtracing/coresight/coresight-uetm.c` in the
 The power firmware owns the monitors. It says where their registers are,
 takes a written configuration over and starts and stops the trace.
 `Firmware` is the port to it, the vendor protocol of SCMI with the algorithm
-in `wire::ALGORITHM`. The trait is in [pure-scmi](../../../spec/scmi/), and
+in `wire::ALGORITHM`. The trait is in [halos-scmi](../../../spec/scmi/), and
 [qcom-cpucp](../../platform/qcom-cpucp/) provides it with
 `Vendor::port(hal, Algorithm(wire::ALGORITHM))`. Its `tests/uetm.rs` runs this
 driver over that channel.

@@ -1,4 +1,4 @@
-//! # pure-spi-nor-model
+//! # halos-spi-nor-model
 //!
 //! A software SPI NOR flash, for testing SPI controller drivers and their
 //! models:
@@ -12,7 +12,7 @@
 //!   [`ChipConfig::sfdp`]: the header, a JESD216B Basic Flash Parameter
 //!   Table and, for parts over 16 MiB, a 4-byte Address Instruction Table.
 //!   The encoder is written from JESD216's table layouts, independently of
-//!   `pure-spi-nor`'s decoder; only the opcode names are shared;
+//!   `halos-spi-nor`'s decoder; only the opcode names are shared;
 //! * busy times: a program or erase keeps `WIP` set until
 //!   [`Chip::busy_until`], and a command issued while busy is refused.
 //!

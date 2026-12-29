@@ -1,6 +1,6 @@
 [package]
-name = "pure-adc-model"
-description = "Device model for pure-adc"
+name = "halos-adc-model"
+description = "Device model for halos-adc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "adc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-adc"
+model-of = "halos-adc"
 
 [dependencies]
 hw.workspace = true

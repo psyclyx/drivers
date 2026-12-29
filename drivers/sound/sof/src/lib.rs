@@ -1,4 +1,4 @@
-//! # pure-sof
+//! # halos-sof
 //!
 //! A pure, verified, `no_std` host side for Sound Open Firmware on Intel
 //! audio DSPs behind HD Audio (cAVS 1.5 to 2.5: Apollolake to Raptorlake;

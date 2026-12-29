@@ -1,4 +1,4 @@
-//! # pure-qcom-core-hang
+//! # halos-qcom-core-hang
 //!
 //! Qualcomm core hang detector. The monitor observes a selected PMU
 //! event for each core with a firmware-protected threshold.

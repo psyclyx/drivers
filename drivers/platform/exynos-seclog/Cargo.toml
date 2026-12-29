@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-seclog"
+name = "halos-exynos-seclog"
 description = "Exynos monitor per-CPU firmware log buffers"
 version.workspace = true
 edition.workspace = true

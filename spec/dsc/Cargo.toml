@@ -1,5 +1,5 @@
 [package]
-name = "pure-dsc"
+name = "halos-dsc"
 description = "VESA DSC picture parameter sets and RGB rate control"
 version.workspace = true
 edition.workspace = true

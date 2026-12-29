@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-vidc"
+name = "halos-qcom-vidc"
 description = "Qualcomm Venus AR50 Lite HFI video encoder and decoder"
 version.workspace = true
 edition.workspace = true

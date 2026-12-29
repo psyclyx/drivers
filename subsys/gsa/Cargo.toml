@@ -1,5 +1,5 @@
 [package]
-name = "pure-gsa"
+name = "halos-gsa"
 description = "Google GSA firmware loader and hardware-manager protocol"
 version.workspace = true
 edition.workspace = true

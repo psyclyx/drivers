@@ -1,4 +1,4 @@
-//! NVMe through `pure-nvme` against QEMU's `-device nvme`.
+//! NVMe through `halos-nvme` against QEMU's `-device nvme`.
 //!
 //! The whole bring-up sequence from the crate docs, polled, no interrupts:
 //! enable, identify controller, negotiate queues, identify namespace 1,
@@ -8,11 +8,12 @@
 
 use core::fmt;
 use hal_baremetal::CoherentDma;
-use hw::time::{s, us};
-use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
-use nvme::prp::build_contiguous_prps;
-use nvme::{Completion, Config, Controller, IoQueuePair};
-use nvme_spec::nvm::ReadWrite;
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
+use halos::pure::drivers::nvme::prp::build_contiguous_prps;
+use halos::pure::drivers::nvme::{Completion, Config, Controller, IoQueuePair};
+use halos::pure::drivers::nvme_spec::nvm::ReadWrite;
+use halos::pure::drivers::{hw, nvme, nvme_spec};
 
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;

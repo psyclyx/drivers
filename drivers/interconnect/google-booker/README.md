@@ -1,4 +1,4 @@
-# pure-google-booker
+# halos-google-booker
 
 Booker coherent interconnect reliability driver. Register layout,
 firmware lane order, interrupt classes and error metadata follow the

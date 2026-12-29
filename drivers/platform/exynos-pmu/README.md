@@ -1,4 +1,4 @@
-# pure-exynos-pmu
+# halos-exynos-pmu
 
 ## Scope and Linux files
 
@@ -80,7 +80,7 @@ shared register bounds, alias updates, firmware failure and recovery, wake masks
 bounds, register lanes and access suppression after errors.
 The retry tests inject 64 gate failures across eight gates and ten lost
 wake writes across the two programming orders.
-The MMIO and monitor model is in `pure-exynos-pmu-model`. Removal
+The MMIO and monitor model is in `halos-exynos-pmu-model`. Removal
 tests include fence and sync audits of 41 PMU accesses and 210 Exynos USI
 accesses to MAX77779 storage. The latter reads the target after every
 cut point and checks that no torn record is published. PMU operations

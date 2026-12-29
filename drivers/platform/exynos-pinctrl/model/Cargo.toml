@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-pinctrl-model"
-description = "Device model for pure-exynos-pinctrl"
+name = "halos-exynos-pinctrl-model"
+description = "Device model for halos-exynos-pinctrl"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_pinctrl_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-pinctrl"
+model-of = "halos-exynos-pinctrl"
 
 [dependencies]
 hw.workspace = true

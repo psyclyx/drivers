@@ -1,4 +1,4 @@
-# pure-gcip-runtime
+# halos-gcip-runtime
 
 Shared host-side ownership for Google DSP and TPU firmware. The image
 parser and mailbox protocols live in `spec/gcip`. This subsystem covers

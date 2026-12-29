@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-dcc"
+name = "halos-qcom-dcc"
 description = "Qualcomm DCC v2 register snapshot engine"
 version.workspace = true
 edition.workspace = true

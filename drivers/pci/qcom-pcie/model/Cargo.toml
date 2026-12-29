@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pcie-model"
-description = "Device model for pure-qcom-pcie"
+name = "halos-qcom-pcie-model"
+description = "Device model for halos-qcom-pcie"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pcie_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pcie"
+model-of = "halos-qcom-pcie"
 
 [dependencies]
 hw.workspace = true

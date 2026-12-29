@@ -2,10 +2,10 @@
 //! command and ACL packets and produces events and ACL packets at virtual
 //! times. Written from the Core specification (Vol 4 Part E §7): every
 //! event and return parameter block is laid out here byte by byte; only
-//! the command and ACL headers are decoded with `pure-bt-hci`'s `wire`.
+//! the command and ACL headers are decoded with `halos-bt-hci`'s `wire`.
 //!
 //! The controller knows nothing about its transport: the direct transport
-//! ([`crate::ModelTransport`]) and `pure-btusb-model`'s USB function both
+//! ([`crate::ModelTransport`]) and `halos-btusb-model`'s USB function both
 //! wrap it.
 
 use std::collections::VecDeque;
@@ -149,7 +149,7 @@ impl ModelConfig {
             sco_pkts: 8,
             le_mtu: 251,
             le_pkts: 4,
-            name: "pure-bt-hci-model".to_string(),
+            name: "halos-bt-hci-model".to_string(),
             dev_class: [0x0c, 0x01, 0x1c],
             ncmd: 1,
             cmd_latency: Duration::from_micros(200),

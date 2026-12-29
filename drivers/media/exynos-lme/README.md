@@ -1,4 +1,4 @@
-# pure-exynos-lme
+# halos-exynos-lme
 
 Samsung LME 2.1 local motion estimation. The driver targets register ID
 `0x02010000`, four COREX shadow sets and one direct window. Its 16 event

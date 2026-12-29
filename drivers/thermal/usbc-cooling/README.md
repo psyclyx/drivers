@@ -1,4 +1,4 @@
-# pure-usbc-cooling
+# halos-usbc-cooling
 
 ## Scope and layout
 

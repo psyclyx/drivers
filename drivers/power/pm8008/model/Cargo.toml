@@ -1,6 +1,6 @@
 [package]
-name = "pure-pm8008-model"
-description = "Device model for pure-pm8008"
+name = "halos-pm8008-model"
+description = "Device model for halos-pm8008"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pm8008_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pm8008"
+model-of = "halos-pm8008"
 
 [dependencies]
 hw.workspace = true

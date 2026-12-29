@@ -1,5 +1,5 @@
 [package]
-name = "pure-intel-lpss"
+name = "halos-intel-lpss"
 description = "Pure, verified, no_std Intel LPSS glue driver: function identification, reset, remap, the fractional clock divider, latency tolerance, iDMA/SSP glue and suspend context of Linux drivers/mfd/intel-lpss.c, intel-lpss-pci.c and intel-lpss-acpi.c, handing the I2C/UART/SPI host controller's window to its own driver"
 version.workspace = true
 edition.workspace = true

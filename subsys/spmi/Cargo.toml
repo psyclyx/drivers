@@ -1,5 +1,5 @@
 [package]
-name = "pure-spmi"
+name = "halos-spmi"
 description = "SPMI extended register transactions and peripheral addressing"
 version.workspace = true
 edition.workspace = true

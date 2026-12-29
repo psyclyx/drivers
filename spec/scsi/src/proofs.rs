@@ -1,5 +1,5 @@
 //! Kani bounded proofs for the pure codecs (run with
-//! `scripts/kani.sh -p pure-scsi`).
+//! `scripts/kani.sh -p halos-scsi`).
 
 use crate::capacity::{Capacity, ReadCapacity10, ReadCapacity16};
 use crate::cdb::{Cdb, Command};

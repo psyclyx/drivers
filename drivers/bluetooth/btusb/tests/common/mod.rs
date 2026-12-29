@@ -1,5 +1,5 @@
-//! Shared harness: a dongle from `pure-btusb-model` on root port 1 of
-//! `pure-usb-model`'s bus, enumerated by `pure-usb`, bound by
+//! Shared harness: a dongle from `halos-btusb-model` on root port 1 of
+//! `halos-usb-model`'s bus, enumerated by `halos-usb`, bound by
 //! `btusb::identify`, carried by `BtUsb` under `bt_hci`'s `Control` and
 //! `Data` (the model crate's `Harness`).
 #![allow(dead_code, unreachable_pub)]
@@ -46,7 +46,7 @@ pub fn world(m: ModelConfig) -> Plugged {
 }
 
 /// A bus with the dongle `m` on root port 1, enumerated and configured by
-/// `pure-usb`; `cfg` is what binding will use.
+/// `halos-usb`; `cfg` is what binding will use.
 #[allow(clippy::needless_pass_by_value)] // the shared `world_with(ModelConfig, Config)` shape
 pub fn world_with(m: ModelConfig, cfg: Config) -> Plugged {
     let (sim, mut host) = ModelHost::world(usb_model::ModelConfig::default());

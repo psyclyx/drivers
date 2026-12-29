@@ -1,11 +1,11 @@
-//! The whole driver with no operating system underneath: `pure-i40e`'s
+//! The whole driver with no operating system underneath: `halos-i40e`'s
 //! controller and queues driving the XL710 model and its firmware through
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively). Reset, the Admin Queue (firmware version, capabilities),
 //! the HMC, the switch and main VSI, a queue pair, link up through an
 //! Admin Queue event, a frame each way, then the partner pulled.
 //!
-//!     cargo build -p pure-i40e-model --example i40e_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-i40e-model --example i40e_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i40e_wasm_demo.wasm
 
 use core::time::Duration;

@@ -1,4 +1,4 @@
-# pure-qcom-bcl
+# halos-qcom-bcl
 
 ## Scope
 

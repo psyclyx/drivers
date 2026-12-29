@@ -1,4 +1,4 @@
-# pure-ixgbe
+# halos-ixgbe
 
 A pure, verified, `no_std` driver for Intel's ixgbe 10 GbE family: the
 82599, X540, X550 and the X550EM_x/X550EM_a SoC MACs. It carries the
@@ -11,7 +11,7 @@ clause-45 PHY link setup, the advanced descriptors with checksum and TSO
 offload, multiple queues with RSS, the MSI-X `IVAR` layout, the service
 task's link and module handling, the counters) without the kernel:
 `#![no_std]`, `#![forbid(unsafe_code)]`, no allocation, no locks, no
-interior mutability. Model-only (QEMU has no ixgbe): `pure-ixgbe-model`
+interior mutability. Model-only (QEMU has no ixgbe): `halos-ixgbe-model`
 is an 82599 with an SFP+ cage, an X540/X550 with the internal PHY, or an
 X550EM, by PCI id.
 
@@ -65,7 +65,7 @@ src/
   quirks.rs  ids, MacType, MacInfo rows, MediaType, LinkKind, Quirks
   error.rs   hw::errors! vocabulary (shared rows take intel_eth's values)
   proofs.rs  Kani harnesses
-model/       pure-ixgbe-model (82599 SFP+, X540, X550, X550EM)
+model/       halos-ixgbe-model (82599 SFP+, X540, X550, X550EM)
 ```
 
 * control context: one `Controller<M>`: the register handle, `Semaphore`,

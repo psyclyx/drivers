@@ -1,4 +1,4 @@
-//! # pure-st21nfc
+//! # halos-st21nfc
 //!
 //! ST21 and ST54 NFC controller over I²C.
 //!

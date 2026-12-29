@@ -8,7 +8,7 @@
 //!
 //! Control flow: Multiboot `_start` (boot.rs) → long mode → [`rust_entry`]
 //! → IDT, console, TSC calibration → PCIEXBAR + PCI bring-up through
-//! `pure-pci` → the scenarios of `harness/scenarios` → `isa-debug-exit`
+//! `halos-pci` → the scenarios of `harness/scenarios` → `isa-debug-exit`
 //! with 0 if nothing failed. Everything but the CPU bring-up, the IDT and
 //! the exit path lives in `harness/scenarios` (package `qemu-scenarios`).
 
@@ -18,7 +18,7 @@ mod boot;
 mod exit;
 
 use hal_baremetal::X86PortIo;
-use hw::PortIo;
+use halos::pure::drivers::hw::PortIo;
 
 use scenarios::board::q35;
 use scenarios::bus::{self, HostWindows, PortCfg, Range};
@@ -99,7 +99,7 @@ pub extern "C" fn rust_entry() -> ! {
         println!("  00:00.0 is not a Q35 MCH; ECAM may not be live");
     }
     // SAFETY: the ECAM window we just programmed, mapped uncached by the
-    // boot page tables, touched only through `pure-pci` and the scenarios'
+    // boot page tables, touched only through `halos-pci` and the scenarios'
     // `FunctionConfig`s (and read-only through `PortCfg` in one scenario).
     let cfg = unsafe { bus::ecam(q35::PCIE_ECAM_BASE as usize, q35::PCIE_ECAM_SIZE) };
     let hal = QemuHal::new();

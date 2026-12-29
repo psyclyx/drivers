@@ -1,4 +1,4 @@
-# pure-ath10k (`ath10k`)
+# halos-ath10k (`ath10k`)
 
 Qualcomm WCN3990 integrated SNOC WLAN. The driver runs the 64-bit CE,
 HTC, WMI-TLV and HTT v3 protocols. Its runtime dependencies are `hw`,

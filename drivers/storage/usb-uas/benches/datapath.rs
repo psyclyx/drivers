@@ -1,6 +1,6 @@
 //! Data-path cost of UAS against `hw::NopHal` with `HostDma`
 //! memory and a host whose `submit` accepts and does nothing: what is
-//! left is the crate's own work per command (`pure-xhci`'s bench
+//! left is the crate's own work per command (`halos-xhci`'s bench
 //! measures the ring and doorbell half).
 //!
 //! Measured:

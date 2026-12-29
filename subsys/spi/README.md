@@ -1,4 +1,4 @@
-# pure-spi
+# halos-spi
 
 ## Scope and ownership
 
@@ -12,7 +12,7 @@ A `Cursor` has independent RX and TX positions over disjoint borrowed
 buffers. Every output earns exactly one input, even if that input will
 be discarded. This lets a controller queue a whole FIFO while keeping
 partial headers and trailing bytes out of temporary buffers. No
-allocation or unsafe code. Both `pure-qcom-geni` and `pure-exynos-usi`
+allocation or unsafe code. Both `halos-qcom-geni` and `halos-exynos-usi`
 implement `Spi`. Each adapter owns reset, timeout and recovery.
 
 `Words` is an optional extension for 16- and 32-bit words. Each phase
@@ -54,7 +54,7 @@ message. Check the peripheral before retrying.
 | Component | Evidence |
 | --- | --- |
 | Cursor | T1 randomized message lengths, fill bytes, FIFO depths and unequal-buffer rejection. T3 Kani checks byte and word correspondence and byte order |
-| Bus | Ideal controller in `pure-spi-model`, byte faults and removal. Targets also run behind the GENI and USI register models |
+| Bus | Ideal controller in `halos-spi-model`, byte faults and removal. Targets also run behind the GENI and USI register models |
 | External CS | T1 randomized phase alignment and delays, T2 clockless control, cancellation at setup, data and hold, release errors and disconnection, T3 release obligation |
 
 Twelve tests and four Kani harnesses. On x86-64 debug builds the external

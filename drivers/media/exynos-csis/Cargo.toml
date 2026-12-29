@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-csis"
+name = "halos-exynos-csis"
 description = "Samsung Exynos CSIS camera link and channel interrupts"
 version.workspace = true
 edition.workspace = true

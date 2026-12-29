@@ -1,4 +1,4 @@
-# pure-blit
+# halos-blit
 
 Common image-plane validation and DMA ownership for asynchronous
 memory-to-memory image engines. The interface follows the reader and

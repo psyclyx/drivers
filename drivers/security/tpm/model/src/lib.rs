@@ -1,7 +1,7 @@
-//! # pure-tpm-model
+//! # halos-tpm-model
 //!
 //! A software TPM 2.0 behind either register interface a PC presents,
-//! implementing [`sim::Device`], for exercising `pure-tpm` against
+//! implementing [`sim::Device`], for exercising `halos-tpm` against
 //! something that behaves like a chip:
 //!
 //! * [`tis::TisModel`]: the TIS/PTP FIFO register set with five

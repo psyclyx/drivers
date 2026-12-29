@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-itmon-model"
-description = "Device model for pure-exynos-itmon"
+name = "halos-exynos-itmon-model"
+description = "Device model for halos-exynos-itmon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_itmon_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-itmon"
+model-of = "halos-exynos-itmon"
 
 [dependencies]
 hw.workspace = true

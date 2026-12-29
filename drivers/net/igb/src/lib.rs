@@ -1,4 +1,4 @@
-//! # pure-igb
+//! # halos-igb
 //!
 //! A pure, verified, `no_std` driver for Intel's igb gigabit Ethernet
 //! family (82575/82576/82580/I350/I354/I210/I211): the hardware knowledge
@@ -31,10 +31,10 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements three traits from `halos-hw`: [`Mmio`](hw::Mmio)
 //! over BAR0, [`DmaBuffer`](hw::DmaBuffer) over memory the device can
 //! reach, and the clock, sleep, barrier and diagnostics traits of
-//! `pure-hw`: the data path asks only for [`Barrier`](hw::Barrier), a wait
+//! `halos-hw`: the data path asks only for [`Barrier`](hw::Barrier), a wait
 //! for [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag), the interrupt path for
 //! nothing. Every mutable piece of driver state is a value the caller owns
 //! and protects however it likes:

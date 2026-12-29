@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-spmi"
+name = "halos-qcom-spmi"
 description = "Qualcomm v5, v7 and v8 SPMI PMIC arbiter and interrupt controller"
 version.workspace = true
 edition.workspace = true

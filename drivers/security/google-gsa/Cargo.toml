@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-gsa"
+name = "halos-google-gsa"
 description = "Google security processor mailbox, authenticated image load and GSC"
 version.workspace = true
 edition.workspace = true

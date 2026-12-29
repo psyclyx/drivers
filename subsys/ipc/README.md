@@ -1,4 +1,4 @@
-# pure-ipc
+# halos-ipc
 
 Nonblocking interfaces for packet and stream endpoints, with bounded
 control message waits and a checked two-span circular-buffer split.

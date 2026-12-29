@@ -1,5 +1,5 @@
 [package]
-name = "pure-camera-ctrl"
+name = "halos-camera-ctrl"
 description = "Camera sensor, actuator, stabilization and calibration transactions over I2C and SPI"
 version.workspace = true
 edition.workspace = true

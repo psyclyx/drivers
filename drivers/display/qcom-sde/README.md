@@ -1,4 +1,4 @@
-# pure-qcom-sde
+# halos-qcom-sde
 
 Qualcomm Snapdragon Display Engine 6.6 with a DSI output. The caller
 supplies the link mode, memory bank selector, register mappings and

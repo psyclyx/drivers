@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-trace-noc"
+name = "halos-coresight-trace-noc"
 description = "Qualcomm trace NoC links of the CoreSight fabric"
 version.workspace = true
 edition.workspace = true

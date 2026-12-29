@@ -1,5 +1,5 @@
 [package]
-name = "pure-regulator"
+name = "halos-regulator"
 description = "Voltage selector ranges, ramp times and common regulator status"
 version.workspace = true
 edition.workspace = true

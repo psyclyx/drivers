@@ -1,4 +1,4 @@
-//! # pure-camera-ctrl
+//! # halos-camera-ctrl
 //!
 //! Camera control transactions for sensors, focus actuators, optical
 //! stabilization, calibration storage and time-of-flight peripherals.

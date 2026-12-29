@@ -1,4 +1,4 @@
-//! # pure-fixed-regulator
+//! # halos-fixed-regulator
 //!
 //! Fixed-voltage or switch-only supplies with an optional GPIO enable.
 //!

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-aoss-model"
-description = "Always-on processor model for pure-qcom-aoss"
+name = "halos-qcom-aoss-model"
+description = "Always-on processor model for halos-qcom-aoss"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_aoss_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-aoss"
+model-of = "halos-qcom-aoss"
 
 [dependencies]
 hw.workspace = true

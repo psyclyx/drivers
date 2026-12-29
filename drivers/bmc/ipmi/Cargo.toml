@@ -1,5 +1,5 @@
 [package]
-name = "pure-ipmi"
+name = "halos-ipmi"
 description = "Pure, verified, no_std IPMI system-interface driver: the KCS and BT state machines of Linux drivers/char/ipmi/ipmi_{kcs,bt}_sm.c and the message framing of ipmi_msgdefs.h without the kernel"
 version.workspace = true
 edition.workspace = true

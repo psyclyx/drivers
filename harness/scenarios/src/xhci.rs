@@ -1,4 +1,4 @@
-//! xHCI through `pure-xhci` against QEMU's `qemu-xhci` with a
+//! xHCI through `halos-xhci` against QEMU's `qemu-xhci` with a
 //! `usb-storage` device attached.
 //!
 //! The crate's "wiring it into a kernel" sequence, polled: BIOS handoff,
@@ -9,13 +9,14 @@
 //! Disable Slot and stop the controller.
 
 use core::fmt;
+use halos::pure::drivers::xhci;
 
 use hal_baremetal::CoherentDma;
-use hw::{DmaBuffer, Mmio, hal::block_on};
-use hw::{PciId, PciKey};
-use xhci::wire::usb::{SetupPacket, descriptor};
-use xhci::wire::{ConfigDescriptor, DeviceDescriptor};
-use xhci::{
+use halos::pure::drivers::hw::{DmaBuffer, Mmio, hal::block_on};
+use halos::pure::drivers::hw::{PciId, PciKey};
+use halos::pure::drivers::xhci::wire::usb::{SetupPacket, descriptor};
+use halos::pure::drivers::xhci::wire::{ConfigDescriptor, DeviceDescriptor};
+use halos::pure::drivers::xhci::{
     CommandContext, CommandRing, Config, Controller, Dcbaa, DeviceContext, Event, EventRing,
     InputContext, Interrupter, Portsc, Scratchpad, Speed, TRBS_PER_SEGMENT, TransferRing,
 };

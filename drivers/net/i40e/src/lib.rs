@@ -1,4 +1,4 @@
-//! # pure-i40e
+//! # halos-i40e
 //!
 //! A pure, verified, `no_std` driver for Intel's 40 GbE family (X710,
 //! XL710, XXV710 and the X722 MAC): the hardware knowledge of Linux

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-uaudio-model"
-description = "Device model for pure-qcom-uaudio"
+name = "halos-qcom-uaudio-model"
+description = "Device model for halos-qcom-uaudio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_uaudio_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-uaudio"
+model-of = "halos-qcom-uaudio"
 
 [dependencies]
 hw.workspace = true

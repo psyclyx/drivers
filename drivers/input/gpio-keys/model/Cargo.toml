@@ -1,6 +1,6 @@
 [package]
-name = "pure-gpio-keys-model"
-description = "Device model for pure-gpio-keys"
+name = "halos-gpio-keys-model"
+description = "Device model for halos-gpio-keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gpio_keys_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gpio-keys"
+model-of = "halos-gpio-keys"
 
 [dependencies]
 hw.workspace = true

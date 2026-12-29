@@ -1,4 +1,4 @@
-# pure-exynos-gdc
+# halos-exynos-gdc
 
 Samsung geometric distortion correction for one YUV or mono stream.
 The engine reads an input crop, applies a 33 by 33 signed displacement

@@ -1,4 +1,4 @@
-# pure-qcom-pmic-telemetry
+# halos-qcom-pmic-telemetry
 
 ## Scope
 

@@ -4,7 +4,7 @@
 //! x2APIC MSRs.
 //!
 //! ```text
-//! cargo build -p pure-apic-model --example apic_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-apic-model --example apic_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/apic_wasm_demo.wasm
 //! ```
 

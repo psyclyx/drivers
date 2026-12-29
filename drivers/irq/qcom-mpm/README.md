@@ -1,4 +1,4 @@
-# pure-qcom-mpm
+# halos-qcom-mpm
 
 96-source MPM request RAM and RPM notification, following
 [qcom-mpm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/irqchip/qcom-mpm.c),

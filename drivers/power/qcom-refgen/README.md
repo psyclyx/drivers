@@ -1,4 +1,4 @@
-# pure-qcom-refgen
+# halos-qcom-refgen
 
 Reference regulator for the split bandgap and bias layout and the
 Kona power control bit. [Linux refgen.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/regulator/refgen.c)

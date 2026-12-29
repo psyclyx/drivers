@@ -1,4 +1,4 @@
-# pure-qmap
+# halos-qmap
 
 Allocation-free Qualcomm multiplexing and aggregation framing for physical links and modem control endpoints. A `Mode` is the negotiated direction and checksum format. Select plain MAP for control-only links, separate uplink and downlink modes for v4, or v5 where the common header identifies optional metadata.
 

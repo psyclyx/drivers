@@ -2,7 +2,7 @@
 //! control, the reply handlers and the bring-up decisions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-bt-hci`.
+//! `scripts/kani.sh -p halos-bt-hci`.
 
 #![allow(dead_code)]
 

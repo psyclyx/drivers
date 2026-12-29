@@ -1,4 +1,4 @@
-//! Intel HD Audio through `pure-hda` against QEMU's
+//! Intel HD Audio through `halos-hda` against QEMU's
 //! `-device intel-hda` with an `hda-duplex` codec attached.
 //!
 //! The crate's "wiring it into a kernel" sequence, polled, no interrupts:
@@ -11,17 +11,18 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::hda;
 
 use hal_baremetal::CoherentDma;
-use hda::codec::init;
-use hda::codec::path;
-use hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
-use hda::stream::{Direction, PeriodGeometry};
-use hda::wire::verb::{param, verb};
-use hda::wire::{PowerState, WidgetType};
-use hda::{Config, Controller, PciId, Segment, StreamFormat};
-use hw::pci::vendor;
-use hw::{DmaBuffer, PciConfig, PciKey, hal::block_on};
+use halos::pure::drivers::hda::codec::init;
+use halos::pure::drivers::hda::codec::path;
+use halos::pure::drivers::hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
+use halos::pure::drivers::hda::stream::{Direction, PeriodGeometry};
+use halos::pure::drivers::hda::wire::verb::{param, verb};
+use halos::pure::drivers::hda::wire::{PowerState, WidgetType};
+use halos::pure::drivers::hda::{Config, Controller, PciId, Segment, StreamFormat};
+use halos::pure::drivers::hw::pci::vendor;
+use halos::pure::drivers::hw::{DmaBuffer, PciConfig, PciKey, hal::block_on};
 
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;

@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-gxp-model"
-description = "Device model for pure-google-gxp"
+name = "halos-google-gxp-model"
+description = "Device model for halos-google-gxp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_gxp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-gxp"
+model-of = "halos-google-gxp"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-syna-tcm
+//! # halos-syna-tcm
 //!
 //! Synaptics TouchComm v1 over I²C or SPI and v2 over SPI.
 //!

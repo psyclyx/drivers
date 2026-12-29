@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-sdei-model"
-description = "Device model for pure-arm-sdei"
+name = "halos-arm-sdei-model"
+description = "Device model for halos-arm-sdei"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_sdei_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-sdei"
+model-of = "halos-arm-sdei"
 
 [dependencies]
 hw.workspace = true

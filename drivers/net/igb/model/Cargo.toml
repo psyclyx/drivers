@@ -1,6 +1,6 @@
 [package]
-name = "pure-igb-model"
-description = "Software Intel 82576 model implementing pure_sim::Device, for testing pure-igb"
+name = "halos-igb-model"
+description = "Software Intel 82576 model implementing sim::Device, for testing halos-igb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "igb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-igb"
+model-of = "halos-igb"
 
 [dependencies]
 hw.workspace = true

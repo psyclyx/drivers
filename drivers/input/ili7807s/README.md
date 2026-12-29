@@ -1,4 +1,4 @@
-# pure-ili7807s
+# halos-ili7807s
 
 Ilitek ILI7807S SPI touchscreen. The ICE loader accepts binary ILI
 images with AP, DATA and TUNING sections and built-in gesture handling.

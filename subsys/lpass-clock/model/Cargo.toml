@@ -1,6 +1,6 @@
 [package]
-name = "pure-lpass-clock-model"
-description = "Device model for pure-lpass-clock"
+name = "halos-lpass-clock-model"
+description = "Device model for halos-lpass-clock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "lpass_clock_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-lpass-clock"
+model-of = "halos-lpass-clock"
 
 [dependencies]
 hw.workspace = true

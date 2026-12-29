@@ -1,4 +1,4 @@
-# pure-fb
+# halos-fb
 
 Pure, verified, `no_std` framebuffer primitives every simple display driver
 shares: DRM format codes and format info, the Linux pixel conversions, clip
@@ -8,10 +8,10 @@ decoding. It is what `drivers/gpu/drm/drm_fourcc.c`, `drm_format_helper.c`,
 `drm_format_internal.h`, `drm_rect.c`, `drm_edid.c` and
 `drivers/video/fbdev/core/{cfbfillrect,cfbcopyarea,cfbimgblt}.c` know,
 without a `drm_device`, an `fb_info` or an allocator. No state, no
-allocation, no `unsafe`, no dependency beyond `pure-hw`.
+allocation, no `unsafe`, no dependency beyond `halos-hw`.
 
-It is not a driver (no registers, no lifecycle), like `pure-scsi`: display
-drivers depend on it. Today those are `pure-bochs` and `pure-simplefb`.
+It is not a driver (no registers, no lifecycle), like `halos-scsi`: display
+drivers depend on it. Today those are `halos-bochs` and `halos-simplefb`.
 Builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; drawn into
 QEMU VRAM by the `bochs_display` (aarch64) and `bochs_vga_ports` (x86)
 scenarios, where the aarch64 frame's checksum matches a QEMU `screendump`
@@ -81,7 +81,7 @@ destination rectangle it touched, so a caller can turn it into damage.
 | `edid` | T3 | Kani `detailed_timing_is_ordered` (every accepted descriptor has a valid raster and no overflow), `standard_timing_bounds`; proptests `detailed_timing_roundtrip` (against an encoder), `any_block_decodes_without_panicking`; a QEMU-shaped sample block |
 | Whole stack | T2+ | drawn into QEMU VRAM (aarch64 `bochs-display`, x86 `VGA`) and read back; the aarch64 frame's FNV-1a equals the QEMU `screendump`'s |
 
-Counts: 20 unit tests, 11 property tests; `scripts/kani.sh -p pure-fb` runs
+Counts: 20 unit tests, 11 property tests; `scripts/kani.sh -p halos-fb` runs
 14 harnesses, the slowest 1.7 s. A symbolic stride (or an odd constant one)
 makes the geometry harness's 64-bit products run past the gate's 3-minute
 budget, so the Kani harnesses fix the stride and the proptest covers all
@@ -89,7 +89,7 @@ strides.
 
 ## Performance
 
-`cargo bench -p pure-fb` (criterion, x86_64, release, an 8 MiB 1080p
+`cargo bench -p halos-fb` (criterion, x86_64, release, an 8 MiB 1080p
 buffer that stays in the host's last-level cache; against VRAM the bound is
 the bus). Each against the per-pixel loop a driver would otherwise write
 (`pixel`/`put_pixel` per pixel, bounds-checked, format dispatched per
@@ -126,7 +126,7 @@ fb.blit_damage(&shadow.as_ref(), merge_damage(&clips, &g.bounds())?)?
 edid = Edid::new(&bytes[..])?; edid.preferred_mode()
 ```
 
-`pure-virtio`'s GPU could use this crate (not done; that crate is another
+`halos-virtio`'s GPU could use this crate (not done; that crate is another
 author's): `Format` for `virtio_gpu_translate_format`'s fourcc ↔
 `VIRTIO_GPU_FORMAT_*` table, `edid::Edid` over the `GET_EDID` response
 (`DmaBytes` is a `ByteSource`), `merge_damage` for the `RESOURCE_FLUSH`

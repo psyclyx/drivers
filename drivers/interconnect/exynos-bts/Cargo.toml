@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-bts"
+name = "halos-exynos-bts"
 description = "Exynos Bus Traffic Shaper and memory bandwidth voting"
 version.workspace = true
 edition.workspace = true

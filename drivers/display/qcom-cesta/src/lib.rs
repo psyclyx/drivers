@@ -1,4 +1,4 @@
-//! # pure-qcom-cesta
+//! # halos-qcom-cesta
 //!
 //! Display side of CESTA, the block that votes for the display clock and
 //! the memory bandwidth in hardware. Every display path is one client with

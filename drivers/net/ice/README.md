@@ -1,4 +1,4 @@
-# pure-ice
+# halos-ice
 
 A pure, verified, `no_std` driver for Intel's E800 Ethernet family: the
 E810 (C and XXV), the E822/E823 SoC MACs, the E825 and the E830/E835. The
@@ -10,7 +10,7 @@ doorbells. This crate is that host side, from Linux
 `drivers/net/ethernet/intel/ice/` (and the `libie` admin queue header it
 shares with i40e and idpf), without the kernel: `#![no_std]`,
 `#![forbid(unsafe_code)]`, no allocation, no locks, no interior
-mutability. Model-only (QEMU has no E800): `pure-ice-model` is an E810,
+mutability. Model-only (QEMU has no E800): `halos-ice-model` is an E810,
 E823 or E830 PF with a minimal firmware behind its admin queue.
 
 ## Scope

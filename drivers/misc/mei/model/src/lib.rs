@@ -1,4 +1,4 @@
-//! # pure-mei-model
+//! # halos-mei-model
 //!
 //! A software Intel ME behind the MEI (HECI) register interface,
 //! implementing [`sim::Device`]:

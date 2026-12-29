@@ -1,4 +1,4 @@
-# pure-qcom-lpm
+# halos-qcom-lpm
 
 Qualcomm non-legacy LPM levels with several CPU groups under one parent,
 extended PSCI state IDs, optional RIMPS timers and RPM-assisted system

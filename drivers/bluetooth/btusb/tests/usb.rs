@@ -63,7 +63,7 @@ fn events_split_across_interrupt_transfers() {
         };
         let w = bring_up(model(ModelConfig::dual_mode(), opts));
         assert_eq!(w.hci.state(), State::Up, "chunk {chunk}");
-        assert_eq!(w.hci.info().name_str(), Some("pure-bt-hci-model"));
+        assert_eq!(w.hci.info().name_str(), Some("halos-bt-hci-model"));
         assert_eq!(w.hci.transport().stats().err_rx, 0);
     }
 }

@@ -1,5 +1,5 @@
 [package]
-name = "pure-intel-eth"
+name = "halos-intel-eth"
 description = "Pure, verified, no_std register-level logic shared by Intel's e1000e/igb/igc Ethernet controllers: MDIC, EERD/EEWR, SWSM/SW_FW_SYNC semaphores, advanced descriptors, ITR, RSS, receive filters and statistics"
 version.workspace = true
 edition.workspace = true

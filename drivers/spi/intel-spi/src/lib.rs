@@ -1,4 +1,4 @@
-//! # pure-intel-spi
+//! # halos-intel-spi
 //!
 //! A pure, verified, `no_std` driver for the Intel PCH/PCU SPI flash
 //! controller (the "SPI flash" function that holds the BIOS): the
@@ -6,7 +6,7 @@
 //! `spi-intel-pci.c`, plus the part of the spi-nor core
 //! (`drivers/mtd/spi-nor/core.c`) that drives a flash through it, without
 //! the kernel: no `spi_controller`, no MTD, no sysfs. The flash itself is
-//! described by `pure-spi-nor` (JESD216 SFDP, erase selection), a `spec`
+//! described by `halos-spi-nor` (JESD216 SFDP, erase selection), a `spec`
 //! crate any SPI controller driver can share.
 //!
 //! ## Layers

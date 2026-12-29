@@ -1,4 +1,4 @@
-# pure-gunyah
+# halos-gunyah
 
 A virtual machine under the Gunyah hypervisor, as Android is on the Qualcomm
 SM8850. It talks to the other machines through doorbells and message queues,
@@ -11,7 +11,7 @@ and lends them memory and interrupts through the resource manager.
   the memory and gives it away with `Rm::give`.
 
 This is a new crate, as nothing here has hypervisor calls or this protocol.
-The message formats are in `pure-gunyah-rm`.
+The message formats are in `halos-gunyah-rm`.
 
 ## Sources
 

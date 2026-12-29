@@ -1,4 +1,4 @@
-//! The 16550A through `pure-uart8250` against QEMU's `isa-serial` at COM2
+//! The 16550A through `halos-uart8250` against QEMU's `isa-serial` at COM2
 //! (`0x2f8`, `-serial null`), polled. COM1 is the harness console and is
 //! not touched.
 //!
@@ -11,9 +11,9 @@
 
 use core::time::Duration;
 
-use hw::{PortWindow, hal::block_on};
-use uart8250::wire::{LineSettings, Mctrl, RxFlag};
-use uart8250::{Config, Controller, PortType};
+use halos::pure::drivers::hw::{PortWindow, hal::block_on};
+use halos::pure::drivers::uart8250::wire::{LineSettings, Mctrl, RxFlag};
+use halos::pure::drivers::uart8250::{Config, Controller, PortType};
 
 use crate::ctx::Ctx;
 use crate::runner::{Failure, Result};

@@ -1,5 +1,5 @@
 [package]
-name = "pure-sms"
+name = "halos-sms"
 description = "3GPP short message PDUs: delivered, submitted and reported messages, and their alphabets"
 version.workspace = true
 edition.workspace = true

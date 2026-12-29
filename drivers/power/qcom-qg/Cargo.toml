@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qg"
+name = "halos-qcom-qg"
 description = "Qualcomm PMIC5 QG battery monitor, FIFO, ESR and state retention"
 version.workspace = true
 edition.workspace = true

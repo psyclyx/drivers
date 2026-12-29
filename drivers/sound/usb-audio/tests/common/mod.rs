@@ -1,5 +1,5 @@
-//! Shared harness: a simulated USB bus (`pure-usb-model`) with one audio
-//! device, enumerated and configured by `pure-usb`, and the loop that
+//! Shared harness: a simulated USB bus (`halos-usb-model`) with one audio
+//! device, enumerated and configured by `halos-usb`, and the loop that
 //! drives isochronous streams over virtual time.
 
 #![allow(dead_code, unreachable_pub)]

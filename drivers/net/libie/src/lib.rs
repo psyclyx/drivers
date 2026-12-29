@@ -1,4 +1,4 @@
-//! # pure-libie
+//! # halos-libie
 //!
 //! The admin queue protocol Intel's 40G and E800 Ethernet controllers share
 //! (Linux `include/linux/net/intel/libie/adminq.h`, and the control queue

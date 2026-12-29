@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-hdcp"
+name = "halos-qcom-hdcp"
 description = "Qualcomm HDCP 2.2 client for DisplayPort over a trusted application"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-icc
+# halos-qcom-icc
 
 ## Scope
 

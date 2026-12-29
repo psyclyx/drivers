@@ -1,5 +1,5 @@
 [package]
-name = "pure-smccc"
+name = "halos-smccc"
 description = "Arm SMCCC register interface, function IDs and architectural discovery"
 version.workspace = true
 edition.workspace = true

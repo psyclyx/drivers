@@ -1,4 +1,4 @@
-# pure-qcom-dsprm
+# halos-qcom-dsprm
 
 Compute DSP resource management, audio DSP wake holds and SMEM
 power residency. The Linux sources are

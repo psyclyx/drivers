@@ -1,4 +1,4 @@
-//! # pure-gunyah
+//! # halos-gunyah
 //!
 //! A virtual machine under the Gunyah hypervisor of Qualcomm: doorbells and
 //! message queues, the client of the resource manager, and the side of the
@@ -9,7 +9,7 @@
 //! [`hyp`] has the port to the hypervisor and its error codes. [`bell`] and
 //! [`queue`] are the two objects between machines. [`rm`] calls the resource
 //! manager through a pair of queues. [`membuf`] answers requests for memory.
-//! Message formats are in `pure-gunyah-rm`.
+//! Message formats are in `halos-gunyah-rm`.
 //!
 //! ## Who owns what
 //!

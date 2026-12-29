@@ -1,8 +1,8 @@
-//! # pure-bt-hci-model
+//! # halos-bt-hci-model
 //!
 //! A software Bluetooth controller speaking HCI, for testing
-//! `pure-bt-hci` directly and, wrapped by `pure-btusb-model`, as a USB
-//! device on `pure-usb-model`'s bus.
+//! `halos-bt-hci` directly and, wrapped by `halos-btusb-model`, as a USB
+//! device on `halos-usb-model`'s bus.
 //!
 //! [`HciController`] is the controller: it answers every command of the
 //! bring-up sequence from its [`ModelConfig`] (version, features,

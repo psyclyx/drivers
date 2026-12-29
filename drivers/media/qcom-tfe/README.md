@@ -1,4 +1,4 @@
-# pure-qcom-tfe
+# halos-qcom-tfe
 
 Qualcomm Titan Front End 530 camera capture and write bus.
 

@@ -1,4 +1,4 @@
-//! USB Audio Class devices for `pure-usb-audio`, plugged in through
+//! USB Audio Class devices for `halos-usb-audio`, plugged in through
 //! [`ClassFunction`]:
 //!
 //! * [`Uac1Speaker`]: what QEMU's `usb-audio` is: a full-speed UAC1
@@ -33,7 +33,7 @@ fn le32(v: u32) -> [u8; 4] {
 /// Descriptor builders, one per table of the Audio 1.0 and 2.0
 /// specifications (and USB 2.0 9.6 for the standard ones), so the
 /// functions below read as the device's topology rather than as bytes.
-/// The standard descriptors are `pure-usb`'s `ch9` types; the
+/// The standard descriptors are `halos-usb`'s `ch9` types; the
 /// class-specific ones are laid out here from the specifications, naming
 /// their type and subtype codes with the driver's `wire` constants (the
 /// driver's parsers, which decode what these encode, are not used).

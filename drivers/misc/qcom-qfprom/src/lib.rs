@@ -1,4 +1,4 @@
-//! # pure-qcom-qfprom
+//! # halos-qcom-qfprom
 //!
 //! Qualcomm QFPROM corrected fuse memory, read-only.
 //!

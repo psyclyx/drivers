@@ -1,4 +1,4 @@
-# pure-uart8250
+# halos-uart8250
 
 A pure, verified, `no_std` driver for the 8250/16450/16550/16650/16750/16C950
 family of UARTs. It is the hardware knowledge of Linux
@@ -52,7 +52,7 @@ src/ctrl.rs     Config + Timeouts::LINUX (configured), Detected (observed), Stat
 src/io.rs       the sync data path on the same Controller; IrqHandle, Irq, Work
 src/error.rs    hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-uart8250-model through pure-sim
+tests/          scenario tests against halos-uart8250-model through halos-sim
 benches/        criterion data path against ArrayMmio
 ```
 
@@ -81,13 +81,13 @@ share it under the caller's lock. No DMA, so no fences.
 | Whole stack | T2+ | `uart8250_wasm_demo` under `wasmtime` |
 
 Counts: 19 unit/proptest tests in `src/`, 41 scenario/property/audit tests in
-`tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p pure-uart8250` runs 9 harnesses.
+`tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p halos-uart8250` runs 9 harnesses.
 
 ## Performance
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-uart8250` (criterion, `ArrayMmio`, x86_64, release
+`cargo bench -p halos-uart8250` (criterion, `ArrayMmio`, x86_64, release
 profile, a fixed 16550A):
 
 | Benchmark | What it measures | Time |

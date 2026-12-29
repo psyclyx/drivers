@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-lpg-model"
-description = "Device model for pure-qcom-lpg"
+name = "halos-qcom-lpg-model"
+description = "Device model for halos-qcom-lpg"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_lpg_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-lpg"
+model-of = "halos-qcom-lpg"
 
 [dependencies]
 hw.workspace = true

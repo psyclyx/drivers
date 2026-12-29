@@ -1,4 +1,4 @@
-//! # pure-ufs
+//! # halos-ufs
 //!
 //! A `no_std` UFS host controller driver with standard UFSHCI, PCI,
 //! Qualcomm QUniPro / QMP v3 and Samsung Exynos GS integrations.
@@ -29,7 +29,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` traits each value needs and no
+//! The caller implements the `halos-hw` traits each value needs and no
 //! more: [`Mmio`](hw::Mmio) over BAR 0, [`DmaBuffer`](hw::DmaBuffer) over
 //! memory the controller can reach, [`Barrier`](hw::Barrier) for the data
 //! path's fences, and [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the

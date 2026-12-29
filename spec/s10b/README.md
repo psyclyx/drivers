@@ -1,4 +1,4 @@
-# pure-s10b
+# halos-s10b
 
 Samsung split 8+2 storage geometry shared by camera and codec DMA.
 A component's eight high bits occupy ordinary byte rows. One

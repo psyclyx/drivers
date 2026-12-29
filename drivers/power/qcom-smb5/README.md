@@ -1,4 +1,4 @@
-# pure-qcom-smb5
+# halos-qcom-smb5
 
 ## Scope and layout
 

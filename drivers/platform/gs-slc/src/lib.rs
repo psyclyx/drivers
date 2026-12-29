@@ -1,4 +1,4 @@
-//! # pure-gs-slc
+//! # halos-gs-slc
 //!
 //! Google Tensor system cache partitioning and performance monitoring
 //! over an eight-word ACPM service. Linux slc_acpm.c and slc_pmon.c.

@@ -1,4 +1,4 @@
-//! # pure-oplus-sensors
+//! # halos-oplus-sensors
 //!
 //! Oplus Sensor Subsystem Controller shared-memory formats.
 //! linux: drivers/soc/oplus/sensor/oplus_sensor_devinfo.c,

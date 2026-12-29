@@ -1,4 +1,4 @@
-//! # pure-iwlwifi
+//! # halos-iwlwifi
 //!
 //! A pure, verified, `no_std` host-side transport for Intel Wi-Fi NICs
 //! (7000 through Bz/Sc): the hardware knowledge of Linux

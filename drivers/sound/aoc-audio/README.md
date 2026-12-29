@@ -1,4 +1,4 @@
-# pure-aoc-audio
+# halos-aoc-audio
 
 ## Scope and Linux sources
 

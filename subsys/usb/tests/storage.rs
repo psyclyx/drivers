@@ -52,7 +52,7 @@ impl Disk {
             data,
         ))
     }
-    /// A `pure-scsi` command with its data stage in `self.data`.
+    /// A `halos-scsi` command with its data stage in `self.data`.
     fn exec(&mut self, cmd: &Command) -> usb::Result<usb::CommandStatus> {
         let sim = self.w.sim.clone();
         sim.run(self.bo.execute(
@@ -99,7 +99,7 @@ fn probe_max_lun_inquiry_capacity_read() {
         .unwrap();
     assert_eq!(lun, 0);
     assert_eq!(d.exec(&TEST_UNIT_READY).unwrap().status, CswStatus::Passed);
-    // The raw-CDB entry point and the pure-scsi one send the same CBW.
+    // The raw-CDB entry point and the halos-scsi one send the same CBW.
     let raw = d.cmd(
         &[0x12, 0, 0, 0, 36, 0],
         Data::In(Segment::new(d.data.bus_addr(), 36)),

@@ -1,4 +1,4 @@
-# pure-nvmem
+# halos-nvmem
 
 Byte provider traits for direct and serial NVMEM. Scalar cells support
 up to 64 little-endian bits, including fields that cross byte and bus

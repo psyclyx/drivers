@@ -1,10 +1,10 @@
-# pure-amd-iommu
+# halos-amd-iommu
 
 A pure, verified, `no_std` driver for AMD I/O Virtualization Technology
 (AMD-Vi) IOMMUs: the hardware knowledge of Linux `drivers/iommu/amd/`
 and of the AMD v1 page-table format, without the kernel. `#![no_std]`,
-`#![forbid(unsafe_code)]`, no allocation, no locks; depends on `pure-hw`
-and the IOMMU core `pure-iommu`, whose `Domain`, `Invalidate`,
+`#![forbid(unsafe_code)]`, no allocation, no locks; depends on `halos-hw`
+and the IOMMU core `halos-iommu`, whose `Domain`, `Invalidate`,
 `InvalidationQueue`, `Attach` and `Fault` contracts it implements.
 
 ## Scope

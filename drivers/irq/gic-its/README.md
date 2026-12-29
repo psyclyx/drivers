@@ -1,11 +1,11 @@
-# pure-gic-its
+# halos-gic-its
 
 The interrupt translation service of an Arm GICv3, which turns the messages
 of devices into locality-specific interrupts (LPIs), and the LPI part of the
-redistributors. `pure-gic` has the rest of the GIC and acknowledges LPIs like
+redistributors. `halos-gic` has the rest of the GIC and acknowledges LPIs like
 any other interrupt.
 
-This is a new crate, as `pure-gic` uses no memory, and this block is a command
+This is a new crate, as `halos-gic` uses no memory, and this block is a command
 queue with tables in memory.
 
 On the Qualcomm SM8850 the ITS is at 0x17040000. The PCIe root port sends its

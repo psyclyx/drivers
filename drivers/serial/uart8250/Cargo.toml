@@ -1,5 +1,5 @@
 [package]
-name = "pure-uart8250"
+name = "halos-uart8250"
 description = "Pure, verified, no_std 8250/16550-family UART driver: the hardware knowledge of Linux drivers/tty/serial/8250/8250_port.c without the kernel"
 version.workspace = true
 edition.workspace = true

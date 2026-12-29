@@ -1,4 +1,4 @@
-//! # pure-qcom-rpm-stats
+//! # halos-qcom-rpm-stats
 //!
 //! Qualcomm RPM sleep residency, master status and boot timing.
 //!

@@ -1,4 +1,4 @@
-# pure-qtee-shmbridge
+# halos-qtee-shmbridge
 
 ## Scope
 

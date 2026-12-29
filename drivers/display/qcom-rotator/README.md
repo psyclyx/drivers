@@ -1,8 +1,8 @@
-# pure-qcom-rotator
+# halos-qcom-rotator
 
 Qualcomm SDE R3 standalone image rotation, reflection, decimation and
 writeback. The `no_std` host operates on a caller-provided MDSS aperture,
-a VBIF aperture and already mapped frame buffers. `pure-qcom-rotator-model`
+a VBIF aperture and already mapped frame buffers. `halos-qcom-rotator-model`
 interprets the register DMA programs and direct register path on `sim`.
 
 ## Scope and references

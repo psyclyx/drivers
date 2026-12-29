@@ -1,5 +1,5 @@
 [package]
-name = "pure-cp-thermal"
+name = "halos-cp-thermal"
 description = "Modem-reported thermal zones and update notifications"
 version.workspace = true
 edition.workspace = true

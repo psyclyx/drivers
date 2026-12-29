@@ -1,5 +1,5 @@
 [package]
-name = "pure-ln8411"
+name = "halos-ln8411"
 description = "Lion Semiconductor LN8411 direct charging and reverse charge pump"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-chipid-model"
-description = "Device model for pure-gs-chipid"
+name = "halos-gs-chipid-model"
+description = "Device model for halos-gs-chipid"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_chipid_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-chipid"
+model-of = "halos-gs-chipid"
 
 [dependencies]
 hw.workspace = true

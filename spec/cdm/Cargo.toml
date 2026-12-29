@@ -1,5 +1,5 @@
 [package]
-name = "pure-cdm"
+name = "halos-cdm"
 description = "Qualcomm camera command dispatcher instruction format"
 version.workspace = true
 edition.workspace = true

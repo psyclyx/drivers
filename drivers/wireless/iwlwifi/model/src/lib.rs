@@ -1,4 +1,4 @@
-//! # pure-iwlwifi-model
+//! # halos-iwlwifi-model
 //!
 //! A software Intel Wi-Fi NIC behind the iwlwifi PCIe transport,
 //! implementing [`sim::Device`], with a minimal firmware:

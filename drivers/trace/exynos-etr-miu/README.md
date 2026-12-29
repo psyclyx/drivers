@@ -1,4 +1,4 @@
-# pure-exynos-etr-miu
+# halos-exynos-etr-miu
 
 ## Scope and Linux files
 

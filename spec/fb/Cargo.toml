@@ -1,5 +1,5 @@
 [package]
-name = "pure-fb"
+name = "halos-fb"
 description = "Pure, verified, no_std framebuffer primitives every simple display driver shares: DRM fourccs and format info, pixel conversions, clip rectangles, fill/copy/blit/damage-copy and EDID decoding (drm_fourcc.c, drm_format_helper.c, fbdev cfb*.c, drm_edid.c semantics)"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-csid
+# halos-qcom-csid
 
 Qualcomm TFE CSID 5.3.0 receiver and CSI-2 path decoder.
 

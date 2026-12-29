@@ -1,4 +1,4 @@
-//! # pure-qcom-wcn-power
+//! # halos-qcom-wcn-power
 //!
 //! Power sequencing of a Qualcomm WCN786x (Peach) WLAN and Bluetooth
 //! combo chip: supply votes, the two enable lines and the interlock

@@ -1,4 +1,4 @@
-# pure-google-bigwave
+# halos-google-bigwave
 
 Google Bigwave AV1 encode and decode engine and the earlier decode-only
 BigOcean. This host implements the register job interface exposed by

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smp2p"
+name = "halos-qcom-smp2p"
 description = "Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues"
 version.workspace = true
 edition.workspace = true

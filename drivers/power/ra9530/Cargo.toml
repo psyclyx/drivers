@@ -1,5 +1,5 @@
 [package]
-name = "pure-ra9530"
+name = "halos-ra9530"
 description = "Renesas RA9530 wireless power receiver and transmitter"
 version.workspace = true
 edition.workspace = true

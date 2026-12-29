@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-i2c-i801`
+//! The whole stack with no operating system underneath: `halos-i2c-i801`
 //! driving the ICH9 SMBus model with q35's eight SPD EEPROMs in
-//! `pure-sim`, built for `wasm32-wasip1` and run under wasmtime (or
+//! `halos-sim`, built for `wasm32-wasip1` and run under wasmtime (or
 //! natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-i2c-i801-model --example i801_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-i2c-i801-model --example i801_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i801_wasm_demo.wasm
 
 use hw::PciKey;
@@ -35,7 +35,7 @@ fn main() {
     println!("smbus: quick probe found {}", found.join(" "));
 
     let spd = Client::new(Addr::new(0x50));
-    let msg = b"pure-i2c-i801 on wasm";
+    let msg = b"halos-i2c-i801 on wasm";
     for (i, chunk) in msg.chunks(8).enumerate() {
         sim.run(spd.write_i2c_block_data(&mut smbus, &sim, (i * 8) as u8, chunk))
             .expect("write");

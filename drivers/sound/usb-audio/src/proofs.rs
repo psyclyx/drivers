@@ -1,5 +1,5 @@
 //! Kani bounded proofs for the pure functions (run with
-//! `scripts/kani.sh -p pure-usb-audio`).
+//! `scripts/kani.sh -p halos-usb-audio`).
 //!
 //! Symbolic widths are bounded with `kani::assume` before any arithmetic
 //! and every harness with a loop carries an explicit unwind bound.
@@ -432,7 +432,7 @@ fn any_policy() -> WalkPolicy {
 }
 
 /// What the class-descriptor walks do with each header is total, for every
-/// header in any 12 bytes that the core's walk may yield (`pure-usb` proves
+/// header in any 12 bytes that the core's walk may yield (`halos-usb` proves
 /// that walk, in `descriptor_headers_in_range`): `cs_interface` keeps only
 /// CS_INTERFACE descriptors of the subtype asked for, and `raw_endpoint`
 /// reports only an endpoint descriptor that has all its standard fields.

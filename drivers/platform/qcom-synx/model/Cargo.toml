@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-synx-model"
-description = "Device model for pure-qcom-synx"
+name = "halos-qcom-synx-model"
+description = "Device model for halos-qcom-synx"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_synx_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-synx"
+model-of = "halos-qcom-synx"
 
 [dependencies]
 qcom-synx.workspace = true

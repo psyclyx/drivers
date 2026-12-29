@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ppi-model"
-description = "Device model for pure-qcom-ppi"
+name = "halos-qcom-ppi-model"
+description = "Device model for halos-qcom-ppi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ppi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ppi"
+model-of = "halos-qcom-ppi"
 
 [dependencies]
 hw.workspace = true

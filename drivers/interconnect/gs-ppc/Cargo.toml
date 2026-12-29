@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-ppc"
+name = "halos-gs-ppc"
 description = "Google system performance counters and alternative DVFS"
 version.workspace = true
 edition.workspace = true

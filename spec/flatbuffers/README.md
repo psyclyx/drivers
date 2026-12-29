@@ -1,4 +1,4 @@
-# pure-flatbuffers
+# halos-flatbuffers
 
 Checked standard FlatBuffers tables and vectors for firmware protocols.
 The format follows [FlatBuffers Internals](https://flatbuffers.dev/internals/)

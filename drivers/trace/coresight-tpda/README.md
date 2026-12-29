@@ -1,4 +1,4 @@
-# pure-coresight-tpda
+# halos-coresight-tpda
 
 Trace, Profiling and Diagnostics Aggregator for up to 32 monitor
 inputs. The [LineageOS TPDA driver](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/hwtracing/coresight/coresight-tpda.c)

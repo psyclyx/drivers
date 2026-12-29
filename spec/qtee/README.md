@@ -1,4 +1,4 @@
-# pure-qtee
+# halos-qtee
 
 ## Scope
 

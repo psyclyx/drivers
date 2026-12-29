@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cpucp"
+name = "halos-qcom-cpucp"
 description = "Qualcomm CPU control processor: mailbox, SCMI performance domains, memory latency governor and logs"
 version.workspace = true
 edition.workspace = true

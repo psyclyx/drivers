@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-geni"
+name = "halos-qcom-geni"
 description = "Qualcomm QUPv3 GENI serial engine (SM4350)"
 version.workspace = true
 edition.workspace = true

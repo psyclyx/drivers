@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-gdc"
+name = "halos-exynos-gdc"
 description = "Samsung geometric distortion correction engine and frame DMA"
 version.workspace = true
 edition.workspace = true

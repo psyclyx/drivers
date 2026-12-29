@@ -1,5 +1,5 @@
 [package]
-name = "pure-mdt"
+name = "halos-mdt"
 description = "Qualcomm ELF metadata, relocation and segment plans for PAS firmware"
 version.workspace = true
 edition.workspace = true

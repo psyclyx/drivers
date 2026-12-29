@@ -1,8 +1,8 @@
-//! # pure-i8042-model
+//! # halos-i8042-model
 //!
 //! A software i8042 keyboard controller with a PS/2 keyboard and a PS/2
 //! mouse behind it, implementing [`sim::Device`], for exercising
-//! `pure-i8042` against something that behaves like silicon:
+//! `halos-i8042` against something that behaves like silicon:
 //!
 //! * the two registers at the caller's offsets (data, command/status), the
 //!   status byte with `OBF`/`IBF`/`SYSFLAG`/`CMDDAT`/`KEYLOCK`/`AUXDATA`

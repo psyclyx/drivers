@@ -1,4 +1,4 @@
-//! # pure-pl031-model
+//! # halos-pl031-model
 //!
 //! A software PL031 implementing [`sim::Device`], derived from the
 //! PrimeCell RTC TRM (ARM DDI 0224) and checked against QEMU's

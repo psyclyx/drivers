@@ -1,15 +1,15 @@
-# pure-i2c
+# halos-i2c
 
 The I2C/SMBus core every I2C adapter and client driver in this workspace
 shares: the vocabulary of Linux `include/linux/i2c.h` and
 `include/uapi/linux/i2c.h`, the adapter traits (`struct i2c_algorithm`),
 the `i2c_smbus_*` client helpers, SMBus PEC and the SMBus-over-I2C
 emulation of `drivers/i2c/i2c-core-smbus.c`. `#![no_std]`, no allocation,
-no `unsafe`, depends only on `pure-hw`.
+no `unsafe`, depends only on `halos-hw`.
 
-It is a crate of its own rather than a `pure-hw` module because it is not
+It is a crate of its own rather than a `halos-hw` module because it is not
 tiny (message model, two traits, client helpers, emulation) and only the
-I2C family needs it; `pure-hw` stays the substrate every driver needs.
+I2C family needs it; `halos-hw` stays the substrate every driver needs.
 
 ## Scope
 
@@ -73,17 +73,17 @@ line trigger following Linux `cam_cci_data_queue`.
 | `addr` | T3 | unit test; proptest `addresses_follow_linux`; Kani `addr_wire_byte` (every 7- and 10-bit value, both directions) |
 | `smbus` (PEC, `check`, `Data`) | T3 | unit tests (CRC-8/SMBUS check value 0xF4); proptests `pec_is_the_textbook_crc`, `data_blocks_round_trip`; Kani `crc8_is_the_smbus_crc` (every state × byte against the textbook CRC), `check_block_lengths` |
 | `emulate` | T3 | unit tests (byte data, word write with PEC, block read with PEC, bad PEC, count 33); proptests `emulated_smbus_matches_reference` (every helper over `SimI2c` against a reference EEPROM), `emulated_pec` (reads against `CrcEcho`, write PEC position and value, no PEC on I2C block); Kani `emulate_plan_fits` (every protocol/direction/PEC/length: buffers fit, layout invariants), `emulate_finish_is_total` (any count byte and PEC: no panic, count > 32 refused) |
-| `bus` (`Client`) | T2 | the property tests above, and every scenario in `pure-i2c-i801` runs through `Client` |
+| `bus` (`Client`) | T2 | the property tests above, and every scenario in `halos-i2c-i801` runs through `Client` |
 | `error` (`BusError` over `hw::Error`) | T1 | unit test `shared_shape_classifies` (each kind, a `FaultKind` fault) |
 
 * The driver has 17 tests (10 unit and 7 integration), plus 6 in
-  `pure-i2c-model` including masked updates, cancelled SMBus writes
+  `halos-i2c-model` including masked updates, cancelled SMBus writes
   and delayed reads. Run Miri with `PROPTEST_CASES=4`.
-* Kani: `scripts/kani.sh -p pure-i2c` → 5 harnesses, 5 verified, 0 failures (about 10 s).
+* Kani: `scripts/kani.sh -p halos-i2c` → 5 harnesses, 5 verified, 0 failures (about 10 s).
 
 ## Performance
 
-`cargo bench -p pure-i2c --bench codec`, release, x86_64. Measured before
+`cargo bench -p halos-i2c --bench codec`, release, x86_64. Measured before
 cohesion pass 4; not re-run since:
 
 | Benchmark | Time |

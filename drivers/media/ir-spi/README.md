@@ -1,4 +1,4 @@
-# pure-ir-spi
+# halos-ir-spi
 
 Consumer infrared transmitter on an SPI data output, as on the OnePlus 15
 (`oplus,kookong_ir_core` and `oplus,kookong_ir_spi`). Behavior follows

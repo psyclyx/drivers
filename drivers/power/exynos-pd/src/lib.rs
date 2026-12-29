@@ -1,4 +1,4 @@
-//! # pure-exynos-pd
+//! # halos-exynos-pd
 //!
 //! Zuma runtime power domains, system clock retention and CPU power hints.
 //!

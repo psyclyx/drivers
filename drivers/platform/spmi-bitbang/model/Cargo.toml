@@ -1,6 +1,6 @@
 [package]
-name = "pure-spmi-bitbang-model"
-description = "Device model for pure-spmi-bitbang"
+name = "halos-spmi-bitbang-model"
+description = "Device model for halos-spmi-bitbang"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "spmi_bitbang_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-spmi-bitbang"
+model-of = "halos-spmi-bitbang"
 
 [dependencies]
 hw.workspace = true

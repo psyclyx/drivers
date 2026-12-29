@@ -1,4 +1,4 @@
-//! # pure-rtc-cmos
+//! # halos-rtc-cmos
 //!
 //! A pure, verified, `no_std` driver for the MC146818 real-time clock and
 //! its CMOS RAM, the clock every PC has had since 1984: the hardware
@@ -13,13 +13,13 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | the 14 registers and their bits with Linux's `RTC_*` names; [`regs::Regs`], the index/data pair protocol (`CMOS_READ`/`CMOS_WRITE`) |
-//! | [`wire`] | the 12/24-hour, BCD/binary and year/century encodings, alarm wildcards, the rate table; pure, usable alone. The calendar ([`RtcTime`], `rtc_time64_to_tm`, `rtc_valid_tm`) and BCD are `pure-rtc`'s |
+//! | [`wire`] | the 12/24-hour, BCD/binary and year/century encodings, alarm wildcards, the rate table; pure, usable alone. The calendar ([`RtcTime`], `rtc_time64_to_tm`, `rtc_valid_tm`) and BCD are `halos-rtc`'s |
 //! | [`ctrl`] | `Config`/`Timeouts`, the async control path (`mc146818_avoid_UIP` around every time and alarm access), the sync interrupt handler, NVRAM |
 //! | [`error`] | the error type |
 //!
 //! ## Who owns what
 //!
-//! The caller implements two traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements two traits from `halos-hw`: [`Mmio`](hw::Mmio)
 //! over the four-byte port block at `0x70` (a `hw::PortWindow` over
 //! the x86 port space, or a memory window where a chipset maps it) and
 //! [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the update-cycle waits. There is no DMA.

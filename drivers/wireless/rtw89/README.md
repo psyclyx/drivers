@@ -1,9 +1,9 @@
-# pure-rtw89 (`rtw89`)
+# halos-rtw89 (`rtw89`)
 
 A pure, verified, `no_std`, `forbid(unsafe_code)` transport for Realtek's
 rtw89 PCIe Wi-Fi parts: the hardware knowledge of Linux
 `drivers/net/wireless/realtek/rtw89` without the kernel. Model:
-`pure-rtw89-model` (`model/`).
+`halos-rtw89-model` (`model/`).
 
 ## Scope
 
@@ -137,7 +137,7 @@ a hardware index by `Fence::DmaRead`, every descriptor/page/buffer access by
 
 Counts: 40 unit tests (incl. 15 proptests), 48 integration tests, 13
 Kani harnesses (`scripts/kani.sh -p rtw89`, all verified). Miri:
-`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-rtw89
+`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-rtw89
 --lib --test bringup --test datapath --test ser --test faults --test rings`.
 
 Findings the audit produced: `prepare` (and SER's ring reprogramming, and

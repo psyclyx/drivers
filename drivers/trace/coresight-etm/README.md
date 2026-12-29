@@ -1,4 +1,4 @@
-# pure-coresight-etm
+# halos-coresight-etm
 
 Arm ETMv4 and ETE instruction trace sources. The host chooses the permitted
 non-secure EL0/EL1 scope, buffers, trace path and processor. Each instance

@@ -1,5 +1,5 @@
 [package]
-name = "pure-ipa"
+name = "halos-ipa"
 description = "Qualcomm IPA 4.11 commands, status, routing and packet processing tables"
 version.workspace = true
 edition.workspace = true

@@ -1,8 +1,8 @@
-//! # pure-e1000e-model
+//! # halos-e1000e-model
 //!
 //! A software Intel 82574L (`8086:10d3`) implementing [`sim::Device`],
 //! derived from the 82574L datasheet (and, where the datasheet is silent on
-//! timing, from what QEMU's `e1000e` does), for exercising `pure-e1000e`
+//! timing, from what QEMU's `e1000e` does), for exercising `halos-e1000e`
 //! against something that behaves like silicon:
 //!
 //! * a register file with the right side effects: `CTRL.RST` (full reset,

@@ -1,11 +1,11 @@
-//! HID over USB: what the class specification (`pure-hid`) leaves to the
+//! HID over USB: what the class specification (`halos-hid`) leaves to the
 //! transport. The setup packets that carry the class requests (`bRequest`
 //! from [`Request::usb`], `bmRequestType` class/interface) and finding the
 //! HID descriptor among an interface's extra descriptors.
 //!
 //! The codecs themselves (boot keyboard and mouse reports, key-transition
 //! diffing, the LED bits, the usage → keycode table, the HID descriptor
-//! with `usbhid_parse`'s fix-up) are `pure-hid`'s, the same ones I2C-HID
+//! with `usbhid_parse`'s fix-up) are `halos-hid`'s, the same ones I2C-HID
 //! uses; they are re-exported here so a USB caller names them in one
 //! place.
 

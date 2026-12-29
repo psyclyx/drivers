@@ -1,4 +1,4 @@
-# pure-rpmh-stats
+# halos-rpmh-stats
 
 The 32-byte Qualcomm subsystem sleep record used by
 [`rpmh_master_stat`](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom)

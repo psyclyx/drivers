@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-pit`. Each harness states a property over
+//! `scripts/kani.sh -p halos-pit`. Each harness states a property over
 //! *all* inputs of the given width.
 
 use crate::regs::{ControlWord, PIT_TICK_RATE, ReadBack, Status};

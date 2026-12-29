@@ -1,11 +1,11 @@
-//! [`HostController`] over `pure-xhci`: the part of Linux's `xhci.c`
+//! [`HostController`] over `halos-xhci`: the part of Linux's `xhci.c`
 //! (`xhci_alloc_dev`, `xhci_address_device`, `xhci_check_bandwidth`,
 //! `xhci_update_hub_device`, `xhci_endpoint_reset`, `xhci_urb_enqueue`,
 //! `xhci_urb_dequeue`, `xhci_free_dev`) and `xhci-hub.c`
 //! (`xhci_get_port_status`, `xhci_hub_control`) that turns the USB core's
 //! requests into xHCI commands, rings and PORTSC accesses.
 //!
-//! The caller brings the controller up with `pure-xhci` (handoff, halt,
+//! The caller brings the controller up with `halos-xhci` (handoff, halt,
 //! reset, `program`, `run`) and then hands the running pieces to
 //! [`XhciHost::new`] together with the memory for every device it may
 //! address: one [`SlotMemory`] per device (output and input context, the

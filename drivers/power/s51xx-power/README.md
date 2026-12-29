@@ -1,4 +1,4 @@
-# pure-s51xx-power
+# halos-s51xx-power
 
 Power and PCIe link policy for an external Samsung communications
 processor. The owner drives the GPIO sequence, polls modem inputs and

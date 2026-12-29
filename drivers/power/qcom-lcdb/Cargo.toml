@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-lcdb"
+name = "halos-qcom-lcdb"
 description = "Qualcomm PM6150L LCD bias regulator"
 version.workspace = true
 edition.workspace = true

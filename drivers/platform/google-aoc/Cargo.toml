@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-aoc"
+name = "halos-google-aoc"
 description = "Google AoC boot, IPC directory, service queues and rings"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-rmnet
+# halos-rmnet
 
 A reusable physical MAP link with virtual raw IP interfaces. It works with packet endpoints or caller-managed DMA queues. The data path supports plain MAP, v4 directional checksum metadata and v5 checksum and coalescing extensions.
 

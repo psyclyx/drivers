@@ -1,4 +1,4 @@
-# pure-qcom-scm
+# halos-qcom-scm
 
 ## Scope
 

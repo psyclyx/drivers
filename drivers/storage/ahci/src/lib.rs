@@ -1,4 +1,4 @@
-//! # pure-ahci
+//! # halos-ahci
 //!
 //! A pure, verified, `no_std` AHCI (SATA host controller) driver: the
 //! hardware knowledge of Linux `drivers/ata/ahci.c`, `libahci.c` and the
@@ -22,7 +22,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the HBA's ABAR, [`DmaBuffer`](hw::DmaBuffer) over memory the
 //! HBA can reach, and [`Sleep`](hw::Sleep), [`Barrier`](hw::Barrier) and
 //! [`Diag`](hw::Diag) for the clock, sleeping, barriers and diagnostics.

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-jpeg"
+name = "halos-qcom-jpeg"
 description = "Qualcomm camera JPEG encoder 780 and JPEG scaler DMA 780"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
-# pure-qcom-cci-model
+# halos-qcom-cci-model
 
-A dual-master CCI device for `pure-sim`. Attach `i2c_model::Target`
+A dual-master CCI device for `halos-sim`. Attach `i2c_model::Target`
 instances to `CciModel::bus_mut(master)`. The two buses are independent.
 The sequencers fetch the actual command words, model the START, byte and
 STOP events, wait for simulated line events and delays, and expose FIFO

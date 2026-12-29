@@ -1,5 +1,5 @@
 [package]
-name = "pure-rtw89"
+name = "halos-rtw89"
 description = "Pure, verified, no_std Realtek rtw89 (RTL8852AE/BE/CE, RTL8851BE, RTL8922AE) PCIe Wi-Fi transport: buffer-descriptor rings, firmware download, H2C/C2H channel and SER of Linux drivers/net/wireless/realtek/rtw89 without the kernel"
 version.workspace = true
 edition.workspace = true

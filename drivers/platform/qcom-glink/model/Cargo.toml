@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-glink-model"
-description = "Device model for pure-qcom-glink"
+name = "halos-qcom-glink-model"
+description = "Device model for halos-qcom-glink"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_glink_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-glink"
+model-of = "halos-qcom-glink"
 
 [dependencies]
 hw.workspace = true

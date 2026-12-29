@@ -1,4 +1,4 @@
-# pure-qcom-core-hang
+# halos-qcom-core-hang
 
 Qualcomm per-core hang detection through the
 [SCM register interface](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/firmware/qcom_scm-smc.c).

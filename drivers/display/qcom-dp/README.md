@@ -1,4 +1,4 @@
-# pure-qcom-dp
+# halos-qcom-dp
 
 DisplayPort source of SM8850 ("canoe") with the display half of its version 8
 USB combo PHY and the 3 nm PLL. It wakes a receiver, reads capabilities and
@@ -7,8 +7,8 @@ stream. The caller supplies clocks, supplies, the AUX switch, the Type-C
 state and the raster of the display engine.
 
 This is a separate crate because no existing one has this programming
-model. `pure-exynos-dp` drives another controller, and
-`pure-qmp-usbdp` a version 3 combo PHY without this PLL.
+model. `halos-exynos-dp` drives another controller, and
+`halos-qmp-usbdp` a version 3 combo PHY without this PLL.
 
 ## Scope and Linux files
 
@@ -35,13 +35,13 @@ USB Power Delivery. The callback fulfills each `Request` before it returns:
 `Link` and `Pixel`. It returns `false` to refuse. The driver polls, so keep
 the controller interrupt masked in the MDSS interrupt controller.
 
-The PHY is shared with USB. `pure-qmp-usbdp` owns its common block, and
-[its README](../../usb/qmp-usbdp/README.md#sharing-the-phy-with-pure-qcom-dp) says who does what in which
+The PHY is shared with USB. `halos-qmp-usbdp` owns its common block, and
+[its README](../../usb/qmp-usbdp/README.md#sharing-the-phy-with-halos-qcom-dp) says who does what in which
 order. Beside USB, start that driver and call its `share_dp` first. For
 all four lanes stop it first, and refuse `Exclusive` until then.
 
 Then `start`, `probe`, `read_edid`, `train`, `start_video` and start
-`Monitor` of `pure-qcom-sde13` with the same mode and clock factor. Call
+`Monitor` of `halos-qcom-sde13` with the same mode and clock factor. Call
 `maintain` on an attention message. To end the picture call `idle_video`,
 stop `Monitor`, which needs the pixel clock, then call `stop_video`. After an
 unplug stop `Monitor` first, then call `release_removed` or `stop`. A dropped future leaves a state
@@ -64,7 +64,7 @@ Model-only. No hardware has run this code.
 | Tier | Coverage |
 | --- | --- |
 | [T1](tests/unit.rs) | 1 property and 2 comparisons: 827 transfer unit results equal those of the compiled Linux function |
-| [T2](tests/) | 20 tests: a scaled film from `pure-qcom-sde13` on the monitor in one simulated system, every rate and lane count, fallback, AUX faults, EDID, picture, attention, refused requests, stuck hardware, cancellation, removal at each of 1251 accesses |
+| [T2](tests/) | 20 tests: a scaled film from `halos-qcom-sde13` on the monitor in one simulated system, every rate and lane count, fallback, AUX faults, EDID, picture, attention, refused requests, stuck hardware, cancellation, removal at each of 1251 accesses |
 | [T3](src/proofs.rs) | 5 Kani harnesses: AUX header and outcome, drive codes, working lanes, rounding |
 
 The model checks the PLL divider, lane order, drive codes and pattern on the
@@ -80,6 +80,6 @@ does not simulate symbols. The futures of `start`, `probe`, `read_edid`,
   packets (HDR metadata, VSC colorimetry).
 * YCbCr formats, spread spectrum, DP 2.x rates, repeater capabilities,
   eDP, DDC/CI (each I2C transaction ends with STOP).
-* HDCP 1.x. HDCP 2.2 is in [`pure-qcom-hdcp`](../qcom-hdcp/).
+* HDCP 1.x. HDCP 2.2 is in [`halos-qcom-hdcp`](../qcom-hdcp/).
 * Compliance test patterns.
 * PHYs below version 6 return `Unsupported`. Only the 3 nm PLL is described.

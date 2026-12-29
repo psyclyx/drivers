@@ -1,4 +1,4 @@
-//! # pure-qcom-epss
+//! # halos-qcom-epss
 //!
 //! Qualcomm EPSS frequency control and CPUCP L3 votes.
 //!

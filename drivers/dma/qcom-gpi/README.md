@@ -1,4 +1,4 @@
-# pure-qcom-gpi
+# halos-qcom-gpi
 
 ## Scope
 

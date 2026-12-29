@@ -1,4 +1,4 @@
-//! # pure-probe (`probe`)
+//! # halos-probe (`probe`)
 //!
 //! Observation for every driver in this workspace without any driver
 //! code: wrap an effect, get records; run pure analysers over them.

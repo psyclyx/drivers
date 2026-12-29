@@ -1,4 +1,4 @@
-# pure-exynos-itmon
+# halos-exynos-itmon
 
 Samsung ITMON v2 interconnect monitor for Zuma. The register interface,
 monitor topology and return paths follow the LineageOS

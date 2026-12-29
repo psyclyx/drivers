@@ -1,4 +1,4 @@
-//! # pure-qcom-hwkm
+//! # halos-qcom-hwkm
 //!
 //! Qualcomm HWKM storage key provisioning for UFS and CQHCI.
 //!

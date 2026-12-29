@@ -1,6 +1,6 @@
 # CP PMIC warm reset
 
-`pure-cp-pmic` provides the SPMI OTP version query and modem PMIC
+`halos-cp-pmic` provides the SPMI OTP version query and modem PMIC
 warm-reset program from `radio/samsung/s5400/cp_pmic.c`. Its caller in
 `modem_ctrl_s5100.c` owns modem reset and power transitions.
 

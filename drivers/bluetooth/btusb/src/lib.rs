@@ -1,12 +1,12 @@
-//! # pure-btusb
+//! # halos-btusb
 //!
 //! A pure, `no_std`, allocation-free reimplementation of Linux's
 //! Bluetooth USB transport (`drivers/bluetooth/btusb.c`, now
 //! `btusb_main.c`): which devices it binds and with which quirks, where
 //! commands, events and ACL data travel, how events and ACL packets are
 //! reassembled from USB transfers, and the generic setup hooks. It sits
-//! between `pure-usb` (the USB core and its [`HostController`]) and
-//! `pure-bt-hci` (the HCI core), implementing the latter's
+//! between `halos-usb` (the USB core and its [`HostController`]) and
+//! `halos-bt-hci` (the HCI core), implementing the latter's
 //! [`Transport`](bt_hci::Transport).
 //!
 //! ## Layers
@@ -68,7 +68,7 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! after pure-usb enumerated and configured the device (config = its Configuration):
+//! after halos-usb enumerated and configured the device (config = its Configuration):
 //!   (layout, binding) = btusb::identify(&mut host, hal, &usb_cfg, &dev, &config, &mut scratch).await?
 //!   xport = BtUsb::new(host, dev, layout, binding, rx_dma, cmd_dma, btusb::Config::LINUX)?
 //!   ctl   = bt_hci::Control::new(bt_hci::Config::with_quirks(binding.quirks)); data = bt_hci::Data::<8>::new()

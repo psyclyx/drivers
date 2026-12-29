@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-e1000e`
-//! driving the 82574L model through `pure-sim`, built for `wasm32-wasip1`
+//! The whole stack with no operating system underneath: `halos-e1000e`
+//! driving the 82574L model through `halos-sim`, built for `wasm32-wasip1`
 //! and run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-e1000e-model --example e1000e_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-e1000e-model --example e1000e_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/e1000e_wasm_demo.wasm
 
 use core::time::Duration;

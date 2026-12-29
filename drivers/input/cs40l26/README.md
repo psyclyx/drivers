@@ -1,4 +1,4 @@
-# pure-cs40l26
+# halos-cs40l26
 
 ## Scope and Linux sources
 

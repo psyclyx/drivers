@@ -2,12 +2,12 @@
 
 use core::time::Duration;
 
-use hw::{DmaBuffer, Mmio, PciId, hal::block_on};
+use halos::pure::drivers::hw::{DmaBuffer, Mmio, PciId, hal::block_on};
 #[cfg(target_arch = "x86_64")]
-use hw::{PortIo, Reg};
-use pci::topology::Bar;
+use halos::pure::drivers::hw::{PortIo, Reg};
+use halos::pure::drivers::pci::topology::Bar;
 #[cfg(target_arch = "x86_64")]
-use pci::{Bdf, ConfigSpace};
+use halos::pure::drivers::pci::{Bdf, ConfigSpace};
 
 use crate::bus::{Function, bar0};
 #[cfg(target_arch = "aarch64")]
@@ -130,7 +130,7 @@ fn print_function(d: &Function) {
     }
 }
 
-/// Print the bus `pure-pci` brought up and check the devices the run
+/// Print the bus `halos-pci` brought up and check the devices the run
 /// script attaches are there, with every memory BAR assigned.
 pub fn pci_enumerate(ctx: &mut Ctx) -> Result {
     println!("  {} function(s) on the PCI root", ctx.pci.len());
@@ -215,7 +215,7 @@ pub fn pci_config_mechanisms_agree(ctx: &mut Ctx) -> Result {
 
 /// NVMe controller registers (NVMe 1.4 section 3.1).
 mod nvme_regs {
-    use hw::Reg;
+    use halos::pure::drivers::hw::Reg;
     /// Controller capabilities.
     pub const CAP: Reg<u64> = Reg::new(0x00);
     /// Version.
@@ -284,7 +284,7 @@ pub fn nvme_registers(ctx: &mut Ctx) -> Result {
 /// xHCI capability registers (xHCI 1.2 section 5.3).
 #[cfg(target_arch = "aarch64")]
 mod xhci_regs {
-    use hw::Reg;
+    use halos::pure::drivers::hw::Reg;
     /// CAPLENGTH (bits 7:0) and HCIVERSION (bits 31:16). The spec (xHCI 1.2
     /// section 5.1) only guarantees DWORD access and QEMU returns 0 for a
     /// 16-bit read at offset 2; Linux reads the DWORD (`hc_capbase`) too.

@@ -1,6 +1,6 @@
 //! Pure encodings: the ST v2 packed date word. The calendar arithmetic
 //! Linux's RTC core does for every RTC driver (`drivers/rtc/lib.c`) and
-//! binary-coded decimal (`bcd.h`) are `pure-rtc`'s ([`rtc::time`],
+//! binary-coded decimal (`bcd.h`) are `halos-rtc`'s ([`rtc::time`],
 //! [`rtc::bcd`]). Usable without the driver.
 
 pub mod stv2;

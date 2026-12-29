@@ -1,4 +1,4 @@
-//! # pure-qcom-smb5
+//! # halos-qcom-smb5
 //!
 //! Qualcomm PM7250B and PM8150B SMB5 charger, input paths and
 //! Type-C peripheral over SPMI.

@@ -95,7 +95,7 @@ mkdir -p "$IMG_DIR"
 qemu=(
   qemu-system-x86_64
   -M q35 -smp 1 -m 512M
-  -device intel-iommu,intremap=off,caching-mode=on   # pure-intel-iommu (DMAR at 0xfed90000); translation stays off outside its scenario
+  -device intel-iommu,intremap=off,caching-mode=on   # halos-intel-iommu (DMAR at 0xfed90000); translation stays off outside its scenario
   -display none -nodefaults -serial stdio -serial null -monitor none
   -no-reboot
   -device isa-debug-exit,iobase=0xf4,iosize=0x4
@@ -125,7 +125,7 @@ qemu=(
   -device megasas-gen2,id=mr0
   -device scsi-hd,drive=mr0d,bus=mr0.0,scsi-id=0
   -drive if=none,id=mr0d,file="$IMG_DIR/megasas.img",format=raw
-  -device VGA   # pure-bochs: -vga std, DISPI over the 0x1ce/0x1cf ports
+  -device VGA   # halos-bochs: -vga std, DISPI over the 0x1ce/0x1cf ports
 )
 [ "${BOOT_QEMU_X86_GDB:-0}" = 1 ] && qemu+=(-s -S)
 # TPM 2.0 (tpm-tis at 0xfed40000) backed by swtpm in a temp dir; without

@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-hpet`
-//! driving the HPET model through `pure-sim`, built for `wasm32-wasip1`
+//! The whole stack with no operating system underneath: `halos-hpet`
+//! driving the HPET model through `halos-sim`, built for `wasm32-wasip1`
 //! and run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-hpet-model --example hpet_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-hpet-model --example hpet_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/hpet_wasm_demo.wasm
 
 use core::time::Duration;

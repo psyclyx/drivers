@@ -1,4 +1,4 @@
-//! # pure-qcom-ipa
+//! # halos-qcom-ipa
 //!
 //! Application processor driver for Qualcomm IPA 4.11 and 5.5. Supports caller-assigned IPA endpoints and GSI 2.11 or 5.x queues. [`Controller::versioned`] selects the 5.5 registers, and [`v5`] and [`sm8850`] hold its hardware tables and the assignments of the SM8850.
 //!

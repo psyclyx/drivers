@@ -1,4 +1,4 @@
-//! # pure-hda
+//! # halos-hda
 //!
 //! A pure, verified, `no_std` Intel High Definition Audio controller and
 //! codec driver: the hardware knowledge of Linux `sound/hda/core/`
@@ -14,7 +14,7 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | the controller register map with Linux's `AZX_REG_*`/`SD_*` names, the stream descriptor block as a window, the Skylake capability structures (the layouts shared with `pure-sof` come from `hda-core`) |
+//! | [`regs`] | the controller register map with Linux's `AZX_REG_*`/`SD_*` names, the stream descriptor block as a window, the Skylake capability structures (the layouts shared with `halos-sof` come from `hda-core`) |
 //! | [`wire`] | CORB verbs, RIRB responses, BDL entries and the stream format word (`hda-spec`'s), codec parameter decoders, pin default configurations, control payloads; pure, usable alone |
 //! | [`cmd`] | the CORB producer, the RIRB consumer with per-codec response matching, the unsolicited queue, the immediate command interface (sync) |
 //! | [`ctrl`] | `Config`/`Timeouts`/`VerbRecovery`, the async control path: link reset, chip init, codec detection, verbs as sync submit/poll/escalate primitives under an `async` `exec_verb`, `IrqHandle`/`Irq`, stream start/stop with `SSYNC` |
@@ -25,7 +25,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` traits: [`Mmio`](hw::Mmio) over
+//! The caller implements the `halos-hw` traits: [`Mmio`](hw::Mmio) over
 //! BAR0, [`DmaBuffer`](hw::DmaBuffer) over memory the controller can
 //! reach, and, per call, the narrowest of [`Sleep`](hw::Sleep),
 //! [`Barrier`](hw::Barrier) and [`Diag`](hw::Diag) the call needs. Every mutable piece of driver state is a value the caller

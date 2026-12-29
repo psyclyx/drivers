@@ -1,4 +1,4 @@
-//! # pure-qcom-cci
+//! # halos-qcom-cci
 //!
 //! Qualcomm camera control interface. Two independent camera I²C masters
 //! share a command sequencer, reset completion and interrupt line.

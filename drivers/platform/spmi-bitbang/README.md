@@ -1,6 +1,6 @@
 # SPMI over GPIO
 
-`pure-spmi-bitbang` uses `gpio::Direction` to switch SDATA ownership
+`halos-spmi-bitbang` uses `gpio::Direction` to switch SDATA ownership
 within a clock cycle. The Linux reference is the GS
 `drivers/spmi/spmi_bit_bang.c` driver and `include/linux/spmi.h`.
 

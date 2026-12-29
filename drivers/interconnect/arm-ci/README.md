@@ -1,4 +1,4 @@
-# pure-arm-ci
+# halos-arm-ci
 
 Arm CI-700 node identities shared between the mesh PMU and Booker
 error records. Decodes the fields in `arm_cmn_init_node_info` in

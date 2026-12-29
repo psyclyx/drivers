@@ -1,5 +1,5 @@
 [package]
-name = "pure-scm"
+name = "halos-scm"
 description = "Qualcomm secure channel requests and VM ownership transfers"
 version.workspace = true
 edition.workspace = true

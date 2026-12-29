@@ -1,7 +1,7 @@
-//! # pure-btusb-model
+//! # halos-btusb-model
 //!
-//! A Bluetooth USB dongle for `pure-usb-model`'s bus: the HCI controller
-//! of `pure-bt-hci-model` behind the interface layout of the Bluetooth
+//! A Bluetooth USB dongle for `halos-usb-model`'s bus: the HCI controller
+//! of `halos-bt-hci-model` behind the interface layout of the Bluetooth
 //! USB transport (HCI USB transport specification, Core Vol 4 Part B):
 //!
 //! * interface 0: interrupt IN `0x81` (events), bulk IN `0x82` and bulk
@@ -15,7 +15,7 @@
 //!
 //! [`BtUsbFunction`] implements `usb_model::ClassFunction`; plug it
 //! in with [`dongle`]. The controller and the USB function are written
-//! independently of `pure-btusb`: events and ACL packets are cut into
+//! independently of `halos-btusb`: events and ACL packets are cut into
 //! transfers by [`UsbOptions`] (whole packets by default, split or
 //! coalesced to exercise reassembly).
 
@@ -77,7 +77,7 @@ impl ModelConfig {
 /// What [`BtUsbFunction::inject`] can make go wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
-    /// A controller fault (`pure-bt-hci-model`'s).
+    /// A controller fault (`halos-bt-hci-model`'s).
     Hci(bt_hci_model::Fault),
     /// The next command control request is refused with a STALL.
     StallCommand,

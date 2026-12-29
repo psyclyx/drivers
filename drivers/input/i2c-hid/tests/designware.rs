@@ -1,5 +1,5 @@
 //! The same client over a real controller: bring-up and input reports
-//! through `pure-i2c-designware` driving the DesignWare controller model,
+//! through `halos-i2c-designware` driving the DesignWare controller model,
 //! whose `TargetBus` hosts the I2C-HID model. Nothing in the client
 //! changes; only the adapter value does.
 

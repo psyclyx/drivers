@@ -1,4 +1,4 @@
-//! # pure-smmu-v3
+//! # halos-smmu-v3
 //!
 //! A pure, verified, `no_std` driver for the Arm System MMU version 3: the
 //! hardware knowledge of Linux `drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c`

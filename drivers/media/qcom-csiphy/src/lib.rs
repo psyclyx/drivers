@@ -1,4 +1,4 @@
-//! # pure-qcom-csiphy
+//! # halos-qcom-csiphy
 //!
 //! Qualcomm CSI PHY v1.2.5 and v2.4.0 camera receiver. The root is the
 //! older revision, [`v24`] the one of SM8850. Supports both differential

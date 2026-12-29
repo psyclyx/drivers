@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-gsa-model"
-description = "Device model for pure-google-gsa"
+name = "halos-google-gsa-model"
+description = "Device model for halos-google-gsa"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_gsa_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-gsa"
+model-of = "halos-google-gsa"
 
 [dependencies]
 hw.workspace = true

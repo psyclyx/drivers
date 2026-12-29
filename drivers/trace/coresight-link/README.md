@@ -1,4 +1,4 @@
-# pure-coresight-link
+# halos-coresight-link
 
 ATB funnel and replicator drivers for CoreSight-400 and CoreSight-600.
 Sources include the [LineageOS funnel](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/hwtracing/coresight/coresight-funnel.c),

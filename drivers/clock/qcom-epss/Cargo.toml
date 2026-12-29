@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-epss"
+name = "halos-qcom-epss"
 description = "Qualcomm EPSS CPU performance domains and CPUCP L3 votes"
 version.workspace = true
 edition.workspace = true

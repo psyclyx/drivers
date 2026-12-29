@@ -1,4 +1,4 @@
-//! # pure-arm-smmu-pmu
+//! # halos-arm-smmu-pmu
 //!
 //! Performance counters of an Arm SMMUv2, and the statistics that Qualcomm's
 //! version keeps of its caches and page table walks.

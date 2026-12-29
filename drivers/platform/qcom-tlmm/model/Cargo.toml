@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-tlmm-model"
-description = "Device model for pure-qcom-tlmm"
+name = "halos-qcom-tlmm-model"
+description = "Device model for halos-qcom-tlmm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_tlmm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-tlmm"
+model-of = "halos-qcom-tlmm"
 
 [dependencies]
 hw.workspace = true

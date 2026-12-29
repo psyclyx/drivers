@@ -1,5 +1,5 @@
 [package]
-name = "pure-qpnp"
+name = "halos-qpnp"
 description = "Qualcomm SPMI PMIC keys, GPIO, clock, alarm, SDAM and vibrator"
 version.workspace = true
 edition.workspace = true

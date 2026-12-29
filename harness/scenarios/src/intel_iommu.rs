@@ -1,4 +1,4 @@
-//! Intel VT-d through `pure-intel-iommu` against QEMU's
+//! Intel VT-d through `halos-intel-iommu` against QEMU's
 //! `-device intel-iommu,intremap=off,caching-mode=on` on q35, polled.
 //!
 //! The crate's "wiring it into a kernel" sequence on real (emulated)
@@ -23,16 +23,17 @@
 //!    every later scenario's DMA is untranslated again.
 
 use core::fmt;
+use halos::pure::drivers::{hw, intel_iommu, nvme, nvme_spec};
 
 use hal_baremetal::CoherentDma;
-use hw::time::{s, us};
-use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
-use intel_iommu::wire::dmar::Dmar;
-use intel_iommu::wire::{ContextEntry, Flush, SourceId};
-use intel_iommu::{Config, Controller, Domain, InvQueue, Perms, RootTable};
-use nvme::prp::build_contiguous_prps;
-use nvme::{Completion, IoQueuePair};
-use nvme_spec::nvm::ReadWrite;
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
+use halos::pure::drivers::intel_iommu::wire::dmar::Dmar;
+use halos::pure::drivers::intel_iommu::wire::{ContextEntry, Flush, SourceId};
+use halos::pure::drivers::intel_iommu::{Config, Controller, Domain, InvQueue, Perms, RootTable};
+use halos::pure::drivers::nvme::prp::build_contiguous_prps;
+use halos::pure::drivers::nvme::{Completion, IoQueuePair};
+use halos::pure::drivers::nvme_spec::nvm::ReadWrite;
 
 use crate::bus::{FunctionConfig, bar0};
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};

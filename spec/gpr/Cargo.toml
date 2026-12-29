@@ -1,5 +1,5 @@
 [package]
-name = "pure-gpr"
+name = "halos-gpr"
 description = "Qualcomm Generic Packet Router headers, replies and routing"
 version.workspace = true
 edition.workspace = true

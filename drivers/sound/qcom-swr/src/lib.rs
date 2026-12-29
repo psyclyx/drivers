@@ -1,4 +1,4 @@
-//! # pure-qcom-swr
+//! # halos-qcom-swr
 //!
 //! Qualcomm SWRM SoundWire manager for LPASS codec macros.
 //! The primary and secondary FIFO layouts share one controller.

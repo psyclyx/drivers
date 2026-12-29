@@ -1,4 +1,4 @@
-//! # pure-lwis
+//! # halos-lwis
 //!
 //! Google Lightweight Imaging Subsystem event delivery, transaction
 //! triggers, completion fences and periodic I/O scheduling.

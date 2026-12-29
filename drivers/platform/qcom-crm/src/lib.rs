@@ -1,4 +1,4 @@
-//! # pure-qcom-crm
+//! # halos-qcom-crm
 //!
 //! CESTA resource manager (CRM), version 3: a hardware arbiter that turns
 //! the power states of the camera, the display and PCIe into clock levels

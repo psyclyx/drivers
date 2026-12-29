@@ -1,12 +1,12 @@
-//! # pure-nvme-spec
+//! # halos-nvme-spec
 //!
 //! The NVMe codecs every host shares, whatever carries its commands: the
 //! 64-byte submission queue entry and the 16-byte completion, status
 //! codes, Identify structures, Set/Get Features payloads, admin and NVM
 //! command builders, SGL descriptors, the controller properties (`CAP`,
 //! `VS`, `CC`, `CSTS`, `CRTO`) and the fabrics commands (Connect, Property
-//! Get, Property Set). The PCIe driver (`pure-nvme`) puts these in memory
-//! queues and registers; the NVMe/TCP host (`pure-nvme-tcp`) puts them in
+//! Get, Property Set). The PCIe driver (`halos-nvme`) puts these in memory
+//! queues and registers; the NVMe/TCP host (`halos-nvme-tcp`) puts them in
 //! capsules on a byte stream; a device model or a capture decoder reads
 //! them with the same code.
 //!
@@ -31,8 +31,8 @@
 //!
 //! What is **not** here, because only a memory-based (PCIe) controller has
 //! it: PRP lists, doorbells, the admin queue base registers, Create/Delete
-//! I/O Queue (`pure-nvme`'s `wire::admin` and `regs`). What only NVMe/TCP
-//! has (PDUs, digests) is `pure-nvme-tcp`'s `wire`.
+//! I/O Queue (`halos-nvme`'s `wire::admin` and `regs`). What only NVMe/TCP
+//! has (PDUs, digests) is `halos-nvme-tcp`'s `wire`.
 //!
 //! ## Who owns what
 //!
@@ -49,7 +49,7 @@
 //!
 //! ## Lifecycle
 //!
-//! Not a device driver; see `pure-nvme` (PCIe) and `pure-nvme-tcp` for the
+//! Not a device driver; see `halos-nvme` (PCIe) and `halos-nvme-tcp` for the
 //! hosts built on these codecs.
 //!
 //! All multi-byte fields are little-endian (NVMe base spec §1.6).
@@ -82,7 +82,7 @@ pub use sqe::Sqe;
 pub use status::{Status, StatusCodeType};
 
 /// An argument a codec rejected. The hosts fold these into their own
-/// `Invalid` rows (`From` impls in `pure-nvme` and `pure-nvme-tcp`).
+/// `Invalid` rows (`From` impls in `halos-nvme` and `halos-nvme-tcp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Invalid {
     /// A buffer is too short for the structure.

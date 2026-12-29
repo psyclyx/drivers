@@ -1,4 +1,4 @@
-//! A TPM 2.0 through `pure-tpm` against QEMU's `tpm-tis` (backed by
+//! A TPM 2.0 through `halos-tpm` against QEMU's `tpm-tis` (backed by
 //! `swtpm`) at the LPC window `0xfed4_0000`, polled.
 //!
 //! The crate's "wiring it into a kernel" sequence for TIS: attach (one
@@ -8,12 +8,13 @@
 //! then `TPM2_GetRandom`, `TPM2_GetCapability` and an extend of the
 //! debug PCR 16, read back before and after. Skipped when no TPM answers.
 
-use hw::Mmio;
-use hw::hal::block_on;
-use tpm::regs::{TIS_MEM_LEN, TIS_MEM_X86_LPC_BASE};
-use tpm::wire::cmd::pt;
-use tpm::wire::{Digest, StartupType};
-use tpm::{Config, Controller, Tis};
+use halos::pure::drivers::hw::Mmio;
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::tpm;
+use halos::pure::drivers::tpm::regs::{TIS_MEM_LEN, TIS_MEM_X86_LPC_BASE};
+use halos::pure::drivers::tpm::wire::cmd::pt;
+use halos::pure::drivers::tpm::wire::{Digest, StartupType};
+use halos::pure::drivers::tpm::{Config, Controller, Tis};
 
 use crate::ctx::Ctx;
 use crate::mmio::map;

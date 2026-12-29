@@ -2,7 +2,7 @@
 //! a transfer element and completing it on a channel (`hw::NopHal` with
 //! `ArrayMmio`/`HostDma`; the host is prepared but not powered up, so the
 //! doorbell is skipped as Linux skips it outside M0), and for scale a
-//! whole loopback exchange against the model in pure-sim.
+//! whole loopback exchange against the model in halos-sim.
 
 #![allow(missing_docs)]
 

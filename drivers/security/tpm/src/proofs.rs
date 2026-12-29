@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-tpm`. Each harness states a property over all
+//! `scripts/kani.sh -p halos-tpm`. Each harness states a property over all
 //! inputs of the given width; symbolic widths are bounded before any
 //! arithmetic on them.
 

@@ -1,4 +1,4 @@
-//! # pure-google-tzprot
+//! # halos-google-tzprot
 //!
 //! Trusty media protection service for the Google SoC security processor.
 //!

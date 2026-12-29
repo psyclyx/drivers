@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-tmu"
+name = "halos-gs-tmu"
 description = "Google Tensor thermal management unit v3 and ACPM thermal plugin"
 version.workspace = true
 edition.workspace = true

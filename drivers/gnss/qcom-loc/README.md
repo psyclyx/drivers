@@ -1,4 +1,4 @@
-# pure-qcom-loc
+# halos-qcom-loc
 
 Qualcomm location service v2 on a connected QMI packet port. The client
 supports 60 methods. It handles positioning, NMEA output, GNSS visibility

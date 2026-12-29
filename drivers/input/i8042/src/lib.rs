@@ -1,4 +1,4 @@
-//! # pure-i8042
+//! # halos-i8042
 //!
 //! A pure, verified, `no_std` driver for the i8042 keyboard/mouse
 //! controller and the PS/2 devices behind it: the hardware knowledge of
@@ -25,7 +25,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements two traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements two traits from `halos-hw`: [`Mmio`](hw::Mmio)
 //! over the two registers (a `hw::PortWindow` at `0x60` on a PC, a
 //! memory window elsewhere; the offsets are `Config::data_off` /
 //! `cmd_off`) and [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the control

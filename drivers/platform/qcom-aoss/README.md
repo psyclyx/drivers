@@ -1,4 +1,4 @@
-# pure-qcom-aoss
+# halos-qcom-aoss
 
 ## Scope
 

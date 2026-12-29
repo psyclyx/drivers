@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-usi-model"
-description = "Device model for pure-exynos-usi"
+name = "halos-exynos-usi-model"
+description = "Device model for halos-exynos-usi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_usi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-usi"
+model-of = "halos-exynos-usi"
 
 [dependencies]
 dma.workspace = true

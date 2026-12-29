@@ -1,5 +1,5 @@
 [package]
-name = "pure-gpio-keys"
+name = "halos-gpio-keys"
 description = "GPIO keys, switches and interrupt-only buttons over local or bus-backed pins"
 version.workspace = true
 edition.workspace = true

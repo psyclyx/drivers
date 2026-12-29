@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-gpr"
+name = "halos-qcom-gpr"
 description = "Shared Qualcomm Generic Packet Router service ports"
 version.workspace = true
 edition.workspace = true

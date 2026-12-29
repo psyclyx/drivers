@@ -1,5 +1,5 @@
 [package]
-name = "pure-blit"
+name = "halos-blit"
 description = "Checked image storage, concurrent DMA readers and exclusive writeback leases"
 version.workspace = true
 edition.workspace = true

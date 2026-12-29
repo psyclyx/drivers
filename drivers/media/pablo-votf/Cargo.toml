@@ -1,5 +1,5 @@
 [package]
-name = "pure-pablo-votf"
+name = "halos-pablo-votf"
 description = "Samsung camera and media VOTF ring and service endpoints"
 version.workspace = true
 edition.workspace = true

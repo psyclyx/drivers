@@ -1,4 +1,4 @@
-//! # pure-nt36672c
+//! # halos-nt36672c
 //!
 //! Novatek NT36672C no-flash touchscreen over SPI.
 //!

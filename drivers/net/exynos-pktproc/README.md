@@ -1,6 +1,6 @@
 # Samsung CPIF packet processor
 
-`pure-exynos-pktproc` drives the modem packet processor queues described
+`halos-exynos-pktproc` drives the modem packet processor queues described
 by `radio/samsung/s5400/link_{rx,tx}_pktproc.{c,h}`. The network interface
 is a set of channel-addressed raw IP datagrams. The packed descriptors
 and queue records live in `cpif::pktproc`.

@@ -1,5 +1,5 @@
 [package]
-name = "pure-sbwc"
+name = "halos-sbwc"
 description = "Samsung block compression pitch, planes and allocation geometry"
 version.workspace = true
 edition.workspace = true

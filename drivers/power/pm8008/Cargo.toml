@@ -1,5 +1,5 @@
 [package]
-name = "pure-pm8008"
+name = "halos-pm8008"
 description = "Qualcomm PM8008 seven-channel LDO regulator"
 version.workspace = true
 edition.workspace = true

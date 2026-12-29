@@ -1,4 +1,4 @@
-//! # pure-ramoops
+//! # halos-ramoops
 //!
 //! Persistent console, user messages, crash dumps and raw trace records in retained RAM.
 //!

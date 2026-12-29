@@ -1,9 +1,9 @@
-//! # pure-hpet-model
+//! # halos-hpet-model
 //!
 //! A software HPET block implementing [`sim::Device`], derived from
 //! the IA-PC HPET 1.0a specification and checked against QEMU's
 //! `hw/timer/hpet.c` behaviour (its identity `0x8086a201`, 3 timers,
-//! 100 MHz, 64-bit counter, legacy routing), for exercising `pure-hpet`
+//! 100 MHz, 64-bit counter, legacy routing), for exercising `halos-hpet`
 //! against something that behaves like silicon:
 //!
 //! * the 1 KiB dword register file with the spec's read-only capability

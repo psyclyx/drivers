@@ -1,4 +1,4 @@
-//! # pure-qcom-tri-led
+//! # halos-qcom-tri-led
 //!
 //! Qualcomm three-channel LED sink with independent PWM sources.
 //!

@@ -1,4 +1,4 @@
-//! # pure-google-aoc
+//! # halos-google-aoc
 //!
 //! Google Always-on Compute firmware handoff, boot and shared-memory
 //! services. Linux reference paths are listed in the crate README.

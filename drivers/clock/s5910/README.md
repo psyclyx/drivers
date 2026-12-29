@@ -1,6 +1,6 @@
 # S5910 DCXO buffer
 
-`pure-s5910` programs a single SPMI clock buffer. It follows
+`halos-s5910` programs a single SPMI clock buffer. It follows
 `drivers/misc/s5910/s5910.c` in the GS modules and the clock restart
 sequence in `radio/samsung/s5400/modem_ctrl_s5100.c`.
 

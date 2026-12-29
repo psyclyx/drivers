@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-i2c-pmic"
+name = "halos-qcom-i2c-pmic"
 description = "Qualcomm I2C PMIC bridge and interrupt concentrator"
 version.workspace = true
 edition.workspace = true

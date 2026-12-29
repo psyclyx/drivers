@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-secure-buffer-model"
-description = "Device model for pure-qcom-secure-buffer"
+name = "halos-qcom-secure-buffer-model"
+description = "Device model for halos-qcom-secure-buffer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_secure_buffer_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-secure-buffer"
+model-of = "halos-qcom-secure-buffer"
 
 [dependencies]
 hw.workspace = true

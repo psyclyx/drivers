@@ -1,7 +1,7 @@
-//! # pure-ufs-model
+//! # halos-ufs-model
 //!
 //! A software UFS host controller (UFSHCI 3.1 / 4.0) with a UFS device
-//! behind it, implementing [`sim::Device`], for exercising `pure-ufs`
+//! behind it, implementing [`sim::Device`], for exercising `halos-ufs`
 //! against something that behaves like the hardware:
 //!
 //! * the UFSHCI register file: `CAP`, `MCQCAP`, `VER`, `IS` (RW1C), `IE`,
@@ -22,7 +22,7 @@
 //!   geometry, unit, string, interconnect, configuration, power and
 //!   health descriptors, attributes and flags (`fDeviceInit` clears after
 //!   a configurable number of reads); SCSI commands to normal LUs, answered by
-//!   `pure-scsi-model`'s target (`lu0_blocks` blocks per unit of
+//!   `halos-scsi-model`'s target (`lu0_blocks` blocks per unit of
 //!   `1 << block_shift` bytes): this model only unwraps the COMMAND UPIU,
 //!   moves data-out and data-in through the PRDT and wraps the status,
 //!   residual and autosense into the RESPONSE UPIU;
@@ -252,7 +252,7 @@ impl Default for ModelConfig {
             spec_version: 0x0310,
             queue_depth: 32,
             manufacturer: "PURESIM",
-            product: "pure-ufs model",
+            product: "halos-ufs model",
             serial: "0123456789",
             unit_attention: false,
         }

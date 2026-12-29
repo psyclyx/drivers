@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-decon"
+name = "halos-exynos-decon"
 description = "Samsung Exynos DECON mixer, DSC, DQE and output controller"
 version.workspace = true
 edition.workspace = true

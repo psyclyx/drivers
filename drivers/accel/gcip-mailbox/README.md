@@ -1,4 +1,4 @@
-# pure-gcip-mailbox
+# halos-gcip-mailbox
 
 Shared register-level transport for the Callisto DSP and Rio TPU
 firmware interfaces. The protocol encoders, image parser, metrics and

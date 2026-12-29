@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-smb5-model"
-description = "Device model for pure-qcom-smb5"
+name = "halos-qcom-smb5-model"
+description = "Device model for halos-qcom-smb5"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_smb5_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-smb5"
+model-of = "halos-qcom-smb5"
 
 [dependencies]
 hw.workspace = true

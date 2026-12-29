@@ -1,4 +1,4 @@
-//! # pure-mt76-model
+//! # halos-mt76-model
 //!
 //! A software MediaTek mt76 PCIe chip behind BAR0, implementing
 //! [`sim::Device`], for each family the driver brings up: the connac2

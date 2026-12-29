@@ -1,8 +1,8 @@
-# pure-mhi (`mhi`)
+# halos-mhi (`mhi`)
 
 A pure, verified, `no_std`, `#![forbid(unsafe_code)]` host side of the
 Qualcomm Modem Host Interface (MHI) bus, from Linux
-`drivers/bus/mhi/host`, plus `pure-mhi-model`, a software MHI device.
+`drivers/bus/mhi/host`, plus `halos-mhi-model`, a software MHI device.
 
 MHI is a subsys (it owns a bus state machine other drivers plug into):
 controller drivers (ath11k, ath12k, `mhi_pci_generic` modems) hand it
@@ -69,7 +69,7 @@ the `async fn`s that need them.
 | `wire` (elements, contexts, enums) | T3 | Kani: command/TRE round trips, event codec total and round-trip, EE predicates nest; proptests of every codec; field positions against `common.h` |
 | `image` (FBC split, segment count, vector table) | T3 | Kani: `DIV_ROUND_UP` segments cover the image without waste; proptest of the split; unit test of the table bytes |
 | `config` | T1 | unit tests of `parse_*_cfg()` checks, doctest of ath11k's QCA6390 table |
-| `Host` boot, channels, data path, errors | T2 | scenario tests against `pure-mhi-model`: FBC, BHI-only, BHIe-in-PBL and already-in-mission boots; channel start/stop/reset; loopback exchange; ring full and wrap; power down and up; BHI error (with error registers), wrong image, BHIe error, never READY, missing image, bad EE, no prepare, failed and lost commands, wrong EE for a channel, SYS_ERR → `Recover` → `recover` → stale channels restart, SYS_ERR seen by a wait, SYS_ERR into RDDM → dump downloaded → power cycle via `soc_reset`, `force_rddm`, corrupt event pointer, stuck reset on power down (ignored result), departed device; proptest: any batches of uplink messages loop back intact and in order |
+| `Host` boot, channels, data path, errors | T2 | scenario tests against `halos-mhi-model`: FBC, BHI-only, BHIe-in-PBL and already-in-mission boots; channel start/stop/reset; loopback exchange; ring full and wrap; power down and up; BHI error (with error registers), wrong image, BHIe error, never READY, missing image, bad EE, no prepare, failed and lost commands, wrong EE for a channel, SYS_ERR → `Recover` → `recover` → stale channels restart, SYS_ERR seen by a wait, SYS_ERR into RDDM → dump downloaded → power cycle via `soc_reset`, `force_rddm`, corrupt event pointer, stuck reset on power down (ignored result), departed device; proptest: any batches of uplink messages loop back intact and in order |
 | fences and syncs | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean over prepare, FBC power up, two channel starts, a queued receive buffer, an uplink message and its echo, a channel reset, power down |
 | surprise removal | T2 | `Removal` at every one of the 124 register accesses of that scenario: every run ends `Gone` (one, after the last access, ends `Ok` having lost no read) |
 | `Send` | T1 | `tests/send.rs` over `NopHal` + `ZeroMmio` + `HostDma` |
@@ -78,7 +78,7 @@ the `async fn`s that need them.
 Counts: 22 unit tests, 27 integration tests (7 bring-up, 16 faults, 2
 audit, 1 property, 1 Send), 1 doctest, 11 Kani harnesses
 (`scripts/kani.sh -p mhi`, all verified); model: 2 unit tests. Miri clean over every test
-(`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-mhi`: proptest's
+(`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-mhi`: proptest's
 failure persistence needs the working directory).
 
 ## Control-future sizes
@@ -123,7 +123,7 @@ model's `MhiEngine::serves(offset)` says which offsets are MHI's.
 
 ## The model
 
-`pure-mhi-model` is written from the device side: `MhiEngine<F:
+`halos-mhi-model` is written from the device side: `MhiEngine<F:
 Firmware>` serves the MHI, BHI and BHIe blocks and both doorbell arrays
 at configurable offsets (defaults: BHI 0x200, BHIe 0x324, channel
 doorbells 0x400, event doorbells 0x800, as ath11k's QCA6390 layout

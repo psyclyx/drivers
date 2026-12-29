@@ -1,6 +1,6 @@
 [package]
-name = "pure-pl330-model"
-description = "Device model for pure-pl330"
+name = "halos-pl330-model"
+description = "Device model for halos-pl330"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pl330_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pl330"
+model-of = "halos-pl330"
 
 [dependencies]
 hw.workspace = true

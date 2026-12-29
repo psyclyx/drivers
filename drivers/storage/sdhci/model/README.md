@@ -1,9 +1,9 @@
-# pure-sdhci-model
+# halos-sdhci-model
 
 A `sim::Device` implementing an SDHCI slot, removable SD memory or eMMC,
 and an optional integrated SDCC v5 host. Use `SdhciModel` for a standard
 slot. `MsmModel` adds a separate power interrupt, clock and rail provider,
-DLL phase and DDR lock behaviour, CQHCI and an optional `pure-qcom-ice-model`.
+DLL phase and DDR lock behaviour, CQHCI and an optional `halos-qcom-ice-model`.
 
 ## Using the integrated model
 

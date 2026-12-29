@@ -1,4 +1,4 @@
-//! # pure-ath11k-model
+//! # halos-ath11k-model
 //!
 //! A software Qualcomm ath11k/ath12k PCIe function implementing
 //! [`sim::Device`], written from the device's side:

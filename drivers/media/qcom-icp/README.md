@@ -1,4 +1,4 @@
-# pure-qcom-icp
+# halos-qcom-icp
 
 Host interface of the Qualcomm camera ICP v2.1 (`qcom,cam-icp_v2_1`), the
 processor whose firmware runs the offline image pipelines. SM8850 has two of
@@ -51,7 +51,7 @@ the addresses inside it: put the ICP and its pipeline behind an IOMMU, and let
 
 1. Start CPAS with [`v1080`](../qcom-cpas), vote bandwidth, power the camera
    domain and set the ICP clock.
-2. Boot the firmware through the secure world, [`pure-qcom-pas`](../../platform/qcom-pas)
+2. Boot the firmware through the secure world, [`halos-qcom-pas`](../../platform/qcom-pas)
    with `CAMERA_ICP` and ID 0x21, or `CAMERA_ICP_1` and ID 0x32. Synchronize the
    interrupt line, call `start`, then send `Property::Memory`.
    `Windows::oneplus_15` has the address ranges of that phone. The shared

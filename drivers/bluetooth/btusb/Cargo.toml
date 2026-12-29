@@ -1,6 +1,6 @@
 [package]
-name = "pure-btusb"
-description = "Pure, verified, no_std Bluetooth USB transport: the btusb device tables and quirks, endpoint layout, HCI packet reassembly and the generic setup of Linux drivers/bluetooth/btusb.c, over pure-usb's HostController and pure-bt-hci's Transport"
+name = "halos-btusb"
+description = "Pure, verified, no_std Bluetooth USB transport: the btusb device tables and quirks, endpoint layout, HCI packet reassembly and the generic setup of Linux drivers/bluetooth/btusb.c, over halos-usb's HostController and halos-bt-hci's Transport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,7 @@ role = "driver"
 [dependencies]
 hw.workspace = true
 # The USB core this class driver binds through, and the HCI core it
-# carries packets for (as pure-virtio's SCSI transport depends on pure-scsi).
+# carries packets for (as halos-virtio's SCSI transport depends on halos-scsi).
 usb = { workspace = true, default-features = false }
 bt-hci.workspace = true
 

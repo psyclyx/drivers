@@ -1,4 +1,4 @@
-# pure-binary64
+# halos-binary64
 
 Use `Binary64::from_bits` and `to_bits` for IEEE 754 fields.
 `scaled` converts to an integer in a caller-selected unit such as

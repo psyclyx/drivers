@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-eusb2-repeater-model"
-description = "Device model for pure-qcom-eusb2-repeater"
+name = "halos-qcom-eusb2-repeater-model"
+description = "Device model for halos-qcom-eusb2-repeater"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_eusb2_repeater_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-eusb2-repeater"
+model-of = "halos-qcom-eusb2-repeater"
 
 [dependencies]
 hw.workspace = true

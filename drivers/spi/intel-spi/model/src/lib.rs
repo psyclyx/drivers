@@ -1,4 +1,4 @@
-//! # pure-intel-spi-model
+//! # halos-intel-spi-model
 //!
 //! An Intel PCH SPI flash controller, implementing [`sim::Device`], with a
 //! [`spi_nor_model::Chip`] behind it:

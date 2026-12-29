@@ -1,4 +1,4 @@
-# pure-lpass-clock
+# halos-lpass-clock
 
 ## Scope and Linux sources
 

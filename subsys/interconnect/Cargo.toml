@@ -1,5 +1,5 @@
 [package]
-name = "pure-interconnect"
+name = "halos-interconnect"
 description = "Interconnect bandwidth requests and devfreq operating points"
 version.workspace = true
 edition.workspace = true

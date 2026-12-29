@@ -1,5 +1,5 @@
 [package]
-name = "pure-hl7603"
+name = "halos-hl7603"
 description = "HL7603 bypass boost converter"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-rpmh"
+name = "halos-rpmh"
 description = "Qualcomm RPMh vote, resource manager and AOSS message interfaces"
 version.workspace = true
 edition.workspace = true

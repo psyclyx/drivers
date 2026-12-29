@@ -1,4 +1,4 @@
-//! # pure-exynos-g2d
+//! # halos-exynos-g2d
 //!
 //! Samsung standalone G2D job manager and image compositor.
 //!

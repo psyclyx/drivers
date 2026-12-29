@@ -1,4 +1,4 @@
-//! Attach: descriptor parsing of the model camera through `pure-usb`'s
+//! Attach: descriptor parsing of the model camera through `halos-usb`'s
 //! real enumeration (VC topology, chain, status endpoint, VS formats,
 //! frames, intervals, still image frame, altsettings), the quirk lookup,
 //! and the control set the chain instantiates.

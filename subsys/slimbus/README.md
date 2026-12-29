@@ -1,4 +1,4 @@
-# pure-slimbus
+# halos-slimbus
 
 Allocation-free MIPI SLIMbus client, manager interface and grouped
 channel control. See [crate documentation](src/lib.rs) and Linux
@@ -39,7 +39,7 @@ channel control. See [crate documentation](src/lib.rs) and Linux
 | Interface | T0 no_std, bare metal, wasm32, docs and clippy |
 | Elemental addresses, exact slices, replies | T1 property and three T3 Kani harnesses |
 | Root-clock demand, bandwidth, segment distributions | T1 examples and two properties, T3 minimal multiplier proof |
-| Register access, groups, atomic commit, rollback | T2 tests with `pure-slimbus-model`, including removal at every operation |
+| Register access, groups, atomic commit, rollback | T2 tests with `halos-slimbus-model`, including removal at every operation |
 
 Fourteen tests including three properties, four Kani harnesses and
 `slimbus_wasm_demo`. Miri uses four cases per property. The 64-bit debug

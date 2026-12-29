@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-loc-model"
-description = "Device model for pure-qcom-loc"
+name = "halos-qcom-loc-model"
+description = "Device model for halos-qcom-loc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_loc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-loc"
+model-of = "halos-qcom-loc"
 
 [dependencies]
 hw.workspace = true

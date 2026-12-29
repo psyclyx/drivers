@@ -1,4 +1,4 @@
-//! # pure-exynos-pinctrl
+//! # halos-exynos-pinctrl
 //!
 //! Google Tensor G4 (Zuma Pro) pin control and external interrupts.
 //!

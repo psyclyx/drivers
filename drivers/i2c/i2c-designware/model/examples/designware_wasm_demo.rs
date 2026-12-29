@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-i2c-designware`
-//! driving the DesignWare model in `pure-sim`, with an SMBus EEPROM on the
-//! bus, through the `pure-i2c` client helpers and the SMBus emulation.
+//! The whole stack with no operating system underneath: `halos-i2c-designware`
+//! driving the DesignWare model in `halos-sim`, with an SMBus EEPROM on the
+//! bus, through the `halos-i2c` client helpers and the SMBus emulation.
 //! Builds for `wasm32-wasip1` and runs under wasmtime (or natively; it is
 //! ordinary Rust).
 //!
-//!     cargo build -p pure-i2c-designware-model --example designware_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-i2c-designware-model --example designware_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/designware_wasm_demo.wasm
 
 use hw::Instant;

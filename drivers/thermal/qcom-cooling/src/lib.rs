@@ -1,4 +1,4 @@
-//! # pure-qcom-cooling
+//! # halos-qcom-cooling
 //!
 //! Qualcomm RPM temperature bands, regulator floor votes and CPU isolation.
 //!

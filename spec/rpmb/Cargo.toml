@@ -1,5 +1,5 @@
 [package]
-name = "pure-rpmb"
+name = "halos-rpmb"
 description = "Legacy JEDEC replay protected memory block frames, routing and response validation"
 version.workspace = true
 edition.workspace = true

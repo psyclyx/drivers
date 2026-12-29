@@ -1,4 +1,4 @@
-# pure-bq25600
+# halos-bq25600
 
 ## Scope
 
@@ -48,7 +48,7 @@ shutdowns independently. Call it on cancellation before reuse.
 ## Verification
 
 Nineteen tests and three Kani harnesses. Voltage boundaries, packed fields and
-fault decoding have T1 and T3 coverage. `pure-bq25600-model` covers all three
+fault decoding have T1 and T3 coverage. `halos-bq25600-model` covers all three
 part IDs, power state transitions, lost writes, NAK, watchdog and the
 two reads of REG09. T2 includes the GENI adapter, fence and sync audits
 and removal across 751 standalone and 1,232 CE handoff accesses. Debug x86-64 futures over GENI

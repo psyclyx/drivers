@@ -1,6 +1,6 @@
 [package]
-name = "pure-s51xx-power-model"
-description = "Device model for pure-s51xx-power"
+name = "halos-s51xx-power-model"
+description = "Device model for halos-s51xx-power"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "s51xx_power_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-s51xx-power"
+model-of = "halos-s51xx-power"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-# pure-gpio
+# halos-gpio
 
 Logical GPIO lines for synchronous pin controllers. Board code handles
 muxing, bias and pad ownership. Device code reads or drives a logical

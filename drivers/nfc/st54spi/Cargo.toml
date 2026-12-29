@@ -1,5 +1,5 @@
 [package]
-name = "pure-st54spi"
+name = "halos-st54spi"
 description = "ST54 secure-element SPI transport, pin ownership and timed resets"
 version.workspace = true
 edition.workspace = true

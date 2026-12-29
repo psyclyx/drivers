@@ -1,4 +1,4 @@
-//! # pure-qcom-cc
+//! # halos-qcom-cc
 //!
 //! Qualcomm Holi GCC, DISPCC and GPUCC clock and reset providers.
 //!

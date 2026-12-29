@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-bwmon-model"
-description = "Device model for pure-qcom-bwmon"
+name = "halos-qcom-bwmon-model"
+description = "Device model for halos-qcom-bwmon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_bwmon_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-bwmon"
+model-of = "halos-qcom-bwmon"
 
 [dependencies]
 hw.workspace = true

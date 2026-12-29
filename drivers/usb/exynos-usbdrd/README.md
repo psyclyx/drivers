@@ -1,4 +1,4 @@
-# pure-exynos-usbdrd (`exynos_usbdrd`)
+# halos-exynos-usbdrd (`exynos_usbdrd`)
 
 ## Scope and Linux sources
 
@@ -32,7 +32,7 @@ connector wiring, fuse contents or external calibration is bundled.
   `combo` sequence the physical transceivers. The PHY owns no DMA.
 * `display` configures the Type-C allocation and DP transmitters. The
   DisplayPort source separately owns the link, sink access, lock check
-  and training loop. Both consumers use `pure-dp` values.
+  and training loop. Both consumers use `halos-dp` values.
 * `wake` splits the dedicated hard interrupts from the timed handoff.
 * The model supplies artificial window bases, power votes, reset timing
   checks, a clocked CR port, SRAM and receiver timing, TCA W1C events,

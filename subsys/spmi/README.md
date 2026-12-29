@@ -1,4 +1,4 @@
-# pure-spmi
+# halos-spmi
 
 The extended long transfers from Linux `drivers/spmi/spmi.c` and
 `include/linux/spmi.h` use a 4-bit slave ID, a 16-bit address and
@@ -9,7 +9,7 @@ fields and skips redundant writes and readbacks. No master arbitration, bus enum
 non-data commands.
 
 T1 properties and T3 Kani proofs check spans and PPID packing. T2
-`pure-spmi-model` provides replaceable targets, a RAM page, a `Page` with read and write faults, an ideal
+`halos-spmi-model` provides replaceable targets, a RAM page, a `Page` with read and write faults, an ideal
 adapter and error injection. It is also the target side of the Qualcomm
 arbiter model. `PauseAfter` holds a chosen successful completion
 after the peripheral side effects. Drop that request to exercise caller

@@ -1,5 +1,5 @@
 [package]
-name = "pure-pit"
+name = "halos-pit"
 description = "Pure, verified, no_std Intel 8253/8254 Programmable Interval Timer driver: the hardware knowledge of Linux drivers/clocksource/i8253.c and the PIT-based TSC calibration of arch/x86/kernel/tsc.c without the kernel"
 version.workspace = true
 edition.workspace = true

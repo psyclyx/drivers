@@ -1,4 +1,4 @@
-# pure-perf
+# halos-perf
 
 Pinned hardware performance and activity counters. The interface covers
 the local event groups used by Arm memory latency and compute monitors.

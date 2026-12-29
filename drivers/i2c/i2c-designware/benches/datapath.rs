@@ -1,7 +1,7 @@
 //! Data-path cost: the service step (the interrupt handler body) against
 //! registers that are a plain `ArrayMmio`, with `NopHal` for the control
 //! path that sets it up; the pure arithmetic; and, for scale, a whole
-//! transfer against the model in pure-sim.
+//! transfer against the model in halos-sim.
 
 #![allow(missing_docs)]
 
@@ -151,7 +151,7 @@ fn bench(c: &mut Criterion) {
     });
 
     // A whole 16-byte register read (write offset, repeated START, read)
-    // through `I2c::transfer` against the model in pure-sim: driver plus
+    // through `I2c::transfer` against the model in halos-sim: driver plus
     // model plus the simulator's executor, an upper bound on the driver's share.
     g.bench_function("write_read_16_sim", |b| {
         let a = Addr::new(0x50);

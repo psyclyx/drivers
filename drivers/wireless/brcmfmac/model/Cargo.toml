@@ -1,6 +1,6 @@
 [package]
-name = "pure-brcmfmac-model"
-description = "Device model for pure-brcmfmac"
+name = "halos-brcmfmac-model"
+description = "Device model for halos-brcmfmac"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "brcmfmac_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-brcmfmac"
+model-of = "halos-brcmfmac"
 
 [dependencies]
 hw.workspace = true

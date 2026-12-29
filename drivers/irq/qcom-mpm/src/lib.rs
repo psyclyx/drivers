@@ -1,4 +1,4 @@
-//! # pure-qcom-mpm
+//! # halos-qcom-mpm
 //!
 //! Qualcomm Holi MPM wake IRQs and RPM suspend handshake.
 //!

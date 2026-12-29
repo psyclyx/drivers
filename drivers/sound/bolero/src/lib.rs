@@ -1,4 +1,4 @@
-//! # pure-bolero
+//! # halos-bolero
 //!
 //! LPASS digital codec 2.x, from Bolero 2.0 to LPASS CDC 2.8. The receive, transmit and voice activation
 //! macros share frame clocks and microphones. Each SoundWire host can be

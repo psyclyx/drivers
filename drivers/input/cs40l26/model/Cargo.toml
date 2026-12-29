@@ -1,6 +1,6 @@
 [package]
-name = "pure-cs40l26-model"
-description = "Device model for pure-cs40l26"
+name = "halos-cs40l26-model"
+description = "Device model for halos-cs40l26"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "cs40l26_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-cs40l26"
+model-of = "halos-cs40l26"
 
 [dependencies]
 hw.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-pablo-votf-model"
-description = "Device model for pure-pablo-votf"
+name = "halos-pablo-votf-model"
+description = "Device model for halos-pablo-votf"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pablo_votf_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pablo-votf"
+model-of = "halos-pablo-votf"
 
 [dependencies]
 hw.workspace = true

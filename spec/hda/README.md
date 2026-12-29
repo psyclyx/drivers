@@ -1,4 +1,4 @@
-# pure-hda-spec (`hda_spec`)
+# halos-hda-spec (`hda_spec`)
 
 The Intel High Definition Audio codecs every HD Audio host shares: the
 16-byte buffer descriptor list entry a stream's DMA engine walks and the
@@ -6,11 +6,11 @@ The Intel High Definition Audio codecs every HD Audio host shares: the
 converter). `no_std`, `#![forbid(unsafe_code)]`, no allocation, depends on
 `hw` only (for `bitfield!`).
 
-Lifted out of `pure-hda`'s `wire/` and `pure-sof`'s `wire::bdl` in
-cohesion pass 5, so the HD Audio controller driver (`pure-hda`), the Sound
-Open Firmware host (`pure-sof`, whose code loader builds a BDL over its
+Lifted out of `halos-hda`'s `wire/` and `halos-sof`'s `wire::bdl` in
+cohesion pass 5, so the HD Audio controller driver (`halos-hda`), the Sound
+Open Firmware host (`halos-sof`, whose code loader builds a BDL over its
 firmware image) and their models encode and decode with one copy. The
-package is `pure-hda-spec` and the lib `hda_spec` because the driver owns
+package is `halos-hda-spec` and the lib `hda_spec` because the driver owns
 the lib name `hda`; the directory is `spec/hda`.
 
 ## Scope
@@ -21,18 +21,18 @@ the lib name `hda`; the directory is `spec/hda`.
 | `format` | `StreamFormat` (`AC_FMT_*` fields), `pcm`/`spdif` constructors, decoders (channels, bits, rate, frame and byte rates), `RATE_TABLE` (`rate_bits[]`), `is_supported`, `supported_rates` | `snd_hdac_stream_format()`, `snd_hdac_spdif_stream_format()`, `snd_hdac_is_supported_format()`, `rate_bits[]` (`sound/hda/core/device.c`), `AC_FMT_*` (`include/sound/hda_verbs.h`) |
 
 How a buffer is split into entries is each driver's: periods and segments
-(`pure-hda`'s `build_bdl`), two halves of a contiguous image (`pure-sof`'s
+(`halos-hda`'s `build_bdl`), two halves of a contiguous image (`halos-sof`'s
 `cl_plan`).
 
 ### Not here
 
 * Registers. A spec crate holds no device registers; the controller and
   stream descriptor layouts and the steps both hosts share are
-  `pure-hda-core` (`drivers/sound/hda-core`).
+  `halos-hda-core` (`drivers/sound/hda-core`).
 * CORB verbs, RIRB responses, codec parameters, pin configurations and
   control payloads: HD Audio specification codecs too, but only
-  `pure-hda` talks to codecs (SOF's codecs are out of its scope), so they
-  stay in `pure-hda`'s `wire/` until a second host needs them.
+  `halos-hda` talks to codecs (SOF's codecs are out of its scope), so they
+  stay in `halos-hda`'s `wire/` until a second host needs them.
 
 ## Verification
 

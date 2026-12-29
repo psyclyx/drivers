@@ -1,4 +1,4 @@
-//! # pure-gic-model
+//! # halos-gic-model
 //!
 //! A software Arm GIC implementing [`sim::Device`], derived from the
 //! GICv3/v4 architecture specification (IHI 0069) and the GICv2

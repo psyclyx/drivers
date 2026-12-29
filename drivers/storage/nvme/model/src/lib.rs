@@ -1,8 +1,8 @@
-//! # pure-nvme-model
+//! # halos-nvme-model
 //!
 //! A software NVMe controller implementing [`sim::Device`], derived
 //! from the NVMe base specification (1.4/2.0) and the NVM command set, for
-//! exercising `pure-nvme` against something that behaves like silicon:
+//! exercising `halos-nvme` against something that behaves like silicon:
 //!
 //! * a register file with the spec's read-only / write semantics
 //!   (`CAP`, `VS`, `INTMS`/`INTMC`, `CC`, `CSTS`, `AQA`, `ASQ`, `ACQ`,
@@ -171,7 +171,7 @@ impl Default for ModelConfig {
             vid: 0x1b36,
             ssvid: 0x1af4,
             sn: "PURE0000000000000001",
-            mn: "pure-nvme model",
+            mn: "halos-nvme model",
             fr: "1.0",
             rtd3e: 0,
             oaes: 1 << 8,
@@ -892,7 +892,7 @@ impl NvmeModel {
         d[ctrl_offset::VWC] = if c.vwc { vwc::PRESENT } else { 0 };
         put32(d, ctrl_offset::SGLS, c.sgls);
         put32(d, ctrl_offset::MNAN, c.nn);
-        let nqn = b"nqn.2026-11.org.pure-nvme:model";
+        let nqn = b"nqn.2026-11.org.halos-nvme:model";
         d[ctrl_offset::SUBNQN..ctrl_offset::SUBNQN + nqn.len()].copy_from_slice(nqn);
     }
 

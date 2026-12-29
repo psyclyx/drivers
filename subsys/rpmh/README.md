@@ -1,4 +1,4 @@
-# pure-rpmh
+# halos-rpmh
 
 What the clients of Qualcomm's RPMh share, after `include/soc/qcom/rpmh.h`,
 `tcs.h` and `crm.h` and `include/linux/soc/qcom/qcom_aoss.h`.

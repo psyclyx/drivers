@@ -1,4 +1,4 @@
-//! # pure-blit
+//! # halos-blit
 //!
 //! Plane layout and DMA ownership shared by image processing engines.
 //!

@@ -1,4 +1,4 @@
-//! # pure-qcom-bwmon
+//! # halos-qcom-bwmon
 //!
 //! Qualcomm BIMC bandwidth monitors v4 and v5.
 //!

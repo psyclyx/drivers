@@ -1,4 +1,4 @@
-//! # pure-qcom-csid
+//! # halos-qcom-csid
 //!
 //! Qualcomm TFE CSID 5.3.0 camera packet decoder. Maps a physical CSI-2
 //! input to a cropped pixel path and up to three raw data paths.

@@ -1,4 +1,4 @@
-# pure-qcom-qrtr
+# halos-qcom-qrtr
 
 QRTR end node for a Qualcomm IPCRTR message channel. See
 [net/qrtr](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/net/qrtr)

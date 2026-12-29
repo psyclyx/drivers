@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pdc-model"
-description = "Wake interrupt model for pure-qcom-pdc"
+name = "halos-qcom-pdc-model"
+description = "Wake interrupt model for halos-qcom-pdc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pdc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pdc"
+model-of = "halos-qcom-pdc"
 
 [dependencies]
 hw.workspace = true

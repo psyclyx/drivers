@@ -1,4 +1,4 @@
-# pure-qcom-synx
+# halos-qcom-synx
 
 Qualcomm synx: the table of fences that the application processors, the
 camera, vision, video and compute processors, the GPU and the fence processor
@@ -8,9 +8,9 @@ it is part of. Written for the SM8850. Model-only: it has never run on the
 phone.
 
 A crate of its own, and above two others without depending on them: the table
-lies in the region that [`pure-qcom-ipclite`](../qcom-ipclite) lends its
+lies in the region that [`halos-qcom-ipclite`](../qcom-ipclite) lends its
 clients, and uses its locks and messages. It is not the table of
-[`pure-qcom-hw-fence`](../qcom-hw-fence), which has other entries, locks and
+[`halos-qcom-hw-fence`](../qcom-hw-fence), which has other entries, locks and
 owners; the two only point at each other.
 
 ## Scope
@@ -76,7 +76,7 @@ IPCLite firmware without global locks, which the IPCLite crate refuses too;
 | Memory | writes show late and out of order, reads are stale until a lock is taken. An entry written without its lock, a second lock, or a message under a lock fails the test |
 | Random | two firmwares and this side make, import, wait, signal, merge, release and crash; each step is compared with a plain account of who holds what and who has to be told |
 | Rubbish | the region is overwritten at random: nothing panics, loops or breaks the lock rules |
-| Real IPCLite | region, locks, messages and a crash over `pure-qcom-ipclite` and its model |
+| Real IPCLite | region, locks, messages and a crash over `halos-qcom-ipclite` and its model |
 | Kani | 5 harnesses: entries of the usual sizes lie apart and in the region (a test counts through all other sizes), a handle names one entry, a join keeps its failure in any order, messages and errors survive the round trip |
 
 Each of these was taken out once, and at least one test failed:
@@ -105,7 +105,7 @@ Each of these was taken out once, and at least one test failed:
 | A waiter is noted when a hardware fence stands behind a fence | `hardware_fences` |
 
 
-`cargo run -p pure-qcom-synx-model --example qcom_synx_wasm_demo` joins a
+`cargo run -p halos-qcom-synx-model --example qcom_synx_wasm_demo` joins a
 camera and a video fence and survives a crash.
 
 ## Known gaps

@@ -1,6 +1,6 @@
 [package]
-name = "pure-wcd939x-usbss-model"
-description = "Device model for pure-wcd939x-usbss"
+name = "halos-wcd939x-usbss-model"
+description = "Device model for halos-wcd939x-usbss"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "wcd939x_usbss_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-wcd939x-usbss"
+model-of = "halos-wcd939x-usbss"
 
 [dependencies]
 hw.workspace = true

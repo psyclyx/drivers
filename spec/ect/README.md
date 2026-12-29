@@ -1,4 +1,4 @@
-# pure-ect
+# halos-ect
 
 Borrowed parser for the Samsung Exynos Characteristic Table. Take a
 stable snapshot of the bootloader's reserved memory and pass the slice

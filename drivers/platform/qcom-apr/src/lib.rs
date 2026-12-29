@@ -1,4 +1,4 @@
-//! # pure-qcom-apr
+//! # halos-qcom-apr
 //!
 //! Share one Qualcomm APR packet channel among independent clients.
 //! Linux references are `techpack/audio/ipc/apr.c`, especially

@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-be"
+name = "halos-exynos-be"
 description = "Samsung RGBP, MCFP and YUVP camera back-end processors"
 version.workspace = true
 edition.workspace = true

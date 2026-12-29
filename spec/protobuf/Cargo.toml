@@ -1,5 +1,5 @@
 [package]
-name = "pure-protobuf"
+name = "halos-protobuf"
 description = "Checked Protocol Buffers wire codec for firmware protocols"
 version.workspace = true
 edition.workspace = true

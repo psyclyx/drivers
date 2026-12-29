@@ -1,4 +1,4 @@
-//! # pure-usb-ncm
+//! # halos-usb-ncm
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux CDC-NCM
 //! host driver (`drivers/net/usb/cdc_ncm.c`, with the parts of

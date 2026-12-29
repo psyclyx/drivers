@@ -1,4 +1,4 @@
-//! # pure-google-booker
+//! # halos-google-booker
 //!
 //! Google Booker coherent interconnect reliability monitor.
 //!

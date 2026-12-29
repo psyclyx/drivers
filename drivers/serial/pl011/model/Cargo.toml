@@ -1,6 +1,6 @@
 [package]
-name = "pure-pl011-model"
-description = "Software ARM PrimeCell PL011 UART (FIFOs, baud-timed transmit under virtual time, interrupts, ARM and ST variants) implementing pure_sim::Device, for testing pure-pl011"
+name = "halos-pl011-model"
+description = "Software ARM PrimeCell PL011 UART (FIFOs, baud-timed transmit under virtual time, interrupts, ARM and ST variants) implementing sim::Device, for testing halos-pl011"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pl011_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pl011"
+model-of = "halos-pl011"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-cpif"
+name = "halos-cpif"
 description = "Samsung CPIF shared-memory modem transport formats"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pas"
+name = "halos-qcom-pas"
 description = "Qualcomm secure peripheral image loading and remote processor lifecycle"
 version.workspace = true
 edition.workspace = true

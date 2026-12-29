@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cpas"
+name = "halos-qcom-cpas"
 description = "Qualcomm Titan CPAS and camera NoC interconnect"
 version.workspace = true
 edition.workspace = true

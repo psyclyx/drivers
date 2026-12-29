@@ -2,7 +2,7 @@
 //! status ladder, the feature rules, `SMBHSTADD` and the BAR choice.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-i2c-i801`. Every harness ranges over all
+//! `scripts/kani.sh -p halos-i2c-i801`. Every harness ranges over all
 //! values of its inputs.
 
 #![allow(dead_code)]

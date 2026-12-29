@@ -1,5 +1,5 @@
 [package]
-name = "pure-wondertap"
+name = "halos-wondertap"
 description = "Google Wonder virtual soft-MAC and Wondertap provider interface"
 version.workspace = true
 edition.workspace = true

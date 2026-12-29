@@ -1,4 +1,4 @@
-# pure-hci-uart (`hci_uart`)
+# halos-hci-uart (`hci_uart`)
 
 Bluetooth H:4 serial transport for `bt_hci`, including Broadcom PatchRAM,
 Nitrous GPIO controls, WCN3990 firmware setup and Qualcomm in-band sleep.

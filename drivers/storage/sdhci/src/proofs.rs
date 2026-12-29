@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-sdhci`. Each harness states a property over
+//! `scripts/kani.sh -p halos-sdhci`. Each harness states a property over
 //! all inputs of the given width; symbolic widths are bounded before any
 //! arithmetic on them.
 

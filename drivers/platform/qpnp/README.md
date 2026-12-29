@@ -1,4 +1,4 @@
-# pure-qpnp
+# halos-qpnp
 
 ## Scope
 

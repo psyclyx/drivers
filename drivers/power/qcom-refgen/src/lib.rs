@@ -1,4 +1,4 @@
-//! # pure-qcom-refgen
+//! # halos-qcom-refgen
 //!
 //! Qualcomm reference generator and bias regulator.
 //!

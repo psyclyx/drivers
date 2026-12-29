@@ -1,4 +1,4 @@
-# pure-vidc-hfi
+# halos-vidc-hfi
 
 Qualcomm VIDC OX Host Firmware Interface. This allocation-free packet
 codec handles the encoder and decoder ABI used by Venus AR50 Lite, and the

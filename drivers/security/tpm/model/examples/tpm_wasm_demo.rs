@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-tpm` driving
-//! the TPM model through `pure-sim` over both register interfaces, built
+//! The whole stack with no operating system underneath: `halos-tpm` driving
+//! the TPM model through `halos-sim` over both register interfaces, built
 //! for `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-tpm-model --example tpm_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-tpm-model --example tpm_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/tpm_wasm_demo.wasm
 
 use sim::{DMA_BASE, Instant, Sim};

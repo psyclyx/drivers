@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-timer"
+name = "halos-arm-timer"
 description = "Pure, verified, no_std Arm Generic Timer driver: the hardware knowledge of Linux drivers/clocksource/arm_arch_timer.c without the kernel"
 version.workspace = true
 edition.workspace = true

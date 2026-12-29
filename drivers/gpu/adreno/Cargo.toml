@@ -1,5 +1,5 @@
 [package]
-name = "pure-adreno"
+name = "halos-adreno"
 description = "Qualcomm Adreno 619 (holi) GPU: power, command processor, address-space switches and recovery"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-glink
+# halos-qcom-glink
 
 Qualcomm GLINK native v1 channels on SMEM or word-only RPM message RAM.
 The wire format, version exchange, channel handshake, receive buffer

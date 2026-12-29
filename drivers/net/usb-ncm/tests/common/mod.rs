@@ -1,4 +1,4 @@
-//! Shared harness: the simulated bus (`pure-usb-model`) with root-port
+//! Shared harness: the simulated bus (`halos-usb-model`) with root-port
 //! enumeration (`world`/`world_with`/`bring_up`), and an NCM function
 //! bound over it with buffers for every pipe (`Net`).
 

@@ -1,4 +1,4 @@
-//! # pure-arm-sdei
+//! # halos-arm-sdei
 //!
 //! Software Delegated Exceptions of Arm firmware or a hypervisor. An event
 //! interrupts the CPU even while its interrupts are off, like an NMI. The

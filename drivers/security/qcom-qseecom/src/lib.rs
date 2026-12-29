@@ -1,4 +1,4 @@
-//! # pure-qcom-qseecom
+//! # halos-qcom-qseecom
 //!
 //! QSEE kernel application management and listener continuations. Linux
 //! references are drivers/misc/qseecom.c and drivers/firmware/qcom/qcom_scm.c.

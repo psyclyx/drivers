@@ -1,6 +1,6 @@
 [package]
-name = "pure-usb-audio"
-description = "Pure, verified, no_std USB Audio Class 1/2 host driver: class descriptors, format and rate selection, the clock source/selector graph, isochronous packet sizing with feedback, over pure-usb's HostController (sound/usb without the kernel)"
+name = "halos-usb-audio"
+description = "Pure, verified, no_std USB Audio Class 1/2 host driver: class descriptors, format and rate selection, the clock source/selector graph, isochronous packet sizing with feedback, over halos-usb's HostController (sound/usb without the kernel)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

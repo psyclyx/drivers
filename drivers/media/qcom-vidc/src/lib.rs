@@ -1,4 +1,4 @@
-//! # pure-qcom-vidc
+//! # halos-qcom-vidc
 //!
 //! Qualcomm Venus AR50 Lite controller and OX firmware sessions. The
 //! register sequence and queue protocol follow Linux Qualcomm

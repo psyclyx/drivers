@@ -1,5 +1,5 @@
 [package]
-name = "pure-e1000e"
+name = "halos-e1000e"
 description = "Pure, verified, no_std Intel e1000e (82571/82574/ICH8-PCH) gigabit Ethernet driver: the hardware knowledge of Linux drivers/net/ethernet/intel/e1000e without the kernel"
 version.workspace = true
 edition.workspace = true

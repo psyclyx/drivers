@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rotator-model"
-description = "Device model for pure-qcom-rotator"
+name = "halos-qcom-rotator-model"
+description = "Device model for halos-qcom-rotator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rotator_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rotator"
+model-of = "halos-qcom-rotator"
 
 [dependencies]
 hw.workspace = true

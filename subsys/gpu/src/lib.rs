@@ -1,4 +1,4 @@
-//! # pure-gpu
+//! # halos-gpu
 //!
 //! What every GPU driver in this workspace says the same way: when work is
 //! done ([`Timeline`]), and what went wrong and how far it reaches

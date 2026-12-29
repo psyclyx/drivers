@@ -1,8 +1,8 @@
-//! # pure-sdhci-model
+//! # halos-sdhci-model
 //!
 //! A software SD Host Controller (SD Host Controller Simplified
 //! Specification v4.20, one slot) with an SD card or an eMMC device behind
-//! it, implementing [`sim::Device`] for testing `pure-sdhci`.
+//! it, implementing [`sim::Device`] for testing `halos-sdhci`.
 //!
 //! [`MsmModel`] wraps this standard slot with an SDCC v5 register bank,
 //! external power and clock requests, training, DDR calibration and an

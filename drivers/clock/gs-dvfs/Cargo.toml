@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-dvfs"
+name = "halos-gs-dvfs"
 description = "Google Tensor ACPM frequency and voltage scaling"
 version.workspace = true
 edition.workspace = true

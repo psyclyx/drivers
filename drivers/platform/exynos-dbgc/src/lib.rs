@@ -1,4 +1,4 @@
-//! # pure-exynos-dbgc
+//! # halos-exynos-dbgc
 //!
 //! Samsung DBGC firmware mailbox and dynamic plugin channels.
 //!

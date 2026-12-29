@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cci"
+name = "halos-qcom-cci"
 description = "Qualcomm camera control interface I2C master and synchronized writes"
 version.workspace = true
 edition.workspace = true

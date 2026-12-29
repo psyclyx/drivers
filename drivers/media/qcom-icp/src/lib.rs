@@ -1,4 +1,4 @@
-//! # pure-qcom-icp
+//! # halos-qcom-icp
 //!
 //! Host interface of the Qualcomm camera ICP v2.1 (`qcom,cam-icp_v2_1`), the
 //! processor whose firmware runs the offline image pipelines. SM8850 has
@@ -17,7 +17,7 @@
 //! [`Event`]. What those buffers contain is an interface between the
 //! firmware and the camera user space, opaque to the kernel and to this
 //! crate. The firmware image is loaded, verified and started by the secure
-//! world: drive that with `pure-qcom-pas`.
+//! world: drive that with `halos-qcom-pas`.
 //!
 //! ## Concurrency contract
 //!

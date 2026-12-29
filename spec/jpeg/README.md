@@ -1,4 +1,4 @@
-# pure-jpeg
+# halos-jpeg
 
 Allocation-free baseline JPEG marker and entropy codecs. Geometry, table
 selection and restart placement can be shared by a hardware decoder,

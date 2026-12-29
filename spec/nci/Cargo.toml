@@ -1,5 +1,5 @@
 [package]
-name = "pure-nci"
+name = "halos-nci"
 description = "NFC Controller Interface packets, capabilities, reassembly and flow control"
 version.workspace = true
 edition.workspace = true

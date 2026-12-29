@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-pdc"
+name = "halos-qcom-pdc"
 description = "Qualcomm power domain controller: wakeable interrupts"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-mmrm"
+name = "halos-qcom-mmrm"
 description = "Qualcomm multimedia peak current ledger for clock rate requests"
 version.workspace = true
 edition.workspace = true

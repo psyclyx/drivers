@@ -1,4 +1,4 @@
-# pure-e1000e
+# halos-e1000e
 
 A pure, verified, `no_std` driver for Intel's e1000e gigabit Ethernet family.
 It is the hardware knowledge of Linux `drivers/net/ethernet/intel/e1000e/`
@@ -73,7 +73,7 @@ src/ctx.rs      Hw: the borrowed environment (hal, regs, flash window, bounds, r
 src/quirks.rs   Quirks (hw::flags!, configuration only), MacType, Board, BoardInfo, PCI_ID_TABLE
 src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), SemaphoreKind, Step
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-e1000e-model through pure-sim
+tests/          scenario tests against halos-e1000e-model through halos-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
 ```
 
@@ -149,7 +149,7 @@ pass 4, whose data-path change is only the generic parameters):
 | `rx_receive_repost` | extended writeback decode, re-post, `RDT` store | 5.95 ns |
 | `rx_poll_empty` | `receive` with nothing pending: one 32-bit load | 1.92 ns |
 
-`scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile to
+`scripts/asm-check.sh` asserts the `halos-hw` primitives underneath compile to
 single memory instructions; `benches/datapath.rs::probe_transmit` is the
 `#[inline(never)]` entry a reader can inspect with `cargo asm`.
 

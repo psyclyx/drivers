@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpmh-regulator"
+name = "halos-qcom-rpmh-regulator"
 description = "Qualcomm RPMh rails: ARC corners, VRM regulators, XOB and PBS switches"
 version.workspace = true
 edition.workspace = true

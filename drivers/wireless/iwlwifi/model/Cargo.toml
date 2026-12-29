@@ -1,6 +1,6 @@
 [package]
-name = "pure-iwlwifi-model"
-description = "Software Intel Wi-Fi NIC (iwlwifi PCIe transport and a minimal firmware), implementing pure_sim::Device, for testing pure-iwlwifi"
+name = "halos-iwlwifi-model"
+description = "Software Intel Wi-Fi NIC (iwlwifi PCIe transport and a minimal firmware), implementing sim::Device, for testing halos-iwlwifi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "iwlwifi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-iwlwifi"
+model-of = "halos-iwlwifi"
 
 [dependencies]
 hw.workspace = true

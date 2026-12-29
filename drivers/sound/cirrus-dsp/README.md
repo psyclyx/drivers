@@ -1,4 +1,4 @@
-# pure-cirrus-dsp
+# halos-cirrus-dsp
 
 ## Scope and Linux sources
 

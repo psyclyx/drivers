@@ -1,5 +1,5 @@
 [package]
-name = "pure-ahci"
+name = "halos-ahci"
 description = "Pure, verified, no_std AHCI (SATA host controller) driver: the hardware knowledge of Linux drivers/ata/ahci.c, libahci.c and libata without the kernel"
 version.workspace = true
 edition.workspace = true

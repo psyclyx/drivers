@@ -1,4 +1,4 @@
-//! # pure-rtw88
+//! # halos-rtw88
 //!
 //! A pure, verified, `no_std` transport for Realtek's rtw88 PCIe Wi-Fi
 //! parts (RTL8822BE, RTL8822CE, RTL8821CE, RTL8723DE, RTL8814AE): the
@@ -37,7 +37,7 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
+//! The caller implements the `halos-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over BAR2, [`DmaBuffer`](hw::DmaBuffer) over memory the device can reach
 //! with 32-bit addresses, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for
 //! waits and logs and [`Barrier`](hw::Barrier) for the data path's fences.

@@ -1,4 +1,4 @@
-//! # pure-pl011
+//! # halos-pl011
 //!
 //! A pure, verified, `no_std` driver for the ARM PrimeCell PL011 UART and
 //! its ST and SBSA relatives: the hardware knowledge of Linux

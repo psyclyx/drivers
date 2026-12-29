@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-pit` driving
-//! the 8254 model through `pure-sim`, built for `wasm32-wasip1` and run
+//! The whole stack with no operating system underneath: `halos-pit` driving
+//! the 8254 model through `halos-sim`, built for `wasm32-wasip1` and run
 //! under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-pit-model --example pit_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-pit-model --example pit_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/pit_wasm_demo.wasm
 
 use core::time::Duration;

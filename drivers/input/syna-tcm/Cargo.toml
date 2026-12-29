@@ -1,5 +1,5 @@
 [package]
-name = "pure-syna-tcm"
+name = "halos-syna-tcm"
 description = "Synaptics TouchComm SPI and I²C touchscreen"
 version.workspace = true
 edition.workspace = true

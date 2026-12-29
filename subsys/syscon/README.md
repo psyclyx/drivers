@@ -1,4 +1,4 @@
-# pure-syscon
+# halos-syscon
 
 A borrowed system controller exposes aligned word reads, writes and
 masked updates. Clients describe the fields they own. The controller

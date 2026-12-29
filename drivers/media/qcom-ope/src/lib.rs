@@ -1,4 +1,4 @@
-//! # pure-qcom-ope
+//! # halos-qcom-ope
 //!
 //! Qualcomm offline image processing engine (OPE) 1.0 and 1.1.
 //!

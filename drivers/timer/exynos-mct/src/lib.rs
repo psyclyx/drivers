@@ -1,4 +1,4 @@
-//! # pure-exynos-mct
+//! # halos-exynos-mct
 //!
 //! Samsung multi-core timer v3 free-running counter and clock events.
 //!

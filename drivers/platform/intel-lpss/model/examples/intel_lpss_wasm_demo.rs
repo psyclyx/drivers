@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-intel-lpss`
-//! bringing an LPSS function out of reset and `pure-i2c-designware`
+//! The whole stack with no operating system underneath: `halos-intel-lpss`
+//! bringing an LPSS function out of reset and `halos-i2c-designware`
 //! driving the DesignWare controller behind it, an EEPROM on the bus, all
-//! through `pure-sim`; built for `wasm32-wasip1` and run under wasmtime
+//! through `halos-sim`; built for `wasm32-wasip1` and run under wasmtime
 //! (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-intel-lpss-model --example intel_lpss_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-intel-lpss-model --example intel_lpss_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/intel_lpss_wasm_demo.wasm
 
 use hw::{PciId, PciKey, Window};

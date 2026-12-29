@@ -1,5 +1,5 @@
 [package]
-name = "pure-nvmem"
+name = "halos-nvmem"
 description = "Byte provider interfaces and little-endian NVMEM bit cells"
 version.workspace = true
 edition.workspace = true

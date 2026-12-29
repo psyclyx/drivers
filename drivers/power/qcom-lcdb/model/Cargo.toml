@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-lcdb-model"
-description = "Device model for pure-qcom-lcdb"
+name = "halos-qcom-lcdb-model"
+description = "Device model for halos-qcom-lcdb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_lcdb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-lcdb"
+model-of = "halos-qcom-lcdb"
 
 [dependencies]
 hw.workspace = true

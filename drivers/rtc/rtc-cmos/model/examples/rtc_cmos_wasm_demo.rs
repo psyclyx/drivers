@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-rtc-cmos`
-//! driving the MC146818 model through `pure-sim`, built for
+//! The whole stack with no operating system underneath: `halos-rtc-cmos`
+//! driving the MC146818 model through `halos-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-rtc-cmos-model --example rtc_cmos_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-rtc-cmos-model --example rtc_cmos_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/rtc_cmos_wasm_demo.wasm
 
 use core::time::Duration;

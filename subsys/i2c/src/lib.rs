@@ -1,4 +1,4 @@
-//! # pure-i2c
+//! # halos-i2c
 //!
 //! The I2C/SMBus core every adapter and client driver in this workspace
 //! shares: the vocabulary of Linux `include/linux/i2c.h` and
@@ -23,9 +23,9 @@
 //!
 //! ## Who owns what
 //!
-//! An adapter crate (`pure-i2c-i801`, `pure-i2c-designware`) owns its
+//! An adapter crate (`halos-i2c-i801`, `halos-i2c-designware`) owns its
 //! registers and implements [`Adapter`] plus [`I2c`] and/or [`Smbus`]. A
-//! client crate (`pure-i2c-hid`) is generic over the trait it needs and
+//! client crate (`halos-i2c-hid`) is generic over the trait it needs and
 //! holds only plain data (a [`Client`]: address and PEC flag); the adapter
 //! is passed to each call as `&mut B`, so one adapter serves many clients
 //! in whatever arrangement the caller chooses.
@@ -46,7 +46,7 @@
 //! ## Lifecycle
 //!
 //! The core has no device; the stages belong to the adapters. A client's
-//! lifecycle is its own crate's (`pure-i2c-hid`'s table).
+//! lifecycle is its own crate's (`halos-i2c-hid`'s table).
 //!
 //! | Stage | Here |
 //! |-------|------|

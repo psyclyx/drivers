@@ -1,4 +1,4 @@
-//! # pure-usb-uas
+//! # halos-usb-uas
 //!
 //! A pure, `no_std`, allocation-free reimplementation of Linux's USB
 //! Attached SCSI driver (`drivers/usb/storage/uas.c`, `uas-detect.h`,

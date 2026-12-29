@@ -1,4 +1,4 @@
-//! # pure-google-lwis
+//! # halos-google-lwis
 //!
 //! Google LWIS register I/O, DMA-buffer access and interrupt routing.
 //!

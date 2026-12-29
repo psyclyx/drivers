@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ipcc-model"
-description = "Device model for pure-qcom-ipcc"
+name = "halos-qcom-ipcc-model"
+description = "Device model for halos-qcom-ipcc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ipcc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ipcc"
+model-of = "halos-qcom-ipcc"
 
 [dependencies]
 hw.workspace = true

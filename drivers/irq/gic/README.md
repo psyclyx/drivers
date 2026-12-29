@@ -1,4 +1,4 @@
-# pure-gic
+# halos-gic
 
 A pure, verified, `no_std` driver for the Arm Generic Interrupt Controller:
 GICv3/v4 (distributor, redistributors, system-register CPU interface) and
@@ -61,7 +61,7 @@ src/cpuif.rs      CpuInterface<C: CpuIf>
 src/v2.rs         v2::Distributor<M>, v2::CpuInterface<M>, v2::Ack
 src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
-tests/            scenario tests against pure-gic-model through pure-sim
+tests/            scenario tests against halos-gic-model through halos-sim
 benches/          criterion data-path benchmark
 ```
 
@@ -157,11 +157,11 @@ the maps' `array(count, stride)` rows; its behaviour is written independently.
 | Interrupted transitions | T2 | Cancelled CPU power transitions in both directions, read-only control, aborted SPI reroutes with a pending edge, outstanding masks, lost writes and failed partial route repair |
 | Fault handling | T2 | RWP stuck (distributor and redistributor) → `Timeout { waiting_for: DistRwp / RedistRwp }` at the bound; a redistributor that never wakes → `RedistWake`, reported as a `Waited` event; `mask_nowait` returns at once with RWP stuck and only `wait_rwp` times out; MSM8996 never touches `GICR_WAKER`; `SRE` locked → `Unsupported::SreDisabled`; a fixed PPI → `Ok(false)` as Linux warns; a GICv2 where a GICv3 was expected → `NotGicV3`; vanished before and after attach → `Gone`; Cavium never reads `TYPER2`; `nASSGIreq` set where offered |
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `GICD`, `GICR` and `GICV2_DIST` over GICv3 bring-up and a GICv2 SGI sent after a DMA write (the `SOFTINT` fence); surprise removal (`probe::Faulty` + `GoneAfter`) at every access of GICv3 bring-up on PE 1 (the redistributor walk steps a frame) and of GICv2 bring-up, plus a proptest over a GIC with 1020 SPIs: always `Error::Gone` (never a timeout, "no redistributor", a refused trigger or an all-ones `GICD_TYPER` taken for 1020 SPIs), `Ok` only when nothing but trailing writes was lost |
-| Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
+| Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `halos-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 8 harnesses, 0 failures. 72 driver tests
+`scripts/kani.sh -p halos-gic`: 8 harnesses, 0 failures. 72 driver tests
 (unit, scenario/fault, audit, property and `Send`) plus 5 in the model. Miri runs the
-unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
+unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds.
@@ -170,7 +170,7 @@ and `x86_64-unknown-none` builds.
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-gic` (criterion; registers in plain memory: a `Cell`
+`cargo bench -p halos-gic` (criterion; registers in plain memory: a `Cell`
 system-register file for `CpuIf`, `ArrayMmio` for MMIO; x86_64, release;
 measured on a host busy with other builds, so upper bounds):
 
@@ -221,7 +221,7 @@ lines without acknowledging them. The last word excludes reserved INTIDs.
   `scm::service::gic_cpu_class` over [qcom-scm](../../security/qcom-scm/);
   `tests/classes.rs` runs both together. Which affinity masks become
   shared is policy of the caller.
-* LPIs and the ITS are in `pure-gic-its`. No GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
+* LPIs and the ITS are in `halos-gic-its`. No GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
   more); no pseudo-NMIs (`gic_irq_nmi_setup`, priority masking with
   `GICV3_PRIO_NMI`), though `Priorities` carries `dist_prio_nmi`.
 * NVIDIA T241-FABRIC-4: the quirk is matched but the per-chip alias frames

@@ -1,5 +1,5 @@
 [package]
-name = "pure-r8169"
+name = "halos-r8169"
 description = "Pure, verified, no_std Realtek RTL8169/8168/8111/8101/8125/8126 Ethernet driver: the hardware knowledge of Linux drivers/net/ethernet/realtek/r8169* without the kernel"
 version.workspace = true
 edition.workspace = true

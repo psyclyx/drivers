@@ -1,10 +1,10 @@
-//! # pure-pl031
+//! # halos-pl031
 //!
 //! A pure, verified, `no_std` driver for the ARM PrimeCell PL031 real-time
 //! clock and its ST Microelectronics derivatives: the hardware knowledge of
 //! Linux `drivers/rtc/rtc-pl031.c` without the kernel: no `rtc_device`, no
 //! `rtc_class_ops`, no wake-IRQ or PM plumbing. The calendar arithmetic of
-//! `drivers/rtc/lib.c` it relies on is `pure-rtc`'s ([`RtcTime`]).
+//! `drivers/rtc/lib.c` it relies on is `halos-rtc`'s ([`RtcTime`]).
 //!
 //! ## Layers
 //!

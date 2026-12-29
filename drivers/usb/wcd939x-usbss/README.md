@@ -1,4 +1,4 @@
-# pure-wcd939x-usbss (`wcd939x_usbss`)
+# halos-wcd939x-usbss (`wcd939x_usbss`)
 
 ## Scope and sources
 

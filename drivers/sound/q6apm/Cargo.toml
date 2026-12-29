@@ -1,5 +1,5 @@
 [package]
-name = "pure-q6apm"
+name = "halos-q6apm"
 description = "Qualcomm AudioReach graphs, shared memory streams and LPASS resource votes"
 version.workspace = true
 edition.workspace = true

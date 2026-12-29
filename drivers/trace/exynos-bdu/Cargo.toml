@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-bdu"
+name = "halos-exynos-bdu"
 description = "Exynos bus debug unit and TREX trace selection"
 version.workspace = true
 edition.workspace = true

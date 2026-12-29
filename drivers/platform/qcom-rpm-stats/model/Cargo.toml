@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpm-stats-model"
-description = "Device model for pure-qcom-rpm-stats"
+name = "halos-qcom-rpm-stats-model"
+description = "Device model for halos-qcom-rpm-stats"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpm_stats_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpm-stats"
+model-of = "halos-qcom-rpm-stats"
 
 [dependencies]
 hw.workspace = true

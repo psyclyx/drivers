@@ -1,4 +1,4 @@
-//! # pure-google-gsa
+//! # halos-google-gsa
 //!
 //! Google security processor command transport. Handles authenticated
 //! firmware load requests and the GSC mailbox proxy. Image authentication

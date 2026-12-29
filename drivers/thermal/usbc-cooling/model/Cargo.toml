@@ -1,6 +1,6 @@
 [package]
-name = "pure-usbc-cooling-model"
-description = "Device model for pure-usbc-cooling"
+name = "halos-usbc-cooling-model"
+description = "Device model for halos-usbc-cooling"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "usbc_cooling_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-usbc-cooling"
+model-of = "halos-usbc-cooling"
 
 [dependencies]
 hw.workspace = true

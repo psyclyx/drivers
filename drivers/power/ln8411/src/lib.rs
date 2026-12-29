@@ -1,4 +1,4 @@
-//! # pure-ln8411
+//! # halos-ln8411
 //!
 //! Lion Semiconductor LN8411 A1/B0 switched-capacitor converter.
 //!

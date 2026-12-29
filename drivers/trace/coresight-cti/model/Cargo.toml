@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-cti-model"
-description = "Device model for pure-coresight-cti"
+name = "halos-coresight-cti-model"
+description = "Device model for halos-coresight-cti"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_cti_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-cti"
+model-of = "halos-coresight-cti"
 
 [dependencies]
 hw.workspace = true

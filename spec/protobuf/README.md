@@ -1,4 +1,4 @@
-# pure-protobuf
+# halos-protobuf
 
 Protocol Buffers [wire format](https://protobuf.dev/programming-guides/encoding/)
 for firmware messages. `Message::parse` checks a whole field stream before

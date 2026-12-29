@@ -1,4 +1,4 @@
-//! # pure-bt-hci
+//! # halos-bt-hci
 //!
 //! A pure, `no_std`, allocation-free Bluetooth HCI host core: the parts of
 //! Linux `net/bluetooth/hci_core.c`, `hci_sync.c` and `hci_event.c` that
@@ -8,8 +8,8 @@
 //! workqueues, no `sk_buff`s, no socket layer, no mgmt, no L2CAP.
 //!
 //! The controller sits behind a [`Transport`] (Linux's `hdev->send` /
-//! `open` / `close` plus `hci_recv_frame`); `pure-btusb` implements it
-//! over USB, `pure-bt-hci-model` over a software controller.
+//! `open` / `close` plus `hci_recv_frame`); `halos-btusb` implements it
+//! over USB, `halos-bt-hci-model` over a software controller.
 //!
 //! ## Layers
 //!
@@ -106,7 +106,7 @@
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
 //! | attach | [`Control::new`], [`Data::new`] (keep the configuration; no I/O) | `hci_alloc_dev`, `hci_register_dev` |
-//! | handoff | [`State::Open`]: a vendor setup with [`Control::command`] and [`Control::set_detected`] between `open` and `init`; `pure-btusb` has the generic ones | `hdev->setup` |
+//! | handoff | [`State::Open`]: a vendor setup with [`Control::command`] and [`Control::set_detected`] between `open` and `init`; `halos-btusb` has the generic ones | `hdev->setup` |
 //! | reset | HCI Reset at the start of [`Control::init`] (or in [`close`](Control::close) with `RESET_ON_CLOSE`) | `hci_reset_sync` in `hci_init1_sync` |
 //! | configure | [`Control::init`]: `hci_init1..4` or the unconfigured subset, then [`Data::configure`]; [`set_le_enabled`](Control::set_le_enabled) | `hci_dev_init_sync`, `hci_powered_update_sync` |
 //! | start | [`Control::open`] (transport receive path), then [`Demux::poll`] / [`Data::send`] | `hci_dev_open_sync`, `hdev->open` |

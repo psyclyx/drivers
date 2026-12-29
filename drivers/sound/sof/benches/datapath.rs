@@ -1,7 +1,7 @@
 //! IPC fast-path cost: the channel's sync primitives against a plain
 //! `ArrayMmio` (no `Hal`: neither waits nor fences), the pure codecs
 //! (IPC4 header, BDL plan, `FW_CONFIG` tuples, image parse), and, for
-//! scale, a whole IPC4 exchange against the model in pure-sim.
+//! scale, a whole IPC4 exchange against the model in halos-sim.
 
 #![allow(missing_docs)]
 

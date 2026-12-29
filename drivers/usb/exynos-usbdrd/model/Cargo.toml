@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-usbdrd-model"
-description = "Device model for pure-exynos-usbdrd"
+name = "halos-exynos-usbdrd-model"
+description = "Device model for halos-exynos-usbdrd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_usbdrd_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-usbdrd"
+model-of = "halos-exynos-usbdrd"
 
 [dependencies]
 hw.workspace = true

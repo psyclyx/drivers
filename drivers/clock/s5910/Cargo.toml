@@ -1,5 +1,5 @@
 [package]
-name = "pure-s5910"
+name = "halos-s5910"
 description = "S5910 SPMI DCXO buffer power sequences"
 version.workspace = true
 edition.workspace = true

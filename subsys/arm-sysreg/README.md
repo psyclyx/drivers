@@ -1,4 +1,4 @@
-# pure-arm-sysreg
+# halos-arm-sysreg
 
 Processor-local register access for the Arm [timer](../../drivers/timer/arm-timer/),
 [PMU](../../drivers/perf/arm-pmu/), [RAS](../../drivers/edac/arm-ras/)

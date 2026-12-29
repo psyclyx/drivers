@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-hw-fence"
+name = "halos-qcom-hw-fence"
 description = "Qualcomm hardware fences: the table and queues the display, GPU and video share with the SoCCP"
 version.workspace = true
 edition.workspace = true

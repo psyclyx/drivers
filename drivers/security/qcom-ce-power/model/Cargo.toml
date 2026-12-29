@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ce-power-model"
-description = "Device model for pure-qcom-ce-power"
+name = "halos-qcom-ce-power-model"
+description = "Device model for halos-qcom-ce-power"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ce_power_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ce-power"
+model-of = "halos-qcom-ce-power"
 
 [dependencies]
 hw.workspace = true

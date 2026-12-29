@@ -1,4 +1,4 @@
-//! # pure-hpet
+//! # halos-hpet
 //!
 //! A pure, verified, `no_std` driver for the IA-PC High Precision Event
 //! Timer: the hardware knowledge of Linux `arch/x86/kernel/hpet.c` (the

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-gclk"
+name = "halos-qcom-gclk"
 description = "Qualcomm cycle counter of each CPU cluster"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-mailbox-model"
-description = "Device model for pure-gs-mailbox"
+name = "halos-gs-mailbox-model"
+description = "Device model for halos-gs-mailbox"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_mailbox_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-mailbox"
+model-of = "halos-gs-mailbox"
 
 [dependencies]
 hw.workspace = true

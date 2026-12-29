@@ -1,8 +1,8 @@
-//! PCI bring-up through `pure-pci`, the way a kernel would use it.
+//! PCI bring-up through `halos-pci`, the way a kernel would use it.
 //!
 //! Neither machine leaves us a usable layout (`-M virt -kernel` has no
 //! firmware; SeaBIOS on q35 has one we choose not to trust), so
-//! [`bring_up`] runs `pure-pci`'s `pci_host_probe()` sequence from scratch
+//! [`bring_up`] runs `halos-pci`'s `pci_host_probe()` sequence from scratch
 //! over the board's ECAM: scan, size and assign every BAR and bridge
 //! window from the board's apertures, program them, enable the bridges.
 //! Then the harness's own policy, standing in for each function's driver
@@ -16,16 +16,19 @@
 //! `FunctionConfig::new(&ctx.cfg, func.bdf)` as its `impl PciConfig`.
 
 use hal_baremetal::VolatileMmio;
-use hw::hal::block_on;
-use hw::{PciConfig, PciId};
-use pci::assign::AssignOutcome;
-use pci::regs::{PCI_COMMAND, PCI_COMMAND_IO, PCI_COMMAND_MASTER, PCI_COMMAND_MEMORY};
-use pci::topology::Topology;
-use pci::{ConfigSpace, Controller};
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::{PciConfig, PciId};
+use halos::pure::drivers::pci;
+use halos::pure::drivers::pci::assign::AssignOutcome;
+use halos::pure::drivers::pci::regs::{
+    PCI_COMMAND, PCI_COMMAND_IO, PCI_COMMAND_MASTER, PCI_COMMAND_MEMORY,
+};
+use halos::pure::drivers::pci::topology::Topology;
+use halos::pure::drivers::pci::{ConfigSpace, Controller};
 
-pub use pci::assign::HostWindows;
-pub use pci::wire::Range;
-pub use pci::{Bdf, Function, FunctionConfig};
+pub use halos::pure::drivers::pci::assign::HostWindows;
+pub use halos::pure::drivers::pci::wire::Range;
+pub use halos::pure::drivers::pci::{Bdf, Function, FunctionConfig};
 
 use crate::hal::QemuHal;
 use crate::mmio::{Mapped, counted};
@@ -120,8 +123,8 @@ pub use x86::{MCH_PCIEXBAR, PciExBar, PortCfg, program_pciexbar};
 #[cfg(target_arch = "x86_64")]
 mod x86 {
     use hal_baremetal::X86PortIo;
-    use hw::{PciId, PortIo};
-    use pci::{Bdf, ConfigSpace};
+    use halos::pure::drivers::hw::{PciId, PortIo};
+    use halos::pure::drivers::pci::{Bdf, ConfigSpace};
 
     /// The legacy configuration mechanism #1: address to port `0xCF8`, data
     /// at `0xCFC` (PCI 3.0 §3.2.2.3.2; Linux `pci_conf1_read()`).

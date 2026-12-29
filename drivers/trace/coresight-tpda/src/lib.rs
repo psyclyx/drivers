@@ -1,4 +1,4 @@
-//! # pure-coresight-tpda
+//! # halos-coresight-tpda
 //!
 //! CoreSight Trace, Profiling and Diagnostics Aggregator.
 //!

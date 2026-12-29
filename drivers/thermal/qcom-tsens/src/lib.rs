@@ -1,4 +1,4 @@
-//! # pure-qcom-tsens
+//! # halos-qcom-tsens
 //!
 //! Qualcomm TSENS version 2 digital temperature monitors.
 //!

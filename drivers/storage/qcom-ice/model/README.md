@@ -1,4 +1,4 @@
-# pure-qcom-ice-model
+# halos-qcom-ice-model
 
 `IceModel` implements `sim::Device` and `sim::regfile::DwordRegs` for
 the non-secure inline engine and host capability array. Construct it from
@@ -11,12 +11,12 @@ errors and reset. `inject` can drop a control write, hold BIST, report
 a syndrome or latch error bits. `vanish` turns the aperture into an
 all-ones window. There are no secure registers, real keys or payload
 cryptography. The implementation and tests share register definitions
-with [pure-qcom-ice](../README.md).
+with [halos-qcom-ice](../README.md).
 
 The [WASI example](examples/qcom_ice_wasm_demo.rs) exercises startup
 and fault acknowledgement. The parent crate contains the T2 scenarios
 and removal sweep.
 
 ```sh
-nix-shell -A shell --run 'cargo build -p pure-qcom-ice-model --target wasm32-wasip1 --example qcom_ice_wasm_demo && wasmtime target/wasm32-wasip1/debug/examples/qcom_ice_wasm_demo.wasm'
+nix-shell -A shell --run 'cargo build -p halos-qcom-ice-model --target wasm32-wasip1 --example qcom_ice_wasm_demo && wasmtime target/wasm32-wasip1/debug/examples/qcom_ice_wasm_demo.wasm'
 ```

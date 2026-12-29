@@ -1,4 +1,4 @@
-# pure-aoc-usb (`aoc_usb`)
+# halos-aoc-usb (`aoc_usb`)
 
 ## Scope and Linux sources
 

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qdss"
+name = "halos-qcom-qdss"
 description = "Qualcomm QDSS control, event routing, byte counter and timestamp latch"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-gpr-model"
-description = "Device model for pure-qcom-gpr"
+name = "halos-qcom-gpr-model"
+description = "Device model for halos-qcom-gpr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_gpr_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-gpr"
+model-of = "halos-qcom-gpr"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-loc"
+name = "halos-qcom-loc"
 description = "Qualcomm LOC v2 GNSS, assistance, tracking and raw measurements"
 version.workspace = true
 edition.workspace = true

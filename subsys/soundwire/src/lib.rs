@@ -1,4 +1,4 @@
-//! # pure-soundwire
+//! # halos-soundwire
 //!
 //! MIPI SoundWire register access, peripheral identities, stream
 //! schedules and banked data ports. Follows Linux `drivers/soundwire`

@@ -1,6 +1,6 @@
 [package]
-name = "pure-dwc3-msm-model"
-description = "Device model for pure-dwc3-msm"
+name = "halos-dwc3-msm-model"
+description = "Device model for halos-dwc3-msm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dwc3_msm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dwc3-msm"
+model-of = "halos-dwc3-msm"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-qcom-cdm
+//! # halos-qcom-cdm
 //!
 //! Qualcomm camera command dispatcher v2.1 and v2.2 with four independent
 //! command-list FIFOs and inline tag completion.

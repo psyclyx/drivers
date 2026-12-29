@@ -1,4 +1,4 @@
-//! # pure-btfm-swr
+//! # halos-btfm-swr
 //!
 //! The Bluetooth and FM audio ports of Qualcomm WCN radios that sit on a
 //! SoundWire link, as WCN786x does.

@@ -8,7 +8,7 @@ drivers, written so any kernel (or a wasm host) can embed them. Read
 
 All tooling comes from the Nix shell; prefix commands with
 `nix-shell -A shell --run '...'` (or let direnv load it). `-p` takes the
-bare name (`nvme`, `bt-hci`) or the package name (`pure-nvme`).
+bare name (`nvme`, `bt-hci`) or the package name (`halos-nvme`).
 
 ```
 scripts/check.sh --fast -p <crate>           # iterate: fmt, deps, clippy, tests, wasm32 + bare targets for one crate and its models (~30 s)
@@ -18,6 +18,7 @@ scripts/qemu-run-x86.sh                      # x86_64 (q35) scenarios (~1 min)
 scripts/asm-check.sh                         # codegen probes: a doorbell is one store
 scripts/kani.sh -p <crate>                   # Kani proofs (after scripts/kani-setup.sh once)
 scripts/crates.sh deps                       # D2 dependency rules (part of check.sh)
+scripts/halos.sh                             # after adding a crate or feature: regenerate halos/ (halos::pure::drivers)
 miri test -p <crate>                         # nightly Miri (wrapper script)
 cargo fmt --all && treefmt                   # before committing
 ```

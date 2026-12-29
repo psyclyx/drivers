@@ -1,6 +1,6 @@
 [package]
-name = "pure-rtc-cmos-model"
-description = "Software MC146818 real-time clock with CMOS RAM implementing pure_sim::Device, for testing pure-rtc-cmos"
+name = "halos-rtc-cmos-model"
+description = "Software MC146818 real-time clock with CMOS RAM implementing sim::Device, for testing halos-rtc-cmos"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "rtc_cmos_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-rtc-cmos"
+model-of = "halos-rtc-cmos"
 
 [dependencies]
 hw.workspace = true

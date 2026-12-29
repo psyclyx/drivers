@@ -1,5 +1,5 @@
 [package]
-name = "pure-qrtr"
+name = "halos-qrtr"
 description = "Qualcomm IPC router datagrams and service announcements"
 version.workspace = true
 edition.workspace = true

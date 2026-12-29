@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-snapshot-model"
-description = "Device model for pure-exynos-snapshot"
+name = "halos-exynos-snapshot-model"
+description = "Device model for halos-exynos-snapshot"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_snapshot_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-snapshot"
+model-of = "halos-exynos-snapshot"
 
 [dependencies]
 hw.workspace = true

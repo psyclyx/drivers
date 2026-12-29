@@ -1,14 +1,14 @@
-# pure-hid (`hid`)
+# halos-hid (`hid`)
 
 The transport-neutral half of HID: the codecs of the USB "Device Class
 Definition for HID" 1.11 and the HID Usage Tables that mean the same over
 USB, I2C, Bluetooth or virtio-input. Role `spec` (cohesion pass 4, D1):
 pure codecs of one external specification, no device, no waiting, no
 `Hal`. `#![no_std]`, no allocation, `#![forbid(unsafe_code)]`, depends
-only on `pure-hw` (`ByteSource`).
+only on `halos-hw` (`ByteSource`).
 
 A transport driver moves the bytes and frames them; this crate says what
-they mean. `pure-i2c-hid` and `pure-usb`'s boot HID (its `hid` feature, which
+they mean. `halos-i2c-hid` and `halos-usb`'s boot HID (its `hid` feature, which
 re-exports these codecs) use it.
 
 ## Scope
@@ -21,12 +21,12 @@ re-exports these codecs) use it.
 | `usage` | `Usage { page, id }` with `from_item` (extended 4-byte usages); the usage pages and the Generic Desktop and Digitizer usages a transport needs to recognise a device | HID Usage Tables 1.5; `HID_UP_*`, `HID_GD_*`, `HID_DG_*` |
 | `boot` | `KeyboardReport` (8 bytes), `MouseReport` (3–4 bytes), LED bits, `KeyEvents::diff` (key transitions in `usb_kbd_irq` order), `USB_KBD_KEYCODE` (keyboard usage → Linux keycode), the boot interface subclass/protocol codes | HID 1.11 Appendix B; `usbkbd.c`, `usbmouse.c` |
 
-Seeded from `pure-i2c-hid`'s `wire/rdesc.rs` (moved here) and
-`pure-usb`'s `wire/hid.rs` (the class descriptor, requests and boot
-reports; `pure-usb` re-exports them since Phase 4 of cohesion pass 4). What stays in the
+Seeded from `halos-i2c-hid`'s `wire/rdesc.rs` (moved here) and
+`halos-usb`'s `wire/hid.rs` (the class descriptor, requests and boot
+reports; `halos-usb` re-exports them since Phase 4 of cohesion pass 4). What stays in the
 transports: USB setup packets and the interface's extra-descriptor walk
-(`pure-usb`), the 2-byte length framing, opcodes and registers of HID over
-I2C (`pure-i2c-hid`).
+(`halos-usb`), the 2-byte length framing, opcodes and registers of HID over
+I2C (`halos-i2c-hid`).
 
 ## Verification
 
@@ -40,14 +40,14 @@ I2C (`pure-i2c-hid`).
 
 * Tests: 16 (11 unit, 5 property).
 * Kani: `scripts/kani.sh -p hid` → 11 harnesses (the boot and descriptor ones came from
-  `pure-usb`'s `proofs.rs` in Phase 5 of cohesion pass 4, beside the code
+  `halos-usb`'s `proofs.rs` in Phase 5 of cohesion pass 4, beside the code
   they prove).
 
 ## Performance
 
-`cargo bench -p pure-hid --bench codec` measures `rdesc_scan_mouse`
+`cargo bench -p halos-hid --bench codec` measures `rdesc_scan_mouse`
 (sizing every report of an 83-byte descriptor; 122 ns when it lived in
-`pure-i2c-hid`'s bench) and `boot_keyboard_diff` (not yet run here: the
+`halos-i2c-hid`'s bench) and `boot_keyboard_diff` (not yet run here: the
 cohesion pass builds benches without running them). Both run once per
 device or per report, never per byte.
 

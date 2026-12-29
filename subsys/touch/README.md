@@ -1,4 +1,4 @@
-# pure-touch
+# halos-touch
 
 Shared type B multitouch slot frames for ten-object digitizers. A driver
 returns a verified snapshot. The kernel's tracker turns it into ordered

@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-dsim-model"
-description = "Device model for pure-exynos-dsim"
+name = "halos-exynos-dsim-model"
+description = "Device model for halos-exynos-dsim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_dsim_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-dsim"
+model-of = "halos-exynos-dsim"
 
 [dependencies]
 hw.workspace = true

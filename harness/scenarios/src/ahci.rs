@@ -1,4 +1,4 @@
-//! AHCI through `pure-ahci` against the ICH9 AHCI (`-device ich9-ahci` on virt,
+//! AHCI through `halos-ahci` against the ICH9 AHCI (`-device ich9-ahci` on virt,
 //! built into q35 at 00:1f.2) with an `ide-hd` on port 0.
 //!
 //! The bring-up sequence from the crate docs, polled, no interrupts: HBA
@@ -7,14 +7,15 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::{ahci, hw};
 
-use ahci::ctrl::{Config, Controller, Debounce};
-use ahci::port::{Completion, Port, Segment, Slot};
-use ahci::quirks::{self, PciId, PciKey, Quirks};
-use ahci::wire::DeviceClass;
-use ahci::wire::ata;
 use hal_baremetal::CoherentDma;
-use hw::{Bound, DmaBuffer, hal::block_on, wait};
+use halos::pure::drivers::ahci::ctrl::{Config, Controller, Debounce};
+use halos::pure::drivers::ahci::port::{Completion, Port, Segment, Slot};
+use halos::pure::drivers::ahci::quirks::{self, PciId, PciKey, Quirks};
+use halos::pure::drivers::ahci::wire::DeviceClass;
+use halos::pure::drivers::ahci::wire::ata;
+use halos::pure::drivers::hw::{Bound, DmaBuffer, hal::block_on, wait};
 
 use crate::bus::{FunctionConfig, bar};
 use crate::ctx::Ctx;

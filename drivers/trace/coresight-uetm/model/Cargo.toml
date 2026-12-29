@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-uetm-model"
-description = "Device model for pure-coresight-uetm"
+name = "halos-coresight-uetm-model"
+description = "Device model for halos-coresight-uetm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_uetm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-uetm"
+model-of = "halos-coresight-uetm"
 
 [dependencies]
 hw.workspace = true

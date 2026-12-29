@@ -55,7 +55,7 @@ fn broadcom_patch_and_audio_setup() {
     let old = s.run(c.probe_bcm(&mut u, &s, Some(&mut name))).unwrap();
     assert_eq!(old.chip, 7);
     assert_eq!(old.features, [0x49, 2, 3, 4, 5, 6, 7, 8]);
-    assert!(name.starts_with(b"pure-bt-hci-model"));
+    assert!(name.starts_with(b"halos-bt-hci-model"));
     assert_eq!(c.state(), State::Identified);
     let pcm = Pcm::from_bytes([1, 2, 0, 1, 0]);
     let sleep = SleepMode::linux(false, true);

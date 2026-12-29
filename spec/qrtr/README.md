@@ -1,4 +1,4 @@
-# pure-qrtr
+# halos-qrtr
 
 Checked Qualcomm IPC router v1 and compact v2 framing, flow control,
 service announcements and QMI instance packing. See

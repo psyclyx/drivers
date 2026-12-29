@@ -1,6 +1,6 @@
 [package]
-name = "pure-touch-power-model"
-description = "Device model for pure-touch-power"
+name = "halos-touch-power-model"
+description = "Device model for halos-touch-power"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "touch_power_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-touch-power"
+model-of = "halos-touch-power"
 
 [dependencies]
 hw.workspace = true

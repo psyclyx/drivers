@@ -1,4 +1,4 @@
-//! # pure-i2c-i801-model
+//! # halos-i2c-i801-model
 //!
 //! A software Intel ICH/PCH SMBus host controller, implementing
 //! [`sim::Device`], in front of a [`i2c_model::TargetBus`].

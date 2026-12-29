@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-see"
+name = "halos-qcom-see"
 description = "Qualcomm SEE sensor client over QMI, GLINK and RPMsg"
 version.workspace = true
 edition.workspace = true

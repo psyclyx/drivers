@@ -1,6 +1,6 @@
 [package]
-name = "pure-wcd937x-model"
-description = "Device model for pure-wcd937x"
+name = "halos-wcd937x-model"
+description = "Device model for halos-wcd937x"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "wcd937x_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-wcd937x"
+model-of = "halos-wcd937x"
 
 [dependencies]
 hw.workspace = true

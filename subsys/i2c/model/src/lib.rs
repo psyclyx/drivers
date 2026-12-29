@@ -1,4 +1,4 @@
-//! # pure-i2c-model
+//! # halos-i2c-model
 //!
 //! The far side of an I2C bus, for tests:
 //!

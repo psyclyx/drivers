@@ -1,4 +1,4 @@
-//! # pure-psci
+//! # halos-psci
 //!
 //! Arm Power State Coordination Interface for AArch64, revisions 0.2 and 1.x.
 //!

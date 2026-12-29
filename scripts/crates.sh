@@ -4,7 +4,7 @@
 # inferred from names or paths.
 #
 #   scripts/crates.sh resolve <name>   package name for a package, lib or dependency-key name
-#                                      (`nvme`, `pure-nvme`, `bt-hci`, `bt_hci_model` ...)
+#                                      (`nvme`, `halos-nvme`, `bt-hci`, `bt_hci_model` ...)
 #   scripts/crates.sh nostd            no_std crates: roles core/spec/subsys/family/driver
 #                                      without `std = true` (the wasm32, x86_64-none and Kani set)
 #   scripts/crates.sh models <pkg>     the models of <pkg> (`model-of = "<pkg>"`)
@@ -31,7 +31,7 @@ case "${1:-}" in
   resolve)
     name=${2:?usage: crates.sh resolve <name>}
     us=${name//-/_}
-    meta | jq -r --arg n "$name" --arg u "$us" --arg p "pure-$name" '
+    meta | jq -r --arg n "$name" --arg u "$us" --arg p "halos-$name" '
       [.packages[] | select(.name == $n or .name == $p
         or any(.targets[]; (.kind | index("lib")) and .name == $u)) | .name] | unique
       | if length == 1 then .[0] else empty end' | grep . ||
@@ -58,9 +58,10 @@ case "${1:-}" in
     meta | jq -r --argjson known "$known" '
       def allowed: {
         core: ["core"], spec: ["core"], subsys: ["core", "spec"],
+        facade: ["core", "spec", "subsys", "family", "driver"],
         family: ["core", "spec"], driver: ["core", "spec", "family", "subsys"],
         model: ["core", "spec", "subsys", "family", "driver", "model"],
-        harness: ["core", "spec", "subsys", "family", "driver", "model", "harness"]
+        harness: ["core", "spec", "subsys", "family", "driver", "model", "facade", "harness"]
       };
       def nostd: .metadata.drivers as $d | (($d.role // "") | IN("core", "spec", "subsys", "family", "driver")) and (($d.std // false) | not);
       (reduce .packages[] as $p ({}; .[$p.name] = $p)) as $pkgs

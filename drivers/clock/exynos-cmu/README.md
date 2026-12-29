@@ -1,4 +1,4 @@
-# pure-exynos-cmu
+# halos-exynos-cmu
 
 ## Scope
 

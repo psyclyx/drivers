@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cesta"
+name = "halos-qcom-cesta"
 description = "Qualcomm display side of the CESTA hardware voter"
 version.workspace = true
 edition.workspace = true

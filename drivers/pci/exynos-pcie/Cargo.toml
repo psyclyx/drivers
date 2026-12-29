@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-pcie"
+name = "halos-exynos-pcie"
 description = "Samsung Exynos Gen3 PCIe root complex, PHY, iATU, MSI and link power"
 version.workspace = true
 edition.workspace = true

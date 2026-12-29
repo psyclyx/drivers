@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rpmhcc"
+name = "halos-qcom-rpmhcc"
 description = "Qualcomm RPMh oscillator, clock buffer and IPA clock votes"
 version.workspace = true
 edition.workspace = true

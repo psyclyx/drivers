@@ -1,5 +1,5 @@
 [package]
-name = "pure-iwlwifi"
+name = "halos-iwlwifi"
 description = "Pure, verified, no_std Intel iwlwifi PCIe transport: NIC bring-up, firmware file parsing and context-info boot, the host command channel, TFD/RB rings and firmware error decode of Linux drivers/net/wireless/intel/iwlwifi without the kernel"
 version.workspace = true
 edition.workspace = true

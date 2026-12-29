@@ -1,5 +1,5 @@
 [package]
-name = "pure-gic-its"
+name = "halos-gic-its"
 description = "Arm GICv3 interrupt translation service: MSI to LPI, with the LPI side of the redistributors"
 version.workspace = true
 edition.workspace = true

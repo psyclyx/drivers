@@ -1,6 +1,6 @@
 [package]
-name = "pure-gunyah-model"
-description = "Device model for pure-gunyah"
+name = "halos-gunyah-model"
+description = "Device model for halos-gunyah"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gunyah_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gunyah"
+model-of = "halos-gunyah"
 
 [dependencies]
 hw.workspace = true

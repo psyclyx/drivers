@@ -1,4 +1,4 @@
-# pure-qcom-ssr
+# halos-qcom-ssr
 
 Qualcomm subsystem restart ordering, remote monitor exchanges and GLINK
 cleanup. The protocol and transition order follow the Linux

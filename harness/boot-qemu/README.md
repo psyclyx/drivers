@@ -1,7 +1,7 @@
 # boot-qemu
 
 A bare-metal aarch64 harness that runs this workspace's pure drivers against
-QEMU's hardware models. It is the proof that a driver written to the `pure-hw`
+QEMU's hardware models. It is the proof that a driver written to the `halos-hw`
 traits integrates into a kernel-like environment with nothing but the
 caller-side implementations in `hal-baremetal`: no OS, no allocator, no
 interrupts, no firmware, no external crates.
@@ -121,11 +121,11 @@ the MMU. A boot prints the concrete numbers.
   prove this path.
 * **Everything else is shared with boot-qemu-x86** in `harness/scenarios`
   (package `qemu-scenarios`, lib `scenarios`; see its README): the
-  console (`console.rs`: the PL011 through `pure-pl011`'s register map and
+  console (`console.rs`: the PL011 through `halos-pl011`'s register map and
   `io::put`), the clock (`clock/aarch64.rs`: `CNTPCT_EL0 / CNTFRQ_EL0` in
   nanoseconds feeding `hal_baremetal::BusyWaitHal` and `PollingHal`, wrapped
   by `hal.rs` to route `log!` output to the console), PCI (`bus.rs`:
-  `pure-pci`'s `Controller::bring_up` over its `Ecam`, from scratch: scan,
+  `halos-pci`'s `Controller::bring_up` over its `Ecam`, from scratch: scan,
   bus numbers, BAR and bridge-window sizing and assignment from the
   32-bit window, programming, bridge enables; then memory decoding and bus
   mastering on every endpoint), DMA (`dma.rs`: a bump allocator over the
@@ -151,17 +151,17 @@ boot-qemu-x86); the rows below are the ones this machine runs.
 | `xhci_registers`         |         | PASS   | Reads CAPLENGTH/HCIVERSION (as one DWORD, see note), HCSPARAMS1, HCCPARAMS1, DBOFF, RTSOFF, USBSTS; version in range, HCHalted set |
 | `selftest_exception`     | `selftest-exception` | PASS | `brk #0` reaches the vector table; run exits 2 |
 | (all of the above)       | `mmu`   | PASS   | Same scenarios with the identity-mapped MMU on; the banner reports `MMU on` |
-| `nvme_io_roundtrip`      | `nvme`  | PASS   | Full `pure-nvme` bring-up against QEMU's model, polled: enable, Identify Controller (checks `serial=deadbeef`), Set Features (queue count), AEN config + one AER, Identify Namespace 1, one polled I/O queue pair, 8 KiB write at LBA 0 / read back / byte compare, Flush, read of the next LBAs must be zero, Delete queues, Shutdown, re-enable |
-| `xhci_enumerate_device`  | `xhci`  | PASS   | Full `pure-xhci` bring-up against `qemu-xhci`, polled: BIOS handoff, halt, reset, DCBAA/scratchpad/command ring/event ring/interrupter 0, run, scan root ports, (reset the port if not already enabled), Enable Slot, Address Device BSR=1, GET_DESCRIPTOR(8), EP0 max-packet fix-up if full-speed, Address Device BSR=0, GET_DESCRIPTOR(18) + configuration descriptor (checks QEMU's vendor id `0x46f4`), Disable Slot, stop + reset |
-| `ahci_ncq_roundtrip`     | `ahci`  | PASS   | Full `pure-ahci` bring-up against `ich9-ahci` + `ide-hd`, polled: board lookup (`board_ahci_pcs_quirk`), BIOS/OS handoff, HBA reset, port 0 init, COMRESET + signature, IDENTIFY (checks `QEMU HARDDISK`), configure (NCQ, xfer mode), 4 NCQ writes of 8 KiB on tags 0-3 / 4 NCQ reads back / byte compare, FLUSH (data path and control path), READ DMA EXT of a far LBA range must be zero |
-| `virtio_blk_roundtrip`   | `virtio` | PASS  | `pure-virtio` against `virtio-blk-pci,disable-legacy=on`, polled: vendor capabilities walked over ECAM, four structures mapped, reset, feature negotiation (`RING_PACKED` refused), `FEATURES_OK`, one 64-entry split queue with indirect tables, `virtblk_read_limits`, 8 KiB write in two segments at sector 0 / flush / read back / byte compare, a later range must be zero, `GET_ID`, device reset |
+| `nvme_io_roundtrip`      | `nvme`  | PASS   | Full `halos-nvme` bring-up against QEMU's model, polled: enable, Identify Controller (checks `serial=deadbeef`), Set Features (queue count), AEN config + one AER, Identify Namespace 1, one polled I/O queue pair, 8 KiB write at LBA 0 / read back / byte compare, Flush, read of the next LBAs must be zero, Delete queues, Shutdown, re-enable |
+| `xhci_enumerate_device`  | `xhci`  | PASS   | Full `halos-xhci` bring-up against `qemu-xhci`, polled: BIOS handoff, halt, reset, DCBAA/scratchpad/command ring/event ring/interrupter 0, run, scan root ports, (reset the port if not already enabled), Enable Slot, Address Device BSR=1, GET_DESCRIPTOR(8), EP0 max-packet fix-up if full-speed, Address Device BSR=0, GET_DESCRIPTOR(18) + configuration descriptor (checks QEMU's vendor id `0x46f4`), Disable Slot, stop + reset |
+| `ahci_ncq_roundtrip`     | `ahci`  | PASS   | Full `halos-ahci` bring-up against `ich9-ahci` + `ide-hd`, polled: board lookup (`board_ahci_pcs_quirk`), BIOS/OS handoff, HBA reset, port 0 init, COMRESET + signature, IDENTIFY (checks `QEMU HARDDISK`), configure (NCQ, xfer mode), 4 NCQ writes of 8 KiB on tags 0-3 / 4 NCQ reads back / byte compare, FLUSH (data path and control path), READ DMA EXT of a far LBA range must be zero |
+| `virtio_blk_roundtrip`   | `virtio` | PASS  | `halos-virtio` against `virtio-blk-pci,disable-legacy=on`, polled: vendor capabilities walked over ECAM, four structures mapped, reset, feature negotiation (`RING_PACKED` refused), `FEATURES_OK`, one 64-entry split queue with indirect tables, `virtblk_read_limits`, 8 KiB write in two segments at sector 0 / flush / read back / byte compare, a later range must be zero, `GET_ID`, device reset |
 | `virtio_blk_packed_roundtrip` | `virtio` | PASS | The same against a second disk attached with `packed=on`, through a `PackedQueue` (`VIRTIO_F_RING_PACKED` negotiated) |
-| `virtio_net_arp_roundtrip` | `virtio` | PASS | `pure-virtio` against `virtio-net-pci,disable-legacy=on` on user-net, polled: negotiation with `virtnet_validate`, `NetDevice::probe` (mergeable buffers, control queue), rx/tx/ctrl queues, 16 receive buffers posted, `RX_PROMISC(off)` through the control queue, ARP for 10.0.2.2 and the reply reassembled from the used buffers must name `52:55:0a:00:02:02`, config re-read, device reset |
-| `arm_timer_oneshot`      | `arm-timer` | PASS | `pure-arm-timer` on this PE's `CNTV_*`/`CNTKCTL` (an `mrs`/`msr` `SysReg`): attach, `arch_timer_shutdown` + user access, a 1 ms one-shot that must not fire early and is masked by the handler, `DeltaTooLarge` past `max_delta`, the event stream on and off |
-| `pl031_rtc`              | `pl031` | PASS   | `pure-pl031` on `pl031@9010000`: PrimeCell id, probe, the host's date (year sanity), an hour forward and back through `LR`, an alarm 2 s out seen in `RIS` and acknowledged |
-| `pl011_loopback`         | `pl011` | PASS   | `pure-pl011` on the second UART `pl011@9040000`: id, `pl011_startup`, 115200 8N1 from 24 MHz, `CR.LBE` loopback, 64 bytes out and back error-free, drain, shutdown (SKIP without a second `-serial`) |
-| `gic_timer_irq`          | `gic` (+`arm-timer`) | PASS | `pure-gic` with real interrupts, `PSTATE.I` still masked: Linux's GICv3 bring-up (or GICv2 by `PIDR2`), the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged from `ICC_IAR1_EL1` ~1.1 ms after arming, then an SGI to self and a software-pended SPI, each EOId |
-| `pci_port_services`      | `pci`   | PASS   | `pure-pci` over the ECAM with a `pcie-root-port` (slot 1) and a `pci-testdev` behind it: enumerate keeping the harness's buses and BARs and match every function and BAR it found; the root port's link, slot capabilities, slot commands through the command-completed handshake, AER root enable, ACS, MSI-X programmed through its own table; a secondary bus reset that clears the test device's BAR0, the wait for it, and reprogramming |
+| `virtio_net_arp_roundtrip` | `virtio` | PASS | `halos-virtio` against `virtio-net-pci,disable-legacy=on` on user-net, polled: negotiation with `virtnet_validate`, `NetDevice::probe` (mergeable buffers, control queue), rx/tx/ctrl queues, 16 receive buffers posted, `RX_PROMISC(off)` through the control queue, ARP for 10.0.2.2 and the reply reassembled from the used buffers must name `52:55:0a:00:02:02`, config re-read, device reset |
+| `arm_timer_oneshot`      | `arm-timer` | PASS | `halos-arm-timer` on this PE's `CNTV_*`/`CNTKCTL` (an `mrs`/`msr` `SysReg`): attach, `arch_timer_shutdown` + user access, a 1 ms one-shot that must not fire early and is masked by the handler, `DeltaTooLarge` past `max_delta`, the event stream on and off |
+| `pl031_rtc`              | `pl031` | PASS   | `halos-pl031` on `pl031@9010000`: PrimeCell id, probe, the host's date (year sanity), an hour forward and back through `LR`, an alarm 2 s out seen in `RIS` and acknowledged |
+| `pl011_loopback`         | `pl011` | PASS   | `halos-pl011` on the second UART `pl011@9040000`: id, `pl011_startup`, 115200 8N1 from 24 MHz, `CR.LBE` loopback, 64 bytes out and back error-free, drain, shutdown (SKIP without a second `-serial`) |
+| `gic_timer_irq`          | `gic` (+`arm-timer`) | PASS | `halos-gic` with real interrupts, `PSTATE.I` still masked: Linux's GICv3 bring-up (or GICv2 by `PIDR2`), the virtual timer's PPI 27 raised by `halos-arm-timer` and acknowledged from `ICC_IAR1_EL1` ~1.1 ms after arming, then an SGI to self and a software-pended SPI, each EOId |
+| `pci_port_services`      | `pci`   | PASS   | `halos-pci` over the ECAM with a `pcie-root-port` (slot 1) and a `pci-testdev` behind it: enumerate keeping the harness's buses and BARs and match every function and BAR it found; the root port's link, slot capabilities, slot commands through the command-completed handshake, AER root enable, ACS, MSI-X programmed through its own table; a secondary bus reset that clears the test device's BAR0, the wait for it, and reprogramming |
 | `concurrent_bring_up`    | `concurrent` | PASS | nvme + ahci + virtio-blk brought up at once on `PollingQemuHal` (sleep = `hw::time::Deadline`), three pinned futures in `hw::exec::Task`s polled round-robin by a loop that also checksums; asserts all three finish, some device's milestones are split by another device's (independent of which device is fast: QEMU's NVMe and virtio-blk can finish inside their first poll), and the loop had passes to itself while a bring-up waited (see `harness/scenarios/src/concurrent.rs`) |
 
 Milestone 1 output (QEMU 11.1.2, `cortex-a57`):
@@ -256,7 +256,7 @@ boot-qemu: 7 passed, 0 failed, 0 skipped; dma used 72 KiB, 16311 KiB free
 
 Collected while integrating; the drivers were not modified.
 
-`pure-nvme`
+`halos-nvme`
 
 * `error::Invalid` and `prp::PrpError` implement only `Debug`, while
   `Error` implements `Display`. A caller turning `ReadWrite::write()` or
@@ -279,7 +279,7 @@ Collected while integrating; the drivers were not modified.
   `delete_io_queue_pair`, `shutdown`. `shutdown` with an AER outstanding
   works; worth one sentence in its docs.
 
-`pure-xhci`
+`halos-xhci`
 
 * **The second Address Device needs the EP0 ring's current position.** The
   wiring sequence in the crate docs reads as if the `(slot, ep0)` contexts

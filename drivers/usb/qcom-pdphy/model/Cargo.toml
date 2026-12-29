@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pdphy-model"
-description = "Device model for pure-qcom-pdphy"
+name = "halos-qcom-pdphy-model"
+description = "Device model for halos-qcom-pdphy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pdphy_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pdphy"
+model-of = "halos-qcom-pdphy"
 
 [dependencies]
 hw.workspace = true

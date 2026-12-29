@@ -1,4 +1,4 @@
-# pure-tg3
+# halos-tg3
 
 A pure, verified, `no_std` driver for the Broadcom Tigon3 Ethernet family
 (BCM5701/5702/5703/5704 and the 5700 B-step, the 5701 A0 with its fix
@@ -125,7 +125,7 @@ src/
   error.rs proofs.rs
 tests/        bringup, datapath, faults, properties, families, serdes, jumbo, phylib, firmware, audit (+ common)
 benches/      datapath (NopHal + ArrayMmio + HostDma)
-model/        pure-tg3-model: BCM5720 (copper or fiber) / 5761 / 5751 / 5701 / 5701 A0 / 5703S / 5704 / 5704S / 5705 / 5714S / 5785 / 57780 / 5906
+model/        halos-tg3-model: BCM5720 (copper or fiber) / 5761 / 5751 / 5701 / 5701 A0 / 5703S / 5704 / 5704S / 5705 / 5714S / 5785 / 57780 / 5906
 ```
 
 | Value | Context | Holds |
@@ -224,7 +224,7 @@ Decisions recorded here because they differ from Linux's shape:
 Counts: 64 unit tests (22 of them proptests), 75 integration tests (3
 proptests; `phylib` and `firmware` new) and 3 model tests; **30 Kani harnesses**
 (`scripts/kani.sh -p tg3`). Miri: the unit tests pass under
-`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-tg3 --lib`
+`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-tg3 --lib`
 (isolation off for proptest's failure persistence).
 
 ### What the audits and proofs found

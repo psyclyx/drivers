@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cdm"
+name = "halos-qcom-cdm"
 description = "Qualcomm camera command dispatcher v2.1"
 version.workspace = true
 edition.workspace = true

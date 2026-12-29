@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tsens"
+name = "halos-qcom-tsens"
 description = "Qualcomm TSENS 2.6 and v2 temperature monitor and shared firmware recovery"
 version.workspace = true
 edition.workspace = true

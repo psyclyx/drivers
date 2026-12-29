@@ -1,11 +1,11 @@
-//! The whole stack with no operating system underneath: `pure-dwc3`
-//! bringing up the DWC_usb3 model in `pure-sim` as a USB device, the
+//! The whole stack with no operating system underneath: `halos-dwc3`
+//! bringing up the DWC_usb3 model in `halos-sim` as a USB device, the
 //! model's host enumerating it (device descriptor, address, configuration),
 //! a bulk loopback through the TRB rings, then a role switch to host with
 //! the xHCI window handed to the caller; built for `wasm32-wasip1` and run
 //! under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-dwc3-model --example dwc3_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-dwc3-model --example dwc3_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/dwc3_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names)]

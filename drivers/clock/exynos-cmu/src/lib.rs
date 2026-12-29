@@ -1,4 +1,4 @@
-//! # pure-exynos-cmu
+//! # halos-exynos-cmu
 //!
 //! Zuma clock management units and PMU clock outputs.
 //!

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-icp"
+name = "halos-qcom-icp"
 description = "Host interface of the Qualcomm camera ICP v2.1, IPE and OFE sessions"
 version.workspace = true
 edition.workspace = true

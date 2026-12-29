@@ -1,5 +1,5 @@
 [package]
-name = "pure-s10b"
+name = "halos-s10b"
 description = "Samsung split 8+2 ten-bit image storage and plane arithmetic"
 version.workspace = true
 edition.workspace = true

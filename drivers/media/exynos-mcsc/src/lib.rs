@@ -1,4 +1,4 @@
-//! # pure-exynos-mcsc
+//! # halos-exynos-mcsc
 //!
 //! Multichannel image scaling and writeback, Samsung MCSC 11.0.
 //!

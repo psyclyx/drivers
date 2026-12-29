@@ -1,5 +1,5 @@
 [package]
-name = "pure-virtio"
+name = "halos-virtio"
 description = "Pure, verified, no_std virtio driver stack: PCI (modern and legacy) and MMIO transports, split and packed virtqueues, virtio-net, -blk, -scsi, -console, -rng, -input, -gpu, -balloon and Trusty IPC; the hardware knowledge of Linux drivers/virtio and its device drivers without the kernel"
 version.workspace = true
 edition.workspace = true

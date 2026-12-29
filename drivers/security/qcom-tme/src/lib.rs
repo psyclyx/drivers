@@ -1,4 +1,4 @@
-//! # pure-qcom-tme
+//! # halos-qcom-tme
 //!
 //! The request channel to the Trust Management Engine, the root of trust
 //! of newer Qualcomm chips.

@@ -1,4 +1,4 @@
-//! # pure-bnxt
+//! # halos-bnxt
 //!
 //! A pure, verified, `no_std` host driver for Broadcom NetXtreme-C/E
 //! NICs (BCM573xx, BCM574xx, BCM575xx Thor, BCM576xx Thor 2): the

@@ -1,4 +1,4 @@
-//! # pure-gs-s2mpu
+//! # halos-gs-s2mpu
 //!
 //! Google v9 stage-2 DMA memory protection.
 //!

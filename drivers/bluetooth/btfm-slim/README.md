@@ -1,6 +1,6 @@
 # WCN Bluetooth and FM SLIMbus ports
 
-`pure-btfm-slim` owns the radio's ported generic device (PGD) and
+`halos-btfm-slim` owns the radio's ported generic device (PGD) and
 interface device (IFD). It programs the vendor port registers and
 controls the matching channel reservations through `slimbus::Manager`.
 The crate has two runtime dependencies, `hw` and `slimbus`.

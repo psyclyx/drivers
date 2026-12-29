@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-mct"
+name = "halos-exynos-mct"
 description = "Exynos multi-core timer v3 clocksource and per-CPU clock events"
 version.workspace = true
 edition.workspace = true

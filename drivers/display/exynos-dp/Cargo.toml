@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-dp"
+name = "halos-exynos-dp"
 description = "Samsung Exynos DisplayPort source, AUX, SST link training and audio"
 version.workspace = true
 edition.workspace = true

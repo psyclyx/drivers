@@ -1,7 +1,7 @@
 //! Data-path cost of the UVC driver against `hw::NopHal` with `HostDma`
 //! memory and a host whose submits only accept: what remains is the
 //! crate's own work per packet (the HCD's queue/doorbell half is
-//! `pure-xhci`'s bench).
+//! `halos-xhci`'s bench).
 //!
 //! Measured:
 //!

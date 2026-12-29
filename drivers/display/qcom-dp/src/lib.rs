@@ -1,4 +1,4 @@
-//! # pure-qcom-dp
+//! # halos-qcom-dp
 //!
 //! DisplayPort source of the Snapdragon 8 Elite Gen 5 (SM8850, "canoe") with
 //! the display half of its version 8 USB combo PHY and 3 nm PLL.

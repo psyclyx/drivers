@@ -1,4 +1,4 @@
-//! # pure-jpeg
+//! # halos-jpeg
 //!
 //! Baseline sequential 8-bit JPEG. The wire format follows ITU-T T.81,
 //! Annexes A, B, C and F. Annex K supplies example tables.

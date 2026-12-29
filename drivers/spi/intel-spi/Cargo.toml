@@ -1,6 +1,6 @@
 [package]
-name = "pure-intel-spi"
-description = "Pure, verified, no_std Intel PCH/PCU SPI flash controller driver: the hardware and software sequencers, flash descriptor, regions, access permissions, protected ranges and write protection of Linux drivers/spi/spi-intel.c and spi-intel-pci.c, driving the flash with pure-spi-nor's SFDP and erase selection"
+name = "halos-intel-spi"
+description = "Pure, verified, no_std Intel PCH/PCU SPI flash controller driver: the hardware and software sequencers, flash descriptor, regions, access permissions, protected ranges and write protection of Linux drivers/spi/spi-intel.c and spi-intel-pci.c, driving the flash with halos-spi-nor's SFDP and erase selection"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-# pure-csi2
+# halos-csi2
 
 Shared, allocation-free CSI-2 link, packet and image handling for sensor
 and receiver drivers. The same lane map, virtual channel and row shape

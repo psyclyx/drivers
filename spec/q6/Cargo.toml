@@ -1,5 +1,5 @@
 [package]
-name = "pure-q6"
+name = "halos-q6"
 description = "Qualcomm AVS core, AFE, ADM, ASM and voice service payloads"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 //! Kani bounded proofs for the pure functions (run with
-//! `scripts/kani.sh -p pure-usb`).
+//! `scripts/kani.sh -p halos-usb`).
 //!
 //! Each harness exhausts every input of its width rather than sampling
 //! like the proptests. Symbolic lengths are bounded before any arithmetic,

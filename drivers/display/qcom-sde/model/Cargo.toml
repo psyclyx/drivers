@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-sde-model"
-description = "Device model for pure-qcom-sde"
+name = "halos-qcom-sde-model"
+description = "Device model for halos-qcom-sde"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_sde_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-sde"
+model-of = "halos-qcom-sde"
 
 [dependencies]
 blit-model.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-dpp"
+name = "halos-exynos-dpp"
 description = "Samsung Exynos display preprocessor, DMA and writeback"
 version.workspace = true
 edition.workspace = true

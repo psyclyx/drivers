@@ -1,6 +1,6 @@
 [package]
-name = "pure-coresight-tpdm-model"
-description = "Device model for pure-coresight-tpdm"
+name = "halos-coresight-tpdm-model"
+description = "Device model for halos-coresight-tpdm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "coresight_tpdm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-coresight-tpdm"
+model-of = "halos-coresight-tpdm"
 
 [dependencies]
 hw.workspace = true

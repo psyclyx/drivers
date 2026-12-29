@@ -1,4 +1,4 @@
-# pure-qcom-wds
+# halos-qcom-wds
 
 Packet data control for Qualcomm modems. One controller owns a WDS, QoS or DSD service client. Use a separate connected QRTR port and packet storage for each client. The same WDS client owns its packet handle for the life of the call.
 

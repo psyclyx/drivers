@@ -1,4 +1,4 @@
-# pure-qcom-qmi-thermal
+# halos-qcom-qmi-thermal
 
 Remote thermal zones and mitigation devices over Qualcomm QMI.
 The reference drivers are

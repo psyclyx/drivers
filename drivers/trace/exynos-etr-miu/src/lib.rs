@@ -1,4 +1,4 @@
-//! # pure-exynos-etr-miu
+//! # halos-exynos-etr-miu
 //!
 //! Exynos ETR MIU bridge between a CoreSight sink and a USB bulk IN endpoint.
 //!

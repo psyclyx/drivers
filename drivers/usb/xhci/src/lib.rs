@@ -1,4 +1,4 @@
-//! # pure-xhci
+//! # halos-xhci
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux xHCI
 //! (USB 3 host controller) driver over [`hw`]: the hardware knowledge
@@ -8,7 +8,7 @@
 //! caller implements.
 //!
 //! What this crate is **not**: a USB core. It knows nothing about hubs or
-//! class drivers; with feature `usb`, `hcd` implements `pure-usb`'s
+//! class drivers; with feature `usb`, `hcd` implements `halos-usb`'s
 //! `HostController` (the URB layer) over it. It enumerates a device far enough to run control
 //! and bulk/interrupt transfers on it and hands everything else to a USB
 //! stack on top.
@@ -24,11 +24,11 @@
 //! | [`ctrl`]  | `Config`/`Timeouts`; `async` control path: BIOS handoff, halt/reset/init/run, the command ring and every command, root hub ports, control transfers. |
 //! | [`xfer`]  | Sync data path: queueing bulk/interrupt/control TDs, completing Transfer Events, the interrupter / event ring service loop, doorbells. |
 //! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const` table read by [`quirks_for`] (keyed on `PciKey` and HCIVERSION), the flag set as a `hw::flags!`, and the behaviour each flag changes here. |
-//! | `hcd`   | (feature `usb`) `XhciHost`: `pure-usb`'s `HostController` over this crate. |
+//! | `hcd`   | (feature `usb`) `XhciHost`: `halos-usb`'s `HostController` over this crate. |
 //!
 //! ## Who owns what
 //!
-//! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements three traits from `halos-hw`: [`Mmio`](hw::Mmio)
 //! over the controller's BAR, [`DmaBuffer`](hw::DmaBuffer) over memory
 //! the device can reach, and [`Hal`](hw::Hal) for the clock, sleeping,
 //! barriers and logging. Every mutable piece of driver state is a value the

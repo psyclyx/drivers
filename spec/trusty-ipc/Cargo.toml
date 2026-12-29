@@ -1,5 +1,5 @@
 [package]
-name = "pure-trusty-ipc"
+name = "halos-trusty-ipc"
 description = "Trusty IPC channel, control message and shared object wire formats"
 version.workspace = true
 edition.workspace = true

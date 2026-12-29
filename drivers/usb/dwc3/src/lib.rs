@@ -1,4 +1,4 @@
-//! # pure-dwc3
+//! # halos-dwc3
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux driver
 //! for the Synopsys DesignWare USB3 dual-role controller
@@ -10,7 +10,7 @@
 //! In host role the controller *is* an xHCI: dwc3 only selects the role
 //! and hands the xHCI register window ([`Controller::xhci_window`]) and the
 //! `xhci-plat` properties ([`XhciHandoff`]) to the caller, whose xHCI
-//! driver (`pure-xhci` or its own) drives it. There is no driver-to-driver
+//! driver (`halos-xhci` or its own) drives it. There is no driver-to-driver
 //! dependency.
 //!
 //! ## Layers

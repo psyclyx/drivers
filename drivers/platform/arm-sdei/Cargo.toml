@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-sdei"
+name = "halos-arm-sdei"
 description = "Arm software delegated exceptions: firmware events that interrupt even masked code"
 version.workspace = true
 edition.workspace = true

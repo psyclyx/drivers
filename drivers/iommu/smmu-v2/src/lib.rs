@@ -1,4 +1,4 @@
-//! # pure-smmu-v2
+//! # halos-smmu-v2
 //!
 //! Arm SMMUv2 stage-1 DMA translation, Qualcomm v500 TBUs and QTB500s.
 //!

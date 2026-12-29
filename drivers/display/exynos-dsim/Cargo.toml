@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-dsim"
+name = "halos-exynos-dsim"
 description = "Samsung Exynos DSIM host and D-PHY"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-wondertap
+# halos-wondertap
 
 Google Wonder v1 virtual soft-MAC, vendor interface and independent
 basic service set (IBSS) data. The host owns regulatory authorization,

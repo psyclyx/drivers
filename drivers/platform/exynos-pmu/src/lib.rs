@@ -1,4 +1,4 @@
-//! # pure-exynos-pmu
+//! # halos-exynos-pmu
 //!
 //! Zuma Pro PMU_ALIVE.
 //!

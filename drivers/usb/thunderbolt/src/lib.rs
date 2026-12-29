@@ -1,4 +1,4 @@
-//! # pure-thunderbolt
+//! # halos-thunderbolt
 //!
 //! A pure, verified, `no_std` Thunderbolt / USB4 host: the hardware
 //! knowledge of Linux `drivers/thunderbolt` without the kernel. The Native

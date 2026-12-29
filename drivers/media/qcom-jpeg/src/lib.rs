@@ -1,4 +1,4 @@
-//! # pure-qcom-jpeg
+//! # halos-qcom-jpeg
 //!
 //! The JPEG encoder and the JPEG scaler DMA of the Qualcomm camera
 //! subsystem, revision 780 (`qcom,cam_jpeg_enc_780` and

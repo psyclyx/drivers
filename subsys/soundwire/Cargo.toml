@@ -1,5 +1,5 @@
 [package]
-name = "pure-soundwire"
+name = "halos-soundwire"
 description = "MIPI SoundWire manager, peripheral register access and stream scheduling"
 version.workspace = true
 edition.workspace = true

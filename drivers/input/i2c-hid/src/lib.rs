@@ -1,4 +1,4 @@
-//! # pure-i2c-hid
+//! # halos-i2c-hid
 //!
 //! A pure, verified, `no_std` driver for HID over I2C (Microsoft's "HID
 //! over I2C Protocol Specification" 1.0, ACPI `PNP0C50`): touchpads,
@@ -14,13 +14,13 @@
 //!
 //! It is a *client* driver: generic over [`i2c::I2c`], handed the
 //! adapter by `&mut` on each call, so the same value runs over any
-//! adapter (`pure-i2c-designware`, or `i2c_model::SimI2c` in tests).
+//! adapter (`halos-i2c-designware`, or `i2c_model::SimI2c` in tests).
 //!
 //! ## Layers
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`wire`] | [`HidDesc`], commands and request builders, input-report framing and report lengths with the length field; pure, usable alone (what is HID rather than I2C, report descriptors and their sizes, report types, is `pure-hid`) |
+//! | [`wire`] | [`HidDesc`], commands and request builders, input-report framing and report lengths with the length field; pure, usable alone (what is HID rather than I2C, report descriptors and their sizes, report types, is `halos-hid`) |
 //! | [`quirks`] | [`Quirks`] (`I2C_HID_QUIRK_*`, Linux bit numbers), `i2c_hid_quirks[]`, [`quirks::lookup`] |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`], the devicetree [`Board`] table, [`I2cHid`]: the async sequences and the sync input entry |
 //! | [`error`] | [`Error`]`<E>`: `hw::Error` whose device faults carry the adapter's error |

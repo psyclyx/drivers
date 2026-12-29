@@ -1,4 +1,4 @@
-# pure-qcom-llcc
+# halos-qcom-llcc
 
 The last level cache of the SM8850 (Canoe, mainline name Kaanapali), LLCC
 version 6. A slice is a part of the cache for one use, such as the display

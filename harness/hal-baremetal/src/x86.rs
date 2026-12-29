@@ -1,6 +1,6 @@
 //! The x86 I/O port space through `in`/`out`.
 //!
-//! [`X86PortIo`] is the caller side of [`hw::PortIo`]: each method is
+//! [`X86PortIo`] is the caller side of [`hw::PortIo`](halos::pure::drivers::hw::PortIo): each method is
 //! exactly one `in` or `out` instruction. A driver never sees it; it sees
 //! a `PortWindow<X86PortIo>` as an `Mmio` region (`hw::PortWindow`),
 //! so an 8250 at `0x3f8` and an 8250 in a PCI BAR run the same code.
@@ -12,7 +12,7 @@
 
 use core::arch::asm;
 
-use hw::PortIo;
+use halos::pure::drivers::hw::PortIo;
 
 /// The I/O port space of the current CPU.
 #[derive(Debug, Clone, Copy)]

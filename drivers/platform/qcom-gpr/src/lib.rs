@@ -1,4 +1,4 @@
-//! # pure-qcom-gpr
+//! # halos-qcom-gpr
 //!
 //! Share one Qualcomm GPR packet channel among independent clients.
 //! Linux references are audio-kernel `ipc/gpr-lite.c` (`gpr_callback`,

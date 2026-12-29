@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ope"
+name = "halos-qcom-ope"
 description = "Qualcomm OPE offline image processing engine"
 version.workspace = true
 edition.workspace = true

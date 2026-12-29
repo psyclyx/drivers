@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-ssr"
+name = "halos-qcom-ssr"
 description = "Qualcomm remote subsystem restart, SSCTL and GLINK cleanup"
 version.workspace = true
 edition.workspace = true

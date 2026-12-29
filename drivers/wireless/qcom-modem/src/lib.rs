@@ -1,4 +1,4 @@
-//! # pure-qcom-modem
+//! # halos-qcom-modem
 //!
 //! Integrated Qualcomm modem control over QRTR. Each controller uses
 //! one service endpoint and retains its own transactions, indications and

@@ -1,4 +1,4 @@
-# pure-arm-sdei
+# halos-arm-sdei
 
 Software Delegated Exception Interface (Arm DEN0054): events from firmware or
 a hypervisor that interrupt a CPU even while its interrupts are off. The
@@ -11,7 +11,7 @@ signals event 0 to each other CPU, a millisecond apart, and resets through
 PSCI.
 
 This is a new crate, as no other one has this interface. Calls go through the
-`Monitor` of `pure-smccc`.
+`Monitor` of `halos-smccc`.
 
 ## Sources
 

@@ -1,4 +1,4 @@
-# pure-i8042
+# halos-i8042
 
 A pure, verified, `no_std` driver for the i8042 keyboard/mouse controller and
 the PS/2 devices behind it. It is the hardware knowledge of Linux
@@ -46,7 +46,7 @@ src/psmouse.rs  Mouse (control) + MouseDecoder (data path)
 src/quirks.rs   Quirks (flags!), ResetMode, DMI table shape
 src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), Step labels for hw::ignore
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-i8042-model through pure-sim; proptests
+tests/          scenario tests against halos-i8042-model through halos-sim; proptests
 benches/        criterion data-path benchmark over ArrayMmio
 ```
 
@@ -87,7 +87,7 @@ benches/        criterion data-path benchmark over ArrayMmio
 | Whole stack | T2+ | `i8042_wasm_demo` under `wasmtime` (probe, keyboard, Explorer mouse, typed keys, a packet, CTR restored) |
 
 Totals: 61 tests (17 unit, 15 bring-up, 15 fault, 3 audit, 6 property, 5 model; 56 → 61 in cohesion pass 4) and 8
-Kani harnesses (`scripts/kani.sh -p pure-i8042`: 8 of 8 verified). The
+Kani harnesses (`scripts/kani.sh -p halos-i8042`: 8 of 8 verified). The
 `no_std`, no-`unsafe`, no-allocation claim is checked by the
 `wasm32-unknown-unknown` and `x86_64-unknown-none` builds.
 
@@ -95,7 +95,7 @@ Kani harnesses (`scripts/kani.sh -p pure-i8042`: 8 of 8 verified). The
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-i8042` (criterion, `ArrayMmio<2>` registers, x86_64,
+`cargo bench -p halos-i8042` (criterion, `ArrayMmio<2>` registers, x86_64,
 release profile; the data path takes no `Hal`). Measured on a shared machine
 with other builds running, so treat the numbers as upper bounds:
 

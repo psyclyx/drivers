@@ -1,11 +1,11 @@
-//! # pure-mpi2
+//! # halos-mpi2
 //!
 //! The parts of the LSI/Broadcom Message Passing Interface 2.x (MPI 2.0,
 //! 2.5, 2.6) that every MPI host encodes, whatever it puts behind them:
 //! the 64-bit request and reply descriptors, the IOC Init request, the
 //! MPI and IEEE scatter/gather elements and the SCSI IO request header.
-//! The SAS HBA driver (`pure-mpt3sas`) speaks MPI natively; the MegaRAID
-//! Fusion transport (`pure-megaraid-sas`) wraps its own RAID context and
+//! The SAS HBA driver (`halos-mpt3sas`) speaks MPI natively; the MegaRAID
+//! Fusion transport (`halos-megaraid-sas`) wraps its own RAID context and
 //! MFI frames in the same descriptors, IOC Init and IEEE elements; a
 //! device model or a capture decoder reads them with the same code.
 //!
@@ -25,9 +25,9 @@
 //! What is **not** here: how many elements a frame holds and how a list
 //! is chained (Linux's `_base_build_sg_scmd*()` and
 //! `megasas_make_sgl_fusion()` differ), IOC Facts, configuration pages,
-//! events and the SCSI IO reply (one consumer, `pure-mpt3sas`), and
+//! events and the SCSI IO reply (one consumer, `halos-mpt3sas`), and
 //! MegaRAID's RAID context, request types and MFI frames
-//! (`pure-megaraid-sas`).
+//! (`halos-megaraid-sas`).
 //!
 //! ## Who owns what
 //!
@@ -44,7 +44,7 @@
 //!
 //! ## Lifecycle
 //!
-//! Not a device driver; see `pure-mpt3sas` and `pure-megaraid-sas`.
+//! Not a device driver; see `halos-mpt3sas` and `halos-megaraid-sas`.
 //!
 //! Every multi-byte field is little-endian, as the IOC sees it.
 

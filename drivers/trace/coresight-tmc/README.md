@@ -1,4 +1,4 @@
-# pure-coresight-tmc
+# halos-coresight-tmc
 
 Arm Trace Memory Controller for ETB and ETF SRAM capture, ETF hardware
 FIFO forwarding and ETR external DMA. Register sequences follow

@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-tpda"
+name = "halos-coresight-tpda"
 description = "Trace, profiling and diagnostics aggregator with 32 independently configured inputs"
 version.workspace = true
 edition.workspace = true

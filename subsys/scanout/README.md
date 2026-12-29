@@ -1,4 +1,4 @@
-# pure-scanout
+# halos-scanout
 
 Shared framebuffer and display-layer inputs for DMA engines and mixers.
 Uses DRM pixel and rectangle conventions from `fb` with YUV sampling,

@@ -1,8 +1,8 @@
-# pure-usb-uas
+# halos-usb-uas
 
 A pure, verified, `no_std` reimplementation of Linux's USB Attached SCSI
-driver over [`pure-usb`](../../../subsys/usb)'s `HostController`, carrying
-[`pure-scsi`](../../../spec/scsi) commands. No allocation, no `unsafe`, no
+driver over [`halos-usb`](../../../subsys/usb)'s `HostController`, carrying
+[`halos-scsi`](../../../spec/scsi) commands. No allocation, no `unsafe`, no
 locks, no atomics. When UAS cannot be used the binding falls back to
 `usb::BulkOnly` on altsetting 0, as Linux leaves such a device to
 `usb-storage`.
@@ -57,7 +57,7 @@ src/uas.rs      Uas<N>: data path + control path, State (staged!); bind
 src/ctrl.rs     Config { timeouts: Timeouts::LINUX (Bounds), flags, fixed_order_fallback }, Config::for_usb, Params
 src/error.rs    hw::errors! vocabulary: Wait / Invalid / Unsupported / Fault
 src/proofs.rs   Kani harnesses
-tests/          streams, usb2, fallback, properties (pure-usb-model's UAS disk)
+tests/          streams, usb2, fallback, properties (halos-usb-model's UAS disk)
 benches/        criterion data path against hw::NopHal + HostDma
 ```
 
@@ -79,7 +79,7 @@ There is no PCI identity; `Config::for_usb(vid, pid, bcdDevice)` and
 | `detect`, `quirks` | T0 T1 T2 T3 | unit tests over real configuration blobs (pipe usage, fixed order, UAS-only interface, ASMedia/Seagate/HIKSEMI rules, no streams), the table against `unusual_uas.h`; Kani: `use_uas_driver_decision`, `ss_max_streams_pow2`, `scsi_hints_total`; every scenario binds through `detect` |
 | `tags` | T0 T1 T3 | proptest token round trip and injectivity, the pending-action list against a model; Kani: `token_roundtrip`, `residue_bound`, `pending_actions_in_linux_order` (every `Cmd` state: the list is `uas_submit_urbs`'s order and exact, `busy` is the complement of "ended, nothing outstanding") |
 | `uas` data path | T0 T1 T2 | unit tests with a recording host (submit order, busy/work list, `-ENODEV`, completions in any order, failed Command IU); `completion_orders_exhaustive` (6 orders × 8 success/stall mixes × 6 IU kinds) and a proptest over any status-header bytes and lengths (no panic, at most one `Finished`, tag freed); scenarios below; proptest over the model (random batched block I/O, shuffled completion order, with and without streams, matches a shadow disk) |
-| `uas` control path | T0 T2 | 29 scenarios against `pure-usb-model::uas`: see below; `assert_send` of `bind`, `command`, `recover`, `abort_task`, `disconnect` over `NopHal`/`HostDma` and a test host |
+| `uas` control path | T0 T2 | 29 scenarios against `halos-usb-model::uas`: see below; `assert_send` of `bind`, `command`, `recover`, `abort_task`, `disconnect` over `NopHal`/`HostDma` and a test host |
 
 Scenarios (`tests/`, against `usb_model::uas::UasDisk` inside the
 model bus):
@@ -127,19 +127,19 @@ until `uas_disconnect` zaps the command with `DID_NO_CONNECT`). With no
 midlayer here the caller could not tell a dead host from a transient data
 error; such a command now ends `NoConnect` at once (unit test
 `data_lost_to_a_gone_host_is_no_connect`). The model's UAS disk now
-answers every CDB through `pure-scsi-model`: a LOGICAL UNIT RESET leaves
+answers every CDB through `halos-scsi-model`: a LOGICAL UNIT RESET leaves
 a real unit attention, which `usb2.rs` now expects (and retries past) as
 the midlayer does.
 
 Counts: 30 unit tests, 35 integration tests (65; 60 before Phase 4 of
 cohesion pass 4, 56 before the pass); all pass under
-`cargo nextest run -p pure-usb-uas`. `cargo nextest run -p pure-usb-model`
+`cargo nextest run -p halos-usb-uas`. `cargo nextest run -p halos-usb-model`
 still passes with the UAS disk added.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`.
 
-Kani (`scripts/kani.sh -p pure-usb-uas`): 12 harnesses in
+Kani (`scripts/kani.sh -p halos-usb-uas`): 12 harnesses in
 `src/proofs.rs`, all verified, about 25 s with parallel harnesses (longest
 `command_iu_roundtrip`). A harness over the whole streams data
 path (every completion order × outcome × status header) ran past 3
@@ -172,7 +172,7 @@ and 2, unbind frees the streams. PASS in about 0.3 s.
 
 ## Performance
 
-`cargo bench -p pure-usb-uas --bench datapath`, release profile (LTO fat,
+`cargo bench -p halos-usb-uas --bench datapath`, release profile (LTO fat,
 codegen-units 1), against `hw::NopHal` with `HostDma` memory and a
 host whose `submit` does nothing, per operation.
 Measured before cohesion pass 4 and not re-run since:
@@ -185,7 +185,7 @@ Measured before cohesion pass 4 and not re-run since:
 | `cycle_streams` | 63 ns | one command end to end with streams: `submit` + command, data and status completions → `Finished` |
 | `cycle_usb2` | 62 ns | the same at high speed: `submit`, command, Read Ready (data + status read submitted), data, Sense IU → `Finished`, including writing the two IUs into the slot |
 
-The per-transfer cost of the host underneath is `pure-xhci`'s (see its
+The per-transfer cost of the host underneath is `halos-xhci`'s (see its
 README). Numbers from one run on the development machine.
 
 ## Integrating

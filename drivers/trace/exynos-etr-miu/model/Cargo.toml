@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-etr-miu-model"
-description = "Device model for pure-exynos-etr-miu"
+name = "halos-exynos-etr-miu-model"
+description = "Device model for halos-exynos-etr-miu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_etr_miu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-etr-miu"
+model-of = "halos-exynos-etr-miu"
 
 [dependencies]
 hw.workspace = true

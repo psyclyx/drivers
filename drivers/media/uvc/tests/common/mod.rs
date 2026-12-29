@@ -1,5 +1,5 @@
-//! Shared harness: a simulated USB bus (`pure-usb-model`) with one UVC
-//! camera (`pure-uvc-model`), enumerated and configured by `pure-usb`,
+//! Shared harness: a simulated USB bus (`halos-usb-model`) with one UVC
+//! camera (`halos-uvc-model`), enumerated and configured by `halos-usb`,
 //! and the loop that drives a capture over virtual time.
 
 #![allow(dead_code, unreachable_pub)]

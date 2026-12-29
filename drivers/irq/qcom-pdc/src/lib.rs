@@ -1,4 +1,4 @@
-//! # pure-qcom-pdc
+//! # halos-qcom-pdc
 //!
 //! Power domain controller (PDC): keeps watching wakeable interrupts while
 //! the GIC sleeps, and forwards them to it.

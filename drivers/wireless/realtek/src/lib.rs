@@ -1,4 +1,4 @@
-//! # pure-realtek
+//! # halos-realtek
 //!
 //! Register-level logic shared by Realtek's rtw88 and rtw89 PCIe Wi-Fi
 //! transports (`drivers/net/wireless/realtek/{rtw88,rtw89}`): what Linux

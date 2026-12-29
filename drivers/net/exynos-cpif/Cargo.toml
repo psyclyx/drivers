@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-cpif"
+name = "halos-exynos-cpif"
 description = "Samsung CPIF shared modem memory, ROM and legacy IPC"
 version.workspace = true
 edition.workspace = true

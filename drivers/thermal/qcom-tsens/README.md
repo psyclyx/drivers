@@ -1,4 +1,4 @@
-# pure-qcom-tsens
+# halos-qcom-tsens
 
 ## Scope
 

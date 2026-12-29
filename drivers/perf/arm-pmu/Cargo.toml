@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-pmu"
+name = "halos-arm-pmu"
 description = "AArch64 PMUv3, DynamIQ DSU and activity monitor counters"
 version.workspace = true
 edition.workspace = true

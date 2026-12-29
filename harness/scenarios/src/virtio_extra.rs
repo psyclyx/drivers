@@ -1,5 +1,5 @@
 //! The virtio device classes beyond net and blk,
-//! and the virtio-mmio transport, through `pure-virtio` against QEMU's
+//! and the virtio-mmio transport, through `halos-virtio` against QEMU's
 //! models. Polled, no interrupts.
 //!
 //! * `virtio_mmio_rng`: scan the 32 virtio-mmio slots of the `virt`
@@ -25,28 +25,29 @@
 //!   flushed under a fence, then torn down.
 
 use core::time::Duration;
+use halos::pure::drivers::{fb, virtio};
 
 use crate::mmio::{Mapped, counted};
-use ::scsi::{Inquiry, PeripheralType, ReadCapacity10, Sense, Status};
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::time::us;
-use hw::{Bound, DmaBuffer, PciId, Segment, hal::block_on, wait};
-use virtio::balloon::{self, BalloonDevice};
-use virtio::blk::{self, BlkDevice};
-use virtio::console::{self, ConsoleDevice, wire::ControlEvent};
-use virtio::ctrl::{Config, Controller};
-use virtio::error::Wait as VWait;
-use virtio::gpu::wire::{Command as GpuCmd, Rect};
-use virtio::gpu::{self, CmdBuf, Fences, GpuDevice};
-use virtio::input::{self, InputDevice, wire::Event as InputEvent, wire::ev};
-use virtio::mmio::{self as vmmio, MmioInfo, MmioTransport};
-use virtio::pci::Transport;
-use virtio::quirks::DEVICE_ID_MODERN_MIN;
-use virtio::ring::layout::{MODERN_ALIGN, SplitLayout};
-use virtio::ring::split::SplitQueue;
-use virtio::ring::{QueueOptions, Virtqueue};
-use virtio::scsi::{self, ReqBuf, ScsiDevice, wire::Lun};
-use virtio::{DeviceType, rng};
+use halos::pure::drivers::hw::time::us;
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, Segment, hal::block_on, wait};
+use halos::pure::drivers::scsi::{Inquiry, PeripheralType, ReadCapacity10, Sense, Status};
+use halos::pure::drivers::virtio::balloon::{self, BalloonDevice};
+use halos::pure::drivers::virtio::blk::{self, BlkDevice};
+use halos::pure::drivers::virtio::console::{self, ConsoleDevice, wire::ControlEvent};
+use halos::pure::drivers::virtio::ctrl::{Config, Controller};
+use halos::pure::drivers::virtio::error::Wait as VWait;
+use halos::pure::drivers::virtio::gpu::wire::{Command as GpuCmd, Rect};
+use halos::pure::drivers::virtio::gpu::{self, CmdBuf, Fences, GpuDevice};
+use halos::pure::drivers::virtio::input::{self, InputDevice, wire::Event as InputEvent, wire::ev};
+use halos::pure::drivers::virtio::mmio::{self as vmmio, MmioInfo, MmioTransport};
+use halos::pure::drivers::virtio::pci::Transport;
+use halos::pure::drivers::virtio::quirks::DEVICE_ID_MODERN_MIN;
+use halos::pure::drivers::virtio::ring::layout::{MODERN_ALIGN, SplitLayout};
+use halos::pure::drivers::virtio::ring::split::SplitQueue;
+use halos::pure::drivers::virtio::ring::{QueueOptions, Virtqueue};
+use halos::pure::drivers::virtio::scsi::{self, ReqBuf, ScsiDevice, wire::Lun};
+use halos::pure::drivers::virtio::{DeviceType, rng};
 
 use crate::bus::Function;
 use crate::ctx::Ctx;
@@ -350,7 +351,7 @@ pub fn console_write(ctx: &mut Ctx) -> Result {
     go_live(ctx, &mut ctrl, &[rx_i, tx_i, crx_i, ctx_i])?;
     rx.kick(&ctx.hal);
     crx.kick(&ctx.hal);
-    for &b in b"pure-virtio: emergency write\n" {
+    for &b in b"halos-virtio: emergency write\n" {
         dev.emergency_write(&ctrl, b).map_err(err)?;
     }
     let mut msg = alloc(ctx, 4096)?;
@@ -398,7 +399,7 @@ pub fn console_write(ctx: &mut Ctx) -> Result {
         console::control::post_buf(&mut crx, &ctx.hal, seg, u.token).map_err(derr)?;
         crx.kick(&ctx.hal);
     }
-    let text = b"hello from pure-virtio over virtio-console\n";
+    let text = b"hello from halos-virtio over virtio-console\n";
     let mut out = alloc(ctx, 4096)?;
     out.write_bytes(0, text);
     out.sync_for_device(0, text.len());
@@ -461,16 +462,16 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     // One command: returns (status, sense).
     let mut run = |ctx: &Ctx,
                    rq: &mut Split,
-                   cmd: &::scsi::Command,
+                   cmd: &halos::pure::drivers::scsi::Command,
                    seg: Option<Segment>|
      -> Res<(Status, Option<Sense>)> {
         tag += 1;
         let req = scsi::Request::new(lun, u64::from(tag), cmd.cdb.as_bytes());
         let segs = seg.as_slice();
         let xfer = match cmd.direction {
-            ::scsi::Direction::None => scsi::Transfer::new(req),
-            ::scsi::Direction::In => scsi::Transfer::read(req, segs),
-            ::scsi::Direction::Out => scsi::Transfer::write(req, segs),
+            halos::pure::drivers::scsi::Direction::None => scsi::Transfer::new(req),
+            halos::pure::drivers::scsi::Direction::In => scsi::Transfer::read(req, segs),
+            halos::pure::drivers::scsi::Direction::Out => scsi::Transfer::write(req, segs),
         };
         let area = ReqBuf {
             offset: (tag as usize % 8) * ReqBuf::LEN,
@@ -494,7 +495,12 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     let mut tries = 0;
     loop {
         tries += 1;
-        let (s, sense) = run(ctx, &mut rq, &::scsi::Command::test_unit_ready(), None)?;
+        let (s, sense) = run(
+            ctx,
+            &mut rq,
+            &halos::pure::drivers::scsi::Command::test_unit_ready(),
+            None,
+        )?;
         if s == Status::Good {
             break;
         }
@@ -505,7 +511,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     let (s, _) = run(
         ctx,
         &mut rq,
-        &::scsi::Command::inquiry(Inquiry::SIZE as u16),
+        &halos::pure::drivers::scsi::Command::inquiry(Inquiry::SIZE as u16),
         Some(inq_seg),
     )?;
     ensure!(s == Status::Good, "INQUIRY: {s:?}");
@@ -534,7 +540,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     let (s, _) = run(
         ctx,
         &mut rq,
-        &::scsi::Command::read_capacity10(),
+        &halos::pure::drivers::scsi::Command::read_capacity10(),
         Some(cap_seg),
     )?;
     ensure!(s == Status::Good, "READ CAPACITY: {s:?}");
@@ -563,7 +569,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
         wbuf.write_bytes(off, &chunk);
     }
     wbuf.sync_for_device(0, len);
-    let w = ::scsi::Command::write10(0, BLOCKS, false, 512);
+    let w = halos::pure::drivers::scsi::Command::write10(0, BLOCKS, false, 512);
     let (s, sense) = run(
         ctx,
         &mut rq,
@@ -571,7 +577,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
         Some(Segment::new(wbuf.bus_addr(), w.data_len)),
     )?;
     ensure!(s == Status::Good, "WRITE (10): {s:?} {sense:?}");
-    let r = ::scsi::Command::read10(0, BLOCKS, false, 512);
+    let r = halos::pure::drivers::scsi::Command::read10(0, BLOCKS, false, 512);
     let (s, sense) = run(
         ctx,
         &mut rq,
@@ -588,7 +594,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     }
     println!("  wrote and read back {len} bytes at LBA 0");
     // An LBA past the end must come back CHECK CONDITION / ILLEGAL REQUEST.
-    let bad = ::scsi::Command::read10(cap.last_lba, 2, false, 512);
+    let bad = halos::pure::drivers::scsi::Command::read10(cap.last_lba, 2, false, 512);
     let (s, sense) = run(
         ctx,
         &mut rq,
@@ -598,7 +604,9 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     println!("  READ past the end: {s:?} {sense:?}");
     ensure!(
         s == Status::CheckCondition
-            && sense.is_some_and(|s| s.sense_key == ::scsi::SenseKey::IllegalRequest),
+            && sense.is_some_and(
+                |s| s.sense_key == halos::pure::drivers::scsi::SenseKey::IllegalRequest
+            ),
         "READ past the end should be ILLEGAL REQUEST"
     );
     ensure!(rq.free() == rq.size(), "request descriptors leaked");
@@ -715,7 +723,7 @@ pub fn balloon_inflate(ctx: &mut Ctx) -> Result {
     };
     let mut sbuf = alloc(ctx, 4096)?;
     if let Some(q) = sq.as_mut() {
-        use virtio::balloon::wire::{S_MEMFREE, S_MEMTOT, Stat};
+        use halos::pure::drivers::virtio::balloon::wire::{S_MEMFREE, S_MEMTOT, Stat};
         let stats = [
             Stat::new(S_MEMTOT, 512 << 20),
             Stat::new(S_MEMFREE, 256 << 20),

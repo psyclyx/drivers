@@ -1,4 +1,4 @@
-# pure-exynos-wdt
+# halos-exynos-wdt
 
 S3C2410 watchdog with the window and debug controls in
 [Samsung's Zuma implementation](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/soc/gs/drivers/watchdog/s3c2410_wdt.c).

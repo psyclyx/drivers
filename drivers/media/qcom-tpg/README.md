@@ -1,4 +1,4 @@
-# pure-qcom-tpg
+# halos-qcom-tpg
 
 Qualcomm top CSI-2 test pattern generator v1.0.1 and v1.0.4.
 

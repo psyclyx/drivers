@@ -1,4 +1,4 @@
-//! # pure-qcom-llcc
+//! # halos-qcom-llcc
 //!
 //! Qualcomm last level cache controller (LLCC), register layout 6.0:
 //! Canoe (SM8850).

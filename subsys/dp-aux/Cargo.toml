@@ -1,5 +1,5 @@
 [package]
-name = "pure-dp-aux"
+name = "halos-dp-aux"
 description = "Native DisplayPort AUX transfers and DPCD windows"
 version.workspace = true
 edition.workspace = true

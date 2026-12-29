@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpm-regulator-model"
-description = "Device model for pure-qcom-rpm-regulator"
+name = "halos-qcom-rpm-regulator-model"
+description = "Device model for halos-qcom-rpm-regulator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpm_regulator_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpm-regulator"
+model-of = "halos-qcom-rpm-regulator"
 
 [dependencies]
 hw.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-ipc-model"
-description = "Device model for pure-ipc"
+name = "halos-ipc-model"
+description = "Device model for halos-ipc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ipc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ipc"
+model-of = "halos-ipc"
 
 [dependencies]
 hw.workspace = true

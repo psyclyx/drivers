@@ -1,4 +1,4 @@
-# pure-qcom-modem
+# halos-qcom-modem
 
 QMI service clients for an integrated Qualcomm modem. This crate covers
 management, network selection, card access, configuration, calls, messaging,

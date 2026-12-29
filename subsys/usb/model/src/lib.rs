@@ -1,14 +1,14 @@
-//! # pure-usb-model
+//! # halos-usb-model
 //!
-//! A software USB bus for testing `pure-usb`: a host controller with
+//! A software USB bus for testing `halos-usb`: a host controller with
 //! root ports implementing [`usb::HostController`], and the devices
 //! that plug into it ([`VirtualDevice`]: hubs, HID boot keyboards and
 //! mice, Bulk-Only disks).
 //!
 //! The model is an HCD-level model, not a register model: it sits where
-//! `pure-usb` meets its host, so the core and class drivers are tested
+//! `halos-usb` meets its host, so the core and class drivers are tested
 //! without an xHCI underneath (the xHCI glue has its own tests against
-//! `pure-xhci-model`). It still lives inside a [`sim::Sim`]: the
+//! `halos-xhci-model`). It still lives inside a [`sim::Sim`]: the
 //! virtual clock drives port resets and the bus memory carries every data
 //! stage, so DMA is exercised for real.
 //!
@@ -309,7 +309,7 @@ impl Device for UsbModel {
     fn mmio_write(&mut self, _cx: &mut Ctx, _offset: usize, _width: Width, _value: u64) {}
 }
 
-/// The host controller over the model: what a test hands to `pure-usb`.
+/// The host controller over the model: what a test hands to `halos-usb`.
 #[derive(Clone)]
 pub struct ModelHost {
     sim: Sim<UsbModel>,

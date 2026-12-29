@@ -1,4 +1,4 @@
-//! # pure-qtee-shmbridge
+//! # halos-qtee-shmbridge
 //!
 //! QTEE shared-memory bridge registration, page allocation and cache
 //! maintenance. Linux reference: drivers/firmware/qtee_shmbridge.c.

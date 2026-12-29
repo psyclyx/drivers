@@ -1,6 +1,6 @@
 [package]
-name = "pure-clock-model"
-description = "Device model for pure-clock"
+name = "halos-clock-model"
+description = "Device model for halos-clock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "clock_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-clock"
+model-of = "halos-clock"
 
 [dependencies]
 hw.workspace = true

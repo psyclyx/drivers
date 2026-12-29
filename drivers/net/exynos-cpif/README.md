@@ -1,6 +1,6 @@
 # Samsung CPIF shared modem memory
 
-`pure-exynos-cpif` implements the shared-memory part of the Samsung
+`halos-exynos-cpif` implements the shared-memory part of the Samsung
 external modem link. It uses `cpif` for SIT, SIPC5 and interrupt
 formats. The runtime crate has no allocator, platform lookup, device
 tree parser, image data or radio policy.

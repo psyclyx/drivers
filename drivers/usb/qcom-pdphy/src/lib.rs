@@ -1,4 +1,4 @@
-//! # pure-qcom-pdphy
+//! # halos-qcom-pdphy
 //!
 //! Qualcomm QPNP USB Power Delivery PHY over SPMI.
 //!

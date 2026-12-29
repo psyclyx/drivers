@@ -1,4 +1,4 @@
-//! # pure-ath10k
+//! # halos-ath10k
 //!
 //! Integrated Qualcomm WCN3990 64-bit SNOC WLAN transport, firmware
 //! service negotiation and data path.

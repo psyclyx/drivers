@@ -1,4 +1,4 @@
-# pure-qcom-geni
+# halos-qcom-geni
 
 ## Scope and Linux files
 
@@ -123,7 +123,7 @@ setup and firmware locks, so they use the GPI select field directly.
 | Component | Evidence |
 | --- | --- |
 | Clocks, command and FIFO fields | T1 property tests and T3 Kani harnesses in `proofs.rs` |
-| Controller and protocol service | T2 `pure-qcom-geni-model` with I²C targets, SPI loopback and UART input, including NACK, lost arbitration, short transfer, stall and failed CANCEL |
+| Controller and protocol service | T2 `halos-qcom-geni-model` with I²C targets, SPI loopback and UART input, including NACK, lost arbitration, short transfer, stall and failed CANCEL |
 | Audits | Both probe auditors and removal at each of 77 SPI, 62 I²C and 59 UART accesses through handoff, transfer and stop |
 | External GPIO select | Two tests cover preflight, idle polarity and release over 90 removal points. The DMA test holds one GPIO assertion across all three fragments |
 | Serial port | Five tests include rate selection, manual flow, clock changes, cancellation, FIFO errors and removal at all 86 accesses |

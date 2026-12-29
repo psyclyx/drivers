@@ -1,4 +1,4 @@
-# pure-qcom-wled
+# halos-qcom-wled
 
 ## Scope and Linux files
 

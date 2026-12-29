@@ -1,4 +1,4 @@
-//! # pure-venus
+//! # halos-venus
 //!
 //! Qualcomm linear, tiled and UBWC picture memory layouts. Formulas
 //! follow Linux `vidc/media/msm_media_info.h` (the `VENUS_*` helpers)

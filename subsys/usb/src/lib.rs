@@ -1,4 +1,4 @@
-//! # pure-usb
+//! # halos-usb
 //!
 //! A pure, `no_std`, allocation-free reimplementation of the Linux USB
 //! core (`drivers/usb/core`: `hub.c`, `message.c`, `config.c`,
@@ -8,14 +8,14 @@
 //! the Bulk-Only Transport (`drivers/usb/storage/transport.c`).
 //!
 //! The core sits on a [`HostController`], the
-//! boundary Linux calls `struct hc_driver` plus URBs. `pure-xhci`'s
+//! boundary Linux calls `struct hc_driver` plus URBs. `halos-xhci`'s
 //! `hcd::XhciHost` (its feature `usb`) implements it; a test uses the
-//! software host in `pure-usb-model`. The bundled class drivers are
+//! software host in `halos-usb-model`. The bundled class drivers are
 //! features: `storage` (Bulk-Only) and `hid` (boot HID), both default. Streams and isochronous
 //! transfers are additive trait methods (`alloc_streams`, `submit_stream`,
-//! `submit_isoch`) for the class crates beside this one: `pure-usb-uas`,
-//! `pure-usb-ncm`, `pure-usb-audio`. SCSI commands for mass storage come
-//! from `pure-scsi` (`scsi`), which callers depend on directly.
+//! `submit_isoch`) for the class crates beside this one: `halos-usb-uas`,
+//! `halos-usb-ncm`, `halos-usb-audio`. SCSI commands for mass storage come
+//! from `halos-scsi` (`scsi`), which callers depend on directly.
 //!
 //! ## Layers
 //!

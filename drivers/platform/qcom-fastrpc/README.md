@@ -1,4 +1,4 @@
-# pure-qcom-fastrpc
+# halos-qcom-fastrpc
 
 FastRPC host controller for one GLINK or RPMsg channel with multiple
 processes and concurrently submitted jobs. Uses the

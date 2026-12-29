@@ -4,7 +4,7 @@
 //! row), so `scripts/qemu-screendump.sh` can compare them.
 //!
 //! ```text
-//! cargo run -p pure-bochs-model --example ppm_checksum -- screen.ppm
+//! cargo run -p halos-bochs-model --example ppm_checksum -- screen.ppm
 //! ```
 
 #![allow(clippy::std_instead_of_core)]

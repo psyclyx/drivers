@@ -1,4 +1,4 @@
-//! # pure-qcom-pas
+//! # halos-qcom-pas
 //!
 //! Peripheral Authentication Service boot, handover and shutdown for
 //! Qualcomm peripheral firmware and remote processors. Linux references

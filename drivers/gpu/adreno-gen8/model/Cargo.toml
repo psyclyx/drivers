@@ -1,6 +1,6 @@
 [package]
-name = "pure-adreno-gen8-model"
-description = "Device model for pure-adreno-gen8"
+name = "halos-adreno-gen8-model"
+description = "Device model for halos-adreno-gen8"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "adreno_gen8_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-adreno-gen8"
+model-of = "halos-adreno-gen8"
 
 [dependencies]
 adreno-gen8.workspace = true

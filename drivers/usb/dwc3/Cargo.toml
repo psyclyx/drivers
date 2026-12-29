@@ -1,6 +1,6 @@
 [package]
-name = "pure-dwc3"
-description = "Pure, verified, no_std reimplementation of the Linux Synopsys DesignWare USB3 DRD controller driver (drivers/usb/dwc3: core bring-up, event buffer, dual-role switch with the xHCI window handed to the caller, gadget mode with endpoint commands, TRB rings and the ep0 control machine) over pure-hw"
+name = "halos-dwc3"
+description = "Pure, verified, no_std reimplementation of the Linux Synopsys DesignWare USB3 DRD controller driver (drivers/usb/dwc3: core bring-up, event buffer, dual-role switch with the xHCI window handed to the caller, gadget mode with endpoint commands, TRB rings and the ep0 control machine) over halos-hw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

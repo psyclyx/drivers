@@ -1,4 +1,4 @@
-//! # pure-exynos-smfc
+//! # halos-exynos-smfc
 //!
 //! Samsung standalone JPEG hardware accelerator.
 //!

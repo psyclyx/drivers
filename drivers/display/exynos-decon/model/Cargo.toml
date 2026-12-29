@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-decon-model"
-description = "Device model for pure-exynos-decon"
+name = "halos-exynos-decon-model"
+description = "Device model for halos-exynos-decon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_decon_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-decon"
+model-of = "halos-exynos-decon"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! Non-generic entry points whose machine code shows what the `pure-hw`
+//! Non-generic entry points whose machine code shows what the `halos-hw`
 //! abstractions cost. Inspect with:
 //!
 //! ```text
@@ -10,8 +10,8 @@
 //! this.
 
 #[cfg(target_arch = "x86_64")]
-use hw::PortWindow;
-use hw::{DmaBuffer, Mmio, Reg, Window};
+use halos::pure::drivers::hw::PortWindow;
+use halos::pure::drivers::hw::{DmaBuffer, Mmio, Reg, Window};
 
 #[cfg(target_arch = "x86_64")]
 use crate::X86PortIo;

@@ -1,6 +1,6 @@
 [package]
-name = "pure-bolero-model"
-description = "Device model for pure-bolero"
+name = "halos-bolero-model"
+description = "Device model for halos-bolero"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "bolero_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-bolero"
+model-of = "halos-bolero"
 
 [dependencies]
 hw.workspace = true

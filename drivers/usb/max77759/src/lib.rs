@@ -1,4 +1,4 @@
-//! # pure-max77759
+//! # halos-max77759
 //!
 //! MAX77759 and MAX77779 USB Type-C port controller over I²C.
 //!

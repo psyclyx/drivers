@@ -1,6 +1,6 @@
 [package]
-name = "pure-btusb-model"
-description = "A Bluetooth USB dongle for pure-usb-model's bus: the HCI controller of pure-bt-hci-model behind the btusb interface layout (control endpoint commands, interrupt events, bulk ACL, isochronous altsettings), with fault injection"
+name = "halos-btusb-model"
+description = "A Bluetooth USB dongle for halos-usb-model's bus: the HCI controller of halos-bt-hci-model behind the btusb interface layout (control endpoint commands, interrupt events, bulk ACL, isochronous altsettings), with fault injection"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "btusb_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-btusb"
+model-of = "halos-btusb"
 
 [dependencies]
 hw.workspace = true

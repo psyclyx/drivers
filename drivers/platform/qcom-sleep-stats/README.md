@@ -1,4 +1,4 @@
-# pure-qcom-sleep-stats
+# halos-qcom-sleep-stats
 
 Qualcomm SMEM sleep statistics acquisition and residency accounting.
 The references are

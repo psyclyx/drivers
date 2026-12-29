@@ -1,4 +1,4 @@
-# pure-exynos-hdcp
+# halos-exynos-hdcp
 
 Samsung DisplayPort content-protection client. Uses one Trusty packet
 connection and a running native AUX adapter. The trusted application
@@ -38,7 +38,7 @@ checks have succeeded. The driver confirms encryption by readback.
 2. Keep protected pixels blank. Negotiate, train and configure the
    source, then call `connect`. The firmware controls the cipher on
    this path. Do not combine it with direct LINK cipher operations.
-   `pure-exynos-dp` implements the `dp_aux::Aux` adapter.
+   `halos-exynos-dp` implements the `dp_aux::Aux` adapter.
 3. Call `authenticate` on a firmware interrupt or a host content
    request. With `desired=false` the client honors trusted demand.
    `None` indicates no demand. Levels 2 through 5 require modern

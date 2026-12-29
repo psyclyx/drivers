@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-dbgc-model"
-description = "Device model for pure-exynos-dbgc"
+name = "halos-exynos-dbgc-model"
+description = "Device model for halos-exynos-dbgc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_dbgc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-dbgc"
+model-of = "halos-exynos-dbgc"
 
 [dependencies]
 hw.workspace = true

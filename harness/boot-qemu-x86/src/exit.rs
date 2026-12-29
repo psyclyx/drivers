@@ -10,7 +10,7 @@
 //! reports as a failure.
 
 use hal_baremetal::X86PortIo;
-use hw::PortIo;
+use halos::pure::drivers::hw::PortIo;
 
 /// `isa-debug-exit` port.
 const DEBUG_EXIT_PORT: u16 = 0xf4;

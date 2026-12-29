@@ -1,4 +1,4 @@
-//! The MC146818 RTC through `pure-rtc-cmos` against QEMU's `mc146818rtc`
+//! The MC146818 RTC through `halos-rtc-cmos` against QEMU's `mc146818rtc`
 //! at ports `0x70..=0x73`, polled (IRQ 8 is masked; the flags in register
 //! C latch regardless and `handle_irq` reads them).
 //!
@@ -10,8 +10,8 @@
 
 use core::time::Duration;
 
-use hw::{PortWindow, hal::block_on};
-use rtc_cmos::{Config, Controller, RtcTime};
+use halos::pure::drivers::hw::{PortWindow, hal::block_on};
+use halos::pure::drivers::rtc_cmos::{Config, Controller, RtcTime};
 
 use crate::ctx::Ctx;
 use crate::runner::{Failure, Result};

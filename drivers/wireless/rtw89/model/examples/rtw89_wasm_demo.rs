@@ -1,12 +1,12 @@
-//! The whole stack with no operating system underneath: `pure-rtw89`
-//! bringing up an RTL8852BE model in `pure-sim` (power-on sequence,
+//! The whole stack with no operating system underneath: `halos-rtw89`
+//! bringing up an RTL8852BE model in `halos-sim` (power-on sequence,
 //! download-mode DLE, PCIe pre-init, firmware download through the FWCMD
 //! ring), echoing a frame through a TX data channel and RXQ, answering a
 //! firmware echo command, and recovering a level-1 firmware error, built
 //! for `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-rtw89-model --example rtw89_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-rtw89-model --example rtw89_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/rtw89_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names)]
@@ -91,7 +91,7 @@ fn main() {
     println!("firmware {v} running at {:?}", sim.now());
 
     // A frame out and back.
-    let frame: Vec<u8> = b"pure rtw89 over pure-sim".to_vec();
+    let frame: Vec<u8> = b"pure rtw89 over halos-sim".to_vec();
     let mut buf = sim.alloc(64, 8);
     buf.write_bytes(0, &frame);
     buf.sync_for_device(0, frame.len());

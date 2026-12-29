@@ -1,6 +1,6 @@
 [package]
-name = "pure-i40e-model"
-description = "Software Intel XL710/X722 port with a minimal Admin Queue firmware, implementing pure_sim::Device, for testing pure-i40e"
+name = "halos-i40e-model"
+description = "Software Intel XL710/X722 port with a minimal Admin Queue firmware, implementing sim::Device, for testing halos-i40e"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "i40e_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-i40e"
+model-of = "halos-i40e"
 
 [dependencies]
 hw.workspace = true

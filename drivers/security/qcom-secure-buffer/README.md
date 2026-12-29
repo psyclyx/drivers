@@ -1,4 +1,4 @@
-# pure-qcom-secure-buffer
+# halos-qcom-secure-buffer
 
 ## Scope
 

@@ -3,7 +3,7 @@
 //! receive an echo, drain with the bounded flush.
 //!
 //! ```text
-//! cargo build -p pure-pl011-model --example pl011_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-pl011-model --example pl011_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/pl011_wasm_demo.wasm
 //! ```
 

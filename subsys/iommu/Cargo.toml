@@ -1,5 +1,5 @@
 [package]
-name = "pure-iommu"
+name = "halos-iommu"
 description = "Pure, verified, no_std IOMMU core: the domain, invalidation, attach and fault contracts every IOMMU driver in this workspace implements (Linux include/linux/iommu.h's iommu_domain_ops and iommu_ops, without the IOMMU core)"
 version.workspace = true
 edition.workspace = true

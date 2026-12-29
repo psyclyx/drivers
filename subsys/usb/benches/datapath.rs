@@ -1,7 +1,7 @@
 //! Data-path cost of the USB core and class drivers against
 //! `hw::NopHal` with `HostDma` memory: what remains is the crate's
 //! own work per report or per command, without a host controller
-//! (`pure-xhci`'s bench measures the queue/doorbell/event half).
+//! (`halos-xhci`'s bench measures the queue/doorbell/event half).
 //!
 //! Measured:
 //!
@@ -92,7 +92,7 @@ fn bench(c: &mut Criterion) {
     g.bench_function("bot_cbw", |b| {
         b.iter(|| {
             tag = tag.wrapping_add(1);
-            // READ(10) of 8 blocks built with pure-scsi, wrapped in a CBW.
+            // READ(10) of 8 blocks built with halos-scsi, wrapped in a CBW.
             let cmd = black_box(Command::read10(0x10, 8, false, 512));
             let cbw = Cbw::new(tag, 0, cmd.cdb.as_bytes(), cmd.data_len, true).unwrap();
             iobuf.write_bytes(0, &cbw.to_bytes());

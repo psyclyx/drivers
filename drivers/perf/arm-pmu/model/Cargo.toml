@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-pmu-model"
-description = "Device model for pure-arm-pmu"
+name = "halos-arm-pmu-model"
+description = "Device model for halos-arm-pmu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_pmu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-pmu"
+model-of = "halos-arm-pmu"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-ili7807s
+//! # halos-ili7807s
 //!
 //! Ilitek ILI7807S, SPI touchscreen with downloadable P5.x firmware.
 //!

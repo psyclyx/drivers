@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-csiphy"
+name = "halos-exynos-csiphy"
 description = "Samsung Exynos camera receiver D-PHY and C-PHY"
 version.workspace = true
 edition.workspace = true

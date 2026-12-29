@@ -13,335 +13,367 @@ dependencies = [
 name = "hal-baremetal"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos",
 ]
 
 [[package]]
-name = "pure-ahci"
+name = "halos"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-ahci",
+ "halos-arm-timer",
+ "halos-bochs",
+ "halos-e1000e",
+ "halos-eth",
+ "halos-fb",
+ "halos-gic",
+ "halos-hda",
+ "halos-hw",
+ "halos-igb",
+ "halos-iommu",
+ "halos-nvme",
+ "halos-nvme-spec",
+ "halos-pci",
+ "halos-pl011",
+ "halos-pl031",
+ "halos-probe",
+ "halos-scsi",
+ "halos-smmu-v3",
+ "halos-uart8250",
+ "halos-ufs",
+ "halos-usb",
+ "halos-usb-audio",
+ "halos-usb-uas",
+ "halos-virtio",
+ "halos-xhci",
 ]
 
 [[package]]
-name = "pure-arm-mpidr"
-version = "0.1.0"
-
-[[package]]
-name = "pure-arm-sysreg"
+name = "halos-ahci"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-arm-timer"
+name = "halos-arm-mpidr"
+version = "0.1.0"
+
+[[package]]
+name = "halos-arm-sysreg"
 version = "0.1.0"
 dependencies = [
- "pure-arm-sysreg",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-bochs"
+name = "halos-arm-timer"
 version = "0.1.0"
 dependencies = [
- "pure-fb",
- "pure-hw",
+ "halos-arm-sysreg",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-e1000e"
+name = "halos-bochs"
 version = "0.1.0"
 dependencies = [
- "pure-eth",
- "pure-hw",
- "pure-intel-eth",
+ "halos-fb",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-eth"
+name = "halos-e1000e"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-eth",
+ "halos-hw",
+ "halos-intel-eth",
 ]
 
 [[package]]
-name = "pure-fb"
+name = "halos-eth"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-gic"
+name = "halos-fb"
 version = "0.1.0"
 dependencies = [
- "pure-arm-mpidr",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-gsa"
+name = "halos-gic"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-arm-mpidr",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda"
+name = "halos-gsa"
 version = "0.1.0"
 dependencies = [
- "pure-hda-core",
- "pure-hda-spec",
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda-core"
+name = "halos-hda"
 version = "0.1.0"
 dependencies = [
- "pure-hda-spec",
- "pure-hw",
+ "halos-hda-core",
+ "halos-hda-spec",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hda-spec"
+name = "halos-hda-core"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hda-spec",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hid"
+name = "halos-hda-spec"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-hw"
-version = "0.1.0"
-
-[[package]]
-name = "pure-igb"
+name = "halos-hid"
 version = "0.1.0"
 dependencies = [
- "pure-eth",
- "pure-hw",
- "pure-intel-eth",
- "pure-sff",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-intel-eth"
+name = "halos-hw"
+version = "0.1.0"
+
+[[package]]
+name = "halos-igb"
 version = "0.1.0"
 dependencies = [
- "pure-eth",
- "pure-hw",
+ "halos-eth",
+ "halos-hw",
+ "halos-intel-eth",
+ "halos-sff",
 ]
 
 [[package]]
-name = "pure-interconnect"
+name = "halos-intel-eth"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-eth",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-iommu"
+name = "halos-interconnect"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-ipc"
+name = "halos-iommu"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-qmi",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-nvme"
+name = "halos-ipc"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-nvme-spec",
+ "halos-hw",
+ "halos-qmi",
 ]
 
 [[package]]
-name = "pure-nvme-spec"
+name = "halos-nvme"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-nvme-spec",
 ]
 
 [[package]]
-name = "pure-pci"
+name = "halos-nvme-spec"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-pl011"
+name = "halos-pci"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-pl031"
+name = "halos-pl011"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-rtc",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-probe"
+name = "halos-pl031"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-rtc",
 ]
 
 [[package]]
-name = "pure-qcom-ice"
+name = "halos-probe"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-qmi"
-version = "0.1.0"
-
-[[package]]
-name = "pure-regulator"
+name = "halos-qcom-ice"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-rpmb"
+name = "halos-qmi"
 version = "0.1.0"
 
 [[package]]
-name = "pure-rtc"
-version = "0.1.0"
-
-[[package]]
-name = "pure-scsi"
+name = "halos-regulator"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-sff"
+name = "halos-rpmb"
 version = "0.1.0"
 
 [[package]]
-name = "pure-smccc"
+name = "halos-rtc"
+version = "0.1.0"
+
+[[package]]
+name = "halos-scsi"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-smmu-v3"
+name = "halos-sff"
+version = "0.1.0"
+
+[[package]]
+name = "halos-smccc"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-iommu",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-syscon"
+name = "halos-smmu-v3"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
+ "halos-iommu",
 ]
 
 [[package]]
-name = "pure-trusty"
+name = "halos-syscon"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-trusty-ipc"
-version = "0.1.0"
-
-[[package]]
-name = "pure-uart8250"
+name = "halos-trusty"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-ufs"
+name = "halos-trusty-ipc"
+version = "0.1.0"
+
+[[package]]
+name = "halos-uart8250"
 version = "0.1.0"
 dependencies = [
- "pure-gsa",
- "pure-hw",
- "pure-interconnect",
- "pure-qcom-ice",
- "pure-regulator",
- "pure-rpmb",
- "pure-scsi",
- "pure-smccc",
- "pure-syscon",
+ "halos-hw",
 ]
 
 [[package]]
-name = "pure-usb"
+name = "halos-ufs"
 version = "0.1.0"
 dependencies = [
- "pure-hid",
- "pure-hw",
- "pure-scsi",
+ "halos-gsa",
+ "halos-hw",
+ "halos-interconnect",
+ "halos-qcom-ice",
+ "halos-regulator",
+ "halos-rpmb",
+ "halos-scsi",
+ "halos-smccc",
+ "halos-syscon",
 ]
 
 [[package]]
-name = "pure-usb-audio"
+name = "halos-usb"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-usb",
+ "halos-hid",
+ "halos-hw",
+ "halos-scsi",
 ]
 
 [[package]]
-name = "pure-usb-uas"
+name = "halos-usb-audio"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-scsi",
- "pure-usb",
+ "halos-hw",
+ "halos-usb",
 ]
 
 [[package]]
-name = "pure-virtio"
+name = "halos-usb-uas"
 version = "0.1.0"
 dependencies = [
- "pure-fb",
- "pure-hw",
- "pure-ipc",
- "pure-trusty",
- "pure-trusty-ipc",
+ "halos-hw",
+ "halos-scsi",
+ "halos-usb",
 ]
 
 [[package]]
-name = "pure-xhci"
+name = "halos-virtio"
 version = "0.1.0"
 dependencies = [
- "pure-hw",
- "pure-usb",
+ "halos-fb",
+ "halos-hw",
+ "halos-ipc",
+ "halos-trusty",
+ "halos-trusty-ipc",
+]
+
+[[package]]
+name = "halos-xhci"
+version = "0.1.0"
+dependencies = [
+ "halos-hw",
+ "halos-usb",
 ]
 
 [[package]]
@@ -349,30 +381,5 @@ name = "qemu-scenarios"
 version = "0.1.0"
 dependencies = [
  "hal-baremetal",
- "pure-ahci",
- "pure-arm-timer",
- "pure-bochs",
- "pure-e1000e",
- "pure-eth",
- "pure-fb",
- "pure-gic",
- "pure-hda",
- "pure-hw",
- "pure-igb",
- "pure-iommu",
- "pure-nvme",
- "pure-nvme-spec",
- "pure-pci",
- "pure-pl011",
- "pure-pl031",
- "pure-probe",
- "pure-scsi",
- "pure-smmu-v3",
- "pure-uart8250",
- "pure-ufs",
- "pure-usb",
- "pure-usb-audio",
- "pure-usb-uas",
- "pure-virtio",
- "pure-xhci",
+ "halos",
 ]

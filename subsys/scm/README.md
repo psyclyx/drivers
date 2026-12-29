@@ -1,4 +1,4 @@
-# pure-scm
+# halos-scm
 
 Qualcomm Secure Channel Manager request formats and memory transactions.
 The [SCM driver](../../drivers/security/qcom-scm/) implements the monitor

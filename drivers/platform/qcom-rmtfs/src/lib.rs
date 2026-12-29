@@ -1,4 +1,4 @@
-//! # pure-qcom-rmtfs
+//! # halos-qcom-rmtfs
 //!
 //! Qualcomm remote-storage shared memory and QMI RMTFS v01 server.
 //! The transport translates approved modem requests into bounded sector

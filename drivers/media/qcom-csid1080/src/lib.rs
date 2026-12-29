@@ -1,4 +1,4 @@
-//! # pure-qcom-csid1080
+//! # halos-qcom-csid1080
 //!
 //! Qualcomm CSID 10.8.0, the CSI-2 decoder in front of the multi-context
 //! TFE 1080 and of the lite front end (`qcom,csid1080` and

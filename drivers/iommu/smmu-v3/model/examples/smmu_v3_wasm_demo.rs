@@ -4,7 +4,7 @@
 //! and decode it from the event queue, then unmap, invalidate and detach.
 //!
 //! ```text
-//! cargo build -p pure-smmu-v3-model --example smmu_v3_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-smmu-v3-model --example smmu_v3_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/smmu_v3_wasm_demo.wasm
 //! ```
 

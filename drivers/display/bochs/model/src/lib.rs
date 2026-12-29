@@ -1,4 +1,4 @@
-//! # pure-bochs-model
+//! # halos-bochs-model
 //!
 //! A software DISPI display implementing [`sim::Device`], written
 //! from QEMU's `hw/display/vga.c` (`vbe_ioport_read_data`,

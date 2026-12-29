@@ -1,4 +1,4 @@
-# pure-smmu-v3
+# halos-smmu-v3
 
 A pure, verified, `no_std` driver for the Arm System MMU version 3: the
 hardware knowledge of Linux's `arm-smmu-v3` driver and the stage-1 half of
@@ -55,7 +55,7 @@ Nothing else in the workspace depends on it, and it does not change
   nothing; `CmdQueue::acknowledge` skips a failed command and writes
   `GERRORN` once (the tail of `arm_smmu_gerror_handler()`), so `GERRORN`
   has a single writer. Service Failure Mode escalates to a disable.
-* **The shared IOMMU contracts** (`pure-iommu`): `Domain` for `Domain`
+* **The shared IOMMU contracts** (`halos-iommu`): `Domain` for `Domain`
   and `S1Context` (a stage-1 domain with its own one-descriptor CD
   table), `Invalidate`/`InvalidationQueue` for `CmdQueue`, `Attach` for
   `StreamTable`, `From<Event> for iommu::Fault`. Mapping permissions are
@@ -92,7 +92,7 @@ queue's indices are `state()`/`restore()`.
 
 ### The shared IOMMU contracts
 
-`subsys/iommu` (`pure-iommu`) states what this driver and `intel-iommu`
+`subsys/iommu` (`halos-iommu`) states what this driver and `intel-iommu`
 share; this crate implements it:
 
 | Contract | Here |
@@ -133,17 +133,17 @@ README for why).
 QEMU (`scripts/qemu-run.sh`, `-M virt,...,iommu=smmuv3`): the scenario
 brings the SMMU up with a two-level stream table of bypass STEs for every
 bus, attaches the NVMe controller (StreamID `0x8`) to a stage-1 domain,
-runs `pure-nvme` entirely on IOVAs at `0x1_0000_0000` (admin queues,
+runs `halos-nvme` entirely on IOVAs at `0x1_0000_0000` (admin queues,
 identify — serial `deadbeef` read back — an I/O pair, 8 KiB written and
 read back equal), unmaps the identify buffer, invalidates, identifies
 again and decodes QEMU's `F_TRANSLATION` records (StreamID and IOVA
 checked), then restores bypass and disables the SMMU. Every other aarch64
 scenario passes with the SMMU present.
 
-`scripts/kani.sh -p pure-smmu-v3`: 9 local harnesses and 3 in `pure-iommu`.
+`scripts/kani.sh -p halos-smmu-v3`: 9 local harnesses and 3 in `halos-iommu`.
 60 local tests (26 unit and
 property in the crate, 33 scenario/fault/property/audit/`Send`, 1 in the
-model; proptest cases count once); the `pure-iommu` cross-driver
+model; proptest cases count once); the `halos-iommu` cross-driver
 tests run this driver through the shared traits.
 
 ## Control-future sizes
@@ -187,7 +187,7 @@ st.write_ste(&hal, &mut cmdq, sid, &Ste::cdtable(cdt.ptr(), S1Dss::Ssid0, false,
 dom.map(&hal, iova, pa, len, Prot::READ | Prot::WRITE)?                    // iommu::Prot; no invalidation
 f = dom.unmap(iova, len)?; cmdq.invalidate(&hal, &f.request).await?; dom.flushed(f)
 irq:  i = irqh.take_irq(); smmu.on_irq(i); cmdq.acknowledge(&hal, i.gerror)?   // GERRORN: the cmdq owner only
-or, through pure-iommu: ctx = S1Context::new(dom, mem(64), &caps)?; st.attach_device(&hal, &mut cmdq, sid, &ctx).await?
+or, through halos-iommu: ctx = S1Context::new(dom, mem(64), &caps)?; st.attach_device(&hal, &mut cmdq, sid, &ctx).await?
 ```
 
 The caller's `DmaBuffer::write_u64_le` must be a single 64-bit store (the

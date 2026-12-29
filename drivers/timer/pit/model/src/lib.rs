@@ -1,8 +1,8 @@
-//! # pure-pit-model
+//! # halos-pit-model
 //!
 //! A software Intel 8254 implementing [`sim::Device`], derived from
 //! the 8254 datasheet and checked against QEMU's `hw/timer/i8254.c`
-//! behaviour, for exercising `pure-pit` against something that behaves
+//! behaviour, for exercising `halos-pit` against something that behaves
 //! like silicon:
 //!
 //! * three counters clocked at `PIT_TICK_RATE` from virtual time, in modes

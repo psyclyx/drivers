@@ -1,4 +1,4 @@
-//! AMD-Vi through `pure-amd-iommu` against QEMU's
+//! AMD-Vi through `halos-amd-iommu` against QEMU's
 //! `-device amd-iommu,dma-remap=on,intremap=off` on q35, polled. QEMU
 //! allows one IOMMU per machine and the main x86 run has `intel-iommu`, so
 //! this runs in its own QEMU invocation (`scripts/qemu-run-x86.sh`'s
@@ -30,21 +30,22 @@
 //!    every later scenario's DMA is untranslated again.
 
 use core::fmt;
+use halos::pure::drivers::{amd_iommu, hw, nvme, nvme_spec};
 
-use amd_iommu::regs::{Control, MMIO_WINDOW, Status};
-use amd_iommu::wire::dte::table_bytes;
-use amd_iommu::wire::event::EventKind;
-use amd_iommu::wire::ivrs::{Bdf as Devid, Ivrs, devid};
-use amd_iommu::wire::{Flush, Perms};
-use amd_iommu::{
+use hal_baremetal::CoherentDma;
+use halos::pure::drivers::amd_iommu::regs::{Control, MMIO_WINDOW, Status};
+use halos::pure::drivers::amd_iommu::wire::dte::table_bytes;
+use halos::pure::drivers::amd_iommu::wire::event::EventKind;
+use halos::pure::drivers::amd_iommu::wire::ivrs::{Bdf as Devid, Ivrs, devid};
+use halos::pure::drivers::amd_iommu::wire::{Flush, Perms};
+use halos::pure::drivers::amd_iommu::{
     CmdBuffer, Config, Controller, Cpu, DeviceTable, Domain, Escalation, EventLog, Popped,
 };
-use hal_baremetal::CoherentDma;
-use hw::time::{s, us};
-use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
-use nvme::prp::build_contiguous_prps;
-use nvme::{Completion, IoQueuePair};
-use nvme_spec::nvm::ReadWrite;
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
+use halos::pure::drivers::nvme::prp::build_contiguous_prps;
+use halos::pure::drivers::nvme::{Completion, IoQueuePair};
+use halos::pure::drivers::nvme_spec::nvm::ReadWrite;
 
 use crate::bus::{FunctionConfig, bar0};
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};

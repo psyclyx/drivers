@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-refgen-model"
-description = "Device model for pure-qcom-refgen"
+name = "halos-qcom-refgen-model"
+description = "Device model for halos-qcom-refgen"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_refgen_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-refgen"
+model-of = "halos-qcom-refgen"
 
 [dependencies]
 hw.workspace = true

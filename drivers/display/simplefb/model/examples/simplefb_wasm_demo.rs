@@ -5,7 +5,7 @@
 //! panel shows.
 //!
 //! ```text
-//! cargo build -p pure-simplefb-model --example simplefb_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-simplefb-model --example simplefb_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/simplefb_wasm_demo.wasm
 //! ```
 

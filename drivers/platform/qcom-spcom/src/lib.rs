@@ -1,4 +1,4 @@
-//! # pure-qcom-spcom
+//! # halos-qcom-spcom
 //!
 //! Messages to the applications of the Qualcomm Secure Processor.
 //!

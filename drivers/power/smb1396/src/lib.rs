@@ -1,4 +1,4 @@
-//! # pure-smb1396
+//! # halos-smb1396
 //!
 //! Qualcomm SMB1396 divide-by-two charge pumps.
 //!

@@ -1,13 +1,13 @@
-# pure-q6apm
+# halos-q6apm
 
 AudioReach clients for the audio DSP of the SM8850: readiness, graph
 lifecycle, shared memory data and LPASS resource votes over GPR. This is
-a new crate and not a row of [`pure-q6audio`](../q6audio). The AVS
+a new crate and not a row of [`halos-q6audio`](../q6audio). The AVS
 services with their sessions, ports and matrix are gone. One process
 manager opens graphs of modules, and one resource manager owns clocks.
 
-Status: model-only. Messages are in [`pure-audioreach`](../../../spec/audioreach),
-the channel is [`pure-qcom-gpr`](../../platform/qcom-gpr).
+Status: model-only. Messages are in [`halos-audioreach`](../../../spec/audioreach),
+the channel is [`halos-qcom-gpr`](../../platform/qcom-gpr).
 Sources: OnePlus SM8850 modules `68e2422e`
 `audio-kernel/{dsp/spf-core.c,dsp/audio_prm.c,ipc/audio-pkt.c,asoc/msm_common.c,asoc/codecs/audio-ext-clk-up.c}`
 and mainline `sound/soc/qcom/qdsp6/{q6apm.c,audioreach.c,q6apm-dai.c,q6prm.c}`.

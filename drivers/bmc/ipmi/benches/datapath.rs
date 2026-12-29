@@ -1,7 +1,7 @@
 //! Data-path cost: one step of each state machine (a status read plus
 //! that state's accesses) and the pure framing codecs, against registers
 //! that are a plain `ArrayMmio` (the step takes no `Hal`); and, for scale,
-//! a whole transaction against the model in pure-sim.
+//! a whole transaction against the model in halos-sim.
 
 #![allow(missing_docs)]
 
@@ -80,7 +80,7 @@ fn bench(c: &mut Criterion) {
     });
 
     // A whole Get Device ID through `Interface::get_device_id` against the
-    // model in pure-sim: the driver plus the model plus the simulator's
+    // model in halos-sim: the driver plus the model plus the simulator's
     // executor and trace, so an upper bound on the driver's share.
     g.bench_function("kcs_get_device_id_sim", |b| {
         let sim = Sim::new(KcsModel::new(ModelConfig::default()), DMA_BASE);

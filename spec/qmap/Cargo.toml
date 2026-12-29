@@ -1,5 +1,5 @@
 [package]
-name = "pure-qmap"
+name = "halos-qmap"
 description = "Qualcomm MAP multiplexing, checksum, coalescing and in-band flow control"
 version.workspace = true
 edition.workspace = true

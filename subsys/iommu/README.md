@@ -1,10 +1,10 @@
-# pure-iommu
+# halos-iommu
 
 The IOMMU core every IOMMU driver in this workspace implements: the
 contracts an embedder's DMA layer programs against, lifted from what
-`pure-smmu-v3` (Arm SMMUv3) and `pure-intel-iommu` (Intel VT-d) share.
+`halos-smmu-v3` (Arm SMMUv3) and `halos-intel-iommu` (Intel VT-d) share.
 `#![no_std]`, no allocation, no `unsafe`, no `dyn`, depends only on
-`pure-hw`. Every trait is generic over the caller's `Hal`/`Barrier` and
+`halos-hw`. Every trait is generic over the caller's `Hal`/`Barrier` and
 resolved at compile time; the drivers' impls are one-line forwards to
 their inherent methods.
 
@@ -26,7 +26,7 @@ allocation, `iommu_ops` dispatch) is not here: it is the embedder's.
 
 ### How each driver implements it
 
-| Contract | `pure-smmu-v3` | `pure-intel-iommu` |
+| Contract | `halos-smmu-v3` | `halos-intel-iommu` |
 |----------|----------------|--------------------|
 | `Domain` | `Domain<D, N>` and `S1Context<D, N>`; `map` owes nothing (`None`), `unmap` owes a TLBI `Flush` whose unlinked table pages return on `flushed` | `Domain<D>`; `map` owes a flush under caching mode or `RWBF`, `unmap` an IOTLB flush; `flushed` releases nothing |
 | `Invalidate<Flush>` | `CmdQueue` | `Controller` (registers), `Queued` (controller + queue: `GCMD.WBF` by register, the rest queued), `InvQueue` (refuses a write-buffer flush) |
@@ -34,7 +34,7 @@ allocation, `iommu_ops` dispatch) is not here: it is the embedder's.
 | `Attach` | `StreamTable` with `S1Context` + `CmdQueue`: one hitless STE write; detach writes an abort STE. `Device = u32` (StreamID) | `RootTable` with `Domain` + any `Invalidate<Flush>`: context entry, then its flush; detach clears it. `Device = SourceId` |
 | `Fault` | `From<Event>` | `From<FaultRecord>` |
 
-`pure-amd-iommu` (added in wave 8) implements the same contracts:
+`halos-amd-iommu` (added in wave 8) implements the same contracts:
 `Domain<D>` (`map` owes a `PDE` flush only when the IOMMU caches
 not-present entries, `unmap` an `INVALIDATE_IOMMU_PAGES`; `flushed`
 releases nothing), `CmdBuffer` as `Invalidate` and `InvalidationQueue`
@@ -118,7 +118,7 @@ use. The caller still owns device attachment, granted directions and
 isolation. The domain API cannot distinguish different domains with
 identical geometry and translations or check hardware permissions.
 
-`pure-iommu-model` supplies a software domain and delayed channel for
+`halos-iommu-model` supplies a software domain and delayed channel for
 client tests. It checks overlapping translations and permissions, models
 optional caching of invalid entries and retains stale device translations
 until flush completion. It supports single outstanding invalidations and
@@ -146,7 +146,7 @@ and recapture after every mapping or permission change.
 | `lease` | T3 / T2 | Page rounding and overlap and DMA subrange properties and proofs, directional permissions, stale translation checks, rollback at pre-existing pages, failed edits, Send and cancellation at every map and unmap flush |
 | `Send` | T1 | the trait futures are in each driver's `tests/send.rs` |
 
-`scripts/kani.sh -p pure-iommu`: 10 harnesses. 43 tests (9 unit and
+`scripts/kani.sh -p halos-iommu`: 10 harnesses. 43 tests (9 unit and
 property, 2 table-pool checks, 5 table-tree checks, 8 cross-driver, 13 lease and 6 flush and error tests).
 
 ## Known gaps

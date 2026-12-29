@@ -1,4 +1,4 @@
-# pure-camera-ctrl
+# halos-camera-ctrl
 
 Big-endian register protocols for cameras, focus motors, optical
 stabilizers and calibration windows on I²C and SPI. The caller supplies

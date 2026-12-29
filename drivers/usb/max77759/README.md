@@ -1,4 +1,4 @@
-# pure-max77759
+# halos-max77759
 
 ## Scope and layout
 
@@ -97,7 +97,7 @@ with this worker.
 
 Forty-four tests and eight Kani harnesses. T1 and T3 cover thresholds, current,
 orientation, ADC conversion, priority, framing, AUX controls and companion replies.
-T2 uses `pure-max77759-model` for both revisions, role and protection
+T2 uses `halos-max77759-model` for both revisions, role and protection
 interlocks, negotiated fixed and PPS contracts, collision handling,
 contact retries, charging pulses, thermal isolation, moisture and MAXQ,
 interrupted ADC recovery, buffer counts, overflow, resets and timeouts.

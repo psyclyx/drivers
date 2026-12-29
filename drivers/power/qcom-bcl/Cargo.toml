@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-bcl"
+name = "halos-qcom-bcl"
 description = "Qualcomm PMIC5 battery current limit monitor and voltage comparators"
 version.workspace = true
 edition.workspace = true

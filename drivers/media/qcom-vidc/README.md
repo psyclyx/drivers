@@ -1,4 +1,4 @@
-# pure-qcom-vidc
+# halos-qcom-vidc
 
 Qualcomm Venus AR50 Lite video engine, OX firmware ABI. The host is
 allocation-free and supports up to sixteen simultaneous sessions,

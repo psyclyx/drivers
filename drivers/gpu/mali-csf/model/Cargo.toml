@@ -1,6 +1,6 @@
 [package]
-name = "pure-mali-csf-model"
-description = "Device model for pure-mali-csf: caches, MMU, MCU firmware and command streams"
+name = "halos-mali-csf-model"
+description = "Device model for halos-mali-csf: caches, MMU, MCU firmware and command streams"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "mali_csf_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-mali-csf"
+model-of = "halos-mali-csf"
 
 [dependencies]
 hw.workspace = true

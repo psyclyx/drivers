@@ -1,6 +1,6 @@
 [package]
-name = "pure-ath10k-model"
-description = "Device model for pure-ath10k"
+name = "halos-ath10k-model"
+description = "Device model for halos-ath10k"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ath10k_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ath10k"
+model-of = "halos-ath10k"
 
 [dependencies]
 hw.workspace = true

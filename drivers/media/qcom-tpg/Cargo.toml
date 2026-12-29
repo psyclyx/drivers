@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-tpg"
+name = "halos-qcom-tpg"
 description = "Qualcomm CSI-2 test pattern generator 1.0.1 and 1.0.4"
 version.workspace = true
 edition.workspace = true

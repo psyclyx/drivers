@@ -1,4 +1,4 @@
-//! # pure-intel-lpss
+//! # halos-intel-lpss
 //!
 //! A pure, verified, `no_std` driver for the Intel Low Power Subsystem
 //! (LPSS) glue: the private register block that wraps each LPSS I2C,
@@ -11,8 +11,8 @@
 //! this crate identifies it, brings it out of reset, sets its clock and
 //! latency tolerance, saves and restores it across suspend, and hands the
 //! caller the controller's register window. It does not drive the
-//! controller: an LPSS I2C function is a `pure-i2c-designware`
-//! controller, a UART a DesignWare 8250 (`pure-uart8250`), the SPI a
+//! controller: an LPSS I2C function is a `halos-i2c-designware`
+//! controller, a UART a DesignWare 8250 (`halos-uart8250`), the SPI a
 //! PXA2xx SSP. The caller composes them (driver → driver edges are not
 //! allowed), handing each its input clock ([`Controller::clock_rate`]) and
 //! the row's software-node properties ([`Props`]) as plain configuration,
@@ -80,7 +80,7 @@
 //!   lpss.init(hal)?;                                       // out of reset, remapped
 //!   let cells = lpss.cells();
 //!   match cells.function {
-//!     Function::I2c => {                                   // pure-i2c-designware (platdrv)
+//!     Function::I2c => {                                   // halos-i2c-designware (platdrv)
 //!       let Props::I2c { sda_hold_ns, sda_fall_ns, scl_fall_ns } = cfg.info.props;
 //!       let fw  = FwTimings { bus_freq_hz: acpi_speed, sda_hold_ns, sda_fall_ns, scl_fall_ns };
 //!       let dwc = i2c_designware::Config::for_platform(Some(lpss.clock_rate()? / 1000), &fw);

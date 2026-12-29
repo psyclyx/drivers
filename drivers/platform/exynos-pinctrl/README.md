@@ -1,4 +1,4 @@
-# pure-exynos-pinctrl
+# halos-exynos-pinctrl
 
 ## Scope and Linux files
 

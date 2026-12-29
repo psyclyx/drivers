@@ -1,5 +1,5 @@
 [package]
-name = "pure-iso7816"
+name = "halos-iso7816"
 description = "ISO 7816 APDU and T=1 block codecs with answer-to-reset parsing"
 version.workspace = true
 edition.workspace = true

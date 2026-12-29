@@ -1,5 +1,5 @@
 [package]
-name = "pure-ect"
+name = "halos-ect"
 description = "Samsung Exynos characteristic table reader"
 version.workspace = true
 edition.workspace = true

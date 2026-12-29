@@ -1,4 +1,4 @@
-# pure-qcom-crm
+# halos-qcom-crm
 
 ## Scope
 

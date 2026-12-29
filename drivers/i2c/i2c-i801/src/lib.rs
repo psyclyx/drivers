@@ -1,4 +1,4 @@
-//! # pure-i2c-i801
+//! # halos-i2c-i801
 //!
 //! A pure, verified, `no_std` driver for the Intel ICH/PCH SMBus host
 //! controller: the hardware knowledge of Linux
@@ -10,7 +10,7 @@
 //! client instantiation.
 //!
 //! The controller is an [`i2c::Smbus`] adapter: client drivers written
-//! against `pure-i2c` (an SPD EEPROM reader, a sensor) run on it unchanged.
+//! against `halos-i2c` (an SPD EEPROM reader, a sensor) run on it unchanged.
 //!
 //! ## Layers
 //!

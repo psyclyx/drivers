@@ -1,5 +1,5 @@
 [package]
-name = "pure-gcip-mailbox"
+name = "halos-gcip-mailbox"
 description = "Shared Callisto and Rio accelerator mailbox and DMA queues"
 version.workspace = true
 edition.workspace = true

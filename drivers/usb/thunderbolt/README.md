@@ -1,4 +1,4 @@
-# pure-thunderbolt
+# halos-thunderbolt
 
 A pure, verified, `no_std` Thunderbolt / USB4 host: the hardware
 knowledge of Linux `drivers/thunderbolt` (the Native Host Interface and
@@ -119,7 +119,7 @@ src/cm/display.rs DP resources, tunnel_dp, bandwidth accounting, USB3 release/re
 src/quirks.rs     nhi_ids[], Quirks, Board/Ops
 src/error.rs      hw::errors! table
 src/proofs.rs     Kani harnesses
-model/            pure-thunderbolt-model: ThunderboltModel (sim::Device), ModelConfig, DeviceSpec (dock, tbt3), Monitor, Fault, pci_config, violations
+model/            halos-thunderbolt-model: ThunderboltModel (sim::Device), ModelConfig, DeviceSpec (dock, tbt3), Monitor, Fault, pci_config, violations
 model/src/router.rs  routers, lanes and bonding, TMU, link controllers, plug events, router ops, packets
 model/src/dp.rs      DP adapters, the DPRX read, bandwidth allocation mode, monitors and the DPTX
 ```

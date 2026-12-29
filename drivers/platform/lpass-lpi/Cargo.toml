@@ -1,5 +1,5 @@
 [package]
-name = "pure-lpass-lpi"
+name = "halos-lpass-lpi"
 description = "Qualcomm LPASS low-power island pinmux, GPIO and slew controls"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "pure-qm35-model"
-description = "Device model for pure-qm35"
+name = "halos-qm35-model"
+description = "Device model for halos-qm35"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qm35_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qm35"
+model-of = "halos-qm35"
 
 [dependencies]
 hw.workspace = true

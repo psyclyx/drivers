@@ -1,4 +1,4 @@
-# pure-qcom-qfprom
+# halos-qcom-qfprom
 
 Read-only access to the corrected fuse aperture. Byte reads match
 [qfprom.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/nvmem/qfprom.c) and scalar access follows

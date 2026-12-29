@@ -1,4 +1,4 @@
-# pure-fastrpc
+# halos-fastrpc
 
 FastRPC SMQ messages, argument tables, page extents and process service
 calls for 64-bit hosts. Linux sources include

@@ -1,4 +1,4 @@
-# pure-qcom-cc
+# halos-qcom-cc
 
 ## Scope
 
@@ -128,7 +128,7 @@ Use `GpuRails` for the third rail. `Rails` refuses it. Give
 clock is held, or the GMU's 200 MHz is refused. `set_retention` sets what
 the core branch keeps powered. It is not replayed after power loss: set it
 on each power up and clear it before the shader block goes down. Turn the
-CX and GX switches of `pure-qcom-gdsc` on before the core gate opens.
+CX and GX switches of `halos-qcom-gdsc` on before the core gate opens.
 [gpu_power.rs](tests/gpu_power.rs) runs the whole order.
 
 Retention, the unnamed probe word at 0x1538 and the frequency limiter
@@ -238,7 +238,7 @@ the first video revision. GPLL1 has no rate in the vendor source, so only
 its gate use is supported and `rate` reads its registers. The votes of the
 clock and resource manager are not placed by this crate. The graphics core
 clock of canoe is run by the graphics management unit, not by a table here.
-Its power switch is a row of `pure-qcom-gdsc`.
+Its power switch is a row of `halos-qcom-gdsc`.
 
 Hardware validation of PLL lock timing, firmware DFS tables and
 voltage transitions remains outstanding, including every GPUCC sequence.

@@ -2,7 +2,7 @@
 //! an RTC, set the time, arm an alarm, wait for it in virtual time.
 //!
 //! ```text
-//! cargo build -p pure-pl031-model --example pl031_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-pl031-model --example pl031_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/pl031_wasm_demo.wasm
 //! ```
 

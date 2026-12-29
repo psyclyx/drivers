@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ipa-model"
-description = "Device model for pure-qcom-ipa"
+name = "halos-qcom-ipa-model"
+description = "Device model for halos-qcom-ipa"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ipa_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ipa"
+model-of = "halos-qcom-ipa"
 
 [dependencies]
 hw.workspace = true

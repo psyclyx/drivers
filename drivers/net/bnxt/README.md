@@ -1,4 +1,4 @@
-# pure-bnxt
+# halos-bnxt
 
 A pure, verified, `no_std`, `forbid(unsafe_code)` host driver for Broadcom
 NetXtreme-C/E NICs: BCM573xx/574xx (P3/P4), BCM575xx Thor (P5) and
@@ -7,7 +7,7 @@ BCM576xx Thor 2 (P7). The hardware knowledge of Linux
 firmware channel, the firmware's capability and resource queries, ring
 allocation for every generation, the four doorbell formats, the TX/RX
 descriptor and completion rings, VNICs and L2 filters, async events and
-the error-recovery watchdog. `pure-bnxt-model` (`model/`) is a software
+the error-recovery watchdog. `halos-bnxt-model` (`model/`) is a software
 NetXtreme with a minimal HWRM firmware.
 
 ## Scope
@@ -196,7 +196,7 @@ Counts: 51 unit tests, 47 integration tests (audit 4, backing store 14,
 bring-up 12, data path 9, faults 6, properties 2), 4 model tests, 16 Kani
 harnesses
 (`scripts/kani.sh -p bnxt`, all verified). Miri:
-`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-bnxt --lib`, clean.
+`MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-bnxt --lib`, clean.
 Builds for `wasm32-unknown-unknown`, `wasm32-wasip1` and the bare targets
 (`scripts/check.sh --fast -p bnxt`).
 

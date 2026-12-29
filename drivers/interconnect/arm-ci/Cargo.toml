@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-ci"
+name = "halos-arm-ci"
 description = "Arm Coherent Interconnect node identity and address layout"
 version.workspace = true
 edition.workspace = true

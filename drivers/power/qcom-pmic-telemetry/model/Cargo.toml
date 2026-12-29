@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-pmic-telemetry-model"
-description = "Device model for pure-qcom-pmic-telemetry"
+name = "halos-qcom-pmic-telemetry-model"
+description = "Device model for halos-qcom-pmic-telemetry"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_pmic_telemetry_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-pmic-telemetry"
+model-of = "halos-qcom-pmic-telemetry"
 
 [dependencies]
 hw.workspace = true

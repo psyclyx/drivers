@@ -2,12 +2,12 @@
 //! models compiled to WebAssembly.
 //!
 //! ```text
-//! cargo build -p pure-btusb-model --example btusb_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-btusb-model --example btusb_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/btusb_wasm_demo.wasm
 //! ```
 //!
 //! Plugs a full-speed Bluetooth dongle into root port 1, enumerates and
-//! configures it (`pure-usb`), binds it (`btusb_probe`), brings the
+//! configures it (`halos-usb`), binds it (`btusb_probe`), brings the
 //! controller up over the control/interrupt endpoints (`hci_init1..4`)
 //! and prints its address and version.
 

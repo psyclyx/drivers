@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-sdhci`
+//! The whole stack with no operating system underneath: `halos-sdhci`
 //! bringing up an SD card and an eMMC device behind the model through
-//! `pure-sim`, writing and reading blocks, and surviving an injected CRC
+//! `halos-sim`, writing and reading blocks, and surviving an injected CRC
 //! error. Builds for `wasm32-wasip1` and runs under wasmtime (or natively;
 //! it is ordinary Rust).
 //!
-//!     cargo build -p pure-sdhci-model --example sdhci_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-sdhci-model --example sdhci_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/sdhci_wasm_demo.wasm
 
 use sdhci::card::{self, Card};
@@ -77,7 +77,7 @@ fn exercise(name: &str, sim: &S, ctrl: &mut Ctrl, c: &Card) {
 }
 
 fn main() {
-    println!("pure-sdhci over pure-sim:");
+    println!("halos-sdhci over halos-sim:");
     let (sim, mut ctrl, c) = up(ModelConfig::default(), false);
     exercise("SDHC", &sim, &mut ctrl, &c);
     let (sim, mut ctrl, c) = up(

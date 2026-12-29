@@ -1,4 +1,4 @@
-//! # pure-exynos-seclog
+//! # halos-exynos-seclog
 //!
 //! Exynos monitor log registration and per-CPU record consumption.
 //!

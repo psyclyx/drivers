@@ -1,6 +1,6 @@
 [package]
-name = "pure-arm-memlat-model"
-description = "Device model for pure-arm-memlat"
+name = "halos-arm-memlat-model"
+description = "Device model for halos-arm-memlat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "arm_memlat_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-arm-memlat"
+model-of = "halos-arm-memlat"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-# pure-qcom-apr
+# halos-qcom-apr
 
 Shares one Qualcomm APR packet transport among service clients. Routes
 use the local service and the complete 16-bit application port. Clients

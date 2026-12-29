@@ -13,12 +13,13 @@
 
 use core::cell::RefCell;
 use core::time::Duration;
+use halos::pure::drivers::{hw, probe};
 
 use core::fmt::Write;
-use hw::event::Event;
+use halos::pure::drivers::hw::event::Event;
 
-use probe::metrics::Counters;
-use probe::{Record, RegCount};
+use halos::pure::drivers::probe::metrics::Counters;
+use halos::pure::drivers::probe::{Record, RegCount};
 
 use crate::println;
 use crate::runner::ArrayString;
@@ -222,51 +223,53 @@ fn registers() {
 fn map_for(tag: &str) -> Option<hw::regmap::RegMap> {
     match tag {
         #[cfg(feature = "nvme")]
-        "nvme" => Some(nvme::regs::NVME),
+        "nvme" => Some(halos::pure::drivers::nvme::regs::NVME),
         #[cfg(feature = "ahci")]
-        "ahci" => Some(ahci::regs::AHCI),
+        "ahci" => Some(halos::pure::drivers::ahci::regs::AHCI),
         #[cfg(feature = "e1000e")]
-        "e1000e" => Some(e1000e::regs::E1000E),
+        "e1000e" => Some(halos::pure::drivers::e1000e::regs::E1000E),
         #[cfg(feature = "igb")]
-        "igb" => Some(igb::regs::IGB),
+        "igb" => Some(halos::pure::drivers::igb::regs::IGB),
         #[cfg(feature = "hda")]
-        "hda" => Some(hda::regs::HDA),
+        "hda" => Some(halos::pure::drivers::hda::regs::HDA),
         #[cfg(feature = "ufs")]
-        "ufs" => Some(ufs::regs::UFS),
+        "ufs" => Some(halos::pure::drivers::ufs::regs::UFS),
         #[cfg(feature = "sdhci")]
-        "sdhci" => Some(sdhci::regs::SDHCI),
+        "sdhci" => Some(halos::pure::drivers::sdhci::regs::SDHCI),
         #[cfg(feature = "megaraid-sas")]
-        "megaraid-sas" => Some(megaraid_sas::regs::MEGASAS),
+        "megaraid-sas" => Some(halos::pure::drivers::megaraid_sas::regs::MEGASAS),
         #[cfg(feature = "virtio")]
-        "virtio-common" => Some(virtio::pci::modern::regs::VIRTIO_PCI_COMMON),
+        "virtio-common" => Some(halos::pure::drivers::virtio::pci::modern::regs::VIRTIO_PCI_COMMON),
         #[cfg(feature = "virtio")]
-        "virtio-isr" => Some(virtio::pci::modern::regs::VIRTIO_PCI_ISR_CFG),
+        "virtio-isr" => Some(halos::pure::drivers::virtio::pci::modern::regs::VIRTIO_PCI_ISR_CFG),
         #[cfg(feature = "virtio")]
-        "virtio-notify" => Some(virtio::pci::modern::regs::VIRTIO_PCI_NOTIFY_CFG),
+        "virtio-notify" => {
+            Some(halos::pure::drivers::virtio::pci::modern::regs::VIRTIO_PCI_NOTIFY_CFG)
+        }
         #[cfg(feature = "virtio")]
-        "virtio-mmio" => Some(virtio::mmio::regs::VIRTIO_MMIO),
+        "virtio-mmio" => Some(halos::pure::drivers::virtio::mmio::regs::VIRTIO_MMIO),
         #[cfg(feature = "bochs")]
-        "bochs" => Some(bochs::regs::BOCHS_MMIO),
+        "bochs" => Some(halos::pure::drivers::bochs::regs::BOCHS_MMIO),
         #[cfg(target_arch = "aarch64")]
-        "pl011" => Some(pl011::regs::PL011),
+        "pl011" => Some(halos::pure::drivers::pl011::regs::PL011),
         #[cfg(feature = "pl031")]
-        "pl031" => Some(pl031::regs::PL031),
+        "pl031" => Some(halos::pure::drivers::pl031::regs::PL031),
         #[cfg(feature = "smmu-v3")]
-        "smmu-v3" => Some(smmu_v3::regs::SMMU),
+        "smmu-v3" => Some(halos::pure::drivers::smmu_v3::regs::SMMU),
         #[cfg(feature = "intel-iommu")]
-        "intel-iommu" => Some(intel_iommu::regs::DMAR),
+        "intel-iommu" => Some(halos::pure::drivers::intel_iommu::regs::DMAR),
         #[cfg(feature = "hpet")]
-        "hpet" => Some(hpet::regs::HPET),
+        "hpet" => Some(halos::pure::drivers::hpet::regs::HPET),
         #[cfg(feature = "apic")]
-        "apic" => Some(apic::regs::LAPIC),
+        "apic" => Some(halos::pure::drivers::apic::regs::LAPIC),
         #[cfg(feature = "apic")]
-        "ioapic" => Some(apic::regs::IOAPIC),
+        "ioapic" => Some(halos::pure::drivers::apic::regs::IOAPIC),
         #[cfg(feature = "gic")]
-        "gic-dist" => Some(gic::regs::gicd::GICD),
+        "gic-dist" => Some(halos::pure::drivers::gic::regs::gicd::GICD),
         #[cfg(feature = "gic")]
-        "gic-redist" => Some(gic::regs::gicr::GICR),
+        "gic-redist" => Some(halos::pure::drivers::gic::regs::gicr::GICR),
         #[cfg(feature = "tpm")]
-        "tpm" => Some(tpm::regs::TIS),
+        "tpm" => Some(halos::pure::drivers::tpm::regs::TIS),
         _ => None,
     }
 }

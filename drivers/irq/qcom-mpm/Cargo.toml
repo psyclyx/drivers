@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-mpm"
+name = "halos-qcom-mpm"
 description = "Qualcomm Holi 96-source MPM wake controller and RPM sleep handoff"
 version.workspace = true
 edition.workspace = true

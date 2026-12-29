@@ -1,4 +1,4 @@
-# pure-intel-eth
+# halos-intel-eth
 
 The register-level logic Intel's e1000e, igb and igc Ethernet drivers share
 (and what of it ixgbe reuses: the advanced descriptors, `EERD`, the

@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-sof`
-//! probing the DSP model in `pure-sim`, downloading a firmware image over
+//! The whole stack with no operating system underneath: `halos-sof`
+//! probing the DSP model in `halos-sim`, downloading a firmware image over
 //! the code loader (Skylake: its code-loader DMA), taking `FW_READY`,
 //! talking IPC3 and IPC4, loading an IPC4 library, surviving a panic, built for `wasm32-wasip1` and run under wasmtime (or natively;
 //! it is ordinary Rust).
 //!
-//!     cargo build -p pure-sof-model --example sof_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-sof-model --example sof_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/sof_wasm_demo.wasm
 
 use hw::{PciKey, Window};

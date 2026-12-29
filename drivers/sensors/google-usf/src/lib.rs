@@ -1,4 +1,4 @@
-//! # pure-google-usf
+//! # halos-google-usf
 //!
 //! Google USF sensor client for numbered AoC channels.
 //! linux: aoc/aoc_channel_dev.c. Protocol references and confidence in README.

@@ -1,4 +1,4 @@
-//! # pure-mt76
+//! # halos-mt76
 //!
 //! A pure, verified, `no_std` host-side transport for MediaTek mt76 PCIe
 //! WiFi chips (connac2 clients MT7921, MT7922, MT7920, MT7902; the connac3

@@ -19,7 +19,7 @@ fn legacy_bring_up_reads_descriptors_and_gears_up() {
     assert_eq!(ctrl.state(), State::Operational);
     assert_eq!(ctrl.link(), LinkState::Active);
     assert!(list.is_running() && tasks.is_running());
-    assert_eq!(info.model(), "pure-ufs model");
+    assert_eq!(info.model(), "halos-ufs model");
     assert_eq!(info.device.manufacturer_id, 0x0145);
     assert_eq!(info.device.queue_depth, 32);
     assert_eq!(info.geometry.max_lu_supported(), Some(8));

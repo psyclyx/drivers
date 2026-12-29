@@ -1,4 +1,4 @@
-# pure-tfa98xx
+# halos-tfa98xx
 
 Speaker amplifiers TFA986x, TFA9873 and TFA9874 on I²C: bring-up,
 tuning profiles, status and the stored speaker resistance. This is a

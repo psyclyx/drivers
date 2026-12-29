@@ -1,4 +1,4 @@
-//! # pure-qcom-flash
+//! # halos-qcom-flash
 //!
 //! Qualcomm PM6150L three-channel and PMH0101 four-channel camera flash,
 //! torch and strobe.

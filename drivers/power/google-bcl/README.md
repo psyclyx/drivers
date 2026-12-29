@@ -1,4 +1,4 @@
-# pure-google-bcl
+# halos-google-bcl
 
 The Google battery current limiter controls the ZumaPro divider banks
 and arbitrates temporary clock ceilings on voltage, current and thermal

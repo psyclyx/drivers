@@ -1,5 +1,5 @@
 [package]
-name = "pure-mhi"
+name = "halos-mhi"
 description = "Pure, verified, no_std Qualcomm MHI (Modem Host Interface) host bus core: BHI/BHIe firmware download, the MHI state machine, context arrays, command/transfer/event rings and RDDM of Linux drivers/bus/mhi/host without the kernel"
 version.workspace = true
 edition.workspace = true

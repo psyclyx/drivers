@@ -1,4 +1,4 @@
-# pure-qcom-eva
+# halos-qcom-eva
 
 Qualcomm EVA, the computer vision engine of canoe (`qcom,canoe-cvp`,
 OnePlus 15). The engine computes motion, depth, features and warps for camera
@@ -23,11 +23,11 @@ clients. The crate is model-only: it never ran on silicon.
 What a function computes is between the client and the firmware. The driver
 passes the payload on, as Linux does.
 
-A crate of its own, not a mode of [`pure-qcom-iris`](../qcom-iris/). The two
+A crate of its own, not a mode of [`halos-qcom-iris`](../qcom-iris/). The two
 cores share the shape of their register blocks and the message queues. They
 differ in domains, clocks, power-off order, packets and session model. The
 queues are one piece of code in [`vidc-hfi`](../../../spec/vidc-hfi/), address
-ranges come from [`pure-video`](../../../subsys/video/).
+ranges come from [`halos-video`](../../../subsys/video/).
 
 ## Linux files covered
 

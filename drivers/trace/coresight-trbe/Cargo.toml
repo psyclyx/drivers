@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-trbe"
+name = "halos-coresight-trbe"
 description = "Arm Trace Buffer Extension per-CPU trace sink"
 version.workspace = true
 edition.workspace = true

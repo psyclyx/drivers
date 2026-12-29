@@ -1,6 +1,6 @@
 [package]
-name = "pure-fixed-regulator-model"
-description = "Device model for pure-fixed-regulator"
+name = "halos-fixed-regulator-model"
+description = "Device model for halos-fixed-regulator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "fixed_regulator_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-fixed-regulator"
+model-of = "halos-fixed-regulator"
 
 [dependencies]
 hw.workspace = true

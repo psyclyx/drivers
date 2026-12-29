@@ -1,6 +1,6 @@
 [package]
-name = "pure-wcd939x-model"
-description = "Device model for pure-wcd939x"
+name = "halos-wcd939x-model"
+description = "Device model for halos-wcd939x"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "wcd939x_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-wcd939x"
+model-of = "halos-wcd939x"
 
 [dependencies]
 hw.workspace = true

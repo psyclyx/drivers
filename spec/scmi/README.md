@@ -1,12 +1,12 @@
-# pure-scmi
+# halos-scmi
 
 Messages of the Arm System Control and Management Interface (DEN0056), as
 far as the OnePlus 15 needs them: the message header, the shared memory
 channel, the base protocol (0x10), the performance protocol (0x13) with
 its events, and fast channels with their doorbells. No I/O and no state.
 The transport and the vendor protocols belong to the driver, here
-`pure-qcom-cpucp`. `Firmware` is the port between that driver and one that
-needs an algorithm of the firmware, such as `pure-coresight-uetm`.
+`halos-qcom-cpucp`. `Firmware` is the port between that driver and one that
+needs an algorithm of the firmware, such as `halos-coresight-uetm`.
 
 A decoder takes the words of a reply and returns `None` when the reply is
 too short. A refused command decodes to a `Refusal` that names the status

@@ -1,5 +1,5 @@
 [package]
-name = "pure-q6listen"
+name = "halos-q6listen"
 description = "Qualcomm Listen Stream Manager for keyword detection and look-ahead capture over APR"
 version.workspace = true
 edition.workspace = true

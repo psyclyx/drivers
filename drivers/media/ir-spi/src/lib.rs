@@ -1,4 +1,4 @@
-//! # pure-ir-spi
+//! # halos-ir-spi
 //!
 //! Consumer infrared transmitter: an LED driver on an SPI data output. The
 //! message is the light itself, one bit per clock, carrier included.

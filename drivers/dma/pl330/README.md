@@ -1,9 +1,9 @@
-# pure-pl330 (`pl330`)
+# halos-pl330 (`pl330`)
 
 ## Scope
 
 Arm PL330 PrimeCell DMA controller with optional Exynos 36-bit address
-extension words. The controller implements the `pure-dma` channel
+extension words. The controller implements the `halos-dma` channel
 interface. It supports memory copies, fixed-address peripheral scatter
 lists, and cyclic streams in either direction. Multiple physical threads
 can run concurrently.

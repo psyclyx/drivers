@@ -1,5 +1,5 @@
 [package]
-name = "pure-sim"
+name = "halos-sim"
 description = "Deterministic simulation harness: virtual clock, bus memory and device-model plumbing for testing pure drivers"
 version.workspace = true
 edition.workspace = true

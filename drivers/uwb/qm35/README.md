@@ -1,6 +1,6 @@
 # QM35 UWB over high-speed SPI
 
-`pure-qm35` handles Qorvo's HSSPI transport, diagnostics and
+`halos-qm35` handles Qorvo's HSSPI transport, diagnostics and
 authenticated firmware transport. It uses `hw`, `gpio`, `spi`, `regulator` and
 [`uci`](../../../spec/uci). The host owns application sessions, RF
 configuration, regulatory policy, firmware approval and all buffers.

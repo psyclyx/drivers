@@ -1,6 +1,6 @@
-//! # pure-xhci-model
+//! # halos-xhci-model
 //!
-//! A software xHCI host controller for testing `pure-xhci`, implementing
+//! A software xHCI host controller for testing `halos-xhci`, implementing
 //! [`sim::Device`]. It is written from the specification (xHCI 1.2)
 //! with its own raw register and TRB encodings, independent of the driver's
 //! `wire` module, so that the two are cross-checks on each other.
@@ -23,7 +23,7 @@
 //!   [`VirtualDevice`]s, and the port state transitions of section 4.19.
 //! * Transfer ring consumers per endpoint executing Setup / Data / Status,
 //!   Normal, Isoch, Event Data, No Op and Link TRBs against the device model (standard
-//!   requests plus loopback pairs, or devices from `pure-usb-model` with
+//!   requests plus loopback pairs, or devices from `halos-usb-model` with
 //!   the optional `classes` feature).
 //! * Frame IDs and SIA with a microframe clock, isochronous transfers
 //!   across fragmented DMA buffers, BEI and delayed completion after

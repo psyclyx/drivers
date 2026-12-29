@@ -1,11 +1,11 @@
-//! The whole driver with no operating system underneath: `pure-ice`'s
+//! The whole driver with no operating system underneath: `halos-ice`'s
 //! controller, admin queue and LAN queues driving the E810 model and its
-//! minimal firmware through `pure-sim`, built for `wasm32-wasip1` and run
+//! minimal firmware through `halos-sim`, built for `wasm32-wasip1` and run
 //! under wasmtime (or natively). Reset, discovery, a DDP package
 //! download, the PF VSI and its Tx scheduler branch, a queue pair, link
 //! events, then a frame each way and a cable pull.
 //!
-//!     cargo build -p pure-ice-model --example ice_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ice-model --example ice_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ice_wasm_demo.wasm
 
 use core::time::Duration;

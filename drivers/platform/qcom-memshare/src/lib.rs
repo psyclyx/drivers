@@ -1,4 +1,4 @@
-//! # pure-qcom-memshare
+//! # halos-qcom-memshare
 //!
 //! Qualcomm dynamic heap sharing service. Grant physically contiguous
 //! buffers to authorized remote clients, answer size queries and reclaim

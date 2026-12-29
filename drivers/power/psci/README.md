@@ -1,4 +1,4 @@
-# pure-psci
+# halos-psci
 
 AArch64 Power State Coordination Interface, standard function IDs from
 0.2 through 1.2 over an injected SMC or HVC conduit. The controller owns

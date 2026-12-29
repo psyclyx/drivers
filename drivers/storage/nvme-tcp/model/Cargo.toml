@@ -1,6 +1,6 @@
 [package]
-name = "pure-nvme-tcp-model"
-description = "Software NVMe/TCP target over in-memory streams, implementing pure_sim::Device, for testing pure-nvme-tcp"
+name = "halos-nvme-tcp-model"
+description = "Software NVMe/TCP target over in-memory streams, implementing sim::Device, for testing halos-nvme-tcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "nvme_tcp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-nvme-tcp"
+model-of = "halos-nvme-tcp"
 
 [dependencies]
 hw.workspace = true

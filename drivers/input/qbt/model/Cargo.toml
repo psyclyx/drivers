@@ -1,6 +1,6 @@
 [package]
-name = "pure-qbt-model"
-description = "Device model for pure-qbt"
+name = "halos-qbt-model"
+description = "Device model for halos-qbt"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qbt_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qbt"
+model-of = "halos-qbt"
 
 [dependencies]
 hw.workspace = true

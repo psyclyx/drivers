@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-bcl"
+name = "halos-google-bcl"
 description = "Google battery current limiter and divider mitigation"
 version.workspace = true
 edition.workspace = true

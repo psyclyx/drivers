@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-dpp-model"
-description = "Device model for pure-exynos-dpp"
+name = "halos-exynos-dpp-model"
+description = "Device model for halos-exynos-dpp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_dpp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-dpp"
+model-of = "halos-exynos-dpp"
 
 [dependencies]
 fb.workspace = true

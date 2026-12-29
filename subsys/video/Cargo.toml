@@ -1,5 +1,5 @@
 [package]
-name = "pure-video"
+name = "halos-video"
 description = "Shared video codec session types, DMA frame queues and reference retention"
 version.workspace = true
 edition.workspace = true

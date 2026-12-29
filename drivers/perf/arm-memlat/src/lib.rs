@@ -1,4 +1,4 @@
-//! # pure-arm-memlat
+//! # halos-arm-memlat
 //!
 //! Arm pinned memory and compute monitors with CPU, cache and fabric votes.
 //!

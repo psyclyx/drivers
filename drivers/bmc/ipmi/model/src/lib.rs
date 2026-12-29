@@ -1,6 +1,6 @@
-//! # pure-ipmi-model
+//! # halos-ipmi-model
 //!
-//! A software BMC behind the two IPMI system interfaces `pure-ipmi`
+//! A software BMC behind the two IPMI system interfaces `halos-ipmi`
 //! drives, implementing [`sim::Device`]:
 //!
 //! * [`KcsModel`]: the KCS interface of IPMI 2.0 §9 from the BMC's side:

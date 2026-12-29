@@ -1,6 +1,6 @@
 [package]
-name = "pure-qmp-usbdp-model"
-description = "Device model for pure-qmp-usbdp"
+name = "halos-qmp-usbdp-model"
+description = "Device model for halos-qmp-usbdp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qmp_usbdp_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qmp-usbdp"
+model-of = "halos-qmp-usbdp"
 
 [dependencies]
 hw.workspace = true

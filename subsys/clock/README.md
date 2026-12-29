@@ -1,4 +1,4 @@
-# pure-clock
+# halos-clock
 
 Shared clock requests and minimum-rate voting. A caller binds a
 `Provider` to its transport at request time. `Manager` allocates one

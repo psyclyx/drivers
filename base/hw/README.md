@@ -1,4 +1,4 @@
-# pure-hw (`hw`)
+# halos-hw (`hw`)
 
 The vocabulary every driver in this workspace is written in: the effect
 traits a caller implements, the verified primitives over them, the bus

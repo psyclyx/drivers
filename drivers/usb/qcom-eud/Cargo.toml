@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-eud"
+name = "halos-qcom-eud"
 description = "Qualcomm EUD USB mux, cable state and charger handoff"
 version.workspace = true
 edition.workspace = true

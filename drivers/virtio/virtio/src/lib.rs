@@ -1,4 +1,4 @@
-//! # pure-virtio
+//! # halos-virtio
 //!
 //! A pure, verified, `no_std` virtio stack: the PCI transport (modern and
 //! legacy) and the virtio-mmio transport (versions 1 to 3), split and
@@ -27,7 +27,7 @@
 //! | [`ring`] | `Virtqueue` trait and [`ring::exec_on`] (kick, wait for a token's used entry); [`ring::split::SplitQueue`] and [`ring::packed::PackedQueue`] with indirect tables and `EVENT_IDX`; [`ring::wire`] descriptor codecs; [`ring::layout`] |
 //! | [`net`] | virtio-net: header, feature policy, mergeable reassembly, tx chain, control queue, config space |
 //! | [`blk`] | virtio-blk: request header/status, limits, request chains for every request type |
-//! | [`scsi`] | virtio-scsi: request/response headers, LUN addressing, TMF and AN on the control queue, events; CDBs are the caller's bytes (the `pure-scsi` crate builds them) |
+//! | [`scsi`] | virtio-scsi: request/response headers, LUN addressing, TMF and AN on the control queue, events; CDBs are the caller's bytes (the `halos-scsi` crate builds them) |
 //! | [`console`] | virtio-console: multiport control messages, port queues, console size, emergency write |
 //! | [`rng`] | virtio-rng: the entropy request and `copy_data()`'s clamp |
 //! | [`input`] | virtio-input: configuration-space queries (name, ids, bitmaps, `absinfo`), event and status queues |
@@ -42,12 +42,12 @@
 //! Nine features select the classes. `net`, `blk`, `scsi`, `console`,
 //! `rng`, `input`, `gpu`, `balloon` and `trusty` are on by default. Each
 //! includes its own codecs and errors. The PCI and MMIO transports, rings
-//! and their control path are always built. `gpu` pulls in `pure-fb`.
+//! and their control path are always built. `gpu` pulls in `halos-fb`.
 //! `trusty` selects the secure resource table and IPC class together.
 //!
 //! ## Who owns what
 //!
-//! The caller implements the `pure-hw` traits: [`PciConfig`]
+//! The caller implements the `halos-hw` traits: [`PciConfig`]
 //! for the function's configuration space (used once, to find the
 //! structures), [`Mmio`](hw::Mmio) for each located register window,
 //! [`DmaBuffer`](hw::DmaBuffer) for ring memory, and [`Hal`](hw::Hal)

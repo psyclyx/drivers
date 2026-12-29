@@ -1,4 +1,4 @@
-//! # pure-qcom-smcinvoke
+//! # halos-qcom-smcinvoke
 //!
 //! Kernel client for the Qualcomm Trusted Execution Environment object
 //! transport. Linux references are drivers/soc/qcom/smcinvoke.c and

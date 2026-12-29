@@ -1,9 +1,9 @@
-# pure-qcom-hwkm
+# halos-qcom-hwkm
 
 Storage subset of the Qualcomm hardware key manager, following
 [hwkm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/hwkm.c)
 and [crypto-qti-hwkm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/crypto-qti-hwkm.c).
-Uses the host profile from [pure-qcom-ice](../../storage/qcom-ice).
+Uses the host profile from [halos-qcom-ice](../../storage/qcom-ice).
 The caller supplies the master, storage slave and ICE windows. One master
 serializes transport broadcasts. Keep clocks and power on until commands
 are drained. Reserve logical slots for the duration of all dependent I/O.

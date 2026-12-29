@@ -1,4 +1,4 @@
-//! # pure-qcom-see
+//! # halos-qcom-see
 //!
 //! Qualcomm Snapdragon Sensor Execution Environment client.
 //! QSH sns_client_api_v01, sns_client, sns_client_glink, sns_client_ipc

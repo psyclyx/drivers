@@ -197,7 +197,7 @@ enum BotPhase {
 }
 
 /// Mass-storage device state: the Bulk-Only transport (BOT 1.0) around a
-/// `pure-scsi-model` target, which answers every CDB.
+/// `halos-scsi-model` target, which answers every CDB.
 #[derive(Debug, Clone)]
 pub struct StorageFunction {
     /// The SCSI target behind the transport.
@@ -348,7 +348,7 @@ impl VirtualDevice {
             block_len: 512,
             removable: true,
             // The transport tests do not exercise the power-on unit
-            // attention (`pure-scsi-model` and the UAS model do).
+            // attention (`halos-scsi-model` and the UAS model do).
             power_on_unit_attention: false,
             vendor: *b"PUREUSB ",
             product: *b"model disk      ",
@@ -566,7 +566,7 @@ impl VirtualDevice {
         let class;
         let s = match index {
             0 => return Some(vec![4, 3, 0x09, 0x04]),
-            1 => "pure-usb-model",
+            1 => "halos-usb-model",
             2 => "virtual device",
             3 => "1",
             _ => match &self.function {

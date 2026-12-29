@@ -1,4 +1,4 @@
-# pure-qcom-pdc
+# halos-qcom-pdc
 
 ## Scope
 

@@ -1,4 +1,4 @@
-//! # pure-qcom-rpmh-rsc
+//! # halos-qcom-rpmh-rsc
 //!
 //! Qualcomm resource state coordinator (RSC): votes for clocks, rails and
 //! buses through trigger command sets (TCS).

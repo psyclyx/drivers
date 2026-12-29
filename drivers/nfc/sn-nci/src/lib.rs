@@ -1,4 +1,4 @@
-//! # pure-sn-nci
+//! # halos-sn-nci
 //!
 //! NXP SN1xx, SN220 and SN300 NFC controllers over I²C, with power, cold
 //! reset and reset protection of the embedded secure element (eSE) that

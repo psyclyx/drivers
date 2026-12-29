@@ -1,4 +1,4 @@
-# pure-gs-cm4
+# halos-gs-cm4
 
 CM4 OLED command-mode display controller. Based on
 [panel-gs-cm4.c](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/blob/25a95e4a29816368c4877c42d7c6865a75236164/display/panels/caimito/panel-gs-cm4.c)

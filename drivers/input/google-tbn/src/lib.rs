@@ -1,4 +1,4 @@
-//! # pure-google-tbn
+//! # halos-google-tbn
 //!
 //! Shared touch bus ownership. The application processor and a sensor
 //! hub arbitrate the controller through an AoC service or two GPIOs.

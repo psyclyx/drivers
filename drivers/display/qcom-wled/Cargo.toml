@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-wled"
+name = "halos-qcom-wled"
 description = "Qualcomm WLED5 SPMI backlight, torch and flash"
 version.workspace = true
 edition.workspace = true

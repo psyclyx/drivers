@@ -1,4 +1,4 @@
-//! # pure-qcom-ce-power
+//! # halos-qcom-ce-power
 //!
 //! Qualcomm crypto engine resource votes. Use independent consumers for
 //! the host engine and the secure engine, including when both clocks

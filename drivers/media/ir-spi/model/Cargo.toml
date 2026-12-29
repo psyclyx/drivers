@@ -1,6 +1,6 @@
 [package]
-name = "pure-ir-spi-model"
-description = "Infrared receiver model for pure-ir-spi"
+name = "halos-ir-spi-model"
+description = "Infrared receiver model for halos-ir-spi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ir_spi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ir-spi"
+model-of = "halos-ir-spi"
 
 [dependencies]
 spi-model.workspace = true

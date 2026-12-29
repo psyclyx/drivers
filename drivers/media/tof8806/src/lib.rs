@@ -1,4 +1,4 @@
-//! # pure-tof8806
+//! # halos-tof8806
 //!
 //! The ams OSRAM TOF8806 (TMF8806) single-zone laser ranging sensor on
 //! an I²C bus, running the measurement application in its ROM.

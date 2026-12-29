@@ -1,4 +1,4 @@
-//! # pure-rmnet
+//! # halos-rmnet
 //!
 //! Qualcomm MAP physical link, virtual IP interfaces, aggregate and
 //! checksum offload, downlink coalescing and bearer flow control.

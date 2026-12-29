@@ -1,4 +1,4 @@
-# pure-mt76
+# halos-mt76
 
 A pure, verified, `no_std` host-side transport for MediaTek mt76 PCIe
 WiFi chips (connac2 clients, the connac3 MT7925/MT7927/MT7928, the
@@ -205,7 +205,7 @@ Decisions recorded here:
 
 Counts: 62 unit tests, 71 scenario/property/audit tests, 3 model tests;
 27 Kani harnesses (`scripts/kani.sh -p mt76`). Miri: not run (no
-`unsafe`, no raw memory). wasm: `cargo build -p pure-mt76 --target
+`unsafe`, no raw memory). wasm: `cargo build -p halos-mt76 --target
 wasm32-unknown-unknown`; the demo runs under `wasmtime`.
 
 ## Control-future sizes

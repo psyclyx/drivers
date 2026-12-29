@@ -1,5 +1,5 @@
 [package]
-name = "pure-sdhci"
+name = "halos-sdhci"
 description = "Pure, verified, no_std SD Host Controller (SDHCI) driver with the SD and eMMC card protocol: the hardware knowledge of Linux drivers/mmc/host/sdhci*.c and drivers/mmc/core without the kernel"
 version.workspace = true
 edition.workspace = true

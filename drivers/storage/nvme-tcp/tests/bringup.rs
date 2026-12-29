@@ -26,7 +26,7 @@ fn full_bring_up_matches_linux_sequence() {
     assert_eq!(id.ioccsz, (64 + 4096) / 16);
     assert_eq!(
         nvme_spec::identify::trim_ascii(&id.mn),
-        b"pure-nvme-tcp-model"
+        b"halos-nvme-tcp-model"
     );
 
     let cmds = sim.with_device(|t, _| t.commands().to_vec());

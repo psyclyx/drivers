@@ -1,6 +1,6 @@
 [package]
-name = "pure-google-bigwave-model"
-description = "Device model for pure-google-bigwave"
+name = "halos-google-bigwave-model"
+description = "Device model for halos-google-bigwave"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "google_bigwave_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-google-bigwave"
+model-of = "halos-google-bigwave"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-btfm-slim"
+name = "halos-btfm-slim"
 description = "Qualcomm WCN Bluetooth voice, A2DP and FM ports over SLIMbus"
 version.workspace = true
 edition.workspace = true

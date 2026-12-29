@@ -1,4 +1,4 @@
-//! # pure-i2c-designware-model
+//! # halos-i2c-designware-model
 //!
 //! A Synopsys DesignWare `DW_apb_i2c` controller in master mode,
 //! implementing [`sim::Device`], with a [`i2c_model::TargetBus`]

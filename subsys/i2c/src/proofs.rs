@@ -2,7 +2,7 @@
 //! argument check and the SMBus-over-I2C emulation.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-i2c`. Symbolic lengths are bounded with
+//! `scripts/kani.sh -p halos-i2c`. Symbolic lengths are bounded with
 //! `kani::assume` before they index anything; loops carry an explicit
 //! `#[kani::unwind(n)]`.
 

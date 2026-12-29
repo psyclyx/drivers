@@ -1,6 +1,6 @@
 [package]
-name = "pure-gic-its-model"
-description = "Device model for pure-gic-its"
+name = "halos-gic-its-model"
+description = "Device model for halos-gic-its"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gic_its_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gic-its"
+model-of = "halos-gic-its"
 
 [dependencies]
 hw.workspace = true

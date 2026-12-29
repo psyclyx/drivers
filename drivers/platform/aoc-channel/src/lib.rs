@@ -1,4 +1,4 @@
-//! # pure-aoc-channel
+//! # halos-aoc-channel
 //!
 //! Numbered host channels over AoC queue services.
 //! linux: aoc/aoc_channel_dev.c.

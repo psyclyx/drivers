@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-smem-mailbox"
+name = "halos-qcom-smem-mailbox"
 description = "Qualcomm shared-memory mailbox to the modem, with timestamped records"
 version.workspace = true
 edition.workspace = true

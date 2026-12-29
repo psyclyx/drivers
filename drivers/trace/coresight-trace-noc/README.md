@@ -1,4 +1,4 @@
-# pure-coresight-trace-noc
+# halos-coresight-trace-noc
 
 Trace NoCs of newer Qualcomm processors. Each merges the trace of
 several sources into one stream, like a funnel but with one enable bit
@@ -17,7 +17,7 @@ them, has `qcom,trace-noc-v2` and adds packets of its own:
 1. Map the registers and create a `Controller` with the mask of the ports in
    `in-ports`. The identity is in the device tree, `identify` checks it.
 2. Reserve a trace ID for the aggregator from the pool of
-   [pure-coresight](../coresight/) while it is in use.
+   [halos-coresight](../coresight/) while it is in use.
 3. Call `acquire` with the input port when a path through the link is enabled,
    after the sink, and `release` once its source has stopped.
 4. Before closing the aggregator, `flush` it and look at `flushed`.

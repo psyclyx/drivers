@@ -1,5 +1,5 @@
 [package]
-name = "pure-touch"
+name = "halos-touch"
 description = "Type B multitouch frames and tracking for ten-object digitizers"
 version.workspace = true
 edition.workspace = true

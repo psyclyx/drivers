@@ -1,5 +1,5 @@
 [package]
-name = "pure-arm-sysreg"
+name = "halos-arm-sysreg"
 description = "AArch64 system register access and instruction ordering"
 version.workspace = true
 edition.workspace = true

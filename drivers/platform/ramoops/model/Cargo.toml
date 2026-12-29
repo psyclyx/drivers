@@ -1,6 +1,6 @@
 [package]
-name = "pure-ramoops-model"
-description = "Device model for pure-ramoops"
+name = "halos-ramoops-model"
+description = "Device model for halos-ramoops"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ramoops_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ramoops"
+model-of = "halos-ramoops"
 
 [dependencies]
 hw.workspace = true

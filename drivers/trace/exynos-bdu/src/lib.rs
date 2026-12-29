@@ -1,4 +1,4 @@
-//! # pure-exynos-bdu
+//! # halos-exynos-bdu
 //!
 //! Exynos bus debug unit (BDU) and TREX trace selector.
 //!

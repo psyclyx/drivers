@@ -4,7 +4,7 @@
 //! `virtscsi_complete_cmd()`, task management on the control queue
 //! (`virtscsi_tmf()`), the event queue (`virtscsi_kick_event()`,
 //! `virtscsi_handle_event()`). The SCSI commands themselves are bytes
-//! here; the transport-independent `pure-scsi` crate builds them.
+//! here; the transport-independent `halos-scsi` crate builds them.
 //!
 //! | Module | Contents |
 //! |--------|----------|

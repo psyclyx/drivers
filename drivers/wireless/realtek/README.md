@@ -1,9 +1,9 @@
-# pure-realtek
+# halos-realtek
 
 The register-level logic Realtek's rtw88 and rtw89 PCIe Wi-Fi transports
 share, written once. A *family* crate (ARCHITECTURE.md, "Layers of the
 workspace"): `no_std`, no `unsafe`, no allocation, no dependencies, and
-only `pure-rtw88` and `pure-rtw89` (and their models) depend on it.
+only `halos-rtw88` and `halos-rtw89` (and their models) depend on it.
 Realtek's Ethernet (`r8169`) is a different family and shares nothing here.
 
 ## Scope

@@ -1,5 +1,5 @@
 [package]
-name = "pure-slim-ngd"
+name = "halos-slim-ngd"
 description = "Qualcomm SLIMbus satellite NGD controller, firmware votes and BAM message queues"
 version.workspace = true
 edition.workspace = true

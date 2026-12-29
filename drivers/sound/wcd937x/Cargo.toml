@@ -1,5 +1,5 @@
 [package]
-name = "pure-wcd937x"
+name = "halos-wcd937x"
 description = "Qualcomm WCD9370 and WCD9375 SoundWire codec, microphone and headset control"
 version.workspace = true
 edition.workspace = true

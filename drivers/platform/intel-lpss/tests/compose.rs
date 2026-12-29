@@ -1,8 +1,8 @@
 //! Composition with the host controller's driver, as a kernel would do
 //! it (Linux: `intel-lpss-pci` creates the `i2c_designware` cell with a
 //! clock and a software node, `i2c-designware-platdrv` binds it):
-//! `pure-intel-lpss` releases the function, hands over its window and
-//! says its input clock and `i2c-*-ns` properties; `pure-i2c-designware`
+//! `halos-intel-lpss` releases the function, hands over its window and
+//! says its input clock and `i2c-*-ns` properties; `halos-i2c-designware`
 //! takes those as plain `Config` and drives the DesignWare controller in
 //! the window. Both crates are dev-dependencies here only; neither
 //! depends on the other.

@@ -1,4 +1,4 @@
-# pure-q6audio
+# halos-q6audio
 
 ## Scope and Linux sources
 

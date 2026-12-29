@@ -3,9 +3,9 @@
 //!
 //! nvme + ahci + virtio-blk on aarch64 `virt`, nvme + ahci + hda on x86
 //! q35. Each bring-up is the driver's ordinary `async` control path, run on
-//! [`PollingQemuHal`], whose `sleep` is a [`Deadline`](hw::time::Deadline)
+//! [`PollingQemuHal`], whose `sleep` is a [`Deadline`](halos::pure::drivers::hw::time::Deadline)
 //! that stays `Pending` until it passes instead of spinning. The three
-//! futures are pinned on the stack, wrapped in [`hw::exec::Task`] and
+//! futures are pinned on the stack, wrapped in [`hw::exec::Task`](halos::pure::drivers::hw::exec::Task) and
 //! polled round-robin by one loop that also does unrelated work (a running
 //! checksum, standing in for the rest of a kernel's boot). Whenever a
 //! driver waits (an admin completion, a COMRESET debounce, a codec
@@ -25,14 +25,17 @@ use core::cell::Cell;
 use core::fmt;
 use core::pin::pin;
 use core::time::Duration;
+#[cfg(target_arch = "x86_64")]
+use halos::pure::drivers::hda;
+use halos::pure::drivers::{ahci, hw, nvme};
 
-use ahci::ctrl::Debounce;
-use ahci::port::Port;
-use ahci::wire::DeviceClass;
 use hal_baremetal::CoherentDma;
-use hw::exec::Task;
-use hw::testing::assert_send;
-use hw::{Instant, PciId};
+use halos::pure::drivers::ahci::ctrl::Debounce;
+use halos::pure::drivers::ahci::port::Port;
+use halos::pure::drivers::ahci::wire::DeviceClass;
+use halos::pure::drivers::hw::exec::Task;
+use halos::pure::drivers::hw::testing::assert_send;
+use halos::pure::drivers::hw::{Instant, PciId};
 
 use crate::bus::{FunctionConfig, bar, bar0};
 use crate::ctx::{Ctx, DEVICE_ICH9_AHCI, DEVICE_QEMU_NVME, VENDOR_INTEL, VENDOR_REDHAT_QEMU};
@@ -184,12 +187,12 @@ async fn ahci_up(
 /// 0, reset.
 #[cfg(target_arch = "aarch64")]
 async fn third_up(hal: &PollingQemuHal, log: &Progress, dev: VirtioBlk) -> Res<()> {
-    use hw::{DmaBuffer, Segment};
-    use virtio::blk::{self, ReqBuf, Request, Transfer};
-    use virtio::features::Features;
-    use virtio::ring::layout::MODERN_ALIGN;
-    use virtio::ring::split::SplitQueue;
-    use virtio::ring::{QueueOptions, Virtqueue};
+    use halos::pure::drivers::hw::{DmaBuffer, Segment};
+    use halos::pure::drivers::virtio::blk::{self, ReqBuf, Request, Transfer};
+    use halos::pure::drivers::virtio::features::Features;
+    use halos::pure::drivers::virtio::ring::layout::MODERN_ALIGN;
+    use halos::pure::drivers::virtio::ring::split::SplitQueue;
+    use halos::pure::drivers::virtio::ring::{QueueOptions, Virtqueue};
 
     use crate::virtio::{RING, Split};
 
@@ -252,7 +255,7 @@ struct VirtioBlk {
 
 #[cfg(target_arch = "aarch64")]
 fn third(ctx: &mut Ctx) -> Res<VirtioBlk> {
-    use virtio::ring::layout::{MODERN_ALIGN, SplitLayout};
+    use halos::pure::drivers::virtio::ring::layout::{MODERN_ALIGN, SplitLayout};
     let Some((func, ctrl)) = crate::virtio::find_blk(ctx, false)? else {
         skip!("no modern virtio-blk without packed rings on the bus");
     };
@@ -277,7 +280,7 @@ async fn third_up(
     log: &Progress,
     mut ctrl: hda::Controller<Mapped, CoherentDma>,
 ) -> Res<()> {
-    use hda::wire::verb::param;
+    use halos::pure::drivers::hda::wire::verb::param;
     log.mark(THIRD, "start");
     ctrl.init_chip(hal, true).await.map_err(err)?;
     ensure!(ctrl.codec_mask() != 0, "hda: no codecs in STATESTS");

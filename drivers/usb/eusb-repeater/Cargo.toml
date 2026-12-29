@@ -1,5 +1,5 @@
 [package]
-name = "pure-eusb-repeater"
+name = "halos-eusb-repeater"
 description = "Single-port eUSB2 to USB 2.0 I2C repeater power and analog tuning"
 version.workspace = true
 edition.workspace = true

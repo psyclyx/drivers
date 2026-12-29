@@ -1,10 +1,10 @@
-# pure-qcom-tfe1080
+# halos-qcom-tfe1080
 
 The write side of the Qualcomm multi-context front end 1080
 (`qcom,mc_tfe1080`) and of the lite front end 108x
 (`qcom,vfe-lite1080`), as in SM8850. Model-only.
 
-A new crate beside `pure-qcom-tfe`: the TFE 530 there resets itself, owns
+A new crate beside `halos-qcom-tfe`: the TFE 530 there resets itself, owns
 its CAMIF, its register update and its buffer-done interrupts. Here the
 decoder in front owns all of these, addresses have 40 bits, and the write
 masters are banked by hardware context.
@@ -39,7 +39,7 @@ older on that output, so a merged interrupt loses nothing.
 
 ## Integrating
 
-1. Reset the decoder (`pure-qcom-csid1080`), pass `Layout::done` as its
+1. Reset the decoder (`halos-qcom-csid1080`), pass `Layout::done` as its
    `Config::buffers`, and give raw paths 0 to 2 left-aligned output when a
    write master packs the samples.
 2. Allocate `Layout::bytes`, aligned to 256 bytes, below 2^40. `start`.

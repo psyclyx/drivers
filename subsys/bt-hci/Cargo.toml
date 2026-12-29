@@ -1,5 +1,5 @@
 [package]
-name = "pure-bt-hci"
+name = "halos-bt-hci"
 description = "Pure, verified, no_std Bluetooth HCI host core: packet codecs, command and data flow control, and the controller bring-up of Linux net/bluetooth/hci_{core,sync,event}.c over an abstract transport"
 version.workspace = true
 edition.workspace = true

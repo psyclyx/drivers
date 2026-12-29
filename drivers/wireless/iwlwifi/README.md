@@ -1,4 +1,4 @@
-# pure-iwlwifi
+# halos-iwlwifi
 
 A pure, verified, `no_std` host-side PCIe transport for Intel Wi-Fi NICs:
 the hardware knowledge of Linux `drivers/net/wireless/intel/iwlwifi`
@@ -116,7 +116,7 @@ src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller
 src/ctrl/gen1.rs  before 22000: section load, RX/TX DMA and scheduler setup, paging, enable_txq, gen1 stop
 src/error.rs      hw::errors! table, FwError
 src/proofs.rs     Kani harnesses
-model/            pure-iwlwifi-model: IwlModel (sim::Device + DwordRegs), ModelConfig, Gen, Fault,
+model/            halos-iwlwifi-model: IwlModel (sim::Device + DwordRegs), ModelConfig, Gen, Fault,
                   synthetic_firmware, firmware_for, pci_config; gen1.rs: the section-loading
                   ROM, FH/RFH RX, scheduler, gen1 TFDs, paging, the firmwares of 7000-9000
 ```
@@ -147,7 +147,7 @@ through `Controller::poll` as `Inbound` values lending the RB's bytes
 | `ctrl::Controller` against the model | T2 | `tests/bringup.rs` (7: AX210/AX200/Bz to alive with their register sequences, stop + restart with the reset handshake, RF-kill, `init_pci`, events), `tests/gen1.rs` (13: 7260/8260/9260 to alive: the section chunks, `CSR_RESET` release, the `FH_UCODE_LOAD_STATUS` sequence, a 140 000-byte section in two chunks, the RX DMA stocked before the load, paging blocks the model verifies; echo with narrow and wide headers across the 256-entry pointer wrap; hardware queues enabled with `SCD_QUEUE_CFG`, 70 frames each echoed and reclaimed with the model checking byte counts and scratch pointers; the `scd_bug` start; `enable_txq` refusals; stop + restart; MSI with the ICT; a ROM refusing a different image; `start_fw` without byte-count tables; assert → dump → escalation → restart; the pre-9000 NMI), `tests/commands.rs` (7: echo on each generation, command-queue wrap-around, the sync primitives without an executor, notifications, TX queue allocation v0 and v3/v4 with frames echoed and reclaimed, transmit before allocation), `tests/faults.rs` (13: firmware assert → interrupt → error dump → escalation → software reset on each generation, forced NMI, DMA hardware error, unanswered command, a firmware error ending a command wait, a bad RB id, a bad alive status, no alive, a ROM rejecting the image, the ME holding the NIC (waited out, and too long), RF-kill toggle, MSI with the ICT table, removal mid-run), `tests/prop.rs` (echo of random payloads at random queue positions; random frames and reclaims; on all six generations); the model's own tests (5) drive it with a host that breaks Linux's order (a section before `RELEASE_CPU_RESET`, a channel enabled without a pause or without access, an extended-address section without `LMPM_CHICK`, status bits out of order or incomplete, a 7000 released with a section missing, an RX index before the RX DMA) and check it refuses |
 | audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` clean over bring-up, an echo, TX queue allocation, a frame sent, echoed and reclaimed, and stop, on AX200, AX210 and Bz with MSI-X, AX210 with MSI + ICT, 7260 and 8260 with MSI, 9260 with MSI-X and with MSI (gen1: a hardware queue enabled, the frame's byte count invalidated at reclaim); surprise removal at every one of the register accesses of attach + `start_hw` + `start_fw` + an echo (on all six generations) ends `Gone` (or `Ok` having lost no reads), never a panic or hang |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `ZeroMmio` + `HostDma` + `NopHal` |
-| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; the demo runs under wasmtime; Miri clean on the unit, bring-up, command, fault and gen1 tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-iwlwifi --lib --test bringup --test commands --test faults --test gen1`) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; the demo runs under wasmtime; Miri clean on the unit, bring-up, command, fault and gen1 tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-iwlwifi --lib --test bringup --test commands --test faults --test gen1`) |
 
 Counts: 69 unit tests (26 of them proptests), 51 scenario/property/audit
 tests, 5 model unit tests, 19 Kani harnesses (`scripts/kani.sh -p iwlwifi`:

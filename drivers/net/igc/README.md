@@ -1,4 +1,4 @@
-# pure-igc
+# halos-igc
 
 A pure, verified, `no_std` driver for Intel's I225 and I226 2.5 GbE
 controllers (and the I220-V/I221-V parts on the same silicon). It is the
@@ -16,7 +16,7 @@ same code drives the I225 model under `wasmtime`
 (`drivers/net/igc/model/examples/igc_wasm_demo.rs`).
 
 **Model-only.** QEMU has no igc device, so there is no `boot-qemu` scenario:
-`pure-igc-model` (written from the I225 datasheet's register descriptions and
+`halos-igc-model` (written from the I225 datasheet's register descriptions and
 what Linux expects of the silicon) is the only device this driver has run
 against. Real hardware has not been tried.
 
@@ -87,12 +87,12 @@ src/ctx.rs      Hw (the borrowed hal/registers/bounds a component takes), Semaph
 src/quirks.rs   igc_pci_tbl, Family, Quirks
 src/error.rs    hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault (+ From intel_eth's)
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenario tests against pure-igc-model; property tests
+tests/          scenario tests against halos-igc-model; property tests
 benches/        criterion data path against hw::NopHal + ArrayMmio + HostDma
 ```
 
 Ownership follows the hardware's units of exclusive access, as in
-`pure-igb`: one `Controller<M: Mmio>` (registers plus the `Mac`, `Phy`, `Nvm`,
+`halos-igb`: one `Controller<M: Mmio>` (registers plus the `Mac`, `Phy`, `Nvm`,
 `Semaphore` components, link, interrupt, EEE and statistics state), one
 `TxQueue<M, D>` per transmit queue and one `RxQueue<M, D>` per receive queue
 (each touching only its own tail register; `into_buffer` hands the
@@ -106,11 +106,11 @@ every `Fence`.
 does the register work `igc_probe()` does, in its order; `reset` is
 `igc_reset()` for recovery and close.
 
-### Sharing with pure-igb and pure-e1000e
+### Sharing with halos-igb and halos-e1000e
 
 The I225 is an igb descendant. What the Intel family shares is in
-`pure-intel-eth` (role `family`, docs/cohesion-pass-4.md D1/C4) and what
-IEEE 802.3 defines is in `pure-eth` (role `spec`); this crate keeps only
+`halos-intel-eth` (role `family`, docs/cohesion-pass-4.md D1/C4) and what
+IEEE 802.3 defines is in `halos-eth` (role `spec`); this crate keeps only
 what the I225 does differently:
 
 | Shared, from | Here |
@@ -175,7 +175,7 @@ no-allocation claim.
 
 ## Performance
 
-`cargo bench -p pure-igc` (criterion, `NopHal`,
+`cargo bench -p halos-igc` (criterion, `NopHal`,
 x86_64, one 1514-byte frame per iteration, release profile; a loaded
 32-thread host, so upper bounds; measured before cohesion pass 4 and not
 re-run since). igb's numbers from its README for the same

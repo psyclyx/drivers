@@ -1,6 +1,6 @@
 [package]
-name = "pure-i2c-hid"
-description = "Pure, verified, no_std HID-over-I2C protocol driver: the descriptor, command, reset, power and input-report handling of Linux drivers/hid/i2c-hid/i2c-hid-core.c over any pure-i2c adapter"
+name = "halos-i2c-hid"
+description = "Pure, verified, no_std HID-over-I2C protocol driver: the descriptor, command, reset, power and input-report handling of Linux drivers/hid/i2c-hid/i2c-hid-core.c over any halos-i2c adapter"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

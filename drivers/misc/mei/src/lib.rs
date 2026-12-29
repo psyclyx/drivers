@@ -1,4 +1,4 @@
-//! # pure-mei
+//! # halos-mei
 //!
 //! A pure, verified, `no_std` host-side transport for the Intel Management
 //! Engine Interface (MEI, also HECI): the ME hardware layer of Linux

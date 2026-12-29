@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-gsi-model"
-description = "Device model for pure-qcom-gsi"
+name = "halos-qcom-gsi-model"
+description = "Device model for halos-qcom-gsi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_gsi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-gsi"
+model-of = "halos-qcom-gsi"
 
 [dependencies]
 hw.workspace = true

@@ -1,4 +1,4 @@
-//! UFS through `pure-ufs` against QEMU's `-device ufs` + `-device ufs-lu`.
+//! UFS through `halos-ufs` against QEMU's `-device ufs` + `-device ufs-lu`.
 //!
 //! The bring-up sequence from the crate docs, polled, no interrupts:
 //! controller enable, UIC link startup, list start, NOP OUT, `fDeviceInit`,
@@ -9,15 +9,16 @@
 //! `ufs_mcq_roundtrip` uses two MCQ hardware queues on one with `mcq=on`.
 
 use core::fmt;
+use halos::pure::drivers::{hw, ufs};
 
 use hal_baremetal::CoherentDma;
-use hw::time::{s, us};
-use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
-use scsi::{Command, Inquiry, ReadCapacity10, Sense, SenseKey};
-use ufs::ctrl::{Config, Controller, McqQueues};
-use ufs::quirks::QEMU_UFS;
-use ufs::regs::Cap;
-use ufs::{
+use halos::pure::drivers::hw::time::{s, us};
+use halos::pure::drivers::hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
+use halos::pure::drivers::scsi::{Command, Inquiry, ReadCapacity10, Sense, SenseKey};
+use halos::pure::drivers::ufs::ctrl::{Config, Controller, McqQueues};
+use halos::pure::drivers::ufs::quirks::QEMU_UFS;
+use halos::pure::drivers::ufs::regs::Cap;
+use halos::pure::drivers::ufs::{
     Completion, DevCmdSlot, HwQueue, Outcome, Queue, Quirks, Segment, Tag, TaskList, TransferList,
     utmrl_bytes,
 };

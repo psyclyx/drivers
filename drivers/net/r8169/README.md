@@ -1,4 +1,4 @@
-# pure-r8169
+# halos-r8169
 
 A pure, verified, `no_std` driver for the Realtek RTL8169/8110,
 RTL8168/8111, RTL8101/8102/8103/8105/8106/8107, RTL8125/8126/8127 Ethernet
@@ -133,12 +133,12 @@ another, Rx `DescOwn` after one, and every descriptor read after seeing
 | Whole stack | T2+ | `r8169_wasm_demo` under `wasmtime` for all four chips |
 
 Counts: 46 unit tests (13 proptests), 39 scenario tests (1 proptest; 4 of them the probe audits and removal sweeps; 6 in `tests/rss.rs`) and 2
-model tests; 24 Kani harnesses (`scripts/kani.sh -p pure-r8169`). No QEMU
+model tests; 24 Kani harnesses (`scripts/kani.sh -p halos-r8169`). No QEMU
 (no device to emulate against).
 
 ## Performance
 
-`cargo bench -p pure-r8169` (criterion, `NopHal` + `ArrayMmio` + `HostDma`,
+`cargo bench -p halos-r8169` (criterion, `NopHal` + `ArrayMmio` + `HostDma`,
 256-entry rings, 1514-byte frames; x86_64, measured with other builds
 running on the machine, before cohesion pass 4 and not re-run since):
 

@@ -1,5 +1,5 @@
 [package]
-name = "pure-wcd939x-usbss"
+name = "halos-wcd939x-usbss"
 description = "WCD939x USB-C analog switch: USB, charger, DisplayPort AUX and headset routing over I2C"
 version.workspace = true
 edition.workspace = true

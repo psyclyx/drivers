@@ -1,4 +1,4 @@
-# pure-exynos-smfc
+# halos-exynos-smfc
 
 Samsung standalone baseline JPEG encoder and decoder. The host programs
 the image and entropy engines directly. No firmware is required.
@@ -13,7 +13,7 @@ supplied Google kernel modules, revision `25a95e4`.
 | `smfc-dev.c` and `smfc.h` | Capability rows, completion, dual-codec and camera ownership, watchdog |
 | `smfc-regs.h` and `smfc-regs.c` | Reset, plane offsets, burst lengths, table SRAM, start and IRQ protocol |
 | `smfc-v4l2-ioctls.c` | 19 memory packings, aligned crop, plane padding, compression settings |
-| `smfc-stream-parser.c` | Baseline JPEG parsing via `pure-jpeg`, plus marker, table and optional coefficient validation |
+| `smfc-stream-parser.c` | Baseline JPEG parsing via `halos-jpeg`, plus marker, table and optional coefficient validation |
 
 | Variant | Encode | Decode | Secondary JPEG | Camera flow control | Decode burst |
 | --- | --- | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ The model decodes register words independently, maps exact DMA ranges
 and performs an integer 8×8 DCT or inverse DCT. It supports chroma
 downsampling, edge replication, YCbCr conversion, all raw plane
 packings, two compressed streams and an explicit camera handshake.
-Both directions use the baseline entropy codec in `pure-jpeg`.
+Both directions use the baseline entropy codec in `halos-jpeg`.
 Synthetic failures exercise missing secondary completion, bad stream
 sizes, DMA revocation, stuck reset, stalling and removal.
 

@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-tpdm"
+name = "halos-coresight-tpdm"
 description = "CoreSight Trace Profiling and Diagnostics Monitor for counters, discrete and continuous signals"
 version.workspace = true
 edition.workspace = true

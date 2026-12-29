@@ -1,4 +1,4 @@
-//! # pure-qcom-qdss
+//! # halos-qcom-qdss
 //!
 //! Qualcomm QDSS control and status registers (CSR) and external hardware events.
 //!

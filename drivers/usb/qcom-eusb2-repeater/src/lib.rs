@@ -1,4 +1,4 @@
-//! # pure-qcom-eusb2-repeater
+//! # halos-qcom-eusb2-repeater
 //!
 //! The eUSB2 repeater inside Qualcomm PMICs such as PMIH010x. It turns the
 //! low-voltage eUSB2 signals of the SoC into USB 2.0 levels.

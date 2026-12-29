@@ -1,6 +1,6 @@
 [package]
-name = "pure-hl7603-model"
-description = "Device model for pure-hl7603"
+name = "halos-hl7603-model"
+description = "Device model for halos-hl7603"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "hl7603_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-hl7603"
+model-of = "halos-hl7603"
 
 [dependencies]
 hw.workspace = true

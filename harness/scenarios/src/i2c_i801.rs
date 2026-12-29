@@ -1,4 +1,4 @@
-//! SMBus through `pure-i2c-i801` against q35's built-in ICH9 SMBus
+//! SMBus through `halos-i2c-i801` against q35's built-in ICH9 SMBus
 //! controller (00:1f.3, `hw/i2c/smbus_ich9.c` over `pm_smbus.c`) and the
 //! eight SPD EEPROMs QEMU puts at `0x50..=0x57` (`smbus_eeprom_init`),
 //! polled.
@@ -12,11 +12,12 @@
 //! through the 32-byte buffer), and `restore`.
 
 use core::fmt;
+use halos::pure::drivers::i2c_i801;
 
-use hw::{PciConfig, PortWindow, hal::block_on};
-use hw::{PciId, PciKey};
-use i2c::{Addr, Client, ReadWrite};
-use i2c_i801::{Config, Controller, SmbusBar};
+use halos::pure::drivers::hw::{PciConfig, PortWindow, hal::block_on};
+use halos::pure::drivers::hw::{PciId, PciKey};
+use halos::pure::drivers::i2c::{Addr, Client, ReadWrite};
+use halos::pure::drivers::i2c_i801::{Config, Controller, SmbusBar};
 
 use crate::bus::FunctionConfig;
 use crate::ctx::{Ctx, VENDOR_INTEL};

@@ -1,6 +1,6 @@
 [package]
-name = "pure-ucsi-model"
-description = "Device model for pure-ucsi"
+name = "halos-ucsi-model"
+description = "Device model for halos-ucsi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ucsi_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ucsi"
+model-of = "halos-ucsi"
 
 [dependencies]
 hw.workspace = true

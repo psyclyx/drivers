@@ -1,6 +1,6 @@
 [package]
-name = "pure-sysmmu-v9-model"
-description = "Device model for pure-sysmmu-v9"
+name = "halos-sysmmu-v9-model"
+description = "Device model for halos-sysmmu-v9"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "sysmmu_v9_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-sysmmu-v9"
+model-of = "halos-sysmmu-v9"
 
 [dependencies]
 hw.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-sof"
+name = "halos-sof"
 description = "Pure, verified, no_std Sound Open Firmware host side for Intel cAVS/ACE audio DSPs: core power and boot, the HDA code-loader stream, firmware image parsing and the IPC3/IPC4 message channel of Linux sound/soc/sof without the kernel"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! # pure-qcom-rpm-regulator
+//! # halos-qcom-rpm-regulator
 //!
 //! Qualcomm SMD RPM regulator and railway votes.
 //!

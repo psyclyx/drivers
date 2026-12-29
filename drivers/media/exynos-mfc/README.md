@@ -1,4 +1,4 @@
-# pure-exynos-mfc
+# halos-exynos-mfc
 
 Samsung Multi-Format Codec 16.6. A no-std host with direct commands for
 ordinary and protected sessions, normal-world NAL queues and optional
@@ -123,8 +123,8 @@ A timeout, bad reply or fatal firmware status requires quiescence.
 sequence data. If reset fails or registers disappear, isolate the bus
 externally before unmapping any memory.
 
-MFC shares block geometry with [`pure-sbwc`](../../../spec/sbwc) and
-split 8+2 geometry with [`pure-s10b`](../../../spec/s10b).
+MFC shares block geometry with [`halos-sbwc`](../../../spec/sbwc) and
+split 8+2 geometry with [`halos-s10b`](../../../spec/s10b).
 Its lossless ten-bit stream uses 192 bytes per 32 by 4 block. A
 consumer of 160-byte blocks needs a separate surface. Firmware
 minimums can enlarge either plane, so compare the actual offsets
@@ -175,7 +175,7 @@ distortion correction vOTF ports. Supply endpoint identity, channel
 resources and matching live producers or transport muxes externally.
 An instance using a route owns it exclusively. The C2SERV register
 layout and reader programming are shared with
-[`pure-pablo-votf`](../pablo-votf). MFC controls its own linear
+[`halos-pablo-votf`](../pablo-votf). MFC controls its own linear
 reader bank. A separate owner can bind the producer using
 `Service::output`. Codec teardown gates the ring clock while preserving
 ring enable, following `mfc_core_clear_votf`.

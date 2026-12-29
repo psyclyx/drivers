@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-pci`
+//! The whole stack with no operating system underneath: `halos-pci`
 //! enumerating, sizing and assigning a PCIe hierarchy modelled by
-//! `pure-pci-model` behind an ECAM window, then hot-adding a card, built
+//! `halos-pci-model` behind an ECAM window, then hot-adding a card, built
 //! for `wasm32-wasip1` and run under wasmtime (or natively).
 //!
-//!     cargo build -p pure-pci-model --example pci_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-pci-model --example pci_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/pci_wasm_demo.wasm
 
 use hw::PciId;

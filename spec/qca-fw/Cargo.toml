@@ -1,5 +1,5 @@
 [package]
-name = "pure-qca-fw"
+name = "halos-qca-fw"
 description = "Qualcomm WLAN firmware board container and HTC and WMI-TLV framing"
 version.workspace = true
 edition.workspace = true

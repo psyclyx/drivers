@@ -1,5 +1,5 @@
 [package]
-name = "pure-hci-uart"
+name = "halos-hci-uart"
 description = "Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990 bring-up"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 //! The host-controller boundary: what the USB core needs from an HCD
 //! (Linux `struct hc_driver` plus the URB primitives), as a trait the
-//! controller driver implements. `xhci::hcd::XhciHost` (in `pure-xhci`,
+//! controller driver implements. `xhci::hcd::XhciHost` (in `halos-xhci`,
 //! feature `usb`) implements it over an xHCI controller; a UHCI/EHCI/OHCI
 //! port would implement it the same way.
 //!

@@ -1,5 +1,5 @@
 [package]
-name = "pure-nt36672c"
+name = "halos-nt36672c"
 description = "Novatek NT36672C SPI touchscreen with SRAM firmware loading"
 version.workspace = true
 edition.workspace = true

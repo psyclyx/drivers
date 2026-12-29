@@ -1,4 +1,4 @@
-//! # pure-q6apm
+//! # halos-q6apm
 //!
 //! Qualcomm AudioReach clients over GPR. Linux counterparts are mainline
 //! `sound/soc/qcom/qdsp6/{q6apm,audioreach,q6prm,q6apm-dai}.c` and the

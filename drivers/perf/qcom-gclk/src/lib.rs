@@ -1,4 +1,4 @@
-//! # pure-qcom-gclk
+//! # halos-qcom-gclk
 //!
 //! The cycle counter of a CPU cluster of the SM8850 (`qcom,gclk`). The
 //! scheduler takes the speed at which a task ran from it. linux: vendor

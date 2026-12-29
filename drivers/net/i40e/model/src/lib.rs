@@ -1,4 +1,4 @@
-//! # pure-i40e-model
+//! # halos-i40e-model
 //!
 //! A software Intel XL710 (or X722) PF implementing [`sim::Device`], with
 //! a minimal firmware behind the Admin Queue. Written from the register

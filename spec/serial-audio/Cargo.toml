@@ -1,5 +1,5 @@
 [package]
-name = "pure-serial-audio"
+name = "halos-serial-audio"
 description = "I²S and TDM frame geometry, clock and slot validation and signed sample packing"
 version.workspace = true
 edition.workspace = true

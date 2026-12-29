@@ -1,8 +1,8 @@
-//! # pure-igc-model
+//! # halos-igc-model
 //!
 //! A software Intel I225/I226 implementing [`sim::Device`], written
 //! from the I225 datasheet's register descriptions and what Linux's igc
-//! expects of the silicon, for exercising `pure-igc`. QEMU has no igc
+//! expects of the silicon, for exercising `halos-igc`. QEMU has no igc
 //! device, so this model is the only thing the driver runs against.
 //!
 //! * a register file with the side effects that matter: `CTRL.RST` (MAC

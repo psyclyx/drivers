@@ -1,4 +1,4 @@
-//! # pure-qcom-ssr
+//! # halos-qcom-ssr
 //!
 //! Qualcomm remote processor restart sequencing, SSCTL v2 system monitor,
 //! legacy RPMsg monitor and GLINK edge cleanup. Linux references are

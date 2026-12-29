@@ -1,4 +1,4 @@
-//! # pure-qcom-rpmh-regulator
+//! # halos-qcom-rpmh-regulator
 //!
 //! Qualcomm RPMh rails: shared rails with voltage corners (ARC), PMIC
 //! regulators with a voltage and a mode (VRM), load switches (XOB) and

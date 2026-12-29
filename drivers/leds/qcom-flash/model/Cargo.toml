@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-flash-model"
-description = "Device model for pure-qcom-flash"
+name = "halos-qcom-flash-model"
+description = "Device model for halos-qcom-flash"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_flash_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-flash"
+model-of = "halos-qcom-flash"
 
 [dependencies]
 hw.workspace = true

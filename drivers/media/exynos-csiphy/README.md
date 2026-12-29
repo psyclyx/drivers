@@ -1,4 +1,4 @@
-# pure-exynos-csiphy
+# halos-exynos-csiphy
 
 Samsung camera receiver isolation, reset, D-PHY and C-PHY analog setup.
 

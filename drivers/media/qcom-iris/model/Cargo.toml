@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-iris-model"
-description = "Device model for pure-qcom-iris"
+name = "halos-qcom-iris-model"
+description = "Device model for halos-qcom-iris"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_iris_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-iris"
+model-of = "halos-qcom-iris"
 
 [dependencies]
 hw.workspace = true

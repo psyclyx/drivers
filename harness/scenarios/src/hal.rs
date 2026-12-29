@@ -1,4 +1,4 @@
-//! The [`Hal`](hw::Hal)s the drivers run against: `hal-baremetal`'s
+//! The [`Hal`](halos::pure::drivers::hw::Hal)s the drivers run against: `hal-baremetal`'s
 //! [`BusyWaitHal`] (every scenario) and [`PollingHal`] (concurrent
 //! bring-up) over the machine's nanosecond clock, with driver diagnostics
 //! routed to the console and driver events to [`crate::metrics`].
@@ -7,9 +7,9 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{BusyWaitHal, PollingHal};
-use hw::event::Event;
-use hw::hal::{Barrier, Clock, Diag, Sleep};
-use hw::{Fence, Instant, Level};
+use halos::pure::drivers::hw::event::Event;
+use halos::pure::drivers::hw::hal::{Barrier, Clock, Diag, Sleep};
+use halos::pure::drivers::hw::{Fence, Instant, Level};
 
 use crate::clock;
 use crate::println;
@@ -27,7 +27,7 @@ pub struct Logged<H>(H);
 pub type QemuHal = Logged<BusyWaitHal<fn() -> u64>>;
 
 /// Polling Hal on the machine clock: `sleep` returns a
-/// [`Deadline`](hw::time::Deadline) that is `Pending` until it passes, so a
+/// [`Deadline`](halos::pure::drivers::hw::time::Deadline) that is `Pending` until it passes, so a
 /// sleeping driver yields to the loop polling it.
 pub type PollingQemuHal = Logged<PollingHal<fn() -> u64>>;
 

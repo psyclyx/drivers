@@ -1,9 +1,9 @@
-//! The whole stack with no operating system underneath: `pure-mali-csf`
+//! The whole stack with no operating system underneath: `halos-mali-csf`
 //! bringing up the GPU model, whose firmware then runs a kernel job, built
 //! for `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
-//!     cargo build -p pure-mali-csf-model --example mali_csf_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mali-csf-model --example mali_csf_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mali_csf_wasm_demo.wasm
 
 use hw::DmaBuffer;

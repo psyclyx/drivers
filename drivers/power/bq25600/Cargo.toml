@@ -1,5 +1,5 @@
 [package]
-name = "pure-bq25600"
+name = "halos-bq25600"
 description = "TI BQ25600, BQ25600D and BQ25601D parallel buck chargers"
 version.workspace = true
 edition.workspace = true

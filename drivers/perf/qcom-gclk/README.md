@@ -1,4 +1,4 @@
-# pure-qcom-gclk
+# halos-qcom-gclk
 
 The cycle counter of each CPU cluster of the SM8850, node `qcom,cycle-cntr`
 (`qcom,gclk`). The scheduler takes the speed at which a task ran from it.

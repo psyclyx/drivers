@@ -1,9 +1,9 @@
-//! # pure-megaraid-sas-model
+//! # halos-megaraid-sas-model
 //!
 //! A software MegaRAID SAS controller with the gen2 (2108/0079) MFI
 //! register set, implementing [`sim::Device`], written from the MFI
 //! definitions in Linux `megaraid_sas.h` (the firmware's side of the
-//! protocol), for exercising `pure-megaraid-sas`:
+//! protocol), for exercising `halos-megaraid-sas`:
 //!
 //! * the firmware status word (state, command count, SGE count, IEEE
 //!   SGL support) and a configurable boot: a list of states, each lasting

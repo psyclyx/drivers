@@ -1,4 +1,4 @@
-# pure-ramoops
+# halos-ramoops
 
 ## Scope and Linux files
 

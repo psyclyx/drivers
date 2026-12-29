@@ -1,5 +1,5 @@
 [package]
-name = "pure-smb1396"
+name = "halos-smb1396"
 description = "Qualcomm SMB1396 paired charge pumps"
 version.workspace = true
 edition.workspace = true

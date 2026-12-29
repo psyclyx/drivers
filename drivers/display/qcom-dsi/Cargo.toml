@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-dsi"
+name = "halos-qcom-dsi"
 description = "Qualcomm 6G DSI v2.4 and v2.10 hosts with v3 and v7.2 D-PHYs"
 version.workspace = true
 edition.workspace = true

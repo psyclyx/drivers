@@ -1,4 +1,4 @@
-# pure-venus
+# halos-venus
 
 Shared Qualcomm picture sizes, plane placement and addressing. VIDC
 codecs, display controllers and rotators can agree on one allocation

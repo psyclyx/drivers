@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-dbgc"
+name = "halos-exynos-dbgc"
 description = "Exynos DBGC firmware channels, watchdog notifications and monitor transport"
 version.workspace = true
 edition.workspace = true

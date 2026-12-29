@@ -1,4 +1,4 @@
-//! # pure-uart8250
+//! # halos-uart8250
 //!
 //! A pure, verified, `no_std` driver for the 8250/16450/16550/16750 family
 //! of UARTs: the hardware knowledge of Linux

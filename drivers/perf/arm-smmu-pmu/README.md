@@ -1,4 +1,4 @@
-# pure-arm-smmu-pmu
+# halos-arm-smmu-pmu
 
 Performance counters of an Arm SMMUv2 and the cache and page walk statistics
 in Qualcomm's version of it. The reference is `drivers/perf/arm_smmu_pmu.c` in the
@@ -19,7 +19,7 @@ translation buffer unit, and each group can be limited to one stream match.
    timer before a 32-bit count can wrap. On a board with interrupts pass
    `irq` and call `service` from the handler.
 4. The switch of the statistics can be written by the secure monitor only.
-   Provide its [pure-scm](../../../subsys/scm/) port and the physical address of the first window.
+   Provide its [halos-scm](../../../subsys/scm/) port and the physical address of the first window.
 5. Call `pause` before the SMMU loses power and `resume` afterwards. If the
    power went away without warning call `lost` first.
 

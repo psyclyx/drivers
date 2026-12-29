@@ -1,5 +1,5 @@
 [package]
-name = "pure-dwc3-exynos"
+name = "halos-dwc3-exynos"
 description = "Exynos9 DWC3 and xHCI glue, role transitions, shared DisplayPort votes and power"
 version.workspace = true
 edition.workspace = true

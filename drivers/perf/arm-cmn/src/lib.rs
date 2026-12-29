@@ -1,4 +1,4 @@
-//! # pure-arm-cmn
+//! # halos-arm-cmn
 //!
 //! Arm CI-700 coherent interconnect performance monitor. Discovers the
 //! mesh through the configuration node and counts cycles, node events,

@@ -1,4 +1,4 @@
-# pure-aoc-command
+# halos-aoc-command
 
 Google AoC service container and command headers. Based on
 [`aoc-interface-zuma.h`](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/tree/25a95e4a29816368c4877c42d7c6865a75236164/aoc/aoc-interface-zuma.h)

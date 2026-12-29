@@ -3,9 +3,9 @@
 //! drivers' register maps and helpers.
 //!
 //! * aarch64 `virt`: the PL011 at `0x0900_0000` (`VIRT_UART`) through
-//!   `pure-pl011` (`pl011::io::put`, `pl011::io::tx_empty`).
-//! * x86 q35: the 8250 at COM1 (`0x3f8`) through `pure-uart8250`'s
-//!   [`Regs`](uart8250::Regs) over a `PortWindow`.
+//!   `halos-pl011` (`pl011::io::put`, `pl011::io::tx_empty`).
+//! * x86 q35: the 8250 at COM1 (`0x3f8`) through `halos-uart8250`'s
+//!   [`Regs`](halos::pure::drivers::uart8250::Regs) over a `PortWindow`.
 //!
 //! The console is a `static` used from the panic and exception handlers, so
 //! it holds no driver state and every method takes `&self`; it does not
@@ -18,9 +18,10 @@ pub use arch::{BASE, UART};
 #[cfg(target_arch = "aarch64")]
 mod arch {
     use hal_baremetal::VolatileMmio;
-    use hw::Mmio;
-    use pl011::regs::{CR, Cr, FBRD, Fr, IBRD, ICR, IMSC, LCRH, LcrH};
-    use pl011::{Irq, io};
+    use halos::pure::drivers::hw::Mmio;
+    use halos::pure::drivers::pl011;
+    use halos::pure::drivers::pl011::regs::{CR, Cr, FBRD, Fr, IBRD, ICR, IMSC, LCRH, LcrH};
+    use halos::pure::drivers::pl011::{Irq, io};
 
     /// Physical address of the PL011 on `-M virt` (QEMU `hw/arm/virt.c`, `VIRT_UART`).
     pub const BASE: usize = 0x0900_0000;
@@ -82,11 +83,11 @@ mod arch {
 #[cfg(target_arch = "x86_64")]
 mod arch {
     use hal_baremetal::X86PortIo;
-    use hw::PortWindow;
-    use uart8250::regs::{
+    use halos::pure::drivers::hw::PortWindow;
+    use halos::pure::drivers::uart8250::regs::{
         Fcr, Lcr, Lsr, Mcr, UART_FCR, UART_IER, UART_LCR, UART_LSR, UART_MCR, UART_TX,
     };
-    use uart8250::{AccessWidth, Regs};
+    use halos::pure::drivers::uart8250::{AccessWidth, Regs};
 
     /// COM1.
     pub const BASE: u16 = 0x3f8;

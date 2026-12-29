@@ -1,9 +1,9 @@
-# pure-gunyah-rm
+# halos-gunyah-rm
 
 Messages of the resource manager of the Gunyah hypervisor, and of the
 mem-buf service. Virtual machines use the first to lend each other memory
 and interrupts and to start and stop, the second to ask for memory. No I/O
-and no state. `pure-gunyah` has the queues and the calls.
+and no state. `halos-gunyah` has the queues and the calls.
 
 A request goes through a `Writer` into a buffer of the caller. A decoder
 checks the length of a message against its counters, and returns `None` on

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-qmi-thermal"
+name = "halos-qcom-qmi-thermal"
 description = "Qualcomm QMI remote temperature sensors and cooling devices"
 version.workspace = true
 edition.workspace = true

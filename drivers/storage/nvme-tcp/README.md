@@ -1,4 +1,4 @@
-# pure-nvme-tcp
+# halos-nvme-tcp
 
 A pure, verified, `no_std` NVMe/TCP host. It is the protocol knowledge of
 Linux `drivers/nvme/host/tcp.c` and `fabrics.c` (and the parts of `core.c`
@@ -51,7 +51,7 @@ stack (test tier M).
   `nvme_keep_alive_work()`, `nvme_keep_alive_work_period()`,
   `nvme_keep_alive_end_io()`, `nvme_set_queue_count()`, `nvme_enable_aen()`.
 * `include/linux/nvme-tcp.h` (every PDU, flag, FES and constant) and the
-  fabrics parts of `include/linux/nvme.h` (in `pure-nvme-spec`).
+  fabrics parts of `include/linux/nvme.h` (in `halos-nvme-spec`).
 
 ## Layout and ownership
 
@@ -63,9 +63,9 @@ src/queue.rs    Queue<S, N>, Payload (+ NoData, WriteFrom, ReadInto), Data, Comp
 src/ctrl.rs     Controller<S, N>, Config, Timeouts, Retries, State, Escalation, escalation()
 src/error.rs    one hw::errors! table
 src/proofs.rs   Kani harnesses (cfg(kani))
-tests/          scenarios against pure-nvme-tcp-model through pure-sim
+tests/          scenarios against halos-nvme-tcp-model through halos-sim
 benches/        criterion: CRC32C, a command round trip over a loopback stream
-model/          pure-nvme-tcp-model: the NVMe/TCP target (a sim::Device)
+model/          halos-nvme-tcp-model: the NVMe/TCP target (a sim::Device)
 ```
 
 ```text
@@ -133,7 +133,7 @@ Decisions recorded here:
 | `ctrl` | T2 | 13 bring-up scenarios (the Linux sequence of Connect and property commands to the value, I/O Connect, digests, shutdown, never-ready timeout, CFS, refused Connect with DNR → `Remove`, ICResp mismatches, authentication, closed connection, small `MAXCMD`, state checks, `Send` futures); 7 fault/recovery scenarios (failed admin command keeps the controller, silent admin queue → timeout → `Reconnect`, keep alive at `KATO / 2`, TBKAS postponement, unanswered keep alive, AEN, connection loss → reconnect with the aborted ids); Kani `io_sqsize_respects_every_limit`, `keep_alive_period_is_inside_kato` |
 | whole stack | T2 | runs under `wasmtime` (`nvme_tcp_wasm_demo`, digests on) |
 
-* Tests: 54 (unit, property and scenario; `cargo nextest run -p pure-nvme-tcp`).
+* Tests: 54 (unit, property and scenario; `cargo nextest run -p halos-nvme-tcp`).
 * Kani: `scripts/kani.sh -p nvme-tcp` → 9 harnesses, 9 verified.
 * Audit (`tests/audit.rs`): `probe::audit::{fences, sync}` over a bring-up,
   a write and a shutdown find nothing, and the trace holds no register

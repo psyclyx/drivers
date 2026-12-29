@@ -1,4 +1,4 @@
-# pure-wcd937x
+# halos-wcd937x
 
 ## Scope and Linux sources
 

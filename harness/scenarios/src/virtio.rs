@@ -1,4 +1,4 @@
-//! virtio through `pure-virtio` against QEMU's
+//! virtio through `halos-virtio` against QEMU's
 //! `virtio-blk-pci` and `virtio-net-pci` (modern transport,
 //! `disable-legacy=on`), polled, no interrupts.
 //!
@@ -15,28 +15,29 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::{hw, virtio};
 
 use crate::mmio::{Mapped, counted};
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::{Bound, wait};
-use hw::{DmaBuffer, PciConfig, Segment, hal::block_on};
-use hw::{PciId, PciKey};
-use virtio::DeviceType;
-use virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
-use virtio::ctrl::{Config, Controller};
-use virtio::error::Wait as VWait;
-use virtio::features::Features;
-use virtio::net::rx::{Reassembler, RxStep};
-use virtio::net::tx::{TxOffload, tx_header};
-use virtio::net::wire::NetHdr;
-use virtio::net::{self, NetDevice, NetFeatures};
-use virtio::pci::Transport;
-use virtio::pci::cap::{self, VirtioCap};
-use virtio::pci::modern::Modern;
-use virtio::ring::layout::{MODERN_ALIGN, PackedLayout, SplitLayout};
-use virtio::ring::packed::PackedQueue;
-use virtio::ring::split::SplitQueue;
-use virtio::ring::{QueueOptions, Virtqueue};
+use halos::pure::drivers::hw::{Bound, wait};
+use halos::pure::drivers::hw::{DmaBuffer, PciConfig, Segment, hal::block_on};
+use halos::pure::drivers::hw::{PciId, PciKey};
+use halos::pure::drivers::virtio::DeviceType;
+use halos::pure::drivers::virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
+use halos::pure::drivers::virtio::ctrl::{Config, Controller};
+use halos::pure::drivers::virtio::error::Wait as VWait;
+use halos::pure::drivers::virtio::features::Features;
+use halos::pure::drivers::virtio::net::rx::{Reassembler, RxStep};
+use halos::pure::drivers::virtio::net::tx::{TxOffload, tx_header};
+use halos::pure::drivers::virtio::net::wire::NetHdr;
+use halos::pure::drivers::virtio::net::{self, NetDevice, NetFeatures};
+use halos::pure::drivers::virtio::pci::Transport;
+use halos::pure::drivers::virtio::pci::cap::{self, VirtioCap};
+use halos::pure::drivers::virtio::pci::modern::Modern;
+use halos::pure::drivers::virtio::ring::layout::{MODERN_ALIGN, PackedLayout, SplitLayout};
+use halos::pure::drivers::virtio::ring::packed::PackedQueue;
+use halos::pure::drivers::virtio::ring::split::SplitQueue;
+use halos::pure::drivers::virtio::ring::{QueueOptions, Virtqueue};
 
 use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request};
 use crate::bus::{Function, FunctionConfig};

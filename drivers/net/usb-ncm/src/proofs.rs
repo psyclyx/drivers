@@ -1,5 +1,5 @@
 //! Kani bounded proofs for the pure functions (run with
-//! `scripts/kani.sh -p pure-usb-ncm`).
+//! `scripts/kani.sh -p halos-usb-ncm`).
 //!
 //! Each harness exhausts every input of its width rather than sampling
 //! like the proptests. Symbolic lengths are bounded with `kani::assume`
@@ -238,7 +238,7 @@ fn parse_mac_total() {
 
 /// One step of `cdc_parse_cdc_header` never reads outside the descriptor's
 /// bytes, for any descriptor of any length the core's walk may yield
-/// (`pure-usb` proves that walk, in `descriptor_headers_in_range`) and
+/// (`halos-usb` proves that walk, in `descriptor_headers_in_range`) and
 /// whatever was found before. The source ends with the descriptor, so a
 /// read past it would be out of bounds.
 #[kani::proof]

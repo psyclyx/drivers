@@ -1,6 +1,6 @@
 [package]
-name = "pure-pci-model"
-description = "Software PCI Express topology (root port, switch, endpoints with MSI/MSI-X/PM/AER/L1SS/DPC/SR-IOV capabilities, BAR sizing, bridge windows, hotplug) implementing pure_pci::ConfigSpace and pure_sim::Device, for testing pure-pci"
+name = "halos-pci-model"
+description = "Software PCI Express topology (root port, switch, endpoints with MSI/MSI-X/PM/AER/L1SS/DPC/SR-IOV capabilities, BAR sizing, bridge windows, hotplug) implementing pci::ConfigSpace and sim::Device, for testing halos-pci"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "pci_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-pci"
+model-of = "halos-pci"
 
 [dependencies]
 hw.workspace = true

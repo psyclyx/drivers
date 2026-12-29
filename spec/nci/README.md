@@ -1,4 +1,4 @@
-# pure-nci
+# halos-nci
 
 Allocation-free NFC Controller Interface packets for NCI 1.x and 2.x.
 Wire layouts follow Linux

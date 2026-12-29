@@ -1,4 +1,4 @@
-# pure-sysmmu-v9
+# halos-sysmmu-v9
 
 ## Scope
 

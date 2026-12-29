@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-uaudio"
+name = "halos-qcom-uaudio"
 description = "Qualcomm USB audio QMI stream service and DSP DMA leases"
 version.workspace = true
 edition.workspace = true

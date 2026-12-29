@@ -1,5 +1,5 @@
 [package]
-name = "pure-adreno-gen8"
+name = "halos-adreno-gen8"
 description = "Qualcomm Adreno 840 (gen8.2.1) GPU: GMU firmware, power votes, command processor and address-space switches"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-perf"
+name = "halos-perf"
 description = "Pinned performance events and shared counter groups"
 version.workspace = true
 edition.workspace = true

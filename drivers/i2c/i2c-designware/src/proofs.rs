@@ -1,7 +1,7 @@
 //! Kani bounded proofs of the pure functions.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-i2c-designware`. Each harness states a
+//! `scripts/kani.sh -p halos-i2c-designware`. Each harness states a
 //! property over every input of the given width. The SCL count formulas
 //! divide a 64-bit product by 10^6, which CBMC bit-blasts slowly; their
 //! harness bounds the clock and period so it finishes, and the proptests

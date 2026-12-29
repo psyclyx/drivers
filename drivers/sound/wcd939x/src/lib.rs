@@ -1,4 +1,4 @@
-//! # pure-wcd939x
+//! # halos-wcd939x
 //!
 //! WCD9395 SoundWire codec. Controls the headphone and earpiece paths,
 //! Class H supplies, four analog converters, eight digital microphones

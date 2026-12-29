@@ -1,10 +1,10 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-nvme`. Each harness states a property over
+//! `scripts/kani.sh -p halos-nvme`. Each harness states a property over
 //! *all* inputs of the given width, so where the proptests sample, these
 //! exhaust. The codec harnesses (SQE, CQE, status, features, admin and NVM
-//! commands, descriptors) moved to `pure-nvme-spec` with the codecs.
+//! commands, descriptors) moved to `halos-nvme-spec` with the codecs.
 
 use hw::BusAddr;
 

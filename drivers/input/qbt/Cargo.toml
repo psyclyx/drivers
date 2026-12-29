@@ -1,5 +1,5 @@
 [package]
-name = "pure-qbt"
+name = "halos-qbt"
 description = "QBT fingerprint sideband GPIO, touch and low-power wake events"
 version.workspace = true
 edition.workspace = true

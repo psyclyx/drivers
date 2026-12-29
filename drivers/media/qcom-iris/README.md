@@ -1,4 +1,4 @@
-# pure-qcom-iris
+# halos-qcom-iris
 
 Qualcomm Iris video codec of the fourth VPU generation, for canoe v2
 (`qcom,canoe-vidc-v2`, OnePlus 15). It decodes H.264, HEVC, VP9 and AV1 and
@@ -20,12 +20,12 @@ encodes H.264 and HEVC. The crate is model-only: it never ran on silicon.
   structure, layers, intra refresh, colour description, key picture requests
   and bitrate changes while streaming.
 
-A crate of its own, not a mode of [`pure-qcom-vidc`](../qcom-vidc/). That
+A crate of its own, not a mode of [`halos-qcom-vidc`](../qcom-vidc/). That
 driver covers AR50 Lite with the first HFI generation. Iris differs in the
 packet form, register map, power sequence, session model and in who computes
 the buffer sizes. Common parts live below the drivers: message layouts of both
 generations in [`vidc-hfi`](../../../spec/vidc-hfi/), frame ownership in
-[`pure-video`](../../../subsys/video/).
+[`halos-video`](../../../subsys/video/).
 
 ## Linux files covered
 

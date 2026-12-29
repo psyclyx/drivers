@@ -1,6 +1,6 @@
 [package]
-name = "pure-dwc3-exynos-model"
-description = "Device model for pure-dwc3-exynos"
+name = "halos-dwc3-exynos-model"
+description = "Device model for halos-dwc3-exynos"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "dwc3_exynos_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-dwc3-exynos"
+model-of = "halos-dwc3-exynos"
 
 [dependencies]
 hw.workspace = true

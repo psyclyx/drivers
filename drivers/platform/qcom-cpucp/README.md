@@ -1,4 +1,4 @@
-# pure-qcom-cpucp
+# halos-qcom-cpucp
 
 The control processors of the SM8850 (Canoe, mainline name Kaanapali) CPU
 subsystem. CPUCP runs the memory latency governor and other algorithms, PDP0
@@ -12,7 +12,7 @@ memory, with doorbells in a mailbox.
   does the same with one register write, from the scheduler.
 - `Vendor` sets parameters of the algorithms in CPUCP.
 - `Vendor::port` is the `scmi::Firmware` port of one algorithm, for a driver
-  whose device the firmware runs, such as `pure-coresight-uetm`.
+  whose device the firmware runs, such as `halos-coresight-uetm`.
 - `log` finds and copies the text logs.
 - `vendor::mpam` divides the CPU caches, the bus and the system cache between
   partitions, and reads their monitors.
@@ -20,7 +20,7 @@ memory, with doorbells in a mailbox.
   statistics of each CPU, cluster and the whole (`cpuss-sleep-stats-v6`).
 
 This is a new crate, as no existing driver has this mailbox or speaks SCMI.
-The formats of the standard are in `pure-scmi`.
+The formats of the standard are in `halos-scmi`.
 
 ## Sources
 

@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-igc`. Each harness states a property over all
+//! `scripts/kani.sh -p halos-igc`. Each harness states a property over all
 //! inputs of the given width (bounded where noted); the proptests sample
 //! the same functions against transcriptions of the Linux code.
 

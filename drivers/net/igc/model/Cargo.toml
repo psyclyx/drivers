@@ -1,6 +1,6 @@
 [package]
-name = "pure-igc-model"
-description = "Software Intel I225/I226 model implementing pure_sim::Device, for testing pure-igc"
+name = "halos-igc-model"
+description = "Software Intel I225/I226 model implementing sim::Device, for testing halos-igc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "igc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-igc"
+model-of = "halos-igc"
 
 [dependencies]
 hw.workspace = true

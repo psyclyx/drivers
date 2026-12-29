@@ -1,5 +1,5 @@
 [package]
-name = "pure-thunderbolt"
+name = "halos-thunderbolt"
 description = "Pure, verified, no_std Thunderbolt/USB4 host: the NHI DMA rings, the control channel and the software connection manager of Linux drivers/thunderbolt without the kernel"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-mcsc"
+name = "halos-exynos-mcsc"
 description = "Samsung 11.0 multichannel YUV image scaler and writeback"
 version.workspace = true
 edition.workspace = true

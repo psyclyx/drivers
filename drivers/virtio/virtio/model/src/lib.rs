@@ -1,7 +1,7 @@
-//! # pure-virtio-model
+//! # halos-virtio-model
 //!
 //! A software virtio device implementing [`sim::Device`], for
-//! exercising `pure-virtio` against something that behaves like QEMU's
+//! exercising `halos-virtio` against something that behaves like QEMU's
 //! `virtio-*-pci` and `virtio-*-device` (virtio-mmio) models:
 //!
 //! * the **modern transport**: common configuration, ISR, device
@@ -35,7 +35,7 @@
 //!   DISCARD, WRITE_ZEROES (and UNSUPP for the rest), read-only mode,
 //!   resize;
 //! * the other device classes, one module each: [`scsi`] (the virtio-scsi
-//!   framing around `pure-scsi-model`'s target as one `scsi-hd` at a
+//!   framing around `halos-scsi-model`'s target as one `scsi-hd` at a
 //!   target/LUN; TMF and AN; event injection), [`console`] (multiport
 //!   control protocol, port input/output, resize, emergency write),
 //!   [`rng`] (a seeded generator), [`input`] (keyboard and tablet
@@ -52,7 +52,7 @@
 //! The model decodes with `virtio::ring::wire`, the device classes'
 //! `wire` modules and `scsi` (pure data code shared with the driver);
 //! its behaviour is written here independently so the two check each
-//! other. The SCSI disk is the shared `pure-scsi-model` target.
+//! other. The SCSI disk is the shared `halos-scsi-model` target.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -153,7 +153,7 @@ pub const MODERN_BAR: u8 = 4;
 /// Common configuration length advertised (covers `queue_reset`).
 pub const COMMON_LEN: u32 = 64;
 /// The serial `GET_ID` returns.
-pub const SERIAL: &[u8; 20] = b"pure-virtio-model\0\0\0";
+pub const SERIAL: &[u8; 20] = b"halos-virtio-model\0\0";
 
 /// Which device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

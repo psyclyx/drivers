@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-gclk-model"
-description = "Device model for pure-qcom-gclk"
+name = "halos-qcom-gclk-model"
+description = "Device model for halos-qcom-gclk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_gclk_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-gclk"
+model-of = "halos-qcom-gclk"
 
 [dependencies]
 hw.workspace = true

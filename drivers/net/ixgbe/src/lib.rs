@@ -1,4 +1,4 @@
-//! # pure-ixgbe
+//! # halos-ixgbe
 //!
 //! A pure, verified, `no_std` driver for Intel's ixgbe 10 GbE family
 //! (82599, X540, X550, and the X550EM_x/X550EM_a SoC MACs): the hardware
@@ -43,7 +43,7 @@
 //!
 //! The caller implements [`Mmio`](hw::Mmio) over BAR0,
 //! [`DmaBuffer`](hw::DmaBuffer) over device-visible memory, and the
-//! clock/sleep/barrier/diagnostics traits of `pure-hw`; each value asks
+//! clock/sleep/barrier/diagnostics traits of `halos-hw`; each value asks
 //! for only what it touches. Every mutable piece of driver state is a
 //! value the caller owns:
 //!

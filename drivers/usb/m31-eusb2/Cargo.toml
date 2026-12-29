@@ -1,5 +1,5 @@
 [package]
-name = "pure-m31-eusb2"
+name = "halos-m31-eusb2"
 description = "M31 eUSB2 PHY behind a Qualcomm wrapper, with its repeater and debugger hand-over"
 version.workspace = true
 edition.workspace = true

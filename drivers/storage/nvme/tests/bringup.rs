@@ -26,7 +26,7 @@ fn full_bring_up_to_io_queues() {
     assert_eq!(ctrl.state(), State::Ready);
     assert_eq!(granted, 4);
     assert_eq!(id.vid, 0x1b36);
-    assert_eq!(&id.mn[..15], b"pure-nvme model");
+    assert_eq!(&id.mn[..16], b"halos-nvme model");
     assert_eq!(id.nn, 1);
     assert!(id.supports(oncs::DSM));
     assert!(id.sgl_supported());

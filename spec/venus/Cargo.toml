@@ -1,5 +1,5 @@
 [package]
-name = "pure-venus"
+name = "halos-venus"
 description = "Qualcomm Venus linear, tiled and UBWC surface memory layouts"
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-# pure-exynos-csis
+# halos-exynos-csis
 
 Samsung CSIS 5.4 and 8.0 camera link and output routing, plus a separate
 four-bank IRQ view for externally programmed receivers.

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-core-hang"
+name = "halos-qcom-core-hang"
 description = "Qualcomm secure per-CPU stall detector"
 version.workspace = true
 edition.workspace = true

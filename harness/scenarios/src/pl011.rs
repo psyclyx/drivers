@@ -1,4 +1,4 @@
-//! The PL011 through `pure-pl011`, on QEMU virt's second UART
+//! The PL011 through `halos-pl011`, on QEMU virt's second UART
 //! (`pl011@9040000`, present when QEMU is given two `-serial` options;
 //! the first one is the console and stays the harness's).
 //!
@@ -8,9 +8,10 @@
 //!   down.
 
 use core::time::Duration;
+use halos::pure::drivers::pl011;
 
-use hw::hal::block_on;
-use pl011::{AmbaId, Config, LineControl, Mctrl, Port};
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::pl011::{AmbaId, Config, LineControl, Mctrl, Port};
 
 use crate::ctx::Ctx;
 use crate::mmio::map;

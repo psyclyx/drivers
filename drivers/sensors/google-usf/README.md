@@ -1,4 +1,4 @@
-# pure-google-usf
+# halos-google-usf
 
 ## Scope and protocol evidence
 

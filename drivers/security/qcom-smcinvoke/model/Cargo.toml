@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-smcinvoke-model"
-description = "Device model for pure-qcom-smcinvoke"
+name = "halos-qcom-smcinvoke-model"
+description = "Device model for halos-qcom-smcinvoke"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_smcinvoke_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-smcinvoke"
+model-of = "halos-qcom-smcinvoke"
 
 [dependencies]
 hw.workspace = true

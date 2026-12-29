@@ -1,4 +1,4 @@
-//! IPMI through `pure-ipmi` against QEMU's `ipmi-bmc-sim` behind
+//! IPMI through `halos-ipmi` against QEMU's `ipmi-bmc-sim` behind
 //! `isa-ipmi-kcs` (ports `0xca2`/`0xca3`) and `isa-ipmi-bt` (ports
 //! `0xe4..=0xe6`), polled.
 //!
@@ -7,10 +7,10 @@
 //! Interface Capabilities first), Get Device ID, then Get BMC Global Enables
 //! as an ordinary command.
 
-use hw::{PortWindow, hal::block_on};
-use ipmi::regs::{ISA_BT_PORT, ISA_KCS_PORT};
-use ipmi::wire::{DeviceId, Request};
-use ipmi::{Config, Interface};
+use halos::pure::drivers::hw::{PortWindow, hal::block_on};
+use halos::pure::drivers::ipmi::regs::{ISA_BT_PORT, ISA_KCS_PORT};
+use halos::pure::drivers::ipmi::wire::{DeviceId, Request};
+use halos::pure::drivers::ipmi::{Config, Interface};
 
 use crate::ctx::Ctx;
 use crate::runner::{Failure, Result};

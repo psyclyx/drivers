@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-gdsc"
+name = "halos-qcom-gdsc"
 description = "Qualcomm global distributed switch controller"
 version.workspace = true
 edition.workspace = true

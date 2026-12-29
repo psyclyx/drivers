@@ -1,4 +1,4 @@
-# pure-dwc3-exynos (`dwc3_exynos`)
+# halos-dwc3-exynos (`dwc3_exynos`)
 
 ## Scope and sources
 

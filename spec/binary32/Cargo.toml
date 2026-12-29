@@ -1,5 +1,5 @@
 [package]
-name = "pure-binary32"
+name = "halos-binary32"
 description = "Integer conversion of IEEE 754 binary32 protocol fields"
 version.workspace = true
 edition.workspace = true

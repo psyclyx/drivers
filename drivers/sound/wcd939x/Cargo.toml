@@ -1,5 +1,5 @@
 [package]
-name = "pure-wcd939x"
+name = "halos-wcd939x"
 description = "Qualcomm WCD9395 SoundWire codec with PCM headphones, headset detection and four microphones"
 version.workspace = true
 edition.workspace = true

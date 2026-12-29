@@ -1,6 +1,6 @@
 [package]
-name = "pure-tof8806-model"
-description = "Device model for pure-tof8806"
+name = "halos-tof8806-model"
+description = "Device model for halos-tof8806"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "tof8806_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-tof8806"
+model-of = "halos-tof8806"
 
 [dependencies]
 hw.workspace = true

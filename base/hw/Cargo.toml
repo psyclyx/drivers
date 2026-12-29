@@ -1,5 +1,5 @@
 [package]
-name = "pure-hw"
+name = "halos-hw"
 description = "Caller-supplied hardware access abstractions for pure, no_std, verifiable device drivers"
 version.workspace = true
 edition.workspace = true

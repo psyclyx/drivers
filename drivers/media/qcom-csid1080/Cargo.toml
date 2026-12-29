@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-csid1080"
+name = "halos-qcom-csid1080"
 description = "Qualcomm CSID 10.8.0 CSI-2 decoder of the full and lite image front ends"
 version.workspace = true
 edition.workspace = true

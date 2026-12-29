@@ -1,4 +1,4 @@
-# pure-qcom-ipcc
+# halos-qcom-ipcc
 
 IPCC protocol family shared by Qualcomm GLINK, QMP and SMP2P clients.
 The caller selects a protocol window and provides client and signal IDs.

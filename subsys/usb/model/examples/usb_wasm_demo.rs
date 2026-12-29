@@ -3,7 +3,7 @@
 //! operating system.
 //!
 //! ```text
-//! cargo build -p pure-usb-model --example usb_wasm_demo --target wasm32-wasip1
+//! cargo build -p halos-usb-model --example usb_wasm_demo --target wasm32-wasip1
 //! wasmtime target/wasm32-wasip1/debug/examples/usb_wasm_demo.wasm
 //! ```
 //!

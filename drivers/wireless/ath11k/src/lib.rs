@@ -1,4 +1,4 @@
-//! # pure-ath11k
+//! # halos-ath11k
 //!
 //! A pure, verified, `no_std` host transport for Qualcomm 802.11ax/be PCIe
 //! chips: Linux `drivers/net/wireless/ath/ath11k` (QCA6390, WCN6855,
@@ -7,7 +7,7 @@
 //! (WCN786x) from Qualcomm's vendor driver. It is the bus
 //! half of those drivers: per-chip parameters, the BAR register window,
 //! the PCIe power-up and reset sequence, the firmware boot over MHI
-//! (`pure-mhi`), the Copy Engine rings over HAL SRNGs, the HTC endpoint
+//! (`halos-mhi`), the Copy Engine rings over HAL SRNGs, the HTC endpoint
 //! layer, WMI command/event framing, and the QRTR/QMI firmware boot
 //! (host capabilities, firmware memory, board data from `board-2.bin`,
 //! the regulatory database and calibration data, the M3 image, the Copy

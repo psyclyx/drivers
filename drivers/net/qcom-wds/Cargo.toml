@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-wds"
+name = "halos-qcom-wds"
 description = "QMI packet data sessions, system availability and service quality"
 version.workspace = true
 edition.workspace = true

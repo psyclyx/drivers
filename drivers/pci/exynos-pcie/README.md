@@ -1,4 +1,4 @@
-# pure-exynos-pcie (`exynos_pcie`)
+# halos-exynos-pcie (`exynos_pcie`)
 
 ## Scope and sources
 

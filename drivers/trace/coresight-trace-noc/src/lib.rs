@@ -1,4 +1,4 @@
-//! # pure-coresight-trace-noc
+//! # halos-coresight-trace-noc
 //!
 //! Trace NoCs, the links that merge trace of several sources on newer
 //! Qualcomm processors.

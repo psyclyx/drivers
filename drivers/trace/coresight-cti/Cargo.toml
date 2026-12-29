@@ -1,5 +1,5 @@
 [package]
-name = "pure-coresight-cti"
+name = "halos-coresight-cti"
 description = "Arm CoreSight cross trigger interface and trace fabric channel routing"
 version.workspace = true
 edition.workspace = true

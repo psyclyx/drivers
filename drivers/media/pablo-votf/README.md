@@ -1,4 +1,4 @@
-# pure-pablo-votf
+# halos-pablo-votf
 
 Samsung virtual on-the-fly camera and media transport. This family
 crate programs C2COM rings, C2SERV connections and byte-counted

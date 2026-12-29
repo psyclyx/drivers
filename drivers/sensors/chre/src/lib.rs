@@ -1,4 +1,4 @@
-//! # pure-chre
+//! # halos-chre
 //!
 //! Android Context Hub Runtime host protocol over an ordered packet service.
 //! AOSP: platform/shared/idl/host_messages.fbs, host/common,

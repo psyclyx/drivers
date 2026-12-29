@@ -1,7 +1,7 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-smmu-v3`. Each harness states a property over
+//! `scripts/kani.sh -p halos-smmu-v3`. Each harness states a property over
 //! every input of the given width (queue geometries are bounded to small
 //! shifts, which the index arithmetic does not depend on).
 

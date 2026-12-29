@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rpmh-stats-model"
-description = "Statistics memory model for pure-qcom-rpmh-stats"
+name = "halos-qcom-rpmh-stats-model"
+description = "Statistics memory model for halos-qcom-rpmh-stats"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rpmh_stats_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rpmh-stats"
+model-of = "halos-qcom-rpmh-stats"
 
 [dependencies]
 hw.workspace = true

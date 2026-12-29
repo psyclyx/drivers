@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-rng-model"
-description = "Device model for pure-qcom-rng"
+name = "halos-qcom-rng-model"
+description = "Device model for halos-qcom-rng"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_rng_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-rng"
+model-of = "halos-qcom-rng"
 
 [dependencies]
 hw.workspace = true

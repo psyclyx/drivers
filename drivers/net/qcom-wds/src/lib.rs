@@ -1,4 +1,4 @@
-//! # pure-qcom-wds
+//! # halos-qcom-wds
 //!
 //! Qualcomm packet service control over connected QMI endpoints.
 //!

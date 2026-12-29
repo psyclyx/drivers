@@ -1,4 +1,4 @@
-//! # pure-pit
+//! # halos-pit
 //!
 //! A pure, verified, `no_std` driver for the Intel 8253/8254 Programmable
 //! Interval Timer: the hardware knowledge of Linux

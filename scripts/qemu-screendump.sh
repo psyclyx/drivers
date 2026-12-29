@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check what pure-bochs drew is what QEMU shows: boot harness/boot-qemu with
+# Check what halos-bochs drew is what QEMU shows: boot harness/boot-qemu with
 # only the bochs scenario (feature bochs-hold keeps the test pattern up for
 # a few seconds), take a QMP `screendump` of the bochs-display while it is
 # held, checksum the PPM the way the guest checksums its frame, and compare
@@ -27,7 +27,7 @@ SOCK="$WORK/qmp.sock"
 LOG="$WORK/serial.log"
 PPM="$WORK/screen.ppm"
 
-(cd "$ROOT" && cargo build -q -p pure-bochs-model --example ppm_checksum)
+(cd "$ROOT" && cargo build -q -p halos-bochs-model --example ppm_checksum)
 
 "$ROOT/scripts/qemu-run.sh" --features bochs,bochs-hold -- -qmp "unix:$SOCK,server=on,wait=off" >"$LOG" 2>&1 &
 QEMU_PID=$!

@@ -1,5 +1,5 @@
 [package]
-name = "pure-i2c-acpm"
+name = "halos-i2c-acpm"
 description = "Google ACPM Speedy PMIC register adapter"
 version.workspace = true
 edition.workspace = true

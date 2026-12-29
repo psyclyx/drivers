@@ -1,6 +1,6 @@
 [package]
-name = "pure-ili7807s-model"
-description = "Device model for pure-ili7807s"
+name = "halos-ili7807s-model"
+description = "Device model for halos-ili7807s"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "ili7807s_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-ili7807s"
+model-of = "halos-ili7807s"
 
 [dependencies]
 sim.workspace = true

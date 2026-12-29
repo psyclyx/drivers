@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-csiphy-model"
-description = "Device model for pure-qcom-csiphy"
+name = "halos-qcom-csiphy-model"
+description = "Device model for halos-qcom-csiphy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_csiphy_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-csiphy"
+model-of = "halos-qcom-csiphy"
 
 [dependencies]
 hw.workspace = true

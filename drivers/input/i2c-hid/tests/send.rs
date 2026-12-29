@@ -3,7 +3,7 @@
 //!
 //! The client has no register block, configuration space or DMA of its
 //! own; its effects are the `Hal` and the adapter. The adapter here is the
-//! one a kernel would use, `pure-i2c-designware`, over
+//! one a kernel would use, `halos-i2c-designware`, over
 //! `hw::testing::PresetMmio` (`ZeroMmio` with `IC_COMP_TYPE` reading
 //! `DW_IC_COMP_TYPE_VALUE`, so it attaches), with `NopHal`: never polled.
 

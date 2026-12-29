@@ -1,4 +1,4 @@
-//! # pure-video
+//! # halos-video
 //!
 //! Shared session types and bounded frame ownership for stateful codecs.
 //!

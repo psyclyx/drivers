@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! # pure-exynos-color
+//! # halos-exynos-color
 //!
 //! Shared Samsung image processing tables for the display preprocessor
 //! and 2D compositor.

@@ -1,4 +1,4 @@
-//! # pure-eth (`eth`)
+//! # halos-eth (`eth`)
 //!
 //! The parts of IEEE 802.3 and the Internet protocols that every NIC
 //! driver, NIC model and NIC test needs and that no one vendor owns: a

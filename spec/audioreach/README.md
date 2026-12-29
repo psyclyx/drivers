@@ -1,9 +1,9 @@
-# pure-audioreach
+# halos-audioreach
 
 AudioReach messages: graph management, memory maps, module parameters,
 shared memory data and LPASS resource votes. The SM8850 replaces the
-AVS services of [`pure-q6`](../q6) with them, so this is a new crate and
-not a row. [`pure-gpr`](../gpr) owns the envelope.
+AVS services of [`halos-q6`](../q6) with them, so this is a new crate and
+not a row. [`halos-gpr`](../gpr) owns the envelope.
 
 `Command::encode` writes one payload and names its destination port, its
 opcode and the reply that completes it. Discard the output on failure.

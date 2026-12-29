@@ -1,4 +1,4 @@
-//! # pure-exynos-usi
+//! # halos-exynos-usi
 //!
 //! Samsung USIv2 on Google's Zuma Pro. The controller behind a USI port
 //! changes with the SYSREG selection. Only use the selected register map.

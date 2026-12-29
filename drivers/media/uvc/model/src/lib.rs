@@ -1,6 +1,6 @@
-//! # pure-uvc-model
+//! # halos-uvc-model
 //!
-//! A USB Video Class camera for `pure-usb-model`'s bus, plugged in
+//! A USB Video Class camera for `halos-usb-model`'s bus, plugged in
 //! through [`usb_model::ClassFunction`]:
 //!
 //! * interface 0, VideoControl: header, a camera terminal (auto-exposure

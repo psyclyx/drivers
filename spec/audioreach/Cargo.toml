@@ -1,5 +1,5 @@
 [package]
-name = "pure-audioreach"
+name = "halos-audioreach"
 description = "Qualcomm AudioReach graph, resource and shared memory messages"
 version.workspace = true
 edition.workspace = true

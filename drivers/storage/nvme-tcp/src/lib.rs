@@ -1,4 +1,4 @@
-//! # pure-nvme-tcp
+//! # halos-nvme-tcp
 //!
 //! A pure, verified, `no_std` NVMe/TCP host: the protocol knowledge of
 //! Linux `drivers/nvme/host/tcp.c` and `fabrics.c` (and the parts of

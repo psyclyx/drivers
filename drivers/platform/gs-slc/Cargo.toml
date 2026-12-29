@@ -1,5 +1,5 @@
 [package]
-name = "pure-gs-slc"
+name = "halos-gs-slc"
 description = "Google Tensor ACPM system cache partition and performance counter service"
 version.workspace = true
 edition.workspace = true

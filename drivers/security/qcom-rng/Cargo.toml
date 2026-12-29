@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-rng"
+name = "halos-qcom-rng"
 description = "Qualcomm MSM hardware RNG with firmware-owned and programmable modes"
 version.workspace = true
 edition.workspace = true

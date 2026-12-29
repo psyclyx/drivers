@@ -1,4 +1,4 @@
-# pure-q6voice
+# halos-q6voice
 
 ## Scope and Linux sources
 

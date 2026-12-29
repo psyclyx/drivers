@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-lpm"
+name = "halos-qcom-lpm"
 description = "Qualcomm low-power modes, RIMPS timers and RPM system sleep"
 version.workspace = true
 edition.workspace = true

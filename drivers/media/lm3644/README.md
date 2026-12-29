@@ -1,4 +1,4 @@
-# pure-lm3644
+# halos-lm3644
 
 I²C flash and torch driver for the TI LM3644 and LM3644TT. The caller
 supplies separate current limits for each LED, aggregate limits and a

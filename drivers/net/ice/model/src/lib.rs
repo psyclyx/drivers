@@ -1,4 +1,4 @@
-//! # pure-ice-model
+//! # halos-ice-model
 //!
 //! A software Intel E800 PF implementing [`sim::Device`], with a minimal
 //! firmware behind its admin queue. Written from the register and command

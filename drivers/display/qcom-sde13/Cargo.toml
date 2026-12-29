@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-sde13"
+name = "halos-qcom-sde13"
 description = "Qualcomm Snapdragon Display Engine 13.0"
 version.workspace = true
 edition.workspace = true

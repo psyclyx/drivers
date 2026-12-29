@@ -8,7 +8,7 @@
 //!
 //! What is MPI 2's rather than MegaRAID's (the descriptor words, the
 //! reply descriptor rules, `MPI2_IOC_INIT_REQUEST`, IEEE elements, the
-//! SCSI IO header offsets) is `pure-mpi2`.
+//! SCSI IO header offsets) is `halos-mpi2`.
 //!
 //! Every builder writes little-endian bytes into a caller slice; every
 //! decoder reads through [`ByteSource`].

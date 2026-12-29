@@ -1,5 +1,5 @@
 [package]
-name = "pure-ucsi"
+name = "halos-ucsi"
 description = "USB Type-C Connector System Software Interface policy manager"
 version.workspace = true
 edition.workspace = true

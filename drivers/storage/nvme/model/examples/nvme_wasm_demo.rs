@@ -1,8 +1,8 @@
-//! The whole stack with no operating system underneath: `pure-nvme` driving
-//! the controller model through `pure-sim`, built for `wasm32-wasip1` and
+//! The whole stack with no operating system underneath: `halos-nvme` driving
+//! the controller model through `halos-sim`, built for `wasm32-wasip1` and
 //! run under wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-nvme-model --example nvme_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-nvme-model --example nvme_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/nvme_wasm_demo.wasm
 
 use hw::PciKey;

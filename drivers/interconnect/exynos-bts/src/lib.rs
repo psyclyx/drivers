@@ -1,4 +1,4 @@
-//! # pure-exynos-bts
+//! # halos-exynos-bts
 //!
 //! Google Tensor and Exynos Bus Traffic Shaper.
 //!

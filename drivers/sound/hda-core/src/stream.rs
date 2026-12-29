@@ -2,10 +2,10 @@
 //! over a window onto one descriptor block ([`sd`]
 //! offsets; `hw::Window::new(bar, sd_base(index))`).
 //!
-//! The sequences around them are not shared: `pure-hda`'s stream reset
+//! The sequences around them are not shared: `halos-hda`'s stream reset
 //! (`snd_hdac_stream_reset()`: byte-wide `SD_CTL` updates on most
 //! controllers, timeouts logged and ignored, the position buffer entry
-//! zeroed) and `pure-sof`'s (`hda_dsp_stream_reset()`: dword updates, a
+//! zeroed) and `halos-sof`'s (`hda_dsp_stream_reset()`: dword updates, a
 //! timeout fails the boot, a settle delay between the two waits) differ
 //! in access width, order and error policy, as their Linux originals do.
 //! What is the same register traffic in both is here.

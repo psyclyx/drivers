@@ -1,6 +1,6 @@
 [package]
-name = "pure-exynos-bts-model"
-description = "Device model for pure-exynos-bts"
+name = "halos-exynos-bts-model"
+description = "Device model for halos-exynos-bts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "exynos_bts_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-exynos-bts"
+model-of = "halos-exynos-bts"
 
 [dependencies]
 hw.workspace = true

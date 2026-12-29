@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-cc"
+name = "halos-qcom-cc"
 description = "Qualcomm Holi and canoe clock and reset controllers"
 version.workspace = true
 edition.workspace = true

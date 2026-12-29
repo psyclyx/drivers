@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-hdcp"
+name = "halos-exynos-hdcp"
 description = "Samsung DisplayPort authentication client for the Trusty HDCP service"
 version.workspace = true
 edition.workspace = true

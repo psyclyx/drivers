@@ -1,4 +1,4 @@
-//! # pure-qcom-lpm
+//! # halos-qcom-lpm
 //!
 //! Qualcomm LPM levels, RIMPS cluster timers and RPM-assisted idle.
 //!

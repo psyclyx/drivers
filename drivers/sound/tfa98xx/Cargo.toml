@@ -1,5 +1,5 @@
 [package]
-name = "pure-tfa98xx"
+name = "halos-tfa98xx"
 description = "NXP/Goodix TFA986x, TFA9873 and TFA9874 smart amplifiers with container tuning"
 version.workspace = true
 edition.workspace = true

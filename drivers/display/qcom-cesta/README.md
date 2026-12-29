@@ -1,4 +1,4 @@
-# pure-qcom-cesta
+# halos-qcom-cesta
 
 Display side of CESTA on SM8850, the block that votes for the display
 clock and the memory bandwidth in hardware. Each display path is a client
@@ -7,12 +7,12 @@ places their votes at the resource manager and sets up their state
 machines.
 
 This is a separate crate. The node has its own windows, and all display
-paths share it. `pure-qcom-crm` drives the resource manager behind it and
-`pure-qcom-sde13` the display engine in front of it.
+paths share it. `halos-qcom-crm` drives the resource manager behind it and
+`halos-qcom-sde13` the display engine in front of it.
 
 ## Is it needed?
 
-Yes. See the README of `pure-qcom-sde13` for the evidence: the display
+Yes. See the README of `halos-qcom-sde13` for the evidence: the display
 clock of this phone has no other setting than a vote at the resource
 manager, and Linux never shows a frame without this block.
 
@@ -49,7 +49,7 @@ Power the display (`core_gdsc`, `core_int2_gdsc`) and enable its branch
 clock, start the resource manager, call `start`, then `hold` with a rate
 for register access. Linux uses 650 MHz for the first setup and 19.2 MHz
 later. Before the very first use Linux also votes for the highest
-bandwidth as a software client; `Arbitrated` of `pure-qcom-icc-rpmh` with
+bandwidth as a software client; `Arbitrated` of `halos-qcom-icc-rpmh` with
 `Arbiter::DisplaySoftware` does this.
 
 Per frame: `begin`, pass the flush to `hand_over` of the display path, for
@@ -69,7 +69,7 @@ Model-only. No hardware has run this code.
 | Tier | Coverage |
 | --- | --- |
 | [T1](tests/votes.rs) | property: votes cover the frame before and the current one, four clients |
-| [T2](tests/) | 12 tests: words and setup of all kinds of clients, order of rising and falling votes, limits, a failure at every vote, a missing grant, power down and up, the registers of `pure-qcom-crm`, audit and removal at every access, `Send` |
+| [T2](tests/) | 12 tests: words and setup of all kinds of clients, order of rising and falling votes, limits, a failure at every vote, a missing grant, power down and up, the registers of `halos-qcom-crm`, audit and removal at every access, `Send` |
 | [T3](src/proofs.rs) | 4 Kani harnesses: rounding, overlap of two frames, limits of two clients, setup word |
 
 The futures of `hold`, `begin`, `settle`, `complete`, `end` and `stop` use
@@ -82,7 +82,7 @@ itself has 912 bytes with zero-sized windows.
   links, sessions of a trusted display, and the wait for an expected
   present time.
 * Versions before 4.3.0, which take a vote for the always-on supply.
-* The MMRM budget check. `pure-qcom-mmrm` has the table.
+* The MMRM budget check. `halos-qcom-mmrm` has the table.
 * The demand of a frame. Linux takes it from user space, which derives it
   from the layers, and votes for the maximum without it. `Demand::Most`
   does the same.

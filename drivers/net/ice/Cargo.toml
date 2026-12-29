@@ -1,5 +1,5 @@
 [package]
-name = "pure-ice"
+name = "halos-ice"
 description = "Pure, verified, no_std Intel E800-series (E810/E822/E823/E830) Ethernet driver: control queues, DDP package download, Tx scheduler, VSI and LAN queues from Linux drivers/net/ethernet/intel/ice without the kernel"
 version.workspace = true
 edition.workspace = true

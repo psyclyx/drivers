@@ -1,11 +1,11 @@
-//! The whole stack with no operating system underneath: `pure-ath11k`
-//! booting the QCA6390 model in `pure-sim` (PCIe reset, MHI firmware
+//! The whole stack with no operating system underneath: `halos-ath11k`
+//! booting the QCA6390 model in `halos-sim` (PCIe reset, MHI firmware
 //! download to mission mode, the QMI firmware boot: host caps, firmware
 //! memory, board data, M3, `FW_READY`, the CE layout; the Copy Engines, HTC
 //! and WMI) and sending one WMI command the model echoes, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
-//!     cargo build -p pure-ath11k-model --example ath11k_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-ath11k-model --example ath11k_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ath11k_wasm_demo.wasm
 
 #![allow(clippy::many_single_char_names, clippy::large_types_passed_by_value)]

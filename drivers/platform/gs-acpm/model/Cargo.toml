@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-acpm-model"
-description = "Device model for pure-gs-acpm"
+name = "halos-gs-acpm-model"
+description = "Device model for halos-gs-acpm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_acpm_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-acpm"
+model-of = "halos-gs-acpm"
 
 [dependencies]
 hw.workspace = true

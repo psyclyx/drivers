@@ -1,6 +1,6 @@
 [package]
-name = "pure-max77779-model"
-description = "Device model for pure-max77779"
+name = "halos-max77779-model"
+description = "Device model for halos-max77779"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "max77779_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-max77779"
+model-of = "halos-max77779"
 
 [dependencies]
 hw.workspace = true

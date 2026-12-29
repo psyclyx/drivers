@@ -1,11 +1,11 @@
-# pure-ufs-model
+# halos-ufs-model
 
-[`pure-ufs`](../README.md) exercises the same DMA, link, query and error
+[`halos-ufs`](../README.md) exercises the same DMA, link, query and error
 paths on three `sim::Device` implementations.
 
 | Model | Windows in its simulated aperture | Additional behavior |
 |---|---|---|
-| `UfsModel` | Standard UFSHCI at zero | UIC/DME, legacy and MCQ request processing, task management, independent LUs backed by `pure-scsi-model` |
+| `UfsModel` | Standard UFSHCI at zero | UIC/DME, legacy and MCQ request processing, task management, independent LUs backed by `halos-scsi-model` |
 | `qcom::QcomModel` | UFSHCI at zero, `qcom::PHY`, optional `qcom::ICE` | External resource ordering, reset and QMP calibration, QUniPro timers, delayed PCS and TX readiness, auto-Hibern8 wake and error, ICE self-test and slot metadata |
 | `exynos::ExynosModel` | UFSHCI at zero, `exynos::HCI`, `exynos::UNIPRO`, `exynos::PMA`, `exynos::HSI2` | External PHY isolation, coherence, reset, PCS selector banks, per-lane calibration, explicit Hibern8, nexus validation, both PRDT units and KDN IV decoding |
 
@@ -50,7 +50,7 @@ signalling, key services or encryption. The RAM disk stores plaintext.
 Run from the workspace root.
 
 ```sh
-nix-shell -A shell --run 'cargo build -p pure-ufs-model --target wasm32-wasip1 --examples'
+nix-shell -A shell --run 'cargo build -p halos-ufs-model --target wasm32-wasip1 --examples'
 nix-shell -A shell --run 'wasmtime target/wasm32-wasip1/debug/examples/ufs_wasm_demo.wasm'
 nix-shell -A shell --run 'wasmtime target/wasm32-wasip1/debug/examples/ufs_platform_wasm_demo.wasm'
 ```

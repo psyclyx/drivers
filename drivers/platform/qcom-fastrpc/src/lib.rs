@@ -1,4 +1,4 @@
-//! # pure-qcom-fastrpc
+//! # halos-qcom-fastrpc
 //!
 //! Qualcomm FastRPC over one bound GLINK/RPMsg endpoint. Supports multiple
 //! host sessions, disjoint context banks, asynchronous calls, dynamic

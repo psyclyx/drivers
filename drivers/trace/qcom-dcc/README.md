@@ -1,4 +1,4 @@
-# pure-qcom-dcc
+# halos-qcom-dcc
 
 Qualcomm DCC v2 peripheral counter sampling. There are two layouts.
 Compact silicon has eight slots. Extended silicon reports its list

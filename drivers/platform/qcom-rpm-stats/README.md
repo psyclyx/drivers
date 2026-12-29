@@ -1,4 +1,4 @@
-# pure-qcom-rpm-stats
+# halos-qcom-rpm-stats
 
 Read-only RPM observations, following [soc_sleep_stats.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/soc_sleep_stats.c),
 [rpm_master_stat.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/soc/qcom/rpm_master_stat.c) and

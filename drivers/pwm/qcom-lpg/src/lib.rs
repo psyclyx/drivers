@@ -1,4 +1,4 @@
-//! # pure-qcom-lpg
+//! # halos-qcom-lpg
 //!
 //! Qualcomm PMIC light pulse generator with a shared pattern table, either
 //! 47 entries of hardware or 122 bytes run by the PMIC firmware.

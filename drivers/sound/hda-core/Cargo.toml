@@ -1,6 +1,6 @@
 [package]
-name = "pure-hda-core"
-description = "Pure, verified, no_std register-level logic shared by the Intel HD Audio hosts (pure-hda, pure-sof): the controller and stream descriptor register layouts, the capability list walk and the shared stream descriptor steps (Linux include/sound/hda_register.h, sound/hda/core/ext)"
+name = "halos-hda-core"
+description = "Pure, verified, no_std register-level logic shared by the Intel HD Audio hosts (halos-hda, halos-sof): the controller and stream descriptor register layouts, the capability list walk and the shared stream descriptor steps (Linux include/sound/hda_register.h, sound/hda/core/ext)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

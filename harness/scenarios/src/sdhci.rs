@@ -1,4 +1,4 @@
-//! SD through `pure-sdhci` against QEMU's `-device sdhci-pci` with an
+//! SD through `halos-sdhci` against QEMU's `-device sdhci-pci` with an
 //! `sd-card` behind it, polled, no interrupts.
 //!
 //! The crate's "wiring it into a kernel" sequence: configuration from PCI
@@ -9,13 +9,14 @@
 //! read, and power off.
 
 use core::fmt;
+use halos::pure::drivers::sdhci;
 
 use hal_baremetal::CoherentDma;
-use hw::PciId;
-use hw::pci::PciKey;
-use hw::{DmaBuffer, hal::block_on};
-use sdhci::card;
-use sdhci::{Config, Controller, Segment};
+use halos::pure::drivers::hw::PciId;
+use halos::pure::drivers::hw::pci::PciKey;
+use halos::pure::drivers::hw::{DmaBuffer, hal::block_on};
+use halos::pure::drivers::sdhci::card;
+use halos::pure::drivers::sdhci::{Config, Controller, Segment};
 
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;

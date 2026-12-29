@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-gdsc-model"
-description = "Device model for pure-qcom-gdsc"
+name = "halos-qcom-gdsc-model"
+description = "Device model for halos-qcom-gdsc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_gdsc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-gdsc"
+model-of = "halos-qcom-gdsc"
 
 [dependencies]
 hw.workspace = true

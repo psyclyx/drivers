@@ -1,7 +1,7 @@
 //! On-the-wire data: the chapter 9 SETUP packet and standard descriptors,
 //! the BOS descriptor set, string descriptors, the hub class (chapter 11)
 //! descriptors, status words and requests, HID over USB (feature `hid`:
-//! the class requests' setup packets; the codecs are `pure-hid`'s), and
+//! the class requests' setup packets; the codecs are `halos-hid`'s), and
 //! the mass-storage Bulk-Only wrappers.
 //!
 //! Everything here is a pure encode/decode over bytes, usable without the

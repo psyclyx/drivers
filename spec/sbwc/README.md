@@ -1,4 +1,4 @@
-# pure-sbwc
+# halos-sbwc
 
 Checked Samsung SBWC and SBWCL allocation geometry for camera, display,
 blit and codec engines. The library works on value types and device

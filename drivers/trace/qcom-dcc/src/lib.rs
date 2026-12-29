@@ -1,4 +1,4 @@
-//! # pure-qcom-dcc
+//! # halos-qcom-dcc
 //!
 //! Qualcomm Data Capture and Compare v2 peripheral snapshots into local SRAM.
 //!

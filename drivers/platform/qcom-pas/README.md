@@ -1,4 +1,4 @@
-# pure-qcom-pas
+# halos-qcom-pas
 
 Qualcomm Peripheral Authentication Service for secure peripheral firmware
 and remote processors. Linux references include

@@ -1,4 +1,4 @@
-# pure-qcom-mmrm
+# halos-qcom-mmrm
 
 ## Scope
 
@@ -25,7 +25,7 @@ ledger only says what may run.
 ## Integrating
 
 `register` each clock with the rates its controller offers and the corner
-each rate needs. For `pure-qcom-cc` these are the root's table and
+each rate needs. For `halos-qcom-cc` these are the root's table and
 `Limits::select`, see [common](tests/common/mod.rs). Then for each change:
 
 - To raise a clock, call `propose`. If the answer names a clock in

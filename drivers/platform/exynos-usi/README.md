@@ -1,4 +1,4 @@
-# pure-exynos-usi
+# halos-exynos-usi
 
 ## Scope and Linux files
 
@@ -84,7 +84,7 @@ the byte and its error bits are needed.
 | Component | Evidence |
 | --- | --- |
 | UART divisor, automatic transfer and I²C timing | T1 properties and T3 clock timing, UART and field proofs |
-| Port owner and data | T2 `pure-exynos-usi-model`, UART, multi-packet SPI, I²C combined messages, trailing bytes, NACK, overflow and timeout recovery |
+| Port owner and data | T2 `halos-exynos-usi-model`, UART, multi-packet SPI, I²C combined messages, trailing bytes, NACK, overflow and timeout recovery |
 | Audits | Fence and sync audits plus removal at each of 174 SPI, 116 I²C and 18 UART accesses |
 | Serial port | Three tests include live settings, per-byte errors and removal at all 33 accesses |
 | Clockless CS | Two tests cover hold, exclusive use, release, stop and removal at all 21 accesses |

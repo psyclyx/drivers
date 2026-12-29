@@ -1,6 +1,6 @@
 [package]
-name = "pure-oplus-sensors-model"
-description = "Device model for pure-oplus-sensors"
+name = "halos-oplus-sensors-model"
+description = "Device model for halos-oplus-sensors"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "oplus_sensors_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-oplus-sensors"
+model-of = "halos-oplus-sensors"
 
 [dependencies]
 hw.workspace = true

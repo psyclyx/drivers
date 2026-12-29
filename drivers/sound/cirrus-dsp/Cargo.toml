@@ -1,5 +1,5 @@
 [package]
-name = "pure-cirrus-dsp"
+name = "halos-cirrus-dsp"
 description = "Cirrus HALO DSP register protocol, firmware and coefficient loader"
 version.workspace = true
 edition.workspace = true

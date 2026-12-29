@@ -1,4 +1,4 @@
-# pure-nt36672c
+# halos-nt36672c
 
 Novatek NT36672C no-flash SPI touchscreen. A matching trim ID selects
 the NT36675 XDATA map. The read path drops both the address and dummy

@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-apr"
+name = "halos-qcom-apr"
 description = "Shared Qualcomm Asynchronous Packet Router service ports"
 version.workspace = true
 edition.workspace = true

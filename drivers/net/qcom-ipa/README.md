@@ -1,11 +1,11 @@
-# pure-qcom-ipa
+# halos-qcom-ipa
 
 Qualcomm IP Accelerator 4.11 and 5.5 application-processor controller, packet
 queues, firmware interface, embedded modem handshake and restart.
-[`pure-qcom-gsi`](../qcom-gsi/) owns the GSI 2.11 or 5.x execution environment
-and each DMA ring. [`pure-ipa`](../../../spec/ipa/) defines packet
+[`halos-qcom-gsi`](../qcom-gsi/) owns the GSI 2.11 or 5.x execution environment
+and each DMA ring. [`halos-ipa`](../../../spec/ipa/) defines packet
 status, classification rules, immediate commands, NAT and counters.
-[`pure-qmi`](../../../spec/qmi/) supplies the IPA v01 service codecs.
+[`halos-qmi`](../../../spec/qmi/) supplies the IPA v01 service codecs.
 
 Hardware and sequencing references include the Linux
 [register map](https://github.com/torvalds/linux/blob/97d73c8251226cf27cc6656b4c542869bb8c69fa/drivers/net/ipa/reg/ipa_reg-v4.11.c),
@@ -44,7 +44,7 @@ and the 4.11 row performs the accesses it did before.
 | --- | --- |
 | Most register addresses, endpoint stride `0x80`, 36 endpoints | [`regs::v5`](src/regs/v5.rs), [`row.rs`](src/row.rs) |
 | Bitmaps for wake, drop and aggregation have two words | the `_wide` methods, `suspended_high`, `dropped_high`, `close_high` |
-| Rule header, filter bitmap, packet status and a 36-bit tag | [`pure-ipa`](../../../spec/ipa/), `List::build_v5`, `records_for` |
+| Rule header, filter bitmap, packet status and a 36-bit tag | [`halos-ipa`](../../../spec/ipa/), `List::build_v5`, `records_for` |
 | One classifier cache, separate filter and route tuples | `flush_for`, `tuple` |
 | Eight resource groups and a transmitter per consumer | [`v5.rs`](src/v5.rs) |
 | Unit errors reported as one fatal cause | `Causes::ERRORS_V5` |

@@ -1,6 +1,6 @@
 [package]
-name = "pure-tfa98xx-model"
-description = "Device model and container builder for pure-tfa98xx"
+name = "halos-tfa98xx-model"
+description = "Device model and container builder for halos-tfa98xx"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "tfa98xx_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-tfa98xx"
+model-of = "halos-tfa98xx"
 
 [dependencies]
 hw.workspace = true

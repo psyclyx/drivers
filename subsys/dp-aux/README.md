@@ -1,4 +1,4 @@
-# pure-dp-aux
+# halos-dp-aux
 
 Native DisplayPort AUX bus access. The shared `dp::aux` codec validates
 each command. `Window::linear` increments a DPCD address in up to 16-byte
@@ -20,7 +20,7 @@ changed the receiver, including a FIFO cursor. Reconcile with the target
 protocol before replay. After cancellation no prefix length is known.
 Use the source's I²C adapter for EDID.
 
-`pure-dp-aux-model` provides sparse DPCD memory, interchangeable receiver
+`halos-dp-aux-model` provides sparse DPCD memory, interchangeable receiver
 behavior, a command trace without payloads, per-command latency and
 failure injection before or after delivery.
 

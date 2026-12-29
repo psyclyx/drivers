@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-cpm"
+name = "halos-google-cpm"
 description = "Google charge manager for negotiated wired and wireless power paths"
 version.workspace = true
 edition.workspace = true

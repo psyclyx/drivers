@@ -1,5 +1,5 @@
 [package]
-name = "pure-simplefb"
+name = "halos-simplefb"
 description = "Pure, verified, no_std firmware framebuffer driver: the simple-framebuffer / screen_info / EFI GOP validation of Linux simplefb.c, simpledrm, efidrm and sysfb without the kernel"
 version.workspace = true
 edition.workspace = true

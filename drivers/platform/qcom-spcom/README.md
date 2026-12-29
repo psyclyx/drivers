@@ -1,4 +1,4 @@
-# pure-qcom-spcom
+# halos-qcom-spcom
 
 Messages to the applications of the Qualcomm Secure Processor, and the
 utilities around its firmware. The references are `drivers/spcom.c` and

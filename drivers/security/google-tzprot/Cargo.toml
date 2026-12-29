@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-tzprot"
+name = "halos-google-tzprot"
 description = "Google Trusty media protection service and histogram requests"
 version.workspace = true
 edition.workspace = true

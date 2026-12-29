@@ -1,4 +1,4 @@
-//! # pure-qcom-rpmcc
+//! # halos-qcom-rpmcc
 //!
 //! Qualcomm RPM-managed clocks and XO buffers, Holi register bindings.
 //!

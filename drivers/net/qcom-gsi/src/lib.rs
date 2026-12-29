@@ -1,4 +1,4 @@
-//! # pure-qcom-gsi
+//! # halos-qcom-gsi
 //!
 //! The Generic Software Interface used by Qualcomm IPA. [`Version`] selects GSI 2.11, with IPA 4.11, or GSI 5.x, with IPA 5.0 to 5.5. This family implements AP channel and event-ring ownership, command processing and the GPI and GCI DMA data paths.
 //!

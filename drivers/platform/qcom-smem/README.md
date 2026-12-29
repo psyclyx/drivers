@@ -1,4 +1,4 @@
-# pure-qcom-smem
+# halos-qcom-smem
 
 Qualcomm SMEM v11 and v12 with a dedicated TCSR or SFPB hardware mutex.
 Discovers the partition table, looks up cached and uncached peer data,

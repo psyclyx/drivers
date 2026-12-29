@@ -1,4 +1,4 @@
-//! The 8254 PIT through `pure-pit` against QEMU's `i8254` at ports
+//! The 8254 PIT through `halos-pit` against QEMU's `i8254` at ports
 //! `0x40..=0x43`, polled (the PICs are masked, so channel 0's IRQ0 goes
 //! nowhere).
 //!
@@ -8,11 +8,11 @@
 //! clockevent operations (periodic, one-shot, disable) with a read-back
 //! after each.
 
-use hw::{PortIo, PortWindow, hal::block_on};
-use pit::regs::{NMI_SC_PORT, PIT_PORT_BASE};
-use pit::wire::calibrate::{PitSamples, pit_calibrate_tsc};
-use pit::wire::gate::{gate_high_speaker_off, gate_low, out2};
-use pit::{Access, Channel, Config, Controller, Mode, NmiSc, StatusInfo};
+use halos::pure::drivers::hw::{PortIo, PortWindow, hal::block_on};
+use halos::pure::drivers::pit::regs::{NMI_SC_PORT, PIT_PORT_BASE};
+use halos::pure::drivers::pit::wire::calibrate::{PitSamples, pit_calibrate_tsc};
+use halos::pure::drivers::pit::wire::gate::{gate_high_speaker_off, gate_low, out2};
+use halos::pure::drivers::pit::{Access, Channel, Config, Controller, Mode, NmiSc, StatusInfo};
 
 use crate::clock;
 use crate::ctx::Ctx;

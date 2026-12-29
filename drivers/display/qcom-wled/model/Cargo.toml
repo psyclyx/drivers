@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-wled-model"
-description = "Device model for pure-qcom-wled"
+name = "halos-qcom-wled-model"
+description = "Device model for halos-qcom-wled"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_wled_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-wled"
+model-of = "halos-qcom-wled"
 
 [dependencies]
 hw.workspace = true

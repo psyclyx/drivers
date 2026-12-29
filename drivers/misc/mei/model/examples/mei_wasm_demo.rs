@@ -1,10 +1,10 @@
-//! The whole stack with no operating system underneath: `pure-mei`
-//! bringing up the ME model in `pure-sim`, asking the fixed-address MKHI
+//! The whole stack with no operating system underneath: `halos-mei`
+//! bringing up the ME model in `halos-sim`, asking the fixed-address MKHI
 //! client for the firmware version (what Linux's `mei_fwver()` does) and
 //! echoing a fragmented message, built for `wasm32-wasip1` and run under
 //! wasmtime (or natively; it is ordinary Rust).
 //!
-//!     cargo build -p pure-mei-model --example mei_wasm_demo --target wasm32-wasip1
+//!     cargo build -p halos-mei-model --example mei_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/mei_wasm_demo.wasm
 
 use hw::PciKey;

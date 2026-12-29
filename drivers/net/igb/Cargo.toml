@@ -1,5 +1,5 @@
 [package]
-name = "pure-igb"
+name = "halos-igb"
 description = "Pure, verified, no_std Intel igb (82575/82576/82580/I350/I354/I210/I211) gigabit Ethernet driver: the hardware knowledge of Linux drivers/net/ethernet/intel/igb without the kernel"
 version.workspace = true
 edition.workspace = true

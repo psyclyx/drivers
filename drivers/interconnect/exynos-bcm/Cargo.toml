@@ -1,5 +1,5 @@
 [package]
-name = "pure-exynos-bcm"
+name = "halos-exynos-bcm"
 description = "Samsung Exynos bus cycle monitor and programmable performance counters"
 version.workspace = true
 edition.workspace = true

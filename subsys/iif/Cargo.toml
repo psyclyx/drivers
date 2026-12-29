@@ -1,5 +1,5 @@
 [package]
-name = "pure-iif"
+name = "halos-iif"
 description = "Google direct inter-IP DMA fence tables and completion ownership"
 version.workspace = true
 edition.workspace = true

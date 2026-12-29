@@ -1,4 +1,4 @@
-# pure-qcom-uaudio
+# halos-qcom-uaudio
 
 ## Scope and Linux sources
 

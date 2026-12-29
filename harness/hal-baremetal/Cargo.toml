@@ -1,6 +1,6 @@
 [package]
 name = "hal-baremetal"
-description = "Reference caller-side implementation of the pure-hw traits over raw volatile MMIO and identity-mapped coherent memory"
+description = "Reference caller-side implementation of the halos-hw traits over raw volatile MMIO and identity-mapped coherent memory"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 role = "harness"
 
 [dependencies]
-hw.workspace = true
+halos.workspace = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

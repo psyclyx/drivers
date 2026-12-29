@@ -1,7 +1,7 @@
-//! The USB core (`pure-usb`) over `pure-xhci` against QEMU's
+//! The USB core (`halos-usb`) over `halos-xhci` against QEMU's
 //! `qemu-xhci` with `usb-storage` and `usb-kbd` attached.
 //!
-//! Bring the controller up with `pure-xhci`, hand it to
+//! Bring the controller up with `halos-xhci`, hand it to
 //! `xhci::hcd::XhciHost`, then run the hub driver the way Linux's
 //! `hub_event` does: `hub_activate` on the root hub, `port_event` and
 //! `hub_port_connect` for each changed port, `usb_new_device` (choose and
@@ -12,22 +12,25 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::usb;
 
 use hal_baremetal::CoherentDma;
-use hw::{DmaBuffer, DmaBytes, Hal, Mmio, PciId, PciKey, Segment, hal::block_on};
-use scsi::{Command, Inquiry, ReadCapacity10};
-use usb::class::storage::BulkOnly;
-use usb::config::Configuration;
-use usb::enumerate::{self, Device};
-use usb::host::{HostController, Polled, PortOp};
-use usb::hub::Hub;
-use usb::port::{Action, PortMachine};
-use usb::wire::bot::CswStatus;
-use usb::wire::hid::led;
-use usb::wire::hub::{PortChange, PortStatus, port_feature};
-use usb::{BootInterface, BootKind};
-use xhci::hcd::{SlotMemory, XhciHost};
-use xhci::{
+use halos::pure::drivers::hw::{
+    DmaBuffer, DmaBytes, Hal, Mmio, PciId, PciKey, Segment, hal::block_on,
+};
+use halos::pure::drivers::scsi::{Command, Inquiry, ReadCapacity10};
+use halos::pure::drivers::usb::class::storage::BulkOnly;
+use halos::pure::drivers::usb::config::Configuration;
+use halos::pure::drivers::usb::enumerate::{self, Device};
+use halos::pure::drivers::usb::host::{HostController, Polled, PortOp};
+use halos::pure::drivers::usb::hub::Hub;
+use halos::pure::drivers::usb::port::{Action, PortMachine};
+use halos::pure::drivers::usb::wire::bot::CswStatus;
+use halos::pure::drivers::usb::wire::hid::led;
+use halos::pure::drivers::usb::wire::hub::{PortChange, PortStatus, port_feature};
+use halos::pure::drivers::usb::{BootInterface, BootKind};
+use halos::pure::drivers::xhci::hcd::{SlotMemory, XhciHost};
+use halos::pure::drivers::xhci::{
     CommandRing, Config, Controller, Dcbaa, EventRing, Interrupter, Scratchpad, TRBS_PER_SEGMENT,
 };
 

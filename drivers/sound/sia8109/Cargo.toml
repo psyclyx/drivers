@@ -1,5 +1,5 @@
 [package]
-name = "pure-sia8109"
+name = "halos-sia8109"
 description = "SI-IN SIA8109 amplifier with one-wire mode selection"
 version.workspace = true
 edition.workspace = true

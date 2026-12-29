@@ -2,12 +2,12 @@
 //! `qemu-xhci` controller (the first one carries `usb_storage_and_keyboard`):
 //!
 //! * `usb_uas_streams`: QEMU's `usb-uas` with a `scsi-hd` behind it. The
-//!   UAS driver (`pure-usb-uas`) picks the UAS altsetting, allocates bulk
+//!   UAS driver (`halos-usb-uas`) picks the UAS altsetting, allocates bulk
 //!   streams through `XhciHost` (Stream Context Arrays and stream rings over
 //!   xHCI), and runs INQUIRY, READ CAPACITY and a WRITE/READ round trip
 //!   with several commands in flight on different streams.
 //! * `usb_audio_playback`: QEMU's `usb-audio` (UAC1, full speed). The audio
-//!   driver (`pure-usb-audio`) parses the AudioControl/AudioStreaming
+//!   driver (`halos-usb-audio`) parses the AudioControl/AudioStreaming
 //!   descriptors, selects 48 kHz stereo S16, sets the altsetting and the
 //!   sampling frequency, and plays isochronous packets through `XhciHost`
 //!   (xHCI Isoch TDs), checking each packet completes.
@@ -16,22 +16,23 @@
 
 use core::fmt;
 use core::time::Duration;
+use halos::pure::drivers::{usb, usb_uas};
 
 use hal_baremetal::CoherentDma;
-use hw::{BusAddr, DmaBuffer, DmaBytes, Mmio, Segment, hal::block_on};
-use hw::{PciId, PciKey};
-use scsi::{Command, Inquiry, ReadCapacity10, Status};
-use usb::config::Configuration;
-use usb::enumerate::{self, Connect, Device};
-use usb::host::HostController;
-use usb::hub::Hub;
-use usb_audio::{
+use halos::pure::drivers::hw::{BusAddr, DmaBuffer, DmaBytes, Mmio, Segment, hal::block_on};
+use halos::pure::drivers::hw::{PciId, PciKey};
+use halos::pure::drivers::scsi::{Command, Inquiry, ReadCapacity10, Status};
+use halos::pure::drivers::usb::config::Configuration;
+use halos::pure::drivers::usb::enumerate::{self, Connect, Device};
+use halos::pure::drivers::usb::host::HostController;
+use halos::pure::drivers::usb::hub::Hub;
+use halos::pure::drivers::usb_audio::{
     Bus as AudioBus, Config as AudioConfig, Controller as AudioController,
     Direction as AudioDirection, FrameRing, PcmFormats, Playback, Request as AudioRequest,
 };
-use usb_uas::{Bound, Config as UasConfig, Request, Submitted, Uas};
-use xhci::hcd::{SlotMemory, XhciHost};
-use xhci::{
+use halos::pure::drivers::usb_uas::{Bound, Config as UasConfig, Request, Submitted, Uas};
+use halos::pure::drivers::xhci::hcd::{SlotMemory, XhciHost};
+use halos::pure::drivers::xhci::{
     CommandRing, Config, Controller, Dcbaa, EventRing, Interrupter, Scratchpad, TRBS_PER_SEGMENT,
 };
 

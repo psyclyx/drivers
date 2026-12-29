@@ -1,4 +1,4 @@
-//! The Arm generic timer through `pure-arm-timer`, on this PE's own system
+//! The Arm generic timer through `halos-arm-timer`, on this PE's own system
 //! registers (QEMU `-cpu cortex-a57`, EL1, no EL2: Linux would pick the
 //! virtual timer, `arch_timer_select_ppi`).
 //!
@@ -12,10 +12,13 @@
 
 use core::arch::asm;
 use core::time::Duration;
+use halos::pure::drivers::{arm_timer, hw};
 
-use arm_timer::{ArchTimer, Cntkctl, Config, Ctl, Error, Invalid, SysReg, Timer};
-use hw::hal::block_on;
-use hw::wait::{self, Bound};
+use halos::pure::drivers::arm_timer::{
+    ArchTimer, Cntkctl, Config, Ctl, Error, Invalid, SysReg, Timer,
+};
+use halos::pure::drivers::hw::hal::block_on;
+use halos::pure::drivers::hw::wait::{self, Bound};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;

@@ -1,4 +1,4 @@
-//! # pure-qcom-memdump
+//! # halos-qcom-memdump
 //!
 //! Qualcomm V2 firmware crash-record registration.
 //!

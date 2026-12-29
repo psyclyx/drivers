@@ -1,5 +1,5 @@
 [package]
-name = "pure-flatbuffers"
+name = "halos-flatbuffers"
 description = "Checked, allocation-free FlatBuffers tables and vectors for firmware protocols"
 version.workspace = true
 edition.workspace = true

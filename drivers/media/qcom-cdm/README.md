@@ -1,4 +1,4 @@
-# pure-qcom-cdm
+# halos-qcom-cdm
 
 Four-context Qualcomm camera command dispatcher v2.1 and v2.2.
 
@@ -8,7 +8,7 @@ Four-context Qualcomm camera command dispatcher v2.1 and v2.2.
 pending counts, tags and interrupt bits. `cam_cdm_hw_core.c` supplies
 core pause and reset, IRQ masks, FIFO setup, list publication,
 arbitration and completion. `cam_cdm_soc.c` supplies default depths.
-Instruction formats live in `pure-cdm`.
+Instruction formats live in `halos-cdm`.
 
 `cam_cdm_hw_reg_2_2.h` is the same register file with a pause
 acknowledgment at 0x28 (`CAM_CDM_CAP_PAUSE_CORE`). The driver selects it

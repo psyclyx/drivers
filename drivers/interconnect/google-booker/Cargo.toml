@@ -1,5 +1,5 @@
 [package]
-name = "pure-google-booker"
+name = "halos-google-booker"
 description = "Google Booker coherent interconnect error records and firmware service"
 version.workspace = true
 edition.workspace = true

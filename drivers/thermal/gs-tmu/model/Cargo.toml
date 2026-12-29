@@ -1,6 +1,6 @@
 [package]
-name = "pure-gs-tmu-model"
-description = "Device model for pure-gs-tmu"
+name = "halos-gs-tmu-model"
+description = "Device model for halos-gs-tmu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "gs_tmu_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-gs-tmu"
+model-of = "halos-gs-tmu"
 
 [dependencies]
 hw.workspace = true

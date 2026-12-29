@@ -1,4 +1,4 @@
-# pure-bolero
+# halos-bolero
 
 ## Scope and sources
 

@@ -1,6 +1,6 @@
 [package]
-name = "pure-charger-model"
-description = "Device model for pure-charger"
+name = "halos-charger-model"
+description = "Device model for halos-charger"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "charger_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-charger"
+model-of = "halos-charger"
 
 [dependencies]
 hw.workspace = true

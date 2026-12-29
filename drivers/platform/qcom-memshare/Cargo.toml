@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-memshare"
+name = "halos-qcom-memshare"
 description = "Qualcomm QMI remote heap sharing with SCM ownership transfers"
 version.workspace = true
 edition.workspace = true

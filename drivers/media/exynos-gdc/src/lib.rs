@@ -1,4 +1,4 @@
-//! # pure-exynos-gdc
+//! # halos-exynos-gdc
 //!
 //! Samsung GDC 10 and 11 geometric distortion correction.
 //!

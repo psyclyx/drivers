@@ -1,6 +1,6 @@
 [package]
-name = "pure-trusty-smc-model"
-description = "Device model for pure-trusty-smc"
+name = "halos-trusty-smc-model"
+description = "Device model for halos-trusty-smc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "trusty_smc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-trusty-smc"
+model-of = "halos-trusty-smc"
 
 [dependencies]
 hw.workspace = true

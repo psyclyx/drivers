@@ -228,7 +228,7 @@ Hazards 1 (aperture) and 7 (SMMU not restarted) are the embedder's;
 clock and power-switch drivers'. 19 and 21 cannot arise: there is no
 preemption and no GMU path.
 
-`cargo run -p pure-adreno-model --example adreno_wasm_demo` starts the GPU,
+`cargo run -p halos-adreno-model --example adreno_wasm_demo` starts the GPU,
 runs one job and shuts down; it also runs under `wasmtime`.
 
 ## First run on silicon

@@ -1,4 +1,4 @@
-//! # pure-hid
+//! # halos-hid
 //!
 //! The parts of the HID class specification (USB "Device Class Definition
 //! for HID" 1.11, and the "HID Usage Tables") that do not depend on the
@@ -7,7 +7,7 @@
 //! the boot-protocol reports and the usage pages. Pure codecs over bytes;
 //! no device, no waiting, no `Hal`.
 //!
-//! A transport driver (`pure-i2c-hid`, `pure-usb`'s `hid` feature) moves
+//! A transport driver (`halos-i2c-hid`, `halos-usb`'s `hid` feature) moves
 //! the bytes; this crate says what they mean.
 //!
 //! | Module | Contents | Spec | Linux |

@@ -1,6 +1,6 @@
 [package]
-name = "pure-smb1396-model"
-description = "Device model for pure-smb1396"
+name = "halos-smb1396-model"
+description = "Device model for halos-smb1396"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "smb1396_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-smb1396"
+model-of = "halos-smb1396"
 
 [dependencies]
 hw.workspace = true

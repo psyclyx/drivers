@@ -1,6 +1,6 @@
 [package]
-name = "pure-qcom-ope-model"
-description = "Device model for pure-qcom-ope"
+name = "halos-qcom-ope-model"
+description = "Device model for halos-qcom-ope"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "qcom_ope_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-qcom-ope"
+model-of = "halos-qcom-ope"
 
 [dependencies]
 hw.workspace = true

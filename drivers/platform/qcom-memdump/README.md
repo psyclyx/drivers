@@ -1,4 +1,4 @@
-# pure-qcom-memdump
+# halos-qcom-memdump
 
 ## Scope and Linux files
 

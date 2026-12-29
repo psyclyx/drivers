@@ -1,5 +1,5 @@
 [package]
-name = "pure-qcom-gsi"
+name = "halos-qcom-gsi"
 description = "Qualcomm GSI 2.11 and 5.x DMA channels and event rings"
 version.workspace = true
 edition.workspace = true

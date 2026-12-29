@@ -1,4 +1,4 @@
-//! # pure-gs-ppc
+//! # halos-gs-ppc
 //!
 //! Zuma bus performance counters and adaptive memory clock requests.
 //!

@@ -1,16 +1,16 @@
-# pure-i2c-designware
+# halos-i2c-designware
 
 A pure, verified, `no_std` driver for the Synopsys DesignWare `DW_apb_i2c`
 controller as an I2C master: the hardware knowledge of Linux's
 `i2c-designware` driver without the kernel. `#![no_std]`,
 `#![forbid(unsafe_code)]`, no allocation, no locks, no dependencies beyond
-`pure-hw` and the shared I2C core `pure-i2c`. One `Controller<M: Mmio>` per
-controller; it implements `i2c::I2c`, so every `pure-i2c` client runs
+`halos-hw` and the shared I2C core `halos-i2c`. One `Controller<M: Mmio>` per
+controller; it implements `i2c::I2c`, so every `halos-i2c` client runs
 on it directly and every SMBus client through `i2c::Emulated`.
 
 > **Model-only.** QEMU has no DesignWare I2C controller on `q35` (or any
 > x86 machine), so there is no `boot-qemu` scenario. Everything here is
-> verified against `pure-i2c-designware-model`, a databook-derived model,
+> verified against `halos-i2c-designware-model`, a databook-derived model,
 > and nothing has run on silicon.
 
 ## Scope
@@ -59,9 +59,9 @@ on it directly and every SMBus client through `i2c::Emulated`.
   `intel-lpss-pci` binds the PCI function, releases it from reset, remaps
   it and creates the `i2c_designware` cell with a clock and a software
   node; `i2c-designware-platdrv` binds the cell. Here that is
-  `pure-intel-lpss` (id table, reset/remap, `clock_rate()`,
+  `halos-intel-lpss` (id table, reset/remap, `clock_rate()`,
   `Props::I2c`) composed by the caller into `Config::for_platform`;
-  `Config::for_pci` returns `None` for an LPSS id. `pure-intel-lpss`'s
+  `Config::for_pci` returns `None` for an LPSS id. `halos-intel-lpss`'s
   `tests/compose.rs` checks the composition for all 190 LPSS I2C rows.
 
 ### Linux files covered
@@ -107,7 +107,7 @@ whole crate.
 | `timing` speeds, `master_cfg`, `sda_hold`, `fifo_depths` | T3 | proptests; Kani `master_cfg_bits`, `bus_speed_rounding`, `sda_hold_rules`, `fifo_depths_bounded` |
 | `timing::queue_budget`, `rx_threshold`, `recv_len` (the FIFO arithmetic of the ISR) | T3 | proptest of `queue_budget` against a literal transcription of Linux's inner loop; Kani `queue_budget_never_overflows`, `rx_threshold_fits`, `recv_len_total` |
 | `abort` | T3 | proptest of the classification order; Kani `abort_classification`, `abort_cause_bits_roundtrip` |
-| `quirks` | T1 | table lookups, no duplicate ids, pcidrv row count (38), LPSS ids unbound; `for_platform` from clock and properties (the 190 LPSS I2C rows composed through `pure-intel-lpss` in its `tests/compose.rs`) |
+| `quirks` | T1 | table lookups, no duplicate ids, pcidrv row count (38), LPSS ids unbound; `for_platform` from clock and properties (the 190 LPSS I2C rows composed through `halos-intel-lpss` in its `tests/compose.rs`) |
 | `xfer`, `ctrl` | T2 | 35 scenario tests and 2 audit tests (fences, syncs, a `Removal` sweep) against the model, 2 property tests (below) |
 | whole stack | T2 | `designware_wasm_demo` builds for `wasm32-wasip1` and runs under wasmtime |
 
@@ -153,15 +153,15 @@ interrupt line quiet afterwards), `send` 1 (`init` and `transfer` futures
 are `Send`; `IrqHandle` is `Send + Sync`). Model unit tests: 2. **60
 tests** in all.
 
-* Kani: `scripts/kani.sh -p pure-i2c-designware` → **12 harnesses, 12
+* Kani: `scripts/kani.sh -p halos-i2c-designware` → **12 harnesses, 12
   verified, 0 failures**.
 * Miri (before cohesion pass 4, not re-run): all 56 driver tests (unit, `bringup`, `xfer`, `faults`, `prop`) pass
   under `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
-  pure-i2c-designware` (about 3 minutes).
+  halos-i2c-designware` (about 3 minutes).
 * T4 (register-trace equivalence with Linux) is not claimed; the bring-up
   test asserts `i2c_dw_init`'s write order and values.
 
-### The model (`pure-i2c-designware-model`)
+### The model (`halos-i2c-designware-model`)
 
 Written from the databook, decoding with this crate's `regs` only:
 configurable FIFO depths, `IC_COMP_*`, `IC_CON`/`IC_TAR`/counts writable
@@ -182,7 +182,7 @@ behind the controller.
 
 ## Performance
 
-`cargo bench -p pure-i2c-designware`, release profile, x86_64, this
+`cargo bench -p halos-i2c-designware`, release profile, x86_64, this
 machine (shared with other agents' Kani runs during measurement, so
 expect a few percent of noise), criterion point estimates, measured before
 cohesion pass 4 and not re-run since:
@@ -194,7 +194,7 @@ cohesion pass 4 and not re-run since:
 | `service_idle` (nothing pending: one status read) | 3.3 ns |
 | `abort_kind` | 1.2 ns |
 | `set_timings_master` (133 MHz, all four modes' arithmetic) | 8.0 ns |
-| `write_read_16_sim` (1-byte write + 16-byte read through `I2c::transfer` against the model in pure-sim, simulator included) | 3.28 µs |
+| `write_read_16_sim` (1-byte write + 16-byte read through `I2c::transfer` against the model in halos-sim, simulator included) | 3.28 µs |
 
 Control futures (`tests/send.rs`, debug build; `Send` when `M` is `Send +
 Sync`): `init` 632 bytes, `I2c::transfer` 968 bytes.
@@ -219,7 +219,7 @@ Client::new(Addr::new(0x50)).write_read(&mut dw, hal, &[reg], &mut buf).await?;
 let mut smbus = i2c::Emulated(&mut dw);       // SMBus clients
 ```
 
-An Intel LPSS I2C function is two drivers, as in Linux: `pure-intel-lpss`
+An Intel LPSS I2C function is two drivers, as in Linux: `halos-intel-lpss`
 binds the PCI id, brings the function out of reset and remaps it
 (`init`), and gives its input clock and `i2c-*-ns` properties; this crate
 takes them as a platform controller. Neither crate depends on the other:
@@ -273,7 +273,7 @@ logs "timeout waiting for bus ready".
   count but returns `BlockOverflow` (Linux's buffers always fit). (3)
   `ErrorKind` splits Linux's `-EREMOTEIO` into `NoAck` (address) and
   `DataNak` (data); a Linux glue layer maps both back to `-EREMOTEIO`
-  (`pure-i2c`'s README). (4)
+  (`halos-i2c`'s README). (4)
   `I2C_M_RECV_LEN` on a write message is ignored rather than stalling.
 * Protocol-mangling flags other than `I2C_M_STOP` (`IGNORE_NAK`,
   `NO_RD_ACK`, `REV_DIR_ADDR`, `NOSTART`) are accepted and ignored, as

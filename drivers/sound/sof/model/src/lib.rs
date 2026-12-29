@@ -1,7 +1,7 @@
-//! # pure-sof-model
+//! # halos-sof-model
 //!
 //! A software Intel audio DSP behind its two BARs, implementing
-//! [`sim::Device`], for testing `pure-sof`:
+//! [`sim::Device`], for testing `halos-sof`:
 //!
 //! * BAR 0 (at offset 0): the HD Audio controller as SOF sees it: `GCAP`
 //!   with the stream counts, `GCTL.CRST` following writes after a latency,

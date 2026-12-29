@@ -1,4 +1,4 @@
-# pure-trusty-ipc
+# halos-trusty-ipc
 
 Little-endian Trusty IPC framing from `trusty/drivers/trusty/trusty-ipc.c`.
 The [virtio transport](../../drivers/virtio/virtio/) owns the queues.

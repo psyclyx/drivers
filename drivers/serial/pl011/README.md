@@ -1,4 +1,4 @@
-# pure-pl011
+# halos-pl011
 
 A pure, verified, `no_std` driver for the Arm PrimeCell PL011 UART and its
 ST Microelectronics, NVIDIA and SBSA relatives. It is the hardware
@@ -73,7 +73,7 @@ faults (a stuck transmitter, a vanished cell).
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean over bring-up, loopback I/O, an interrupt, the drain and shutdown for the ARM r1, ARM r3 and ST cells; surprise removal (`probe::fault::GoneAfter`) after every access of attach + `pl011_startup` + 115200 8N1 + two bytes + drain: `Gone` or the intact result; a cell gone during the PeriphID read is `Gone` from `AmbaId::identify(&regs)?` (never "not a PL011", never a garbage id). Finding fixed (regression test in `tests/faults.rs`): `take_irq` on a departed cell read `MIS` as every interrupt pending and claimed it on each pass; all ones (reserved bits 31:11 set) is now no interrupt (`IRQ_NONE`) |
 | Whole stack | T2+ | `pl011_wasm_demo` under `wasmtime`; `boot-qemu` `pl011_loopback` on QEMU 11.1.2's second virt UART: PrimeCell id `0x00141011`, startup, 115200 8N1 from the 24 MHz clock (115246 actual), internal loopback, 64 bytes out and back error-free, drain, shutdown |
 
-`scripts/kani.sh -p pure-pl011`: 4 harnesses. 26 driver tests (8 unit, 12
+`scripts/kani.sh -p halos-pl011`: 4 harnesses. 26 driver tests (8 unit, 12
 scenario/fault, 3 audit, 2 property, 1 `Send`) and 3 in the model (22 → 26
 in cohesion pass 4).
 
@@ -81,7 +81,7 @@ in cohesion pass 4).
 
 Measured before cohesion pass 4 and not re-run since.
 
-`cargo bench -p pure-pl011` (criterion, `ArrayMmio` registers, x86_64,
+`cargo bench -p halos-pl011` (criterion, `ArrayMmio` registers, x86_64,
 release; host busy with other builds):
 
 | Operation | Time |

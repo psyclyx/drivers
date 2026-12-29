@@ -1,4 +1,4 @@
-//! # pure-qcom-rpm
+//! # halos-qcom-rpm
 //!
 //! Qualcomm Resource Power Manager over the GLINK/RPMSG service channel.
 //!

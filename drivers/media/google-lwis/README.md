@@ -1,9 +1,9 @@
-# pure-google-lwis
+# halos-google-lwis
 
 Google Lightweight Imaging Subsystem register transactions, DMA buffer
 access, interrupt routing and hardware event numbering. Event delivery,
-fences and scheduling live in [pure-lwis](../../../subsys/lwis).
-Sensor bus programs use [pure-camera-ctrl](../camera-ctrl).
+fences and scheduling live in [halos-lwis](../../../subsys/lwis).
+Sensor bus programs use [halos-camera-ctrl](../camera-ctrl).
 
 ## Scope and Linux files covered
 

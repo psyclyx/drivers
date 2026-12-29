@@ -1,6 +1,6 @@
 [package]
-name = "pure-st21nfc-model"
-description = "Device model for pure-st21nfc"
+name = "halos-st21nfc-model"
+description = "Device model for halos-st21nfc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ name = "st21nfc_model"
 
 [package.metadata.drivers]
 role = "model"
-model-of = "pure-st21nfc"
+model-of = "halos-st21nfc"
 
 [dependencies]
 hw.workspace = true
