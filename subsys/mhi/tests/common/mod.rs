@@ -63,6 +63,7 @@ pub const CONTROLLER: ControllerConfig = ControllerConfig {
     timeout_ms: 2000,
     ready_timeout_ms: None,
     buf_len: 8192,
+    m2_no_db: false,
     channels: CHANNELS,
     events: EVENTS,
 };

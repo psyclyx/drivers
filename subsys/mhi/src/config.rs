@@ -18,7 +18,7 @@
 //!     EventConfig { num_elements: 256, irq_moderation_ms: 1, irq: 2, ..EventConfig::DEFAULT },
 //! ];
 //! const QCA6390: ControllerConfig = ControllerConfig {
-//!     max_channels: 128, timeout_ms: 2000, ready_timeout_ms: None, buf_len: 8192,
+//!     max_channels: 128, timeout_ms: 2000, ready_timeout_ms: None, buf_len: 8192, m2_no_db: false,
 //!     channels: CHANNELS, events: EVENTS,
 //! };
 //! assert!(QCA6390.validate().is_ok());
@@ -183,6 +183,9 @@ pub struct ControllerConfig {
     pub ready_timeout_ms: Option<u32>,
     /// `buf_len`: the default client buffer length.
     pub buf_len: u32,
+    /// `m2_no_db`: the device must be out of M2 before any doorbell but the
+    /// wake one is written.
+    pub m2_no_db: bool,
     /// `ch_cfg`.
     pub channels: &'static [ChannelConfig],
     /// `event_cfg`.
@@ -337,6 +340,7 @@ mod tests {
             timeout_ms: 1,
             ready_timeout_ms: None,
             buf_len: 0,
+            m2_no_db: false,
             channels: CH,
             events: EV,
         };

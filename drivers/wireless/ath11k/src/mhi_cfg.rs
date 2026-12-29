@@ -3,6 +3,7 @@
 //! `ath11k_mhi_register()` sets (`fbc_download`, `sbl_size`, `seg_len`,
 //! `rddm_size`, the DMA window, `MHI_TIMEOUT_DEFAULT_MS`).
 
+use mhi::image::{FbcSplit, fbc_split, fbc_split_tme};
 use mhi::{ChannelConfig, ControllerConfig, DbMode, Dir, ErType, EventConfig, FwLoad};
 
 use crate::quirks::{Chip, MhiTable};
@@ -71,6 +72,7 @@ pub static QCA6390: ControllerConfig = ControllerConfig {
     timeout_ms: 2000,
     ready_timeout_ms: None,
     buf_len: 8192,
+    m2_no_db: false,
     channels: &CH_QCA6390,
     events: &EVENTS,
 };
@@ -81,6 +83,7 @@ pub static QCN9074: ControllerConfig = ControllerConfig {
     timeout_ms: 10000,
     ready_timeout_ms: None,
     buf_len: 0,
+    m2_no_db: false,
     channels: &CH_QCN9074,
     events: &EVENTS,
 };
@@ -91,6 +94,7 @@ pub static WCN7850: ControllerConfig = ControllerConfig {
     timeout_ms: 2000,
     ready_timeout_ms: None,
     buf_len: 8192,
+    m2_no_db: false,
     channels: &CH_QCA6390,
     events: &EVENTS,
 };
@@ -101,6 +105,7 @@ pub static QCN9274: ControllerConfig = ControllerConfig {
     timeout_ms: 10000,
     ready_timeout_ms: None,
     buf_len: 0,
+    m2_no_db: false,
     channels: &CH_QCN9274,
     events: &EVENTS,
 };
@@ -125,6 +130,7 @@ pub static PEACH: ControllerConfig = ControllerConfig {
     timeout_ms: 10000,
     ready_timeout_ms: None,
     buf_len: 0,
+    m2_no_db: true,
     channels: &CH_QCA6390,
     events: &EVENTS_PEACH,
 };
@@ -159,6 +165,17 @@ pub const fn mhi_config(table: MhiTable, timeout_ms: u32, reg_len: usize) -> mhi
     c
 }
 
+/// `mhi_fw_load_handler()` for `table`: where the firmware file splits into
+/// the SBL and the BHIe image. Peach has a TME image (`cnss_is_tme_supported()`).
+/// `None` for a TME file too short to hold both.
+#[must_use]
+pub fn fw_split(table: MhiTable, fw: &[u8]) -> Option<FbcSplit> {
+    match table {
+        MhiTable::Peach => fbc_split_tme(fw, SZ_512K as usize),
+        _ => Some(fbc_split(fw, SZ_512K as usize)),
+    }
+}
+
 /// The parameters for a chip row.
 #[must_use]
 pub const fn for_chip(chip: &Chip, reg_len: usize) -> mhi::Config {
@@ -174,6 +191,24 @@ mod tests {
         table(MhiTable::Peach).validate().unwrap();
         let c = PEACH.channel(IPCR_UL).unwrap();
         assert_eq!((c.num_elements, c.event_ring, c.ee_mask), (64, 1, 0x4));
+    }
+
+    /// `cnss_mhi_config_no_diag`: `.m2_no_db = true`; mainline ath11k and
+    /// ath12k leave it out.
+    #[test]
+    fn only_peach_holds_doorbells_in_m2() {
+        assert!(PEACH.m2_no_db);
+        assert!(!QCA6390.m2_no_db && !WCN7850.m2_no_db && !QCN9274.m2_no_db);
+    }
+
+    #[test]
+    fn peach_firmware_splits_without_a_second_elf_header() {
+        let mut fw = std::vec![0u8; SZ_512K as usize + 16];
+        let at = |t, fw: &[u8]| fw_split(t, fw).map(|s| s.amss_offset);
+        assert_eq!(at(MhiTable::Peach, &fw), Some(SZ_512K as usize));
+        assert_eq!(at(MhiTable::Wcn7850, &fw), Some(0));
+        fw.truncate(SZ_512K as usize);
+        assert_eq!(at(MhiTable::Peach, &fw), None);
     }
 
     #[test]
