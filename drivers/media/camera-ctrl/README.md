@@ -221,6 +221,28 @@ GDSC, GCC master and CCI clocks, TLMM reset and the CCI sensor.
 It checks two power cycles while a peer retains the domain and one
 rail, then exercises a torn voltage write and a stalled clock update.
 
+### Retried focus writes
+
+A focus write which fails is final by default. On the OnePlus 15 add
+`with_retry(Retry::ONEPLUS15)`: up to ten more writes, the first at once
+and the others 3 ms apart, as Oplus does in `cam_actuator_i2c_modes_util`.
+
+Linux begins to repeat on `-EINVAL` only. `cam_cci_irq` sets that for a
+NACK, a queue over- or underflow, a command error and a read FIFO error.
+A lost completion is `-ETIMEDOUT` and ends the retries at once. The same
+errors are repeated here: `NoAck`, `DataNak` and `Io`. Timeouts, removal,
+rejected requests, all other bus errors and SPI errors are not. Linux is
+looser in two places. Once it is repeating, any error but a timeout
+continues it, and it also repeats requests its own checks refuse.
+
+Both halves of a split write are repeated together. The position is
+unknown from the first write until one succeeds, so also after the last
+failure and after a dropped future. `stop` then skips the parking ramp.
+The policy covers `set`, `move_to` and the ramp in `stop`. Linux repeats
+the register lists that set the lens up as well. Here enabling and
+disabling the output is not repeated, nor is the status read which some
+drives need before a command. A CCI has by then made its own attempts.
+
 ## Split focus drives and optical stabilization
 
 Supply `actuator::Travel` with verified minimum, maximum, park, step
@@ -592,6 +614,7 @@ remembers any hold and uncleared one-shot controls for recovery.
 | CCI sequencer | T2 | Six tests cover all write-only profiles, line routing, capacity, sub-microsecond holds, byte NACKs, timeout, cancellation and recovery |
 | Optics fields | T3 | Two generated tests and five Kani harnesses for split positions, loader payloads and checksums, DSP startup fields and modes |
 | Optics commands | T2 | Fifteen tests covering AF, acknowledgements, shared service access, install framing, faults and cancellation |
+| Focus retry | T2 | Thirteen tests: off by default, count and spacing, every kind of bus error, split writes, exhaustion, timeout, removal and cancellation, one of them generated. Over CCI a refused write recovers and is repeated, a stalled one is not, and removal is swept over all 283 accesses. Without the retry ten of them fail |
 | SEM1217S | T2 | Twenty tests: refusal of an unidentified chip, boot, servo, cancellation, calibration, flash, gains, samples, installation and its failures. Two of them are generated tests, for the samples against the published conversion and for the gains. Two Kani harnesses cover every sample buffer and every gain. Removal is swept over all 1111 CCI accesses of a session, and at 163 points of the 18057 of an installation |
 | Sensor fields | T3 | Eleven generated tests and fifteen Kani harnesses for geometry, reset and frame timing, shifts, paired readout margins, pre-shutter, gains, bank controls, defect alignment and crop offsets |
 | Sensor control | T2 | Forty-eight scenarios covering all profiles, reciprocal gain codes, complete receiver windows, cold and resumed reset timing, stream recovery, diagnostics, packed image data, shifted and staggered requests, live transitions and interrupted holds |
@@ -610,7 +633,7 @@ read, configure, stream on, update, stream off and stop use 1472, 1368,
 readback use 1216 and 2232 B. Staggered configure and update use
 2376 and 2512 B. A hardware-sequenced update uses 2224 B. Live extension, switching and confirmation use
 1856, 2264 and 2328 B. SEM1215S start, set, stop and install use 1744, 1320, 1472
-and 1608 B. LC898128 start, apply and stop use 1416, 1416 and 1424 B.
+and 2280 B. LC898128 start, apply and stop use 1416, 1416 and 1424 B.
 SEM1217S start, enable, calibrate, set gains, samples, install and stop
 use 1432, 1664, 1720, 1192, 1112, 2248 and 1656 B.
 With a USI SPI host and the same stubs, VL53L8 start, read and stop use
