@@ -1,7 +1,7 @@
 //! Secure client handling of explicit busy rejections. Linux:
 //! smcinvoke.c prepare_send_scm_msg and qseecom.c __qseecom_scm_call2_locked.
 use crate::{Error, Fault, Invalid, Mode, Reply, Request, Result, Scm, Wait};
-use hw::{Bound, Hal, Kind, error::BusError, time::ms, wait::Paced};
+use hw::{Bound, Hal, time::ms, wait::Paced};
 /// The vendor allows 67 retries at a minimum interval of 30 ms.
 pub const BUSY: Bound = Bound::new(ms(67 * 30), ms(30));
 /// Select which replies explicitly decline an operation.
@@ -40,10 +40,7 @@ impl Service {
             match s.call(h, &request).await {
                 Ok(reply) if !self.rejected_busy(reply) => return wait.ready(Ok(reply)),
                 Err(e) if !s.rejected_busy(&e) => {
-                    return Err(match e.bus_kind() {
-                        Kind::Gone => Error::Gone,
-                        k => Error::Device(Fault::Transport(k)),
-                    });
+                    return Err(Error::from_bus(e, Fault::Transport));
                 }
                 _ => {}
             }

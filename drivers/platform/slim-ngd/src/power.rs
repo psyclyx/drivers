@@ -61,10 +61,7 @@ fn channel_error(e: channel::Error) -> Error {
     }
 }
 fn transport_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Service(k).into(),
-    }
+    Error::from_bus(e, Fault::Service)
 }
 fn status(m: Message<'_>) -> Result<()> {
     let s = service::status(m).map_err(|_| Fault::Malformed)?;

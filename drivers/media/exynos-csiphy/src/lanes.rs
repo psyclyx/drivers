@@ -101,10 +101,7 @@ impl Trim {
 
 #[inline]
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 #[inline]
 pub(crate) fn update(m: &impl Mmio, reg: Reg<u32>, mask: u32, value: u32) -> Result<()> {

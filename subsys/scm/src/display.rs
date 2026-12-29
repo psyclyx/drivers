@@ -81,10 +81,7 @@ pub trait Bank {
 }
 
 fn bank_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Context(k)),
-    }
+    Error::from_bus(e, Fault::Context)
 }
 
 pub(crate) fn descriptor(

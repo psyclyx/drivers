@@ -69,8 +69,5 @@ pub(crate) fn transport(e: impl ipc::BusError) -> Error {
     ipc::translate(e, Fault::Transport)
 }
 pub(crate) fn hardware(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Hardware(k)),
-    }
+    Error::from_bus(e, Fault::Hardware)
 }

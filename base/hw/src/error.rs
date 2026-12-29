@@ -142,6 +142,52 @@ impl<V: Vocabulary> Error<V> {
             Self::Device(_) => Kind::Device,
         }
     }
+
+    /// The value of a register that never reads all ones, or `Gone` if it
+    /// does. Not for a mask, counter, address or payload that may hold all
+    /// ones: read those as they are and check another register.
+    ///
+    /// ```
+    /// # pub const DEVICE: &str = "timer";
+    /// # hw::errors! { pub enum Fault { Latch => "a write did not latch" } }
+    /// # fn main() {
+    /// assert_eq!(Error::live(0x11), Ok(0x11));
+    /// assert_eq!(Error::live(u32::MAX), Err(Error::Gone));
+    /// # }
+    /// ```
+    #[inline]
+    pub const fn live(v: u32) -> core::result::Result<u32, Self> {
+        match v {
+            u32::MAX => Err(Self::Gone),
+            v => Ok(v),
+        }
+    }
+
+    /// The driver's own error for a failure of the bus or provider below
+    /// it. Removal stays [`Error::Gone`]; `fault` names any other kind.
+    ///
+    /// ```
+    /// # pub const DEVICE: &str = "codec";
+    /// hw::errors! {
+    ///     pub enum Fault {
+    ///         /// A transfer failed.
+    ///         Bus(hw::Kind) => "transfer: {:?}",
+    ///     }
+    /// }
+    /// # fn main() {
+    /// use hw::Kind;
+    /// assert_eq!(Error::from_bus(Kind::Gone, Fault::Bus), Error::Gone);
+    /// let timeout = Error::Device(Fault::Bus(Kind::Timeout));
+    /// assert_eq!(Error::from_bus(Kind::Timeout, Fault::Bus), timeout);
+    /// # }
+    /// ```
+    #[inline]
+    pub fn from_bus(e: impl BusError, fault: impl FnOnce(Kind) -> V::Fault) -> Self {
+        match e.bus_kind() {
+            Kind::Gone => Self::Gone,
+            k => Self::Device(fault(k)),
+        }
+    }
 }
 
 impl<V: Vocabulary> From<Waited<V::Wait>> for Error<V> {

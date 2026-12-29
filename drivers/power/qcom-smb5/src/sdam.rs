@@ -3,17 +3,14 @@
 //! Use only the dedicated charger SDAM. The gauge's shutdown record
 //! occupies the same offsets on a different page.
 use crate::{Error, Fault, Invalid, Result};
-use hw::{Diag, Kind, Sleep, error::BusError};
+use hw::{Diag, Sleep, error::BusError};
 use nvmem::{Cell, Reader, Writer};
 
 const STATUS: Cell = Cell::bytes(0x58, 1).unwrap();
 const ADC: Cell = Cell::bytes(0x54, 2).unwrap();
 
 fn provider(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Bus(k).into(),
-    }
+    Error::from_bus(e, Fault::Bus)
 }
 
 /// One retained result. A zeroed cell is not a live power measurement.

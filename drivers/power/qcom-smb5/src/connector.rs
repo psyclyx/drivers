@@ -17,7 +17,7 @@ use crate::{
 };
 use adc::Voltage;
 use gpio::Line;
-use hw::{Diag, Instant, Kind, Sleep, error::BusError, lifecycle::enter};
+use hw::{Diag, Instant, Sleep, error::BusError, lifecycle::enter};
 use spmi::Spmi;
 mod discharge;
 mod moisture;
@@ -255,10 +255,7 @@ impl Controller {
     }
 }
 fn gpio(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }
 /// Thermal vote binding for this port. State one cuts the path. State
 /// zero requires confirmed cooldown and unplug before releasing it.

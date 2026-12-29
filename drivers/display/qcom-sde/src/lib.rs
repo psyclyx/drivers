@@ -75,10 +75,7 @@ pub use timing::{Dither, Tear, Timing};
 pub const DEVICE: &str = "qcom-sde";
 #[inline]
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 #[inline]
 fn update(m: &impl Mmio, r: Reg<u32>, mask: u32, bits: u32) -> Result<()> {

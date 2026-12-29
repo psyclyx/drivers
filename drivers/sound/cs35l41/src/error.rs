@@ -90,8 +90,5 @@ pub(crate) fn image(issue: cirrus_dsp::Error) -> Error {
     Error::Invalid(Invalid::Image(issue))
 }
 pub(crate) fn bus(e: impl spi::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Bus(k)),
-    }
+    Error::from_bus(e, Fault::Bus)
 }

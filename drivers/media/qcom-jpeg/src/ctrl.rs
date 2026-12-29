@@ -64,10 +64,7 @@ impl<M: Mmio> IrqHandle<M> {
 }
 #[inline]
 fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 #[inline]
 fn take(m: &impl Mmio, row: &Row) -> Result<Irq> {

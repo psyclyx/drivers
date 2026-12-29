@@ -9,11 +9,7 @@ pub(crate) use managed::gpio;
 pub use managed::{Pins, Power, State};
 
 fn supply(k: Kind) -> Error {
-    if k == Kind::Gone {
-        Error::Gone
-    } else {
-        Error::Device(Fault::Power(k))
-    }
+    Error::from_bus(k, Fault::Power)
 }
 
 const fn steps([a, b, c]: [u16; 3]) -> [Step; 3] {

@@ -43,11 +43,7 @@ pub enum Recovery {
 }
 
 fn power(err: Kind) -> Error {
-    if err == Kind::Gone {
-        Error::Gone
-    } else {
-        Fault::Power(err).into()
-    }
+    Error::from_bus(err, Fault::Power)
 }
 impl<M: Mmio> Controller<M> {
     /// Save live function state and disable MSI, decoding and DMA.

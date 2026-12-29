@@ -10,10 +10,7 @@ use hw::{Barrier, Fence, Mmio, Reg};
 /// a data or address register where all ones is a valid value.
 #[inline]
 pub fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        value => Ok(value),
-    }
+    Error::live(m.read(reg))
 }
 
 /// Write a control word and check the specified stable bits. The

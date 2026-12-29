@@ -29,14 +29,8 @@ hw::errors! {
     }
 }
 pub(crate) fn bus(e: impl spmi::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Bus(k)),
-    }
+    Error::from_bus(e, Fault::Bus)
 }
 pub(crate) fn pwm(e: impl spmi::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Provider(k)),
-    }
+    Error::from_bus(e, Fault::Provider)
 }

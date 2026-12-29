@@ -27,10 +27,7 @@ pub struct Snapshot {
 }
 
 fn read(regs: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match regs.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(regs.read(r))
 }
 fn assign(regs: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
     regs.write(r, value);

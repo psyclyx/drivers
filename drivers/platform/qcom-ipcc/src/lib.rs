@@ -228,10 +228,7 @@ hw::staged! {
     }
 }
 fn config(m: &impl Mmio) -> Result<u32> {
-    match m.read(CONFIG) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(CONFIG))
 }
 fn mode(m: &impl Mmio, auto: bool) -> Result<()> {
     let old = config(m)?;

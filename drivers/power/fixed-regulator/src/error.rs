@@ -17,8 +17,5 @@ hw::errors! {
 }
 
 pub(crate) fn gate(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Fault::Gate(kind).into(),
-    }
+    Error::from_bus(e, Fault::Gate)
 }

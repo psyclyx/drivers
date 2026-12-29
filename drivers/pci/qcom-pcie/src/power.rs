@@ -41,10 +41,7 @@ struct End {
     substates: Option<u16>,
 }
 fn alive(value: u32) -> Result<u32> {
-    match value {
-        u32::MAX => Err(Error::Gone),
-        x => Ok(x),
-    }
+    Error::live(value)
 }
 impl End {
     fn find(bus: &impl ConfigSpace, bdf: Bdf) -> Result<Self> {

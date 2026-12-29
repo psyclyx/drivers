@@ -48,10 +48,7 @@ hw::errors! {
     }
 }
 pub(crate) fn link(e: impl ipc::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Transport(k)),
-    }
+    Error::from_bus(e, Fault::Transport)
 }
 pub(crate) fn frame(e: qrtr::Error) -> Error {
     match e {

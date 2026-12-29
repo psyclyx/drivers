@@ -18,10 +18,7 @@ impl<M: Mmio> Mutex<M> {
     }
     /// Read the current owner. Zero denotes an available slot.
     pub fn owner(&self) -> Result<u32> {
-        match self.m.read(OWNER) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.m.read(OWNER))
     }
     fn claim(&self, h: &(impl Barrier + ?Sized)) -> Result<bool> {
         match self.owner()? {

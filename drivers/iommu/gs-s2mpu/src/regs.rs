@@ -70,8 +70,5 @@ pub const fn l1(reg: Reg<u32>, vid: u8, gb: u8) -> Reg<u32> {
 }
 #[inline]
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }

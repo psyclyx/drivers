@@ -34,10 +34,7 @@ impl Irq {
 /// Read a word whose upper half never reads all ones on live hardware.
 #[inline]
 pub(crate) fn read<M: Mmio>(m: &M, reg: hw::Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 
 /// Acknowledge a leaf word.

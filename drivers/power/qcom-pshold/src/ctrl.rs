@@ -231,10 +231,7 @@ impl<M: Mmio, W, const N: usize> Controller<M, W, N> {
         .await
     }
     fn read_imem(&self) -> Result<u32> {
-        match self.imem.read(RESTART_REASON) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.imem.read(RESTART_REASON))
     }
     fn write_imem(&self, word: u32) -> Result<()> {
         self.imem.write(RESTART_REASON, word);

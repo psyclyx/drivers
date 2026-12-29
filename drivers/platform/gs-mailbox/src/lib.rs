@@ -169,10 +169,7 @@ impl<M: Mmio> Mailbox<M> {
         r.at(1 - self.cfg.receive as usize, 32)
     }
     fn flags(&self, r: Reg<u32>) -> Result<u32> {
-        match self.m.read(r) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.m.read(r))
     }
     /// Hardware layout.
     pub const fn config(&self) -> Config {

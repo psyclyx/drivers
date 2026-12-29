@@ -6,7 +6,7 @@ use crate::{BLOCK, BURST, Error, Fault, Invalid, Result, Wait, padded};
 use core::time::Duration;
 use gpio::{Direction, Gpio, Interrupt, Level, Line};
 use hw::{
-    Bound, Clock, Diag, Instant, Kind, Sleep,
+    Bound, Clock, Diag, Instant, Sleep,
     error::BusError,
     lifecycle::enter,
     time::{ms, us},
@@ -207,16 +207,10 @@ impl<P: Copy> IrqHandle<P> {
     }
 }
 fn gpio_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }
 fn spi_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Spi(k).into(),
-    }
+    Error::from_bus(e, Fault::Spi)
 }
 
 /// Exclusive owner of the Kepler SPI handshake.

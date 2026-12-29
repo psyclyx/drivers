@@ -22,8 +22,5 @@ pub use queue::Buffers;
 pub use session::Session;
 use trusty_ipc as wire;
 fn bus(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::TrustyMonitor(k)),
-    }
+    Error::from_bus(e, Fault::TrustyMonitor)
 }

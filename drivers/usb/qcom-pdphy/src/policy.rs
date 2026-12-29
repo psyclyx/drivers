@@ -43,17 +43,10 @@ pub struct Link<'a, C: ?Sized, F> {
     pub take: F,
 }
 pub(crate) fn interrupt(k: Kind) -> Error {
-    if k == Kind::Gone {
-        Error::Gone
-    } else {
-        Fault::Interrupt(k).into()
-    }
+    Error::from_bus(k, Fault::Interrupt)
 }
 fn line(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Lines(k).into(),
-    }
+    Error::from_bus(e, Fault::Lines)
 }
 impl<B: Spmi + ?Sized, C: Lines<B> + ?Sized, F> Lines<B> for Link<'_, C, F> {
     type Error = Error;

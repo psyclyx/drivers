@@ -3,7 +3,7 @@
 //! `wonder/mac80211.c` wonder_start and wonder_stop.
 use crate::{Capabilities, Error, Fault, Features, Fixed, Invalid, Profile, Result, Unsupported};
 use core::time::Duration;
-use hw::{Diag, Hal, Instant, Kind, error::BusError, lifecycle::enter, time::ms};
+use hw::{Diag, Hal, Instant, error::BusError, lifecycle::enter, time::ms};
 use wlan::Definition;
 
 /// One generation of a virtual interface. Providers must change
@@ -180,10 +180,7 @@ pub struct Controller {
     pub(crate) sequences: [u16; 16],
 }
 fn transport(error: impl BusError) -> Error {
-    match error.bus_kind() {
-        Kind::Gone => Error::Gone,
-        other => Fault::Provider(other).into(),
-    }
+    Error::from_bus(error, Fault::Provider)
 }
 impl Controller {
     /// Validate cached settings. No provider calls.

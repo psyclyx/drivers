@@ -222,10 +222,7 @@ pub struct Controller<'a, M, D, const S: usize = 1, const N: usize = 32> {
 }
 #[inline]
 pub(crate) fn read(regs: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match regs.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(regs.read(r))
 }
 
 impl<'a, M: Mmio, D: DmaBuffer, const S: usize, const N: usize> Controller<'a, M, D, S, N> {

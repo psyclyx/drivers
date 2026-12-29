@@ -228,10 +228,7 @@ fn select(bus_regs: &mut (impl Syscon + ?Sized), reg: Reg<u32>, v: u32) -> Resul
     Ok(())
 }
 fn control(m: &impl Mmio) -> Result<u32> {
-    match m.read(BDU_ENABLE) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(BDU_ENABLE))
 }
 fn write(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
     m.write(r, value);

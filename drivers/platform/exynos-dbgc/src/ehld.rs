@@ -102,10 +102,7 @@ enum Binding<I> {
 }
 
 fn counter_error(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Counter(k).into(),
-    }
+    Error::from_bus(e, Fault::Counter)
 }
 async fn request(
     c: &mut Controller<impl Mmio>,

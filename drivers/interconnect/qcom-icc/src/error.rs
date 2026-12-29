@@ -26,14 +26,8 @@ hw::errors! {
     }
 }
 pub(crate) fn bus(e: impl rpm::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Rpm(k)),
-    }
+    Error::from_bus(e, Fault::Rpm)
 }
 pub(crate) fn clock(e: impl rpm::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Clock(k)),
-    }
+    Error::from_bus(e, Fault::Clock)
 }

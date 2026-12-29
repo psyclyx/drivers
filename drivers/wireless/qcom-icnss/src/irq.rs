@@ -5,7 +5,7 @@
 //! icnss_driver_event_pd_service_down.
 
 use crate::{Controller, Error, Fault, Invalid, Result, State};
-use hw::{Diag, Hal, error::BusError};
+use hw::{Diag, Hal};
 use ipc::Signals;
 
 /// Crash flags reported by the peer.
@@ -77,10 +77,10 @@ impl IrqHandle {
         port: &mut (impl Signals + ?Sized),
         h: &(impl Hal + ?Sized),
     ) -> Result<Irq> {
-        let pins = port.take(h).await.map_err(|e| match e.bus_kind() {
-            hw::Kind::Gone => Error::Gone,
-            kind => Fault::Signal(kind).into(),
-        })?;
+        let pins = port
+            .take(h)
+            .await
+            .map_err(|e| Error::from_bus(e, Fault::Signal))?;
         Ok(self.decode(pins))
     }
 }

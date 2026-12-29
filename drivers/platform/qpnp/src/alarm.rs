@@ -1,12 +1,7 @@
 //! PMIC temperature alarm and stage hysteresis.
 //! linux: thermal/qcom/qcom-spmi-temp-alarm.c.
 use crate::{Error, Fault, Invalid, Result, Unsupported, error::bus, monitor::Thermal, wire};
-use hw::{
-    Diag, Sleep,
-    error::{BusError, Kind},
-    irq::Trigger,
-    lifecycle::enter,
-};
+use hw::{Diag, Sleep, irq::Trigger, lifecycle::enter};
 use spmi::{Peripheral, Spmi};
 use thermal::{Sensor, Zones};
 
@@ -434,10 +429,7 @@ impl TempAlarm {
             Ok(stage) => match adc.temperature(b, h).await {
                 Ok(t) => Sample::measured(rev.revised(), self.ctrl, stage, t)
                     .ok_or(Invalid::State.into()),
-                Err(e) => Err(match e.bus_kind() {
-                    Kind::Gone => Error::Gone,
-                    k => Fault::Sensor(k).into(),
-                }),
+                Err(e) => Err(Error::from_bus(e, Fault::Sensor)),
             },
         };
         self.finish(h, result)

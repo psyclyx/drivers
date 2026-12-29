@@ -186,10 +186,7 @@ impl<M: Mmio> Controller<M> {
         if self.votes.status(Resource::Access.id()) != Some(true) {
             return Err(Invalid::State.into());
         }
-        match self.m.read(ETR_MIU_ON) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.m.read(ETR_MIU_ON))
     }
     /// Inspect the hardware idle flag while registers are powered.
     pub fn idle(&self) -> Result<bool> {

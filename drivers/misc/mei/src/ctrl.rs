@@ -533,10 +533,7 @@ impl<M: Mmio, const N: usize> Controller<M, N> {
         if !self.cfg.board.caps.contains(quirks::Caps::TRC) {
             return Err(Unsupported::Trc.into());
         }
-        match self.regs.read(ME_TRC) {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(self.regs.read(ME_TRC))
     }
 
     // ------------------------------------------------------------------

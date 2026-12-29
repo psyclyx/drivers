@@ -126,10 +126,7 @@ pub struct Controller<M> {
 }
 #[inline]
 fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 const fn within(base: usize, r: Reg<u32>) -> Reg<u32> {
     Reg::new(base + r.offset)

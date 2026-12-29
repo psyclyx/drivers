@@ -34,8 +34,5 @@ hw::errors! {
     }
 }
 pub(crate) fn bus(e: impl spmi::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Error::Device(Fault::Bus(k)),
-    }
+    Error::from_bus(e, Fault::Bus)
 }

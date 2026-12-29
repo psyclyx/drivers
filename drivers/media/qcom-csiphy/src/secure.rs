@@ -7,7 +7,7 @@
 
 use crate::{Config, Controller, Error, Fault, Invalid, Irq, Result, State};
 use csi2::{Lanes, Phy};
-use hw::{Hal, Mmio, error::BusError};
+use hw::{Hal, Mmio};
 use scm::{Scm, service};
 
 /// CSIPHY v1.2.5 reserves one byte per PHY. Bits 0 through 2 select
@@ -132,10 +132,7 @@ impl<M: Mmio> Protected<M> {
                 if protect && scm.rejected_busy(&e) {
                     self.held &= !bit;
                 }
-                return Err(match e.bus_kind() {
-                    hw::Kind::Gone => Error::Gone,
-                    kind => Fault::Monitor(kind).into(),
-                });
+                return Err(Error::from_bus(e, Fault::Monitor));
             }
             // Linux returns qcom_scm_call's transport status directly.
             // Camera PHY defines no additional result word.

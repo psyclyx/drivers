@@ -360,10 +360,7 @@ impl Controller {
 }
 
 pub(crate) fn path(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Switch(k).into(),
-    }
+    Error::from_bus(e, Fault::Switch)
 }
 /// Physical port gate. `inhibit` receives true to stop external load
 /// and boost before isolation, false to release them after recovery.

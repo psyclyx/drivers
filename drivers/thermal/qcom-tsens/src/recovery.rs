@@ -9,7 +9,6 @@ use crate::{
 };
 use hw::{
     Hal, Mmio,
-    error::BusError,
     lifecycle::enter,
     wait::{self, Paced},
 };
@@ -52,10 +51,7 @@ async fn attempt<M: Mmio, S: Scm + ?Sized, H: Hal + ?Sized>(
         let status = scm_bus
             .call(h, &request)
             .await
-            .map_err(|e| match e.bus_kind() {
-                hw::Kind::Gone => Error::Gone,
-                k => Error::Device(Fault::Transport(k)),
-            })?
+            .map_err(|e| Error::from_bus(e, Fault::Transport))?
             .0[0];
         if status != 0 {
             return Err(Error::Device(Fault::Firmware(status)));

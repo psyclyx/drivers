@@ -158,10 +158,7 @@ impl<M: Mmio, T: Mmio> Agent<M, T> {
             let v = self.m.read(regs::CHANNEL);
             (v & any != 0).then_some(v)
         };
-        match wait::until(hal, what, bound, look).await? {
-            u32::MAX => Err(Error::Gone),
-            v => Ok(v),
-        }
+        Error::live(wait::until(hal, what, bound, look).await?)
     }
     // Hand the words that cover at most `room` bytes to `put`, and return
     // how many bytes of them count.

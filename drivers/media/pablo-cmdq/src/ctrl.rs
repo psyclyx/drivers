@@ -213,10 +213,7 @@ pub struct Controller<M, D = HostDma<[u8; 0]>> {
 
 #[inline]
 pub(crate) fn read(m: &impl Mmio, reg: Reg<u32>) -> Result<u32> {
-    match m.read(reg) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(reg))
 }
 
 impl<M: Mmio> Controller<M> {

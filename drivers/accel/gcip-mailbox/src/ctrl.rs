@@ -49,10 +49,7 @@ pub struct Controller<M, D, const N: usize = 1> {
 
 #[inline]
 pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
-    match m.read(r) {
-        u32::MAX => Err(Error::Gone),
-        v => Ok(v),
-    }
+    Error::live(m.read(r))
 }
 #[inline]
 pub(crate) fn verify(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {

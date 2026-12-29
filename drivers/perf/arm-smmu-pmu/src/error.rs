@@ -33,8 +33,5 @@ hw::errors! {
 }
 /// A lost monitor is a lost device here.
 pub(crate) fn monitor(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Monitor(k).into(),
-    }
+    Error::from_bus(e, Fault::Monitor)
 }

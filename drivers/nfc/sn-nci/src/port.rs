@@ -20,10 +20,7 @@ pub struct Io<'a, B: ?Sized, G: ?Sized, H: ?Sized> {
 }
 
 pub(crate) fn gpio_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        k => Fault::Gpio(k).into(),
-    }
+    Error::from_bus(e, Fault::Gpio)
 }
 pub(crate) fn wire(e: nci::Error) -> Error {
     Fault::Wire(e).into()

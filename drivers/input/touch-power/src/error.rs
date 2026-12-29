@@ -27,8 +27,5 @@ hw::errors! {
 }
 
 pub(crate) fn provider(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Provider(k).into(),
-    }
+    Error::from_bus(e, Fault::Provider)
 }

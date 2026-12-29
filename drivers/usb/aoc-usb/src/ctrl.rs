@@ -2,7 +2,7 @@
 use crate::{Device, Direction, Error, Fault, Invalid, Result, Ring, Scratch, Wait, wire::Command};
 use aoc_command::{Header, Packet};
 use hw::{
-    Bound, BusAddr, Diag, Fence, Hal, Kind,
+    Bound, BusAddr, Diag, Fence, Hal,
     lifecycle::enter,
     time::{ms, us},
     wait,
@@ -175,10 +175,7 @@ impl Storage<'_> {
     }
 }
 fn port_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Port(k).into(),
-    }
+    Error::from_bus(e, Fault::Port)
 }
 
 /// A late reply can arrive between the preflight drain and the response

@@ -38,8 +38,5 @@ pub(crate) fn smem(e: qcom_smem::Error) -> Error {
     }
 }
 pub(crate) fn signal(e: impl hw::error::BusError) -> Error {
-    match e.bus_kind() {
-        hw::Kind::Gone => Error::Gone,
-        kind => Fault::Signal(kind).into(),
-    }
+    Error::from_bus(e, Fault::Signal)
 }

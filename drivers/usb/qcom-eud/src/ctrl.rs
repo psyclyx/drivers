@@ -4,7 +4,7 @@
 use crate::{Cable, Change, Error, Fault, Invalid, Result, regs as r};
 use core::time::Duration;
 use hw::{
-    Diag, Fence, Hal, Kind, Mmio, Reg,
+    Diag, Fence, Hal, Mmio, Reg,
     error::BusError,
     lifecycle::{Votes, enter},
     time::us,
@@ -191,10 +191,7 @@ impl<M: Mmio> IrqHandle<M> {
 }
 
 fn secure_error(e: impl BusError) -> Error {
-    match e.bus_kind() {
-        Kind::Gone => Error::Gone,
-        k => Fault::Secure(k).into(),
-    }
+    Error::from_bus(e, Fault::Secure)
 }
 // linux: drivers/firmware/qcom_scm-smc.c __qcom_scm_io_readl and
 // __qcom_scm_io_writel. The return status is the SCM transport status.

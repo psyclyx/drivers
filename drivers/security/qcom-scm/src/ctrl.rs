@@ -1,8 +1,6 @@
 //! Calling convention selection, continuation and bounded busy handling.
 use crate::{Error, Fault, Invalid, Result, Unsupported, Wait, wire};
-use hw::{
-    Barrier, Bound, Diag, DmaBuffer, Fence, Hal, error::BusError, lifecycle::enter, time::ms, wait,
-};
+use hw::{Barrier, Bound, Diag, DmaBuffer, Fence, Hal, lifecycle::enter, time::ms, wait};
 use scm::{Mode, Reply, Request, Scm, service};
 use smccc::{Monitor, Registers, Width};
 /// Secure call deadlines.
@@ -118,10 +116,10 @@ impl<M: Monitor, D: DmaBuffer> Controller<M, D> {
         // buffer. Firmware may interrupt even a fast call.
         for _ in 0..=self.cfg.retries.continuations {
             h.fence(Fence::DmaWrite);
-            let out = self.monitor.invoke(a).map_err(|e| match e.bus_kind() {
-                hw::Kind::Gone => Error::Gone,
-                k => Error::Device(Fault::Transport(k)),
-            })?;
+            let out = self
+                .monitor
+                .invoke(a)
+                .map_err(|e| Error::from_bus(e, Fault::Transport))?;
             h.fence(Fence::DmaRead);
             if wire::status(&out, width) != wire::QCOM_SCM_INTERRUPTED {
                 if self.pending.take().is_some() {
