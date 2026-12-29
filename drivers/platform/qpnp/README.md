@@ -15,6 +15,7 @@ All references below are in the
 | Temperature | [qcom-spmi-temp-alarm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qcom-spmi-temp-alarm.c) | Gen1 and Gen2 comparators, hysteresis, ADC acquisition and critical trips |
 | SDAM | `nvmem/qcom-spmi-sdam.c` | byte windows, block sizing and protected metadata |
 | SM8850 PMICs | `thermal/qcom/qcom-spmi-temp-alarm.c`, `pinctrl/qcom/pinctrl-spmi-gpio.c`, `soc/qcom/pmic-ecid.c` in the SM8850 vendor kernel | GPIO banks, independent temperature stages, die identity |
+| Restart reason | `power/reset/qcom-reboot-reason.c` in the SM8850 vendor kernel | reason for the boot firmware, with the Oplus codes |
 | Voltage adjustment | `soc/qcom/qcom_voltage_adj.c` in the SM8850 vendor kernel | rail voltage indices for the next boot |
 
 Supply the slave IDs, peripheral pages, interrupt routes, key mapping,
@@ -111,6 +112,45 @@ two thresholds of four steps each and its middle stage has no comparator.
 `TempAlarm` rejects both blocks, as its single threshold field is at a
 different register there. `ident::Ecid` reads the 12-byte die identity.
 
+## Restart reason
+
+`restart::RestartReason` stores why the phone restarts, for example
+`Reason::Recovery` or `Reason::Bootloader`. The record is bits 1 to 7 of
+byte 0x48 in `sdam@7100` of PMK8850, slave ID 0 on the first bus. The
+PMK8350 and PMK8550 device trees describe the same cell.
+
+| Codes | Commands |
+| --- | --- |
+| 0x01 to 0x06 | `recovery`, `bootloader`, `rtc`, `dm-verity device corrupted`, `dm-verity enforcing`, `keys clear` |
+| 0x21 to 0x26 | `silence`, `sau`, `rf`, `wlan`, `mos`, `ftm` |
+| 0x27 to 0x2a | `kernel`, `modem`, `android`, `safe` |
+| 0x2b to 0x2d | `sbllowmemtest`, `sblmemtest`, `usermemaging` |
+| 0x3e | `other` |
+
+To restart into a mode:
+
+1. Get the reason with `Reason::from_command`.
+2. Await `write` while the SPMI bus still works, before shutting devices
+   down. Linux does this in a reboot notifier of priority 255, ahead of
+   `device_shutdown`.
+3. Quiesce the devices, then call `Controller::system_reset` of
+   [psci](../../power/psci). Linux resets last, from its restart handler, with
+   `SYSTEM_RESET` unless a warm reboot was asked for.
+
+Bit 0 must be kept: the cell is `bits = <1 7>`, and the NVMEM core reads the
+byte first to preserve it. No source says what the bit is for.
+
+Differences from Linux: the byte is read back, and errors are returned.
+Linux ignores a failed write and restarts anyway. An unknown command is
+`Invalid::RestartCommand`, where Oplus stores `other`. A caller that wants
+that passes `Reason::Other`.
+
+A restart without a command stores nothing in Linux, so an old reason stays
+unless the firmware clears it. Whether it does is not in the source. `edl` is
+not a reason: `qcom-dload-mode.c` requests that mode through the secure
+monitor. What the firmware does for the Oplus codes is unknown, and 0x2e is
+one it stores itself after a failed memory test, by a comment in the table.
+
 ## Voltage adjustment
 
 `voltage::VoltageAdjust` reads and writes the SDAM byte of PMK8850 that asks
@@ -140,7 +180,7 @@ its valid bit apart from index 0.
 
 ## Verification
 
-55 native tests and ten Kani harnesses. The SM8850 parts are model-only:
+61 native tests and eleven Kani harnesses. The SM8850 parts are model-only:
 nothing here ran on the phone. T1 and T3 cover addressing,
 ranges, stage bounds, threshold selection, hysteresis, key timing and
 motor rounding. GPIO tests cover mux encoding, open-drain release,
@@ -159,6 +199,9 @@ and 84 accesses through the combined alarm and ADC drivers.
 The voltage record is tested with every pair of indices, each row, a lost
 write, bus errors, a drop after both transfers and removal at 23 accesses
 through the v8 arbiter.
+The restart reason is tested with every command and both values of bit 0,
+every stored byte, a lost write, bus errors, a drop after each of its three
+transfers and removal at 23 accesses through the same arbiter.
 A differential run matched the linked Linux thermal functions for
 3,200,160 threshold settings and 15,728,640 temperature readings.
 
@@ -170,13 +213,14 @@ A differential run matched the linked Linux thermal functions for
 | Alarm start, critical trip, stop | 880, 888, 744 |
 | Stage estimate, ADC-backed sample | 656, 1,072 |
 | Voltage record write, read | 632, 608 |
+| Restart reason write, read | 624, 608 |
 
 Criterion builds LDO and thermal benchmarks. `qpnp_wasm_demo`
 reads a power key and observes a temperature transition.
 
 ## Known gaps
 
-The PMIC watchdog node of the OnePlus 15 (`pon_pmicwd`) is not driven. No
+The PMIC watchdog node of the OnePlus 15 (`pon_pmicwd@1500`) is not driven. No
 published driver binds `oplus,pmicwd_qpnp-power-on`. `qpnp-power-on.c` only
 prints the two timer registers in the bark interrupt and then panics, the
 node has no interrupt, and `qpnp_pon_wd_config` refuses Gen3 blocks.

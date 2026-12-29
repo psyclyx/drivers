@@ -10,7 +10,8 @@
 //! [`monitor`] the temperature stages and SDAM windows. [`alarm`] tracks
 //! PMIC thermal thresholds, sampling and stage changes, [`stages`] the
 //! alarms with a threshold per stage. [`ident`] reads the die identity,
-//! [`voltage`] the voltage adjustment record for the next boot.
+//! [`voltage`] the voltage adjustment record for the next boot, and
+//! [`restart`] stores why the phone restarts.
 //! [`wire`] packs
 //! register fields. Each block owns a page address and borrows [`spmi::Spmi`].
 //!
@@ -59,6 +60,7 @@ pub mod monitor;
 pub mod pins;
 #[cfg(kani)]
 mod proofs;
+pub mod restart;
 pub mod stages;
 pub mod vibrator;
 pub mod voltage;
