@@ -90,6 +90,9 @@ pub struct Timeouts {
     pub host_suspend: Duration,
     /// DSTS.DCNRD and the pre-1.94a link-state handshake.
     pub link_state: Bound,
+    /// After the xHCI owner stopped, before the core leaves host mode
+    /// (sm8850 `dwc3-msm-ops.c` `exit_dwc3_host_exit()`: `mdelay(200)`).
+    pub host_exit: Duration,
 }
 
 impl Timeouts {
@@ -107,6 +110,7 @@ impl Timeouts {
         nostream_restart: ms(100),
         host_suspend: ms(5),
         link_state: Bound::new(ms(50), ms(1)),
+        host_exit: Duration::ZERO,
     };
 
     /// The soft-reset bound for `version` (`dwc3_core_soft_reset()`).
@@ -162,6 +166,15 @@ impl Config {
             retries: Retries::LINUX,
         }
     }
+    /// The SM8850 of the OnePlus 15: [`Properties::SM8850`] and the glue's
+    /// delay after a host session.
+    pub const SM8850: Self = Self {
+        timeouts: Timeouts {
+            host_exit: ms(200),
+            ..Timeouts::LINUX
+        },
+        ..Self::new(Properties::SM8850)
+    };
     /// Linux's defaults for a PCI function `dwc3-pci.c` or `dwc3-haps.c`
     /// binds; `None` otherwise. Callers write
     /// `Config::for_pci(PciKey::read_from(&cfg))`.

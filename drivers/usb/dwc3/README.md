@@ -219,9 +219,9 @@ ring per endpoint, all given back by `into_buffer`.
 | futures | T1 | `tests/send.rs`: every control future `Send` over `PresetMmio`/`ZeroMmio` + `HostDma` + `NopHal` |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the driver and all integration suites (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-dwc3`) |
 
-42 unit tests (19 proptests), 91 integration tests (12 gadget,
+42 unit tests (19 proptests), 93 integration tests (12 gadget,
 7 role, 13 faults, 1 property, 3 audit, 1 send, 8 isoc, 5 streams, 3
-fifo, 10 mobile, 1 serial, 9 stop, 5 DMA, 9 transition, 4 startup),
+fifo, 10 mobile, 1 serial, 9 stop, 5 DMA, 11 transition, 4 startup),
 1 model unit test, 26 Kani
 harnesses (`scripts/kani.sh -p dwc3`).
 
@@ -256,15 +256,15 @@ wrappers use this fixture in their `tests/dma.rs` suites.
 ### Control-future sizes
 
 `tests/send.rs` (debug, `NopHal`, `ZeroMmio`/`PresetMmio`, `HostDma`):
-`Controller::init` 592 bytes, `start` 552, `set_role` 520,
+`Controller::init` 592 bytes, `start` 560, `set_role` 528,
 `suspend_host` 112. `Gadget::connect` 520, `disconnect` 1032,
 `handle` 720, `reply` 528, `enable` 416, `disable` 440, `clear_halt`
 424, `dequeue` 352, `start_isoc` 512, `resume_stops` 288, `flush` 368,
 `end_transfer` 376, `restart_stream` 432, `suspend` 1088, `resume` 552,
 `remote_wakeup` 488, `function_wakeup` 504, `flush_function_wakes` 456,
 `enable_offload` 376, `start_offload` 280, `finish_offload_start` 248,
-`disable_offload` 328. `Controller` is 464 bytes, `Endpoint<_, 16>`
-4568 and `Gadget` 2816.
+`disable_offload` 328. `Controller` is 480 bytes, `Endpoint<_, 16>`
+4568 and `Gadget` 2832.
 
 ### Benchmarks
 
@@ -336,6 +336,17 @@ retire the SETUP buffer without attaching. Retry an interrupted
 disconnect. Keep all DMA pinned until completion or external
 isolation, including after a command timeout.
 
+### SM8850
+
+`Config::SM8850` is `dwc3@a600000` of the OnePlus 15: OTG through a role
+switch, SuperSpeed at most, no USB 2 LPM in either role, no U1 or U2, three
+host interrupters, TX FIFO resizing by the mainline rule, and
+`Timeouts::host_exit`, 200 ms between the end of a host session and the
+role change (`dwc3-msm-ops.c` `exit_dwc3_host_exit`). Its wrapper,
+[dwc3-msm](../dwc3-msm/README.md), drives its own L2 handshake, so
+`suspend_host` stays unused: the vendor hook `entry_dwc3_suspend_common`
+switches the same step off.
+
 ### Power and offload integration
 
 * `Properties::tx_fifo_bytes` selects fixed-budget FIFO sizing with
@@ -384,4 +395,8 @@ isolation, including after a command timeout.
   owns the PHYs, clocks, resets and runtime PM scheduling.
 * External offload transport is modeled at the endpoint-command
   boundary. Physical DMA bridge traffic needs hardware validation.
+* The core driver of the OnePlus 15 is the one of its GKI kernel (6.12),
+  which is not in the reference trees. `Config::SM8850` comes from the
+  device tree and from the glue's hooks (`dwc3-msm-ops.c`); the core was
+  compared with mainline only.
 * No QEMU scenario (QEMU has no DWC3); no T4.

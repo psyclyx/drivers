@@ -343,3 +343,68 @@ fn surprise_removal_at_every_role_handoff_access() {
     }
     println!("role handoff {n} accesses");
 }
+
+/// `exit_dwc3_host_exit()`: the phone's glue waits 200 ms after the host
+/// is gone, before anything else touches the core.
+#[test]
+fn leaving_host_waits_for_the_settling_time_without_touching_the_core() {
+    for settle in [us(0), ms(200)] {
+        let mut cfg = otg();
+        cfg.timeouts.host_exit = settle;
+        let World {
+            sim: s,
+            mut ctrl,
+            mut ev,
+        } = world_with(ModelConfig::default(), &cfg);
+        s.run(ctrl.init(&s, &mut ev)).unwrap();
+        s.run(ctrl.set_role(&s, Role::Device, &mut ev)).unwrap();
+        // Into host: no wait.
+        let t = s.now();
+        s.run(ctrl.set_role(&s, Role::Host, &mut ev)).unwrap();
+        assert!(s.now().since(t) < ms(200));
+        ctrl.host_started_checked().unwrap();
+        let gctl = s.mmio().read(GCTL);
+        let t = s.now();
+        if !settle.is_zero() {
+            // Dropped inside the delay: still a host, and a retry works.
+            let part = s.run_within(ms(150), ctrl.set_role(&s, Role::Device, &mut ev));
+            assert_eq!(part, None);
+            assert_eq!(ctrl.state(), State::Host);
+            assert_eq!(s.mmio().read(GCTL), gctl);
+        }
+        let again = s.now();
+        s.run(ctrl.set_role(&s, Role::Device, &mut ev)).unwrap();
+        assert!(s.now().since(again) >= settle);
+        assert!(!settle.is_zero() || s.now().since(t) < ms(200));
+        assert_eq!(ctrl.state(), State::Device);
+    }
+}
+
+/// `dwc3@a600000` of `infiniti-24831.dts`.
+#[test]
+fn the_phone_runs_both_roles_and_never_sleeps_the_link() {
+    use dwc3::regs::{DCFG, Dcfg};
+    let mut cfg = Config::SM8850;
+    assert_eq!(cfg.timeouts.host_exit, ms(200));
+    cfg.timeouts = fast();
+    let model = ModelConfig {
+        snpsid: 0x3331_0000,
+        ver_number: rev::DWC31_190A,
+        ..ModelConfig::default()
+    };
+    let World {
+        sim: s,
+        mut ctrl,
+        mut ev,
+    } = world_with(model, &cfg);
+    s.run(ctrl.init(&s, &mut ev)).unwrap();
+    assert!(s.mmio().read(GCTL).is_set(Gctl::DSBLCLKGTNG));
+    // No `role-switch-default-mode`: device first.
+    assert_eq!(s.run(ctrl.start(&s, &mut ev)), Ok(RoleChange::Device));
+    assert!(!s.mmio().read(DCFG).is_set(Dcfg::LPM_CAP));
+    let Ok(RoleChange::Host(x)) = s.run(ctrl.set_role(&s, Role::Host, &mut ev)) else {
+        panic!()
+    };
+    assert_eq!(x.num_hc_interrupters, 3);
+    assert!(x.props.contains(dwc3::ctrl::XhciProps::USB2_LPM_DISABLE));
+}
