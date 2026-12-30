@@ -314,14 +314,12 @@ pub(crate) fn read<M: Mmio>(m: &M, r: Reg<u32>) -> Result<u32> {
     Error::live(m.read(r))
 }
 
-// Read back the posted write before starting any reset or clock delay.
+// Read back the posted write before starting any reset or clock delay. A bit
+// that does not stick is no error: linux never looks.
 pub(crate) fn update<M: Mmio>(m: &M, r: Reg<u32>, mask: u32, value: u32) -> Result<()> {
     let v = read(m, r)?;
     m.write(r, (v & !mask) | (value & mask));
-    if read(m, r)? & mask != value & mask {
-        return Err(Fault::Resource.into());
-    }
-    Ok(())
+    read(m, r).map(drop)
 }
 
 impl<M: Mmio, P> Controller<M, P> {

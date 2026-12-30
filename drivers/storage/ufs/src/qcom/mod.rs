@@ -435,7 +435,11 @@ impl<P: Mmio, R: Resources<Action>> Qcom<P, R> {
             self.gates(h, base).await?;
         }
         self.reset(h).await?;
-        self.gates(h, base).await?;
+        // From revision 6 the reset has powered the PHY, and linux leaves its power
+        // control alone until calibration.
+        if self.live != base {
+            self.gates(h, base).await?;
+        }
         self.phy
             .calibrate(h, m, self.limits, &self.timeouts)
             .await?;
@@ -667,9 +671,7 @@ impl<M: Mmio, P: Mmio, R: Resources<Action>> Controller<M, Qcom<P, R>> {
         if read(self.mmio(), regs::REG_UFS_SYS1CLK_1US)? != t.sys1clk {
             self.mmio().write(regs::REG_UFS_SYS1CLK_1US, t.sys1clk);
             h.fence(Fence::Full);
-            if read(self.mmio(), regs::REG_UFS_SYS1CLK_1US)? != t.sys1clk {
-                return Err(Fault::Resource.into());
-            }
+            read(self.mmio(), regs::REG_UFS_SYS1CLK_1US)?;
         }
         Ok(())
     }

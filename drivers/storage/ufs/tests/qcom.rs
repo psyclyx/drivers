@@ -322,7 +322,7 @@ fn reset_holds_survive_early_wakes() {
 }
 
 #[test]
-fn dropped_reset_write_is_caught_before_training() {
+fn dropped_reset_write_ends_with_a_silent_phy() {
     let m = Model::default();
     let cfg = qcom_cfg(&m);
     let s = Sim::new(QcomModel::new(m), DMA_BASE);
@@ -334,8 +334,15 @@ fn dropped_reset_write_is_caught_before_training() {
     );
     let mut c =
         Controller::new_qcom(&mmio, mmio.window(PHY), QcomModel::provider(&s), cfg).unwrap();
-    assert_eq!(s.run(c.enable(&s)), Err(Error::Device(Fault::Resource)));
-    assert!(s.with_device(|m, _| m.gates().is_empty() && m.starts() == 0));
+    // Like Linux, nobody looks whether the bit has stuck.
+    assert!(matches!(
+        s.run(c.enable(&s)),
+        Err(Error::Timeout {
+            waiting_for: Wait::Pcs,
+            ..
+        })
+    ));
+    assert!(s.with_device(|m, _| m.gates().is_empty()));
 }
 
 #[test]

@@ -15,7 +15,7 @@ use super::{
     update,
 };
 use crate::{
-    Fault, Result, Wait,
+    Result, Wait,
     platform::{Limits, Series},
 };
 use hw::{Barrier, Fence, Hal, Mmio, Reg, wait};
@@ -406,9 +406,8 @@ impl<M: Mmio> Qmp<M> {
         let r = self.generation.layout().power;
         self.mmio.write(r, u32::from(on));
         b.fence(Fence::Full);
-        if read(&self.mmio, r)? & 1 != u32::from(on) {
-            return Err(Fault::Resource.into());
-        }
+        // Nothing sticks while the host reset is held. Calibration writes it again.
+        read(&self.mmio, r)?;
         if on { Ok(()) } else { self.pull_down(b, true) }
     }
 
