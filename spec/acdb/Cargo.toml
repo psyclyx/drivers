@@ -1,0 +1,20 @@
+[package]
+name = "halos-acdb"
+description = "Reader for Qualcomm audio calibration databases (ACDB) of AudioReach"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "acdb"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

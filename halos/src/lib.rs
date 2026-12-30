@@ -28,6 +28,8 @@
 pub mod pure {
     /// Device drivers, and the interfaces and formats they share.
     pub mod drivers {
+        #[cfg(feature = "acdb")]
+        pub use ::acdb;
         #[cfg(feature = "adc")]
         pub use ::adc;
         #[cfg(feature = "adreno")]

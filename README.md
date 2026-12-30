@@ -482,6 +482,7 @@ Each row links to a driver or family crate and its model where available.
 | [`halos-aoc-command`](spec/aoc-command/) | AoC command and container headers |
 | [`halos-apr`](spec/apr/) | Qualcomm Asynchronous Packet Router v2 headers, replies and routing |
 | [`halos-gpr`](spec/gpr/) | Qualcomm Generic Packet Router headers, replies and port addresses |
+| [`halos-acdb`](spec/acdb/) | Qualcomm audio calibration database (ACDB): AudioReach graphs, settings and DSP libraries |
 | [`halos-audioreach`](spec/audioreach/) | Qualcomm AudioReach graph, media, shared memory and resource messages |
 | [`halos-arm-mpidr`](spec/arm-mpidr/) | Arm affinity fields shared by CPU and interrupt controllers |
 | [`halos-binary32`](spec/binary32/) | Integer conversion of IEEE 754 binary32 protocol fields |

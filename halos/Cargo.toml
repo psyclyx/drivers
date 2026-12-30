@@ -13,6 +13,7 @@ role = "facade"
 
 [dependencies]
 hw.workspace = true
+acdb = { workspace = true, optional = true }
 adc = { workspace = true, optional = true }
 adreno = { workspace = true, optional = true }
 adreno-gen8 = { workspace = true, optional = true }
@@ -474,6 +475,7 @@ xhci = { workspace = true, optional = true }
 [features]
 default = []
 full = [
+  "acdb",
   "adc",
   "adreno",
   "adreno-gen8",
@@ -944,6 +946,7 @@ full = [
   "xhci",
   "xhci.usb",
 ]
+acdb = ["dep:acdb"]
 adc = ["dep:adc"]
 adreno = ["dep:adreno"]
 adreno-gen8 = ["dep:adreno-gen8"]
