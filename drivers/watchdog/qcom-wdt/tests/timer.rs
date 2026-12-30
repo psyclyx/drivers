@@ -178,6 +178,25 @@ fn reject_timing_before_writes_and_retry_after_lock() {
     h.with_device(|d, _| d.vanish());
     assert_eq!(c.ping(&h), Err(Error::Gone));
 }
+/// A OnePlus 15 refused the check right after a write, perhaps because of this.
+#[test]
+fn writes_that_take_a_while() {
+    for reads in [1, 7, 4095] {
+        let h = Sim::new(Model::default(), DMA_BASE);
+        h.with_device(|d, _| d.inject(Some(Injection::Late(reads))));
+        let mut c = Controller::new(h.mmio(), Config::APSS).unwrap();
+        c.start(&h).unwrap();
+        let limits = c.config().limits().unwrap();
+        assert_eq!(c.snapshot().unwrap().limits, limits);
+    }
+    let h = Sim::new(Model::default(), DMA_BASE);
+    h.with_device(|d, _| d.inject(Some(Injection::Late(4096))));
+    let mut c = Controller::new(h.mmio(), Config::APSS).unwrap();
+    assert_eq!(
+        c.start(&h),
+        Err(Fault::Readback(WDT0_BARK_TIME.offset).into())
+    );
+}
 proptest! {
 #[test]
 fn milliseconds(hz in any::<u32>(),value in 0..80_000u64){

@@ -139,12 +139,20 @@ fn write(m: &impl Mmio, b: &(impl Barrier + ?Sized), r: Reg<u32>, value: u32) {
     m.write(r, value);
     b.fence(Fence::Full);
 }
+/// How often a register is read until it has what was written. The timer runs from a clock of
+/// 32 kHz, and nothing says that a write from the bus is there at once. Linux and the vendor never
+/// read back, so neither gives a delay. A read takes about 100 ns or more: several ticks.
+const LATCH: usize = 4096;
+
+/// Write, and see that it was taken: another owner may hold the timer locked.
 fn set(m: &impl Mmio, b: &(impl Barrier + ?Sized), r: Reg<u32>, value: u32) -> Result<()> {
     write(m, b, r, value);
-    if read(m, r)? != value {
-        return Err(Fault::Readback(r.offset).into());
+    for _ in 0..LATCH {
+        if read(m, r)? == value {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err(Fault::Readback(r.offset).into())
 }
 fn snapshot(m: &impl Mmio) -> Result<Snapshot> {
     let control = read(m, WDT0_EN)?;

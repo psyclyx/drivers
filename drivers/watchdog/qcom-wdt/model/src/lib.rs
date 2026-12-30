@@ -35,6 +35,8 @@ impl Default for ModelConfig {
 pub enum Injection {
     /// Block writes to a register.
     Lock(usize),
+    /// A write is only seen after so many reads of that register.
+    Late(usize),
     /// A clock or power transition loses all settings.
     LoseContext,
     /// Halt timer progression.
@@ -50,6 +52,7 @@ pub struct Model {
     reset_cause: bool,
     irq: bool,
     fault: Option<Injection>,
+    late: Option<(usize, u32, usize)>,
     /// Resets since power-on, excluding the handoff cause.
     pub resets: u32,
     /// Times the hardware accepted a reload.
@@ -72,6 +75,7 @@ impl Model {
             reset_cause: cfg.prior_reset,
             irq: false,
             fault: None,
+            late: None,
             resets: 0,
             reloads: 0,
         }
@@ -129,6 +133,10 @@ impl Model {
 }
 impl DwordRegs for Model {
     fn read_dword(&mut self, cx: &mut Ctx, off: usize) -> u32 {
+        if let Some((at, old, left)) = self.late.filter(|l| l.0 == off && l.2 != 0) {
+            self.late = Some((at, old, left - 1));
+            return old;
+        }
         if off == WDT0_EN.offset {
             self.control
         } else if off == WDT0_STS.offset {
@@ -146,6 +154,13 @@ impl DwordRegs for Model {
     fn write_dword(&mut self, cx: &mut Ctx, off: usize, value: u32) {
         if self.fault == Some(Injection::Lock(off)) {
             return;
+        }
+        if let Some(Injection::Late(reads)) = self.fault
+            && off != WDT0_RST.offset
+        {
+            self.late = None;
+            let old = self.read_dword(cx, off);
+            self.late = Some((off, old, reads));
         }
         if off == WDT0_EN.offset {
             if value & EN != 0 && self.control & EN == 0 {
