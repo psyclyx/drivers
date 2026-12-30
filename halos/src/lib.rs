@@ -80,6 +80,8 @@ pub mod pure {
         pub use ::ath10k;
         #[cfg(feature = "ath11k")]
         pub use ::ath11k;
+        #[cfg(feature = "ath12k")]
+        pub use ::ath12k;
         #[cfg(feature = "audioreach")]
         pub use ::audioreach;
         #[cfg(feature = "binary32")]

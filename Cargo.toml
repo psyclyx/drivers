@@ -269,6 +269,7 @@ members = [
   "drivers/wireless/rtw88/model",
   "drivers/wireless/ath11k",
   "drivers/wireless/ath11k/model",
+  "drivers/wireless/ath12k",
   "drivers/wireless/iwlwifi",
   "drivers/wireless/iwlwifi/model",
   "drivers/platform/qcom-geni",
@@ -1149,6 +1150,7 @@ rtw88 = { package = "halos-rtw88", path = "drivers/wireless/rtw88" }
 rtw88-model = { package = "halos-rtw88-model", path = "drivers/wireless/rtw88/model" }
 ath11k = { package = "halos-ath11k", path = "drivers/wireless/ath11k" }
 ath11k-model = { package = "halos-ath11k-model", path = "drivers/wireless/ath11k/model" }
+ath12k = { package = "halos-ath12k", path = "drivers/wireless/ath12k" }
 iwlwifi = { package = "halos-iwlwifi", path = "drivers/wireless/iwlwifi" }
 iwlwifi-model = { package = "halos-iwlwifi-model", path = "drivers/wireless/iwlwifi/model" }
 qcom-geni = { package = "halos-qcom-geni", path = "drivers/platform/qcom-geni" }

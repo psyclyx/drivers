@@ -39,6 +39,7 @@ arm-timer = { workspace = true, optional = true }
 at24 = { workspace = true, optional = true }
 ath10k = { workspace = true, optional = true }
 ath11k = { workspace = true, optional = true }
+ath12k = { workspace = true, optional = true }
 audioreach = { workspace = true, optional = true }
 binary32 = { workspace = true, optional = true }
 binary64 = { workspace = true, optional = true }
@@ -501,6 +502,7 @@ full = [
   "at24",
   "ath10k",
   "ath11k",
+  "ath12k",
   "audioreach",
   "binary32",
   "binary64",
@@ -972,6 +974,7 @@ arm-timer = ["dep:arm-timer"]
 at24 = ["dep:at24"]
 ath10k = ["dep:ath10k"]
 ath11k = ["dep:ath11k"]
+ath12k = ["dep:ath12k"]
 audioreach = ["dep:audioreach"]
 binary32 = ["dep:binary32"]
 binary64 = ["dep:binary64"]

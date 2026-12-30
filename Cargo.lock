@@ -231,6 +231,7 @@ dependencies = [
  "halos-at24",
  "halos-ath10k",
  "halos-ath11k",
+ "halos-ath12k",
  "halos-audioreach",
  "halos-binary32",
  "halos-binary64",
@@ -1259,6 +1260,15 @@ dependencies = [
  "halos-qmi",
  "halos-qrtr",
  "halos-sim",
+]
+
+[[package]]
+name = "halos-ath12k"
+version = "0.1.0"
+dependencies = [
+ "halos-hw",
+ "halos-qca-fw",
+ "proptest",
 ]
 
 [[package]]

@@ -1,0 +1,24 @@
+[package]
+name = "halos-ath12k"
+description = "Qualcomm Wi-Fi 7 data path formats (WCN786x Peach, QCC2072): TCL, WBM and REO descriptors, HTT ring setup and the WMI words newer than ath10k's"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ath12k"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+qca-fw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
