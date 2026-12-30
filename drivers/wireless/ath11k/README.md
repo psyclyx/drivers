@@ -240,8 +240,8 @@ this crate is nothing yet. Candidates for other shared layers:
 * Peach: cold-boot calibration (`WLAN_MODE` calibration, then a power
   cycle), the calibration-database reuse from an RDDM dump (not claimed in
   the feature list), the audio processor's direct link (MHI satellite
-  channels, the `kiwi_direct_link` CE tables), QDSS, WMI diagnostics on
-  CE7, `HOST_CAP`'s DDR ranges, the on/off times in `WLAN_MODE` and the
+  channels, the `kiwi_direct_link` CE tables), QDSS traces (their configuration is
+  sent), WMI diagnostics on CE7, the on/off times in `WLAN_MODE` and the
   PCIe generation switch are not done. The bandwidth-scale event ring is
   not set up.
 * IPQ5332/IPQ5424 and the AHB chips (IPQ8074 row kept for the

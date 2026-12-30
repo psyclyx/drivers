@@ -275,6 +275,8 @@ pub struct Wlfw {
     pub aux_uc: Option<(u64, u32)>,
     /// The auxiliary microcode read back matched.
     pub aux_uc_ok: Option<bool>,
+    /// What came of the trace configuration.
+    pub qdss: Vec<u8>,
     /// What the firmware expects and answers.
     pub expect: Expect,
     started: [bool; 2],
@@ -855,6 +857,16 @@ impl Firmware for Wlfw {
                     None
                 }
                 Err(_) => Some(qmi_err::MALFORMED),
+            },
+            q::msg::QDSS_CONFIG => match (m.get(0x11), m.get(0x12)) {
+                (Ok(Some(seg)), Ok(Some(data))) if data.len() >= 2 => {
+                    if seg == [0; 4] {
+                        self.qdss.clear();
+                    }
+                    self.qdss.extend_from_slice(&data[2..]);
+                    None
+                }
+                _ => Some(qmi_err::MALFORMED),
             },
             q::msg::WLAN_INI => {
                 self.wlan_ini = true;

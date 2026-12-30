@@ -183,6 +183,7 @@ impl Config {
                 wake_msi: None,
                 name: None,
                 build_type: Some(HOST_BUILD_TYPE_SECONDARY),
+                memory: None,
             },
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,

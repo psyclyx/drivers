@@ -144,6 +144,24 @@ fn peach_boots_as_cnss2_does_it() {
 }
 
 #[test]
+fn peach_gets_the_trace_configuration_last() {
+    let mc = model(HwRev::PeachHw20);
+    let config = config_for(&mc);
+    let (sim, mut ctrl) = world_with(mc, config);
+    let mut fw = Fw::load(&sim);
+    let file: Vec<u8> = (0..13_000u32).map(|n| n as u8).collect();
+    fw.files.qdss = Some(file.clone());
+    let _ = bring_up(&sim, &mut ctrl, &mut fw);
+    assert_eq!(ctrl.state(), State::Running);
+    let w = sim.with_device(|d, _| d.wlfw().clone());
+    assert_eq!(w.qdss, file);
+    let aux = w.requests.iter().position(|r| *r == msg::AUX_UC_INFO);
+    let after = &w.requests[aux.unwrap() + 1..];
+    assert_eq!(after[..3], [msg::QDSS_CONFIG; 3]);
+    assert_eq!(after[3], msg::WLAN_INI);
+}
+
+#[test]
 fn peach_restarts_after_a_power_cycle() {
     let (sim, mut ctrl) = world(model(HwRev::PeachHw20));
     let mut fw = Fw::load(&sim);

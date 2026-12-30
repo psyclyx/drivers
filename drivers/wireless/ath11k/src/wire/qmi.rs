@@ -57,6 +57,8 @@ pub mod msg {
     pub const DEVICE_INFO: u16 = 0x004c;
     /// `QMI_WLANFW_PHY_CAP_REQ_V01` (ath12k).
     pub const PHY_CAP: u16 = 0x0057;
+    /// `QMI_WLFW_QDSS_TRACE_CONFIG_DOWNLOAD_REQ_V01`.
+    pub const QDSS_CONFIG: u16 = 0x0044;
     /// `QMI_WLANFW_AUX_UC_INFO_REQ_V01` (ath12k QCC2072; not sent here).
     pub const AUX_UC_INFO: u16 = 0x005a;
 }
@@ -92,15 +94,21 @@ pub fn ind_register(out: &mut [u8], txn: u16, mem_indications: bool) -> ServiceR
 
 /// `wlfw_ind_register_req_msg_v01` as `cnss_wlfw_ind_register_send_sync()`
 /// fills it, for the indications this driver handles: `FW_READY` is not
-/// asked for ("fw_ready indication is replaced by fw_init_done"). The
-/// QDSS, get-info, TWT and async-data indications are left unasked.
+/// asked for ("fw_ready indication is replaced by fw_init_done").
 pub fn ind_register_cnss(out: &mut [u8], txn: u16) -> ServiceResult<usize> {
     let mut w = Builder::new(out, Header::request(txn, msg::IND_REGISTER))?;
+    w.u8(0x14, 1)?; // pin_connect_result_enable
     w.u32(0x15, CLIENT)?; // client_id
     w.u8(0x16, 1)?; // request_mem_enable
     w.u8(0x17, 1)?; // fw_mem_ready_enable
     w.u8(0x18, 1)?; // fw_init_done_enable
     w.u8(0x1b, 1)?; // cal_done_enable
+    w.u8(0x1c, 1)?; // qdss_trace_req_mem_enable
+    w.u8(0x1d, 1)?; // qdss_trace_save_enable
+    w.u8(0x1e, 1)?; // qdss_trace_free_enable
+    w.u8(0x1f, 1)?; // respond_get_info_enable
+    w.u8(0x21, 1)?; // wfc_call_twt_config_enable
+    w.u8(0x25, 1)?; // async_data_enable
     Ok(w.finish()?)
 }
 
@@ -361,6 +369,9 @@ pub struct Platform<'a> {
     pub name: Option<&'a str>,
     /// `host_build_type` (0x20).
     pub build_type: Option<u32>,
+    /// `ddr_range` (0x1f): the host memory the device may reach, start and
+    /// size.
+    pub memory: Option<(u64, u64)>,
 }
 
 impl<'a> Platform<'a> {
@@ -371,6 +382,13 @@ impl<'a> Platform<'a> {
         if let Some(s) = self.name {
             let s = s.as_bytes();
             w.bytes(0x1e, &s[..s.len().min(MAX_PLATFORM_NAME_LEN)])?;
+        }
+        if let Some((start, size)) = self.memory {
+            // QMI_WLFW_MAX_HOST_DDR_RANGE_SIZE_V01 of them, always all.
+            let mut all = [0; 3 * 16];
+            all[..8].copy_from_slice(&start.to_le_bytes());
+            all[8..16].copy_from_slice(&size.to_le_bytes());
+            w.bytes(0x1f, &all)?;
         }
         if let Some(v) = self.build_type {
             w.u32(0x20, v)?;
@@ -388,6 +406,10 @@ impl<'a> Platform<'a> {
             wake_msi: m.optional_u32(0x11)?,
             name,
             build_type: m.optional_u32(0x20)?,
+            memory: m.get(0x1f)?.and_then(|b| {
+                let start = u64::from_le_bytes(*b.first_chunk()?);
+                Some((start, u64::from_le_bytes(*b.get(8..)?.first_chunk()?)))
+            }),
         })
     }
 }
@@ -956,6 +978,23 @@ pub fn decode_aux_uc_info(m: &Message<'_>) -> ServiceResult<(u64, u32)> {
     decode_m3_info(m)
 }
 
+/// `wlfw_qdss_trace_config_download_req_msg_v01`: one piece of the file;
+/// `total` counts what remains, as `cnss_wlfw_qdss_dnld_send_sync()` does.
+pub fn qdss_config(out: &mut [u8], txn: u16, seg: &BdfSegment<'_>) -> ServiceResult<usize> {
+    let d = seg.data.unwrap_or(&[]);
+    if d.len() > MAX_DATA_SIZE {
+        return Err(ServiceError::Value(0x12));
+    }
+    let mut w = Builder::new(out, Header::request(txn, msg::QDSS_CONFIG))?;
+    w.u32(0x10, seg.total_size)?;
+    w.u32(0x11, seg.seg_id)?;
+    let v = w.reserve(0x12, 2 + d.len())?;
+    v[..2].copy_from_slice(&(d.len() as u16).to_le_bytes());
+    v[2..].copy_from_slice(d);
+    w.u8(0x13, u8::from(seg.end))?;
+    Ok(w.finish()?)
+}
+
 /// `QMI_WLFW_AUX_UC_SUPPORT_V01` in `CAP`'s `fw_caps`.
 pub const FW_CAP_AUX_UC: u64 = 1 << 2;
 
@@ -1077,6 +1116,7 @@ mod tests {
             wake_msi: Some(0x23),
             name: Some("qcom,canoe"),
             build_type: Some(HOST_BUILD_TYPE_SECONDARY),
+            memory: Some((0x1000, 0x2_0000_0000)),
         };
         let c = HostCap {
             num_clients: Some(1),
@@ -1084,10 +1124,20 @@ mod tests {
         };
         let mut b = [0u8; 128];
         let n = c.encode_with(&mut b, 9, &platform).unwrap();
-        assert_eq!(
-            &b[HDR_LEN..n],
-            b"\x10\x04\0\x01\0\0\0\x11\x04\0\x23\0\0\0\x1e\x0a\0qcom,canoe\x20\x04\0\x02\0\0\0"
-        );
+        let ranges = [
+            &[
+                0x1f, 48, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
+            ][..],
+            &[0; 32],
+        ]
+        .concat();
+        let want = [
+            &b"\x10\x04\0\x01\0\0\0\x11\x04\0\x23\0\0\0\x1e\x0a\0qcom,canoe"[..],
+            &ranges,
+            b"\x20\x04\0\x02\0\0\0",
+        ]
+        .concat();
+        assert_eq!(&b[HDR_LEN..n], want);
         let m = Message::parse(&b[..n]).unwrap();
         assert_eq!(Platform::decode(&m), Ok(platform));
         assert_eq!(HostCap::decode(&m), Ok(c));

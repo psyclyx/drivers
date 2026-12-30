@@ -95,6 +95,7 @@ pub fn attach(sim: &S, config: Config) -> Ctrl {
 pub struct Files {
     pub board2: Vec<u8>,
     pub caldata: Option<Vec<u8>>,
+    pub qdss: Option<Vec<u8>>,
     pub m3: Dma,
     pub m3_len: usize,
     pub mem: FwMem<Dma, 2>,
@@ -125,6 +126,7 @@ impl Files {
         Self {
             board2: mc.board2(""),
             caldata: mc.expect.caldata.clone(),
+            qdss: None,
             m3_len: m3_bytes.len(),
             m3,
             mem,
@@ -137,6 +139,7 @@ impl Files {
             board: None,
             regdb: None,
             caldata: self.caldata.as_deref(),
+            qdss: self.qdss.as_deref(),
             variant: "",
             m3: Some((&self.m3, self.m3_len)),
             mem: &mut self.mem,

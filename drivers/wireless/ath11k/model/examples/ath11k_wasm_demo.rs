@@ -100,6 +100,7 @@ fn main() {
         board: None,
         regdb: None,
         caldata: None,
+        qdss: None,
         variant: "",
         m3: Some((&m3, m3_bytes.len())),
         mem: &mut mem,

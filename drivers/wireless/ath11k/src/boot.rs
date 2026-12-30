@@ -56,6 +56,9 @@ pub struct FwFiles<'a, D, const N: usize> {
     pub regdb: Option<&'a [u8]>,
     /// `cal-pci-<dev>.bin` or `caldata.bin` (QCN9074, QCN9274).
     pub caldata: Option<&'a [u8]>,
+    /// `qdss_trace_config_v2.cfg` (Peach): the last file, and its firmware is
+    /// not ready without it unless the host claims `CNSS_QDSS_CFG_MISS_V01`.
+    pub qdss: Option<&'a [u8]>,
     /// `bdf_ext`: the board variant from SMBIOS, DT or ACPI ("" if none).
     pub variant: &'a str,
     /// `m3.bin` in DMA memory and its length (`ath11k_qmi_m3_load()`);
@@ -262,7 +265,13 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let hc = host_cap(chip, &self.cfg, self.detected.cal_done, phy.as_ref());
         self.detected.mlo = hc.mlo.is_some();
         let platform = match chip.family {
-            Family::Cnss => self.cfg.platform,
+            // cnss_wlfw_host_cap_send_sync(): the IOVA region it gave MHI, if there is one.
+            Family::Cnss => q::Platform {
+                memory: Some((self.cfg.mhi.iova_start, self.cfg.mhi.iova_stop))
+                    .filter(|&(start, _)| start != 0)
+                    .map(|(start, stop)| (start, stop - start)),
+                ..self.cfg.platform
+            },
             _ => q::Platform::default(),
         };
         link.request(
@@ -331,6 +340,23 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
                 scratch,
             )
             .await?;
+        }
+
+        // linux: cnss_wlfw_qdss_dnld_send_sync()
+        if chip.family == Family::Cnss
+            && let Some(file) = files.qdss
+        {
+            for seg in BdfSegment::chunks(0, 0, file) {
+                link.request(
+                    hal,
+                    &mut self.mhi,
+                    q::msg::QDSS_CONFIG,
+                    |b, txn| q::qdss_config(b, txn, &seg),
+                    t.qmi,
+                    scratch,
+                )
+                .await?;
+            }
         }
 
         // ATH11K_QMI_EVENT_FW_READY (or _FW_INIT_DONE on chips that

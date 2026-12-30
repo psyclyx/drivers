@@ -42,6 +42,7 @@ fn control_futures_are_send() {
         board: None,
         regdb: None,
         caldata: None,
+        qdss: None,
         variant: "",
         m3: Some((&m3, 64)),
         mem: &mut mem,

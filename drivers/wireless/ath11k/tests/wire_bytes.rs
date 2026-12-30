@@ -192,8 +192,10 @@ fn registrations() {
         &[0x16, 1, 0, 1, 0x17, 1, 0, 1, 0x18, 1, 0, 1, 0x1b, 1, 0, 1],
     ].concat());
     assert_eq!(laid(|b| qmi::ind_register_cnss(b, 1)), [
-        &[0, 1, 0, 0x20, 0, 23, 0][..], &client,
+        &[0, 1, 0, 0x20, 0, 51, 0][..], &[0x14, 1, 0, 1], &client,
         &[0x16, 1, 0, 1, 0x17, 1, 0, 1, 0x18, 1, 0, 1, 0x1b, 1, 0, 1],
+        &[0x1c, 1, 0, 1, 0x1d, 1, 0, 1, 0x1e, 1, 0, 1, 0x1f, 1, 0, 1],
+        &[0x21, 1, 0, 1, 0x25, 1, 0, 1],
     ].concat());
 }
 
@@ -296,6 +298,12 @@ fn small_requests() {
         0, 1, 0, 0x3c, 0, 18, 0,
         1, 8, 0, 0x00, 0x60, 0x45, 0x23, 1, 0, 0, 0,
         2, 4, 0, 0x00, 0x80, 0, 0,
+    ]);
+    let part = BdfSegment { file_id: 0, total_size: 9, seg_id: 2, data: Some(&[5, 6, 7]), end: true, bdf_type: 0 };
+    assert_eq!(laid(|b| qmi::qdss_config(b, 1, &part)), [
+        0, 1, 0, 0x44, 0, 26, 0,
+        0x10, 4, 0, 9, 0, 0, 0, 0x11, 4, 0, 2, 0, 0, 0,
+        0x12, 5, 0, 3, 0, 5, 6, 7, 0x13, 1, 0, 1,
     ]);
     assert_eq!(laid(|b| qmi::respond_mem(b, 3, &[])), [0, 3, 0, 0x36, 0, 4, 0, 1, 1, 0, 0]);
 }
