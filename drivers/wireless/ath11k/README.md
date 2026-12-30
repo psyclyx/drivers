@@ -150,6 +150,7 @@ and schedules a tasklet): their owner just polls the pipes
 | attach | `Config::for_pci`, `Controller::new` (no I/O), `identify`, `init_pci` | `ath11k_pci_probe()` |
 | reset | `sw_reset` (inside `power_up`/`power_down`) | `ath11k_pci_sw_reset()` |
 | handoff | `power_up`: MHI to mission mode | `ath11k_pci_power_up()`, `ath11k_mhi_start()` |
+| calibrate | `qmi_calibrate`, then `power_down`, once after the chip was without power, with the same `FwMem` for the start after it (cnss2 on phones with `qcom,wlan-cbc-enabled`) |
 | configure | `qmi_bring_up` (server, `PHY_CAP`, `IND_REGISTER`, `HOST_CAP`, memory, `CAP`, regdb/BDF/caldata, `M3_INFO`, `FW_READY`, `WLAN_INI`/`WLAN_CFG`/`WLAN_MODE`), `tx_pipe`/`rx_pipe`, `htc_bring_up` | `ath11k_qmi_driver_event_work()`, `ath11k_core_qmi_firmware_ready()`, `ath11k_ce_init_pipes()`, `ath11k_htc_*` |
 | start | `wmi_init` → `State::Running` | `ath11k_core_start()` up to WMI ready |
 | stop | `power_down` | `ath11k_pci_power_down()` |

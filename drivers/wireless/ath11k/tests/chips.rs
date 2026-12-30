@@ -8,6 +8,7 @@ mod common;
 
 use ath11k::ctrl::State;
 use ath11k::hal::CeRing;
+use ath11k::qmi_link::SCRATCH;
 use ath11k::quirks::HwRev;
 use ath11k::wire::qmi::msg;
 use ath11k_model::{MEM_AFC, pci_config};
@@ -208,4 +209,30 @@ fn peach_without_a_regulatory_database_ignores_it() {
     let mut fw = Fw::load(&sim);
     let _ = bring_up(&sim, &mut ctrl, &mut fw);
     assert_eq!(ctrl.state(), State::Running);
+}
+
+#[test]
+fn peach_calibrates_once_and_says_so_the_next_time() {
+    let mc = model(HwRev::PeachHw20);
+    let config = config_for(&mc);
+    let (sim, mut ctrl) = world_with(mc.clone(), config);
+    let mut fw = Fw::load(&sim);
+    ctrl.init_pci(&pci_config(&mc));
+    ctrl.identify(&sim).unwrap();
+    sim.run(ctrl.power_up(&sim, &mut fw.image())).unwrap();
+    let mut q = qmi_link(&sim, &ctrl);
+    let mut scratch = vec![0u8; SCRATCH];
+    sim.run(ctrl.qmi_calibrate(&sim, &mut q, &mut fw.files.fw(), &mut scratch))
+        .unwrap();
+    let w = sim.with_device(|d, _| d.wlfw().clone());
+    assert_eq!(w.host_cap.unwrap().cal_done, Some(0));
+    // cnss_fw_ready_hdlr(), cnss_cold_boot_cal_done_hdlr()
+    assert!(w.requests.ends_with(&[
+        msg::AUX_UC_INFO,
+        msg::CAL_REPORT,
+        msg::WLAN_MODE,
+        msg::WLAN_MODE
+    ]));
+    assert_eq!(w.refusals, Vec::<String>::new());
+    assert!(ctrl.detected().cal_done);
 }

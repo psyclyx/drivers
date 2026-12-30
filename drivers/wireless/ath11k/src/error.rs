@@ -36,6 +36,8 @@ hw::errors! {
         HtcReady => "the HTC ready message",
         /// `ath11k_htc_connect_service()`: the connect response.
         HtcConnect => "an HTC service connect response",
+        /// `QMI_WLFW_CAL_DONE_IND_V01` (`WLAN_COLD_BOOT_CAL_TIMEOUT`).
+        Calibration => "the calibration to end",
         /// A WMI event (`WMI_SERVICE_READY_TIMEOUT_HZ`, ready).
         WmiEvent => "a WMI event",
         /// HTC credits or a CE slot for a WMI command (`WMI_SEND_TIMEOUT_HZ`).

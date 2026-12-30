@@ -75,6 +75,8 @@ pub struct Timeouts {
     /// `FW_READY` after `M3_INFO` (Linux waits on its event queue without a
     /// bound; the QMI bound here).
     pub fw_ready: Bound,
+    /// `WLAN_COLD_BOOT_CAL_TIMEOUT`: the whole cold-boot calibration.
+    pub calibration: Bound,
     /// HTC READY (`ATH11K_HTC_WAIT_TIMEOUT_HZ`, twice: wait, then poll
     /// the pipes and wait again).
     pub htc_ready: Bound,
@@ -96,6 +98,7 @@ impl Timeouts {
         force_wake: ms(5),
         qmi: Bound::new(s(10), ms(1)),
         fw_ready: Bound::new(s(10), ms(1)),
+        calibration: Bound::new(s(60), ms(10)),
         htc_ready: Bound::new(s(2), ms(1)),
         htc_connect: Bound::new(s(1), ms(1)),
         wmi_event: Bound::new(s(5), ms(1)),

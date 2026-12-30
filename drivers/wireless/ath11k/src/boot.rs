@@ -213,7 +213,33 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         files: &mut FwFiles<'_, D2, N>,
         scratch: &mut [u8],
     ) -> Result<()> {
-        let r = self.qmi_inner(hal, link, files, scratch).await;
+        let r = self.qmi_inner(hal, link, files, scratch, false).await;
+        let to = if r.is_ok() {
+            State::FwReady
+        } else {
+            State::Failed
+        };
+        lifecycle::enter(hal, &mut self.state, to);
+        r
+    }
+
+    /// The cold-boot calibration (`cnss_cold_boot_cal_start_hdlr()`): the
+    /// same boot as [`qmi_bring_up`](Self::qmi_bring_up), but the firmware
+    /// measures the radio, leaves the result in its calibration memory
+    /// ([`mem_type::CALDB`](crate::wire::qmi::mem_type::CALDB)) and goes
+    /// off. [`power_down`](Self::power_down) comes next; the bring-up after
+    /// that says that it is done, and has to give the firmware the same
+    /// [`FwMem`](crate::fwmem::FwMem), untouched.
+    pub async fn qmi_calibrate<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut QmiLink<D2>,
+        files: &mut FwFiles<'_, D2, N>,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        self.detected.cal_done = false;
+        let r = self.qmi_inner(hal, link, files, scratch, true).await;
+        self.detected.cal_done = r.is_ok();
         let to = if r.is_ok() {
             State::FwReady
         } else {
@@ -229,6 +255,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         link: &mut QmiLink<D2>,
         files: &mut FwFiles<'_, D2, N>,
         scratch: &mut [u8],
+        calibrate: bool,
     ) -> Result<()> {
         let chip = self.chip_or()?;
         let t = self.cfg.timeouts;
@@ -388,6 +415,10 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
             self.detected.cal_done = true;
         }
 
+        if calibrate {
+            return self.calibration(hal, link, scratch).await;
+        }
+
         // ath11k_core_start_firmware() → ath11k_qmi_firmware_start().
         if chip.boot.wlan_ini {
             link.request(
@@ -429,6 +460,59 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         .await?;
         self.init_done = true;
         Ok(())
+    }
+
+    /// `cnss_fw_ready_hdlr()` in the cold-boot calibration, then
+    /// `cnss_cold_boot_cal_done_hdlr()`.
+    async fn calibration<H: Hal + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        hal: &H,
+        link: &mut QmiLink<D2>,
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let t = self.cfg.timeouts;
+        // linux: its result is ignored
+        let r = link
+            .request(
+                hal,
+                &mut self.mhi,
+                q::msg::CAL_REPORT,
+                |b, txn| q::cal_report(b, txn, 0),
+                t.qmi,
+                scratch,
+            )
+            .await;
+        ignore_unless_gone(hal, Wait::Calibration, r.map(drop))?;
+        link.request(
+            hal,
+            &mut self.mhi,
+            q::msg::WLAN_MODE,
+            |b, txn| q::wlan_mode(b, txn, q::mode::COLD_BOOT),
+            t.qmi,
+            scratch,
+        )
+        .await?;
+        link.wait_indication(
+            hal,
+            &mut self.mhi,
+            Indication::ColdBootCalDone,
+            Wait::Calibration,
+            t.calibration,
+            scratch,
+        )
+        .await?;
+        // linux: its result is ignored
+        let r = link
+            .request(
+                hal,
+                &mut self.mhi,
+                q::msg::WLAN_MODE,
+                |b, txn| q::wlan_mode(b, txn, q::mode::OFF),
+                t.qmi,
+                scratch,
+            )
+            .await;
+        ignore_unless_gone(hal, Wait::Calibration, r.map(drop))
     }
 
     /// `ath12k_qmi_phy_cap_send()`: a failed or malformed answer leaves

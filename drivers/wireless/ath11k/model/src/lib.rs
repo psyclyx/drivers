@@ -313,6 +313,8 @@ pub struct Wlfw {
     pub shadow: Vec<u32>,
     /// The target CE pipes `WLAN_CFG` carried.
     pub pipes: usize,
+    /// `WLAN_MODE` asked for the calibration, whose end is still to be said.
+    calibrated: bool,
     /// `WLAN_MODE` normal came after `WLAN_CFG`: the HTC target runs.
     pub mode_on: bool,
     /// Refuse requests with this message id (result 1, error 0x4f).
@@ -887,6 +889,11 @@ impl Firmware for Wlfw {
                 }
                 None
             }
+            q::msg::WLAN_MODE if self.ready && m.u32(0x01) == Ok(q::mode::COLD_BOOT) => {
+                self.calibrated = true;
+                None
+            }
+            q::msg::WLAN_MODE if self.ready && m.u32(0x01) == Ok(q::mode::OFF) => None,
             q::msg::WLAN_MODE if self.ready && self.pipes != 0 => {
                 if m.u32(0x01) == Ok(q::mode::NORMAL) {
                     self.mode_on = true;
@@ -899,6 +906,9 @@ impl Firmware for Wlfw {
             _ => None,
         };
         self.respond(dl, txn, id, err);
+        if id == q::msg::WLAN_MODE && core::mem::take(&mut self.calibrated) {
+            self.indicate(dl, q::msg::COLD_BOOT_CAL_DONE_IND);
+        }
     }
 
     fn poll(&mut self, now: Instant, dl: &mut Downlink) -> Option<Instant> {

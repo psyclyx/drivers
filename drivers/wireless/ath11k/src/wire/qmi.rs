@@ -37,6 +37,8 @@ pub mod msg {
     pub const CAP: u16 = 0x0024;
     /// `QMI_WLANFW_BDF_DOWNLOAD_REQ_V01`.
     pub const BDF_DOWNLOAD: u16 = 0x0025;
+    /// `QMI_WLFW_CAL_REPORT_REQ_V01`.
+    pub const CAL_REPORT: u16 = 0x0026;
     /// `QMI_WLANFW_HOST_CAP_REQ_V01`.
     pub const HOST_CAP: u16 = 0x0034;
     /// `QMI_WLFW_REQUEST_MEM_IND_V01`.
@@ -1001,6 +1003,16 @@ pub const FW_CAP_AUX_UC: u64 = 1 << 2;
 /// `fw_caps` (0x1A) of a `CAP` response, zero when absent.
 pub fn fw_caps(m: &Message<'_>) -> ServiceResult<u64> {
     Ok(last(m, 0x1a)?.map_or(0, u64::from_le_bytes))
+}
+
+/// `wlfw_cal_report_req_msg_v01` as `cnss_wlfw_cal_report_req_send_sync()`
+/// fills it: no calibrations by name, and `size` bytes of an earlier one
+/// in the firmware's calibration memory (0: none).
+pub fn cal_report(out: &mut [u8], txn: u16, size: u64) -> ServiceResult<usize> {
+    let mut w = Builder::new(out, Header::request(txn, msg::CAL_REPORT))?;
+    w.u8(0x01, 0)?; // meta_data_len
+    w.u64(0x12, size)?; // cal_file_download_size
+    Ok(w.finish()?)
 }
 
 /// `qmi_wlanfw_wlan_ini_req_msg_v01` (`enablefwlog`, 0x10).
