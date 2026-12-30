@@ -77,7 +77,7 @@
 //! cfg = Config::for_pci(PciKey::read_from(&pci))?; ctrl = Controller::new(bar0, ctx, cmd, ers, cfg)?
 //! ctrl.init_pci(&pci); chip = ctrl.identify(hal)?
 //! ctrl.power_up(hal, &mut image).await?                     // the firmware file in DMA memory
-//! files = FwFiles { board2, board, regdb, caldata, variant, m3: Some((&m3_buf, len)), mem: &mut fw_mem }
+//! files = FwFiles { board2, board, regdb, caldata, variant, m3: Some((&m3_buf, len)), mem: &mut fw_mem, pmu: None }
 //! ctrl.qmi_bring_up(hal, &mut qmi_link, &mut files, &mut scratch).await?  // firmware running
 //! link.add_tx(ctrl.tx_pipe(hal, ce, ring, staging)?) ..      // every CE of chip.host_ce
 //! eid = ctrl.htc_bring_up(hal, &mut link, &mut buf).await?
@@ -116,7 +116,7 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use boot::FwFiles;
+pub use boot::{FwFiles, PmuSink};
 pub use ctrl::{
     Config, Controller, CrashInfo, Detected, Escalation, Retries, State, Timeouts, escalation,
 };

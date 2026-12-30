@@ -104,6 +104,7 @@ fn main() {
         variant: "",
         m3: Some((&m3, m3_bytes.len())),
         mem: &mut mem,
+        pmu: None,
     };
     let mut scratch = vec![0u8; SCRATCH];
     sim.run(ctrl.qmi_bring_up(&sim, &mut q, &mut files, &mut scratch))

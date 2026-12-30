@@ -40,8 +40,18 @@ use crate::quirks::{AuxUc, CalData, Chip, Family};
 use crate::wire::board::{self, BoardId, Ie};
 use crate::wire::qmi::{
     self as q, BdfSegment, HostCap, Indication, MAX_NUM_MLO_CHIPS, MAX_NUM_MLO_LINKS_PER_CHIP, Mlo,
-    MloChip, PhyCap, ShadowTlv, TargetCap, bdf_type,
+    MloChip, PhyCap, PmuParam, ShadowTlv, TargetCap, bdf_type,
 };
+
+/// Takes the voltages that the firmware asks for as soon as it has said
+/// them, before it gets its board data. The regulators behind the chip's
+/// inputs are the board's. linux: `cnss_aop_ol_cpr_cfg_setup()`
+pub struct PmuSink<'a>(pub &'a mut (dyn FnMut(&[PmuParam]) + Send + Sync));
+impl core::fmt::Debug for PmuSink<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PmuSink")
+    }
+}
 
 /// What the caller loaded from `/lib/firmware/<ath11k|ath12k>/<fw_dir>/`
 /// for the firmware's boot, and the firmware-memory pool. Every file is
@@ -66,6 +76,8 @@ pub struct FwFiles<'a, D, const N: usize> {
     pub m3: Option<(&'a D, usize)>,
     /// The firmware-memory pool.
     pub mem: &'a mut FwMem<D, N>,
+    /// Who sets the chip's voltages (Peach; `None` leaves them).
+    pub pmu: Option<PmuSink<'a>>,
 }
 
 /// `ab->qmi.num_radios` on ath12k: `PHY_CAP`'s `num_phy`, or the row's
@@ -337,6 +349,15 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let m = Message::parse(&scratch[at.0..at.1]).map_err(from_qmi)?;
         let cap = TargetCap::decode(&m).map_err(from_qmi)?;
         self.detected.fw_caps = q::fw_caps(&m).map_err(from_qmi)?;
+        if chip.family == Family::Cnss
+            && let Some(PmuSink(set)) = &mut files.pmu
+        {
+            let mut all = [PmuParam::default(); q::PMU_PARAMS_MAX];
+            let n = q::ol_cpr_cfg(&m, &mut all).map_err(from_qmi)?;
+            if n != 0 {
+                set(&all[..n]);
+            }
+        }
         self.detected.target = cap;
         log!(
             hal,

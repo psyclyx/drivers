@@ -143,6 +143,7 @@ impl Files {
             variant: "",
             m3: Some((&self.m3, self.m3_len)),
             mem: &mut self.mem,
+            pmu: None,
         }
     }
 }

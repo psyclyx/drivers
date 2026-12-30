@@ -1005,6 +1005,56 @@ pub fn fw_caps(m: &Message<'_>) -> ServiceResult<u64> {
     Ok(last(m, 0x1a)?.map_or(0, u64::from_le_bytes))
 }
 
+/// `QMI_WLFW_PMU_PIN_NAME_MAX_LEN_V01`.
+pub const PMU_PIN_NAME_MAX_LEN: usize = 32;
+/// `QMI_WLFW_PMU_PARAMS_MAX_V01`.
+pub const PMU_PARAMS_MAX: usize = 16;
+/// `sizeof` the wire form of one `wlfw_pmu_param_v01`.
+const PMU_PARAM_LEN: usize = PMU_PIN_NAME_MAX_LEN + 4 * 4;
+
+/// `wlfw_pmu_param_v01`: what one power input of the chip needs, in
+/// millivolts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PmuParam {
+    /// `pin_name`.
+    pub name: QmiStr<PMU_PIN_NAME_MAX_LEN>,
+    /// `wake_volt`, if valid.
+    pub wake: Option<u32>,
+    /// `sleep_volt`, if valid.
+    pub sleep: Option<u32>,
+}
+
+/// `CAP`'s `ol_cpr_cfg` (0x22): the voltages the firmware asks for, which
+/// the host passes on to the regulators
+/// (`cnss_aop_ol_cpr_cfg_setup()`). Returns how many are in `out`; none
+/// if the firmware sends no list.
+pub fn ol_cpr_cfg(m: &Message<'_>, out: &mut [PmuParam; PMU_PARAMS_MAX]) -> ServiceResult<usize> {
+    let Some(v) = m.last(0x22)? else {
+        return Ok(0);
+    };
+    let (&count, rest) = v.split_first().ok_or(Error::Width(0x22))?;
+    let count = count as usize;
+    if count > PMU_PARAMS_MAX {
+        return Err(ServiceError::Value(0x22));
+    }
+    if rest.len() != count * PMU_PARAM_LEN {
+        return Err(Error::Width(0x22).into());
+    }
+    for (p, e) in out.iter_mut().zip(rest.as_chunks::<PMU_PARAM_LEN>().0) {
+        let volt = |at| -> ServiceResult<Option<u32>> {
+            let valid = le32(e, PMU_PIN_NAME_MAX_LEN + at, 0x22)? != 0;
+            let v = le32(e, PMU_PIN_NAME_MAX_LEN + at + 4, 0x22)?;
+            Ok(valid.then_some(v))
+        };
+        *p = PmuParam {
+            name: QmiStr::new(&e[..PMU_PIN_NAME_MAX_LEN]),
+            wake: volt(0)?,
+            sleep: volt(8)?,
+        };
+    }
+    Ok(count)
+}
+
 /// `wlfw_cal_report_req_msg_v01` as `cnss_wlfw_cal_report_req_send_sync()`
 /// fills it: no calibrations by name, and `size` bytes of an earlier one
 /// in the firmware's calibration memory (0: none).
@@ -1444,5 +1494,30 @@ mod tests {
                 let _ = decode_respond_mem(&m, &mut out);
             }
         }
+    }
+
+    #[test]
+    fn ol_cpr_cfg_reads_the_voltages() {
+        let mut v = [0u8; 1 + PMU_PARAM_LEN];
+        v[0] = 1;
+        v[1..7].copy_from_slice(b"VDD_RF");
+        v[33] = 1;
+        v[37..41].copy_from_slice(&900u32.to_le_bytes());
+        let mut b = [0u8; 128];
+        let mut read = |value: &[u8]| {
+            let mut w = Builder::new(&mut b, Header::indication(msg::CAP)).unwrap();
+            w.bytes(0x22, value).unwrap();
+            let n = w.finish().unwrap();
+            let mut out = [PmuParam::default(); PMU_PARAMS_MAX];
+            ol_cpr_cfg(&Message::parse(&b[..n]).unwrap(), &mut out).map(|n| (n, out[0]))
+        };
+        let one = PmuParam {
+            name: QmiStr::new(b"VDD_RF"),
+            wake: Some(900),
+            sleep: None,
+        };
+        assert_eq!(read(&v), Ok((1, one)));
+        assert!(read(&v[..40]).is_err());
+        assert!(read(&[17]).is_err());
     }
 }

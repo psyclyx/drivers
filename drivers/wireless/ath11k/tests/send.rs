@@ -46,6 +46,7 @@ fn control_futures_are_send() {
         variant: "",
         m3: Some((&m3, 64)),
         mem: &mut mem,
+        pmu: None,
     };
     let mut l: Link<D> = Link::new(Htc::new(chip(HwRev::Qca6390Hw20), 1).unwrap());
     let mut buf = [0u8; 64];
