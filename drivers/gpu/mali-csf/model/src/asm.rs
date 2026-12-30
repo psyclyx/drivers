@@ -65,7 +65,8 @@ pub const fn run_idvs(chunks: u8, slot: u8) -> u64 {
 pub const fn run_fragment(slot: u8) -> u64 {
     op(7, slot, 0, 0, 0)
 }
-/// Load the registers `reg + n` for bits n of `mask` from `address`.
+/// Load the registers `reg + n` for bits n of `mask` from `address`, where
+/// they follow each other without gaps.
 #[must_use]
 pub const fn load(reg: u8, address: u8, mask: u16, offset: i16) -> u64 {
     op(
@@ -166,6 +167,18 @@ pub const fn error_barrier() -> u64 {
 #[must_use]
 pub const fn heap_set(address: u8) -> u64 {
     op(48, 0, address, 0, 0)
+}
+/// Call the stream at `address`, as long as `size` says, when the host has no
+/// heap chunk. Mesa: v11.xml `CS SET_EXCEPTION_HANDLER`, type `TILER_OOM`
+#[must_use]
+pub const fn on_no_chunk(address: u8, size: u8) -> u64 {
+    op(25, 0, address, size, 2)
+}
+/// Give the chunks of the pass back. `last`: it is over, and is counted.
+/// Mesa: v11.xml `CS FINISH_FRAGMENT`
+#[must_use]
+pub const fn finish_fragment(first: u8, end: u8, last: bool) -> u64 {
+    op(11, 0, first, end, last as u32)
 }
 /// An opcode that does not exist.
 #[must_use]

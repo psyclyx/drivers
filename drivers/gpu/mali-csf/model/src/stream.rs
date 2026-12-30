@@ -39,6 +39,10 @@ enum Kind {
     /// Chunks still wanted.
     Tiler(u32),
     Fragment,
+    /// Done by [`crate::Cores`] when it was issued.
+    Drawn,
+    /// End of tiling, or chunks given back.
+    Settled,
 }
 
 /// Work that holds a scoreboard entry.
@@ -77,6 +81,10 @@ struct Heap {
     waiting: bool,
     /// The last chunk the host gave.
     last_answer: u64,
+    /// The stream to call when the host has no chunk: address and bytes.
+    handler: Option<(u64, u64)>,
+    /// How deep the stack is while it runs.
+    handling: Option<usize>,
 }
 
 /// What a group may use.
@@ -120,6 +128,9 @@ pub(crate) struct Queue {
     /// In the error state until an `ERROR_BARRIER`.
     error: u8,
     heap: Heap,
+    /// Scoreboard entry that endpoint work holds, if the stream has chosen
+    /// one. Mesa: v11.xml `CS SET_STATE_IMM32`, state `SB_SEL_ENDPOINT`
+    endpoint: Option<u8>,
 }
 
 /// The status words of a queue.
@@ -173,6 +184,54 @@ impl Env<'_, '_> {
     fn core_write(&mut self, va: u64, src: &[u8]) -> Result<bool, Stop> {
         self.chip.write(self.cx, self.space, Unit::Core, va, src)
     }
+    /// Have something done by what a test has installed. `None`: nothing is.
+    fn cores<T>(
+        &mut self,
+        f: impl FnOnce(&mut dyn crate::Cores, &mut Through<'_>) -> T,
+    ) -> Option<(T, Option<Stop>)> {
+        let mut cores = self.chip.cores.take()?;
+        let mut through = Through {
+            chip: &mut *self.chip,
+            cx: &mut *self.cx,
+            space: self.space,
+            stopped: None,
+        };
+        let out = f(&mut *cores, &mut through);
+        let stopped = through.stopped;
+        self.chip.cores = Some(cores);
+        Some((out, stopped))
+    }
+}
+
+/// Memory as shader cores see it.
+struct Through<'a> {
+    chip: &'a mut Chip,
+    cx: &'a mut Ctx,
+    space: u8,
+    /// Why the last access went nowhere.
+    stopped: Option<Stop>,
+}
+
+impl Through<'_> {
+    fn did(&mut self, r: Result<(), Stop>) -> bool {
+        self.stopped = r.err();
+        self.stopped.is_none()
+    }
+}
+
+impl crate::Memory for Through<'_> {
+    fn read(&mut self, va: u64, dst: &mut [u8]) -> bool {
+        let r = self.chip.read(self.cx, self.space, Unit::Core, va, dst);
+        self.did(r)
+    }
+    fn fetch(&mut self, va: u64, dst: &mut [u8]) -> bool {
+        let r = self.chip.fetch(self.cx, self.space, va, dst);
+        self.did(r)
+    }
+    fn write(&mut self, va: u64, src: &[u8]) -> bool {
+        let r = self.chip.write(self.cx, self.space, Unit::Core, va, src);
+        self.did(r.map(drop))
+    }
 }
 
 impl Queue {
@@ -215,7 +274,8 @@ impl Queue {
 
     /// Is the hardware working on a job (as opposed to waiting for the host)?
     pub(crate) fn busy(&self) -> bool {
-        let working = |w: &Work| !matches!(w.kind, Kind::Tiler(_)) || !self.heap.waiting;
+        let stands = self.heap.waiting || self.heap.handling.is_some();
+        let working = |w: &Work| !matches!(w.kind, Kind::Tiler(_)) || !stands;
         self.running && self.work.iter().any(working)
     }
 
@@ -306,17 +366,27 @@ impl Queue {
         self.heap.next = Some(chunk);
         let fresh = chunk == 0 || chunk != self.heap.last_answer;
         self.heap.last_answer = chunk;
+        if let (0, Some((at, size)), None) = (chunk, self.heap.handler, self.heap.handling) {
+            // The job stands still until its own handler returns.
+            self.stack.push((at, at + size));
+            self.heap.handling = Some(self.stack.len());
+        } else {
+            self.tiler_goes_on(now, chunk != 0);
+        }
+        self.at = Some(now);
+        fresh
+    }
+
+    /// Tiler work goes on, or is given up with OOM.
+    fn tiler_goes_on(&mut self, now: Instant, room: bool) {
         for w in &mut self.work {
             if matches!(w.kind, Kind::Tiler(_)) {
                 w.until = Some(now);
-                if chunk == 0 {
-                    // No chunk: the job is given up with OOM.
+                if !room {
                     w.kind = Kind::Tiler(u32::MAX);
                 }
             }
         }
-        self.at = Some(now);
-        fresh
     }
 
     /// Run until blocked, out of instructions or out of turn.
@@ -358,7 +428,15 @@ impl Queue {
             self.blocked = Blocked::No;
             let (at, called) = match self.stack.last() {
                 Some((at, end)) if at == end => {
+                    let depth = self.stack.len();
                     self.stack.pop();
+                    if self.heap.handling == Some(depth) {
+                        // It has to have given the chunks back.
+                        self.heap.handling = None;
+                        self.tiler_goes_on(now, self.heap.next.is_none());
+                        self.at = Some(now);
+                        return;
+                    }
                     if self.stack.is_empty() {
                         self.extract += 8;
                     }
@@ -410,8 +488,33 @@ impl Queue {
 
     /// `None`: not an instruction, or an operand is no register.
     fn execute(&mut self, env: &mut Env, i: u64, called: bool) -> Done {
-        self.decode(env, i, called)
-            .unwrap_or(Done::Fatal(exception::CS_INSTR_INVALID, 0))
+        let done = self
+            .decode(env, i, called)
+            .unwrap_or(Done::Fatal(exception::CS_INSTR_INVALID, 0));
+        let work = matches!(i >> 56, 6 | 7);
+        if called && !work && matches!(done, Done::Next) {
+            let _ = env.cores(|c, _| c.after(i));
+        }
+        done
+    }
+
+    /// Work on corners or pixels. `other` is what it is without anybody who
+    /// knows how to do it.
+    fn draw(&mut self, env: &mut Env, i: u64, slot: u8, called: bool, other: Kind) -> Done {
+        let slot = self.endpoint.unwrap_or(slot);
+        if self.error != 0 || !called {
+            return self.start(env, slot, other);
+        }
+        let kind = match env.cores(|c, m| c.before(i, m)) {
+            None => other,
+            Some((_, Some(stop))) => return stop.into(),
+            Some((Err(kind), None)) => {
+                self.fail(env, kind, 0);
+                return Done::Next;
+            }
+            Some((Ok(()), None)) => Kind::Drawn,
+        };
+        self.start(env, slot, kind)
     }
 
     fn decode(&mut self, env: &mut Env, instruction: u64, called: bool) -> Option<Done> {
@@ -420,7 +523,8 @@ impl Queue {
         let (offset, mask) = (i64::from((low as u16).cast_signed()), (low >> 16) as u16);
         let now = env.cx.now();
         Some(match code {
-            0 => Done::Next,
+            // NOP, REQ_RESOURCE
+            0 | 34 => Done::Next,
             1 => {
                 self.set(dst.into(), low)?;
                 self.set(usize::from(dst) + 1, (instruction >> 32 & 0xffff) as u32)?;
@@ -445,12 +549,32 @@ impl Queue {
                 };
                 self.start(env, dst, Kind::Compute(job))
             }
-            6 => self.start(env, dst, Kind::Tiler(self.reg(src0)?)),
-            7 => self.start(env, dst, Kind::Fragment),
+            6 => {
+                let other = Kind::Tiler(self.reg(src0)?);
+                self.draw(env, instruction, dst, called, other)
+            }
+            7 => self.draw(env, instruction, dst, called, Kind::Fragment),
+            // FINISH_TILING, and FINISH_FRAGMENT with a pair of pairs.
+            9 | 11 => {
+                if code == 11 {
+                    self.pair(src0)?;
+                    self.pair(src1)?;
+                    // Without the count the pass goes on, with its chunks from the start.
+                    if low & 1 != 0 {
+                        self.heap.frag_end += 1;
+                    } else {
+                        self.heap.next = None;
+                    }
+                }
+                self.start(env, self.endpoint.unwrap_or(dst), Kind::Settled)
+            }
             20 | 21 => {
                 let base = self.pair(src0)?.wrapping_add_signed(offset);
-                for n in (0..16).filter(|n| mask & 1 << n != 0) {
-                    let (va, n) = (base + 4 * n as u64, usize::from(dst) + n);
+                // In memory they have no gaps. Mesa: `cs_load_to()`, whose
+                // callers give the offset of the first one asked for.
+                let which = (0..16).filter(|n| mask & 1 << n != 0);
+                for (i, n) in (0_u64..).zip(which) {
+                    let (va, n) = (base + 4 * i, usize::from(dst) + n);
                     let r = if code == 20 {
                         env.read(va)
                             .map(|b| self.set(n, u32::from_le_bytes(b)))
@@ -472,6 +596,24 @@ impl Queue {
                 *at = at.wrapping_add_signed(offset * 8);
                 Done::Next
             }
+            // SET_EXCEPTION_HANDLER, of which there is one kind here: no heap left.
+            25 => {
+                let (at, size) = (self.pair(src0)?, u64::from(self.reg(src1)?));
+                if low != 2 || at % 8 != 0 || size % 8 != 0 {
+                    return None;
+                }
+                self.heap.handler = (size != 0).then_some((at, size));
+                Done::Next
+            }
+            // SET_STATE_IMM32: which entries endpoint work and all else hold.
+            28 => {
+                match src1 {
+                    0 => self.endpoint = Some(low.try_into().ok()?),
+                    1 if low < 16 => {}
+                    _ => return None,
+                }
+                Done::Next
+            }
             32 => {
                 let (va, size) = (self.pair(src0)?, u64::from(self.reg(src1)?));
                 if self.stack.len() == CALL_DEPTH {
@@ -479,6 +621,10 @@ impl Queue {
                 }
                 if va % 8 != 0 || size % 8 != 0 {
                     return None;
+                }
+                if !called {
+                    self.endpoint = None;
+                    let _ = env.cores(|c, _| c.begin());
                 }
                 self.stack.push((va, va + size));
                 Done::Next
@@ -571,6 +717,15 @@ impl Queue {
                 self.heap.next = None;
                 Done::Next
             }
+            // HEAP_OPERATION: tiling begins, tiling ends.
+            49 => {
+                match src1 {
+                    0 => self.heap.vt_start += 1,
+                    1 => self.heap.vt_end += 1,
+                    _ => return None,
+                }
+                Done::Next
+            }
             _ => return None,
         })
     }
@@ -615,7 +770,7 @@ impl Queue {
         let allowed = if tiler {
             env.endpoints.tiler
         } else {
-            env.endpoints.compute || matches!(kind, Kind::Fragment)
+            env.endpoints.compute || !matches!(kind, Kind::Compute(_))
         };
         if !allowed {
             return Done::Fatal(exception::CS_ENDPOINT_FAULT, 0);
@@ -678,6 +833,7 @@ impl Queue {
                 env.chip.mmu.caches.flush(env.cx.bus(), *payload);
                 true
             }
+            Kind::Drawn | Kind::Settled => true,
             Kind::Fragment => {
                 self.heap.frag_end += 1;
                 true

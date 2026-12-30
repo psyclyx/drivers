@@ -49,9 +49,10 @@
 //! # Not modelled
 //!
 //! Protected mode beyond the request for it, performance counters, trace
-//! buffers, firmware configuration entries, real shaders. An empty answer
-//! to `TILER_OOM` fails the job at once, where the firmware may wait for
-//! render passes in flight. A missing memory barrier is `probe`'s to find.
+//! buffers, firmware configuration entries, real shaders unless a test
+//! [installs](Model::install) something that runs them. An empty answer
+//! to `TILER_OOM` calls the stream's own handler or fails the job at once,
+//! where the firmware may wait for render passes in flight. A missing memory barrier is `probe`'s to find.
 #![forbid(unsafe_code)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
@@ -59,6 +60,7 @@ pub mod asm;
 mod cache;
 mod chip;
 mod config;
+mod cores;
 pub mod image;
 mod irq;
 mod mcu;
@@ -67,6 +69,7 @@ mod stream;
 mod violation;
 
 pub use config::{Latency, ModelConfig};
+pub use cores::{Cores, Memory};
 pub use irq::Line;
 pub use mcu::Global;
 pub use violation::{SectionFault, Timer, Violation};
@@ -230,6 +233,12 @@ impl Model {
             let block = self.block(line);
             (block.lose, block.delay) = (0, Duration::ZERO);
         }
+    }
+
+    /// Have `cores` do what `RUN_IDVS` and `RUN_FRAGMENT` say. The operands of
+    /// [`asm::run_idvs`] mean nothing then, and no heap chunk is used up.
+    pub fn install(&mut self, cores: Box<dyn Cores>) {
+        self.chip.cores = Some(cores);
     }
 
     /// Leave the bus.

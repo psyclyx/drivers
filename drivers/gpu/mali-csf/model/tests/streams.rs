@@ -401,6 +401,48 @@ fn no_chunk_fails_the_job() {
     w.clean();
 }
 
+/// Three chunks are wanted, of which there are two at a time.
+#[test]
+fn no_chunk_calls_the_handler_of_the_stream() {
+    for frees in [true, false] {
+        let (mut w, mut g) = running();
+        let mut h = heap(&mut w, &mut g);
+        // In the context, behind what the tiler has there.
+        let handler = [
+            asm::mov32(5, 7),
+            if frees {
+                asm::finish_fragment(6, 8, false)
+            } else {
+                asm::nop()
+            },
+        ];
+        for (at, i) in (0x800..).step_by(8).zip(handler) {
+            h.dma.write_u64_le(at, i);
+        }
+        h.dma.sync_for_device(0x800, 16);
+        let mut all = vec![
+            asm::mov48(10, HEAP + 0x800),
+            asm::mov32(12, 16),
+            asm::on_no_chunk(10, 12),
+        ];
+        all.extend(tile(3));
+        w.submit(0, &mut g, &all);
+        wait_event(&w, TILER_OOM);
+        answer(&mut w, 0);
+        if frees {
+            w.drained(&g);
+            assert_eq!(w.get(World::cs_out(0) + 0x80), 0);
+            let counts = [0xc0, 0xc4, 0xcc].map(|at| w.get(World::cs_out(0) + at));
+            assert_eq!(counts[2], 0, "the pass is not over");
+        } else {
+            wait_event(&w, FAULT);
+            assert_eq!(w.get(World::cs_out(0) + 0x80), 0x60);
+            w.drained(&g);
+        }
+        w.clean();
+    }
+}
+
 #[test]
 fn oom_is_told_again_after_a_resume() {
     let (mut w, mut g) = running();

@@ -387,6 +387,9 @@ impl Mmu {
             Ok(leaf) if access == access_type::WRITE && !leaf.writable => {
                 Some(exception::PERM_FAULT_0 + 3)
             }
+            Ok(leaf) if access == access_type::EXECUTE && !leaf.exec => {
+                Some(exception::PERM_FAULT_0 + 3)
+            }
             Ok(_) => None,
         };
         if let Some(kind) = fault {

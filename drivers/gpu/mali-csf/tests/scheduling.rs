@@ -6,6 +6,7 @@ mod common;
 
 use common::*;
 use gpu::{Cause, Scope};
+use hw::DmaBuffer as _;
 use hw::time::ms;
 use mali_csf::heap::oom::Limits;
 use mali_csf::iface;
@@ -376,6 +377,41 @@ fn a_heap_has_limits() {
     assert_eq!(
         (w.result(a, 0, n), w.result(a, 0, m)),
         (Some(false), Some(true))
+    );
+    assert_eq!(w.at(a).heap.as_ref().unwrap().lent(), 3);
+    w.clean();
+}
+
+/// A pass that wants forty chunks and may have three is drawn in parts, if its stream says how.
+/// The host has nothing to do for it but to say that there is no more.
+#[test]
+fn a_stream_makes_room_for_itself() {
+    let mut w = world().up();
+    let a = w.client(Class::Medium);
+    let limits = Limits {
+        chunks: 3,
+        in_flight: 2,
+    };
+    w.heap(a, 3, 1, limits);
+    // Pixels are not in this model, only what is given back after them.
+    let handler = [asm::finish_fragment(6, 8, false)];
+    for (at, i) in (0x800..).step_by(8).zip(handler) {
+        let d = &mut w.at(a).shared;
+        d.write_u64_le(at, i);
+        d.sync_for_device(at, 8);
+    }
+    let mut all = vec![
+        asm::mov48(10, SHARED + 0x800),
+        asm::mov32(12, handler.len() as u32 * 8),
+        asm::on_no_chunk(10, 12),
+    ];
+    all.extend(render(40));
+    let n = w.submit(a, 0, &all);
+    let m = w.submit(a, 0, &store(SHARED, 1));
+    w.drain();
+    assert_eq!(
+        (w.result(a, 0, n), w.result(a, 0, m)),
+        (Some(true), Some(true))
     );
     assert_eq!(w.at(a).heap.as_ref().unwrap().lent(), 3);
     w.clean();

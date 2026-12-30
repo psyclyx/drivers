@@ -22,7 +22,8 @@ use mali_csf::regs::{
     IPA_GPU_ITER_ACTIVE, IPA_MCU_ACTIVE, IpaStatus, JOB_CONTROL, JOB_IRQ_RAWSTAT, L2_PWROFF,
     L2_PWRON, L2_PWRTRANS, L2_READY, L2Config, MMU_AS_STRIDE, MMU_CONTROL, MMU_IRQ_RAWSTAT,
     SHADER_PWROFF, SHADER_PWRON, SHADER_PWRTRANS, SHADER_READY, TILER_PWROFF, TILER_PWRON,
-    TILER_PWRTRANS, TILER_READY, as_command, coherency, command, exception, ipa_command,
+    TILER_PWRTRANS, TILER_READY, access_type, as_command, coherency, command, exception,
+    ipa_command,
 };
 use sim::{Bus, Ctx};
 use std::collections::BTreeMap;
@@ -99,6 +100,8 @@ pub(crate) struct Chip {
     pub(crate) busy: Duration,
     pub(crate) mcu_time: Duration,
     ipa: Ipa,
+    /// What a test has instead of tiler and shader cores.
+    pub(crate) cores: Option<Box<dyn crate::Cores>>,
 }
 
 /// Utilisation counters.
@@ -150,6 +153,7 @@ impl Chip {
             busy: Duration::ZERO,
             mcu_time: Duration::ZERO,
             ipa: Ipa::default(),
+            cores: None,
         };
         chip.reset_registers();
         chip
@@ -285,15 +289,38 @@ impl Chip {
         va: u64,
         dst: &mut [u8],
     ) -> Result<(), Stop> {
+        self.get(cx, slot, unit, va, dst, access_type::READ)
+    }
+
+    /// The same for what a shader core runs.
+    pub(crate) fn fetch(
+        &mut self,
+        cx: &mut Ctx,
+        slot: u8,
+        va: u64,
+        dst: &mut [u8],
+    ) -> Result<(), Stop> {
+        self.get(cx, slot, Unit::Core, va, dst, access_type::EXECUTE)
+    }
+
+    fn get(
+        &mut self,
+        cx: &mut Ctx,
+        slot: u8,
+        unit: Unit,
+        va: u64,
+        dst: &mut [u8],
+        access: u32,
+    ) -> Result<(), Stop> {
         self.powered()?;
         let now = cx.now();
         for (at, done, n) in Self::pages(va, dst.len()) {
             let bus = cx.bus();
             let mmu = &mut self.mmu;
-            let t = mmu.translate(bus, &self.cfg, now, slot, unit, at, 2)?;
+            let t = mmu.translate(bus, &self.cfg, now, slot, unit, at, access)?;
             let dst = &mut dst[done..done + n];
             if mmu.caches.read(bus, unit, t.cached, t.pa, dst).is_err() {
-                self.bus_fault(now, Some(slot), at, 2);
+                self.bus_fault(now, Some(slot), at, access);
                 return Err(Stop::Terminated);
             }
         }
