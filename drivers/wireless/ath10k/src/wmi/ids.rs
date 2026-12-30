@@ -48,6 +48,7 @@ pub(crate) mod cmd {
     pub(crate) const PDEV_RESUME: u32 = 0x11002;
     pub(crate) const ADD_BCN_FILTER: u32 = 0x12001;
     pub(crate) const RMV_BCN_FILTER: u32 = 0x12002;
+    pub(crate) const CSA_OFFLOAD_ENABLE: u32 = 0x1a001;
     pub(crate) const WOW_ADD_WAKE_PATTERN: u32 = 0x13001;
     pub(crate) const WOW_DEL_WAKE_PATTERN: u32 = 0x13002;
     pub(crate) const WOW_ENABLE_DISABLE_WAKE_EVENT: u32 = 0x13003;
@@ -121,6 +122,7 @@ pub(crate) mod id {
     pub(crate) const PEER_STATS_INFO: u32 = 0x1600b;
     pub(crate) const GTK_OFFLOAD_STATUS: u32 = 0x19001;
     pub(crate) const GTK_REKEY_FAIL: u32 = 0x19002;
+    pub(crate) const CSA_HANDLING: u32 = 0x1a001;
     pub(crate) const ECHO: u32 = 0x1d001;
     pub(crate) const DEBUG_MESG: u32 = 0x1d003;
     pub(crate) const UPDATE_STATS: u32 = 0x1d004;
@@ -220,6 +222,7 @@ pub(crate) mod tag {
     pub(crate) const WOW_ENABLE_CMD: u16 = 119;
     pub(crate) const WOW_HOSTWAKEUP_FROM_SLEEP_CMD: u16 = 120;
     pub(crate) const SET_ARP_NS_OFFLOAD_CMD: u16 = 123;
+    pub(crate) const CSA_OFFLOAD_ENABLE_CMD: u16 = 146;
     pub(crate) const ARP_OFFLOAD_TUPLE: u16 = 124;
     pub(crate) const NS_OFFLOAD_TUPLE: u16 = 125;
     pub(crate) const STA_KEEPALIVE_CMD: u16 = 127;

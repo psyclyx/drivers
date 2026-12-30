@@ -52,7 +52,7 @@ pub struct ChannelSwitch {
 impl ChannelSwitch {
     // linux: wma_csa_offload_handler. The two inline switch IEs
     // have eight-byte slots. Prefer CSA when both are present.
-    fn parse(v: &[u8]) -> Result<Self> {
+    pub(in crate::wmi) fn parse(v: &[u8]) -> Result<Self> {
         if v.len() < 52 {
             return Err(PROTOCOL);
         }

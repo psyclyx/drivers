@@ -160,10 +160,17 @@ fn networks_channel_switch_and_disconnect() {
             Report::parse(&bytes).unwrap().payload,
             Some(Payload::Switch(expected))
         );
+        // The same structure comes as an event of its own.
+        assert_eq!(
+            Event::parse(&message(0x1a001, &field(58, &csa))),
+            Ok(Event::Switch(expected))
+        );
     }
     csa[21] = 2;
     assert!(Report::parse(&packet(13, &field(58, &csa))).is_err());
     assert!(Report::parse(&packet(13, &field(58, &csa[..48]))).is_err());
+    assert!(Event::parse(&message(0x1a001, &field(58, &csa))).is_err());
+    assert!(Event::parse(&message(0x1a001, &field(58, &csa[..48]))).is_err());
 }
 
 #[test]

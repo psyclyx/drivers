@@ -148,6 +148,7 @@ fn multicast_beacon_and_hw_filters() {
             method: Method::Null,
         }),
         Op::Beacon(Some(&beacon)),
+        Op::ChannelSwitch(true),
     ] {
         t.install(op);
     }
@@ -161,11 +162,13 @@ fn multicast_beacon_and_hw_filters() {
         assert_eq!(f.sa, Some((90, 4)));
         assert_eq!(f.beacon[0], 32);
         assert_eq!(f.beacon[15], 1 << 31);
+        assert!(f.switches);
     });
     for op in [
         Op::Multicast(Multicast::List(Change::Clear, &[])),
         Op::Hardware(Hardware::NONE),
         Op::Beacon(None),
+        Op::ChannelSwitch(false),
         Op::Keepalive(Keepalive::DISABLED),
     ] {
         t.install(op);
@@ -177,6 +180,7 @@ fn multicast_beacon_and_hw_filters() {
         assert_eq!(f.hardware, 0);
         assert_eq!(f.keepalive, None);
         assert_eq!(f.beacon, Vec::<u32>::new());
+        assert!(!f.switches);
     });
 }
 
@@ -327,6 +331,10 @@ fn filter_limits_and_wrong_roles() {
     }));
     assert_eq!(
         t.issue(R::Offload(1, Op::Gtk(Gtk::Status))),
+        Err(Invalid::State.into())
+    );
+    assert_eq!(
+        t.issue(R::Offload(1, Op::ChannelSwitch(true))),
         Err(Invalid::State.into())
     );
     t.install(Op::Addresses(Addresses {

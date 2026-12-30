@@ -414,6 +414,7 @@ impl Management {
                         Operation::Gtk(_)
                             | Operation::Keepalive(_)
                             | Operation::Beacon(_)
+                            | Operation::ChannelSwitch(_)
                             | Operation::SaQuery(..)
                     )
                 {

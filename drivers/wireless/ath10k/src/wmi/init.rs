@@ -65,6 +65,8 @@ pub enum Feature {
     NetworkList = 17,
     /// Group key refresh.
     Gtk = 18,
+    /// Channel switch announcements reported by firmware.
+    ChannelSwitch = 20,
     /// Station keep-alive.
     Keepalive = 29,
     /// Hardware TX encapsulation.

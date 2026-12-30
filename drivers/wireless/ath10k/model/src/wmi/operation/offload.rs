@@ -28,6 +28,8 @@ pub struct Filters {
     pub actions: Vec<u32>,
     /// Beacon change masks.
     pub beacon: Vec<u32>,
+    /// Channel switch announcements are reported.
+    pub switches: bool,
     /// Router filter slot and threshold.
     pub router: Option<(u8, u16)>,
     /// Neighbor advertisement filter.
@@ -44,6 +46,7 @@ pub(super) fn schema(id: u32) -> Option<(u16, usize)> {
         0x13011 => (537, 40),
         0x17001 => (123, 12),
         0x19001 => (91, 48),
+        0x1a001 => (146, 8),
         0x1c005 => (127, 16),
         0x1d009 => (213, 20),
         0x1d012 => (523, 8),
@@ -213,6 +216,7 @@ impl Model {
             }
             0x17001 => p.addresses(body, v.u32_at(8) as usize)?,
             0x19001 => return p.gtk(v, body),
+            0x1a001 => p.switches = v.u32_at(4) == 1,
             0x1c005 => {
                 let arp = Tlvs::find(body, 128).ok()?;
                 if arp.len() != 16 || v.u32_at(4) != u32::from(v.u32_at(12) != 0) {

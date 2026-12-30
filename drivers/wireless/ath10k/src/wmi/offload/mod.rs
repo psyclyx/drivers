@@ -38,6 +38,9 @@ pub enum Operation<'a> {
     Multicast(Multicast<'a>),
     /// Install beacon element masks, or remove the filter.
     Beacon(Option<&'a Beacon>),
+    /// Have the target report channel switch announcements of the associated
+    /// AP as [`crate::wmi::Event::Switch`]. The host still has to act on them.
+    ChannelSwitch(bool),
     /// Protected Management Frame SA Query retry interval in milliseconds
     /// and retry limit.
     SaQuery(u32, u32),
@@ -66,6 +69,7 @@ impl Operation<'_> {
             Self::Multicast(Multicast::List(..)) => Feature::MultipleMulticast,
             Self::Multicast(Multicast::Address(..)) => return None,
             Self::Beacon(_) => Feature::BeaconFilter,
+            Self::ChannelSwitch(_) => Feature::ChannelSwitch,
             Self::SaQuery(..) => Feature::Pmf,
             Self::Hardware(_) => Feature::HardwareFilter,
             _ => Feature::Wake,
@@ -83,6 +87,12 @@ impl Operation<'_> {
             Self::Multicast(v) => v.encode(out, id),
             Self::Beacon(Some(v)) => v.encode(out, id),
             Self::Beacon(None) => single(out, cmd::RMV_BCN_FILTER, tag::RMV_BCN_FILTER_CMD, &[id]),
+            Self::ChannelSwitch(enable) => single(
+                out,
+                cmd::CSA_OFFLOAD_ENABLE,
+                tag::CSA_OFFLOAD_ENABLE_CMD,
+                &[id, u32::from(enable)],
+            ),
             Self::SaQuery(interval, tries) => {
                 if interval == 0 || tries == 0 {
                     return Err(PARAM);

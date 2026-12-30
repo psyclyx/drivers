@@ -219,6 +219,9 @@ pub enum Event<'a> {
     Radio(bool),
     /// Device temperature.
     Temperature(i32),
+    /// The associated AP announced a channel switch, see
+    /// [`super::offload::Operation::ChannelSwitch`].
+    Switch(super::wake::ChannelSwitch),
     /// Group key refresh report.
     Gtk(super::offload::Refresh),
     /// Group rekey failure for a virtual interface.
@@ -273,6 +276,10 @@ impl<'a> Event<'a> {
             id::GTK_REKEY_FAIL => {
                 Self::GtkFailed(vdev(&m.value(tag::GTK_REKEY_FAIL_EVENT, 8)?[4..])?)
             }
+            // linux: qcacld wma_csa_offload_handler.
+            id::CSA_HANDLING => Self::Switch(super::wake::ChannelSwitch::parse(
+                m.value(tag::CSA_EVENT, 52)?,
+            )?),
             id::SCAN => {
                 let v = m.value(tag::SCAN_EVENT, 24)?;
                 Self::Scan(Scan {
