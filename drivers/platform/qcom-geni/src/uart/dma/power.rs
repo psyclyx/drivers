@@ -1,6 +1,6 @@
 //! Baud, flow, and runtime suspend. Linux msm_geni_wakeup_isr counts
 //! falling edges on a separate wake input while the SE is gated.
-use super::{DmaPort, Source, Timeouts, completion};
+use super::{DmaPort, PARITY, Source, Timeouts, completion};
 use crate::{
     Error, Fault, Invalid, Result, State, Wait,
     ctrl::read,
@@ -57,10 +57,11 @@ impl<M: Mmio, B: Hal + ?Sized, D: DmaBuffer, C> DmaPort<'_, M, B, D, C> {
         if irq & 4 != 0 {
             return Err(Fault::Dma(irq).into());
         }
-        if irq & 0x1e0 != 0 {
-            return Err(Fault::Line(irq).into());
-        }
-        let count = completion(count, self.data.rx.len())?;
+        self.line_state(irq);
+        let count = match completion(count, self.data.rx.len())? {
+            _ if irq & PARITY != 0 => 0,
+            count => count,
+        };
         self.io.reset(self.dma, &self.engine).await?;
         self.engine.regs.write(SE_DMA_RX_IRQ_CLR, u32::MAX);
         if count > 0 {

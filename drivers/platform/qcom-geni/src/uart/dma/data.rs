@@ -1,7 +1,7 @@
 //! IRQ service and the non-blocking UART interface.
-use super::{DmaPort, SECONDARY, Source, completion};
+use super::{DmaPort, LINE, PARITY, SECONDARY, Source, completion};
 use crate::{
-    Error, Fault, Invalid, Irq, Result, State,
+    Error, Fault, Invalid, Result, State, Wait,
     ctrl::read,
     regs::{
         SE_DMA_RX_IRQ_CLR, SE_DMA_RX_IRQ_STAT, SE_DMA_RX_LEN_IN, SE_DMA_TX_IRQ_CLR,
@@ -38,13 +38,26 @@ impl<M: Mmio, B: Hal + ?Sized, D: DmaBuffer, C> DmaPort<'_, M, B, D, C> {
         }
         self.arm_rx()
     }
-    fn rx_done(&mut self, count: u32) -> Result<()> {
+    /// Linux counts character errors and breaks and goes on. A peer that
+    /// gains or loses power on a live line causes some.
+    pub(super) fn line_state(&self, status: u32) {
+        if status & LINE != 0 {
+            // linux: msm_geni_serial_handle_dma_rx's caller, icount only
+            hw::ignore(
+                self.dma,
+                Wait::Line,
+                Err::<(), _>(Error::from(Fault::Line(status))),
+            );
+        }
+    }
+    /// Drop the burst after a parity error, as Linux does.
+    fn rx_done(&mut self, count: u32, drop: bool) -> Result<()> {
         let n = completion(count, self.data.rx.len())?;
         if self.queued != 0 {
             return Err(Fault::Count.into());
         }
         self.io.complete(true);
-        if n == 0 {
+        if n == 0 || drop {
             return self.arm_rx();
         }
         self.dma.fence(Fence::DmaRead);
@@ -70,7 +83,10 @@ impl<M: Mmio, B: Hal + ?Sized, D: DmaBuffer, C> DmaPort<'_, M, B, D, C> {
         if main & 0x3000_003e != 0 {
             return Err(Fault::Command(main).into());
         }
-        Irq { main, secondary }.check_rx()?;
+        // Character errors are taken from the DMA status.
+        if secondary & 0x0300_000e != 0 {
+            return Err(Fault::Line(secondary).into());
+        }
         // Address errors, sequencer cancellations and unexpected resets.
         if tx & 0x400c != 0 {
             return Err(Fault::Dma(tx).into());
@@ -78,10 +94,7 @@ impl<M: Mmio, B: Hal + ?Sized, D: DmaBuffer, C> DmaPort<'_, M, B, D, C> {
         if rx & 0x400c != 0 {
             return Err(Fault::Dma(rx).into());
         }
-        // UART GP interrupts carry parity, framing and break information.
-        if rx & 0x1e0 != 0 {
-            return Err(Fault::Line(rx).into());
-        }
+        self.line_state(rx);
         if tx & 1 != 0 {
             self.dma.fence(Fence::DmaRead);
             if self.tx == 0 || read(m, SE_DMA_TX_LEN_IN)? as usize != self.tx {
@@ -92,7 +105,7 @@ impl<M: Mmio, B: Hal + ?Sized, D: DmaBuffer, C> DmaPort<'_, M, B, D, C> {
         }
         if rx & 3 != 0 {
             let n = read(m, SE_DMA_RX_LEN_IN)?;
-            self.rx_done(n)?;
+            self.rx_done(n, rx & PARITY != 0)?;
         }
         let status = read(&self.engine.regs, SE_GENI_STATUS)?;
         if status & SECONDARY == 0 && !self.deferred {

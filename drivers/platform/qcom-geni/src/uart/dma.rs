@@ -22,6 +22,10 @@ use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, Sleep, lifecycle::enter};
 
 const TX: u32 = 0x400f;
 const RX: u32 = 0x41ef;
+/// linux: msm_geni_serial.c UART_DMA_RX_PARITY_ERR
+const PARITY: u32 = 1 << 5;
+/// And UART_DMA_RX_FRAMING_ERR and UART_DMA_RX_BREAK.
+const LINE: u32 = 0x1e0;
 const SECONDARY: u32 = 1 << 12;
 const START_READ: u32 = (1 << 27) | (1 << 7);
 const RX_MAX: usize = 2048;

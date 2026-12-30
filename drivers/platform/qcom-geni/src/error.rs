@@ -12,6 +12,8 @@ hw::errors! {
         DmaReset => "DMA reset completion",
         /// Last character.
         Drain => "UART transmitter to idle",
+        /// A character with an error, or a break. Reception goes on.
+        Line => "UART line",
     }
     /// Caller errors.
     pub enum Invalid {

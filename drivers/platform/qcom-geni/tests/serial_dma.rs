@@ -204,7 +204,7 @@ fn short_counts_and_bus_errors_do_not_publish_input() {
         assert_eq!(p.state(), State::Failed);
         s.run(p.stop(&s)).unwrap();
     }
-    for status in [0, 4, 32, 64, 128, 256] {
+    for status in [0, 4] {
         s.run(p.start(&s)).unwrap();
         s.with_device(|d, cx| {
             if status == 0 {
@@ -215,8 +215,7 @@ fn short_counts_and_bus_errors_do_not_publish_input() {
         let mut bytes = [99; 3];
         let error = match status {
             0 => Fault::Count,
-            4 => Fault::Dma(status | 2),
-            _ => Fault::Line(status | 2),
+            _ => Fault::Dma(status | 2),
         };
         assert_eq!(p.read(&mut bytes), Err(error.into()));
         assert_eq!(bytes, [99; 3]);
@@ -224,6 +223,30 @@ fn short_counts_and_bus_errors_do_not_publish_input() {
         assert_eq!(p.available(), 0);
         s.run(p.stop(&s)).unwrap();
     }
+}
+
+#[test]
+fn line_errors_do_not_stop_the_port() {
+    let s = world(UART);
+    let mut p = port(&s);
+    s.run(p.start(&s)).unwrap();
+    // Parity drops the burst. Framing and breaks do not.
+    for (status, kept) in [(32, 0), (64, 3), (128, 3), (256, 3)] {
+        let mut bytes = [0; 3];
+        s.with_device(|d, cx| d.receive_dma(cx, &[12, 24, 36], true, status));
+        assert_eq!(p.read(&mut bytes), Ok(kept));
+        assert_eq!(&bytes[..kept], &[12, 24, 36][..kept]);
+        // The same while the clock changes, with nothing sampled before.
+        s.with_device(|d, cx| d.receive_dma(cx, &[1, 2, 3], false, status));
+        s.run(p.set_line(&s, LINE)).unwrap();
+        s.run(p.set_line(&s, Line::new(115_200, LINE.flow)))
+            .unwrap();
+        while p.read(&mut bytes).unwrap() != 0 {}
+        assert_eq!(push(&s, &[7, 8, 9], true), 3);
+        assert_eq!(p.read(&mut bytes), Ok(3));
+        assert_eq!(bytes, [7, 8, 9]);
+    }
+    s.run(p.stop(&s)).unwrap();
 }
 
 #[test]
