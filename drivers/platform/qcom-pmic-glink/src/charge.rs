@@ -100,6 +100,12 @@ impl<P: Packet + ?Sized> Client<'_, '_, P> {
             min_cell_mv: w(13)?,
         })
     }
+    /// The source capabilities of the PD adapter, raw power objects, zero if absent.
+    /// `oplus_get_pps_info_from_adsp`: words 0 and 1 are the firmware's own maxima.
+    pub async fn source_objects<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<[u32; 7]> {
+        let b = self.buffer(h, op::PPS_BUFFER).await?;
+        Ok(core::array::from_fn(|i| word(b, i + 2).unwrap_or(0)))
+    }
     /// Prepare ship mode. The battery disconnects after the next power-off.
     pub async fn arm_ship_mode<H: Sleep + Diag + ?Sized>(&mut self, h: &H) -> Result<()> {
         self.put(h, Property::SHIP_MODE, 1).await
@@ -162,7 +168,7 @@ impl Charger {
         if ua == 0 || ua > self.limits.input_ua {
             return Err(Self::setpoint(0, ua));
         }
-        c.put(h, Property::ICL, ua).await
+        c.put(h, Property::USB_LIMIT, ua).await
     }
     /// Limit the battery charge current. Zero is allowed.
     pub async fn set_current<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(

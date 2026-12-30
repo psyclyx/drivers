@@ -354,7 +354,7 @@ fn buck_setpoints_are_bounded() {
         assert_eq!(
             m.firmware.writes,
             [
-                (Property::ICL, 2_000_000),
+                (Property::USB_LIMIT, 2_000_000),
                 (Property::FCC, 0),
                 (Property::FLOAT_VOLTAGE, 8900),
                 (Property::FIXED_PDO, 9000),

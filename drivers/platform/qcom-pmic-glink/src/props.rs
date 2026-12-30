@@ -81,11 +81,7 @@ properties! {
     WLS_ONLINE = Wireless 0,
     /// Wireless input voltage in uV.
     WLS_VOLTAGE = Wireless 1,
-    /// Input current limit in uA.
-    ICL = Oplus 0,
-    /// Fast charge current limit in uA.
-    FCC = Oplus 1,
-    /// Input limit used to suspend and resume USB.
+    /// Input current limit in uA. Zero suspends USB and all ones resume it.
     USB_LIMIT = Oplus 5,
     /// VOOC status word.
     VOOC_STATUS = Oplus 10,
@@ -123,6 +119,8 @@ properties! {
     UFCS_SOURCE_LOW = Oplus 57,
     /// High word of the UFCS source information.
     UFCS_SOURCE_HIGH = Oplus 58,
+    /// Charge current limit in uA.
+    FCC = Oplus 66,
     /// Battery charging enable.
     CHARGING = Oplus 70,
     /// Fixed PD voltage in mV.

@@ -221,7 +221,6 @@ fn plain_writes_cannot_reach_a_power_path() {
     let s = sim();
     router(&s, &mut Model::default(), |c, m| {
         for p in [
-            Property::ICL,
             Property::FCC,
             Property::USB_LIMIT,
             Property::PATH,
