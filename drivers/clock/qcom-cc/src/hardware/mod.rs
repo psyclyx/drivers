@@ -124,7 +124,13 @@ impl<M: Mmio> Hardware<M> {
         let reg = CBCR.at(gate.offset, 1);
         let m = &self.regs;
         update(m, reg, mask, bit)?;
-        check(m, reg, mask, bit)?;
+        if gate.check == Halt::Delay {
+            // Linux never looks at these again, and some, such as Canoe's
+            // `cam_cc_core_ahb_clk`, do not show what was written.
+            read(m, reg)?;
+        } else {
+            check(m, reg, mask, bit)?;
+        }
         let status = CBCR.at(gate.halt, 1);
         if gate.check == Halt::Skip || gate.hwcg && read(m, status)? & 2 != 0 {
             return Ok(());

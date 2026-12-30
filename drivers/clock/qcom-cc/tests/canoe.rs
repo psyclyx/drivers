@@ -290,6 +290,16 @@ fn phy_muxes() {
     s.with_device(|m, _| m.ignore = None);
     s.run(cc.restore(&mut rails, &s)).unwrap();
 }
+/// Branches that Linux never looks at may read back anything.
+#[test]
+fn a_delayed_branch_is_not_read_back() {
+    let (s, mut cc, mut rails) = running(Block::CanoeCamcc);
+    let id = camcc::CAM_CC_CORE_AHB_CLK;
+    s.with_device(|m, _| m.ignore = Some(0x2_1348));
+    s.run(cc.set(&mut rails, &s, id, Demand::Gate)).unwrap();
+    s.run(cc.set(&mut rails, &s, id, Demand::Off)).unwrap();
+    assert_eq!(cc.state(), State::Running);
+}
 #[test]
 fn panel_and_displayport() {
     use dispcc as d;
