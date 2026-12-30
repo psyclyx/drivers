@@ -5,7 +5,10 @@
 //! linux: ath10k/htt.h `htt_rx_desc_v2` and `htt_rx_offload_msdu`,
 //! ath10k/rx_desc.h, ath10k_htt_rx_h_csum.
 use super::wire::offset;
-use crate::{Fault, Invalid, Profile, Result, error::FRAME};
+use crate::{
+    Fault, Invalid, Profile, Result,
+    error::{FRAME, Flaw},
+};
 use eth::frame::{ETH_HLEN, Header};
 use hw::ByteSource;
 use wlan::frame::{Data, Frame, Msdu};
@@ -168,7 +171,7 @@ impl Info {
         off: usize,
     ) -> Result<Self> {
         if b.len().saturating_sub(off) < profile.payload_offset() {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Descriptor(b.len().saturating_sub(off))).into());
         }
         let flags = Attention(b.u32_at(off + offset::ATTENTION));
         if !flags.contains(Attention::MSDU_DONE) {
@@ -228,7 +231,7 @@ impl Info {
     #[inline]
     pub fn offload(b: &(impl ByteSource + ?Sized), off: usize) -> Result<Self> {
         if b.len().saturating_sub(off) < 7 {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Compact(b.len().saturating_sub(off))).into());
         }
         Ok(Self {
             len: b.u16_at(off),

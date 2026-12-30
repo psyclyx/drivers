@@ -4,7 +4,10 @@
 //! ath10k_htt_rx_h_signal, rx_desc.h struct rx_ppdu_start and
 //! hw.h ath10k_hw_rate_ofdm, ath10k_hw_rate_cck.
 use super::{Attention, Format, Info, Received, wire::offset};
-use crate::{Fault, Invalid, Result, error::FRAME};
+use crate::{
+    Fault, Invalid, Result,
+    error::{FRAME, Flaw},
+};
 use hw::{ByteSource, DmaBuffer};
 use wlan::{
     Band, Channel, Width,
@@ -46,7 +49,7 @@ impl Signal {
     /// check FIRST_MPDU and complete DMA acquisition first.
     pub fn decode(b: &(impl ByteSource + ?Sized), at: usize) -> Result<Self> {
         if b.len().saturating_sub(at) < 40 {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Signal(b.len().saturating_sub(at))).into());
         }
         let mut result = Self {
             chains: core::array::from_fn(|i| sample(b.u8_at(at + i * 4))),

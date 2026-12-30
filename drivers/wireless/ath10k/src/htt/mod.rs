@@ -11,7 +11,7 @@ pub mod stats;
 pub mod tx;
 pub mod wire;
 pub use receive::{Attention, Format, Info, encryption};
-pub use rx::{Layout, Received, Reorder};
+pub use rx::{Dropped, Layout, Received, Reorder};
 pub use tx::{Encapsulation, Options, Packet};
 pub use wire::{Aggregation, Completion, Event, Version};
 
@@ -98,6 +98,8 @@ pub enum Report<'a, D> {
     Sent(Completion),
     /// A received MSDU, valid for the callback duration.
     Received(Received<'a, D>),
+    /// An A-MSDU that a receive check refused, already back in the ring.
+    Dropped(Dropped),
     /// A control event such as peer map or block ACK.
     Notice(Event<'a>),
 }
@@ -254,7 +256,12 @@ impl<D: DmaBuffer, const N: usize> Data<D, N> {
         }
         match Event::parse(bytes)? {
             Event::Tx(batch) => self.tx.complete(h, batch, |v| deliver(Report::Sent(v))),
-            Event::Ordered(ind) => self.rx.ordered(h, ind, |v| deliver(Report::Received(v))),
+            Event::Ordered(ind) => self.rx.ordered(h, ind, |v| {
+                deliver(match v {
+                    Ok(v) => Report::Received(v),
+                    Err(v) => Report::Dropped(v),
+                });
+            }),
             Event::Sequential(ind) => self.rx.sequential(h, ind, |v| deliver(Report::Received(v))),
             event => {
                 deliver(Report::Notice(event));

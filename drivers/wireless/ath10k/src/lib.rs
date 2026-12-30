@@ -76,5 +76,5 @@ pub use ctrl::{Config, Controller, Escalation, State, Timeouts};
 pub mod error;
 pub mod regs;
 pub mod target;
-pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
+pub use error::{Error, Fault, Flaw, Invalid, Result, Unsupported, Vocab, Wait};
 pub use target::{Depths, Engine, Profile};

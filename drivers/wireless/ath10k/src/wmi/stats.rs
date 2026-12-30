@@ -9,7 +9,7 @@ use super::{
     ids::{cmd, tag},
     mac, single,
 };
-use crate::{Result, error::PROTOCOL};
+use crate::{Fault, Result, error::PROTOCOL};
 use eth::MacAddr;
 use hw::ByteSource;
 pub use peers::{Activity, PeerQuery, Peers};
@@ -252,10 +252,13 @@ impl<'a> Statistics<'a> {
         }
         let mut end = 0;
         for (i, &n) in WORDS.iter().enumerate() {
-            end = array_end(end, s.count(i), n, s.data.len())?;
+            end = array_end(end, s.count(i), n, usize::MAX)?;
+            if end > s.data.len() {
+                return Err(Fault::Table(i as u8, end, s.data.len()).into());
+            }
         }
         if end != s.data.len() {
-            return Err(PROTOCOL);
+            return Err(Fault::Table(WORDS.len() as u8, end, s.data.len()).into());
         }
         Ok(s)
     }

@@ -1,7 +1,7 @@
 //! HTT v3 transport and DMA scenarios.
 mod common;
 use ath10k::{
-    Engine, Error, Fault, Invalid, Rx, State, Unsupported, Wait,
+    Engine, Error, Fault, Flaw, Invalid, Rx, State, Unsupported, Wait,
     htt::{
         self, Attention, Encapsulation, Format, Options, Packet, Reorder, Report, Version,
         wire::{Event, Status},
@@ -334,7 +334,11 @@ fn aggregate_tail_errors_suppress_every_payload() {
         let Report::Received(p) = r else { panic!() };
         assert!(p.info().attention.failed());
         assert_eq!(p.segments(), []);
-        assert_eq!(p.copy(&mut [0; 48]), Err(Error::Device(Fault::Packet)));
+        let flags = p.info().attention.0;
+        assert_eq!(
+            p.copy(&mut [0; 48]),
+            Err(Error::Device(Fault::Packet(Flaw::Damaged(flags))))
+        );
     })
     .unwrap();
     assert_eq!(n, 2);

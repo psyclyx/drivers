@@ -360,16 +360,17 @@ fn sequential_receive_extends_across_the_slot_boundary() {
 }
 
 #[test]
-fn receive_indication_limit_is_checked_before_delivery() {
+fn a_longer_list_than_asked_for_is_taken() {
     let (s, mut ctl, mut plane) = profile_data_world(SETTINGS, THREE);
     let packets = [Reception::ethernet(&[11; 64]); 5];
-    let mut bad = Vec::new();
+    let mut long = Vec::new();
     s.with_device(|m, cx| {
         assert!(!m.receive(cx, Engine::Data2, Delivery::Ordered, &packets, true));
         assert!(m.receive(cx, Engine::Data2, Delivery::Ordered, &packets[..4], true));
     });
     assert_eq!(process(&s, &mut ctl, &mut plane, |_| {}), Ok(4));
-    // All five addresses and lengths are valid, but exceed RFS_CONFIG.
+    // All five addresses and lengths are valid, and the limit in RFS_CONFIG
+    // is a wish: Linux does not hold firmware to it either.
     s.with_device(|m, cx| {
         assert!(m.receive(cx, Engine::Data3, Delivery::Ordered, &packets[..4], false));
         assert!(m.receive(cx, Engine::Data3, Delivery::Ordered, &packets[..1], false));
@@ -381,19 +382,21 @@ fn receive_indication_limit_is_checked_before_delivery() {
         };
         assert_eq!(bytes.u16_at(6), n);
         if n == 4 {
-            bad.extend_from_slice(bytes);
+            long.extend_from_slice(bytes);
         } else {
-            bad.extend_from_slice(&bytes[8..]);
+            long.extend_from_slice(&bytes[8..]);
         }
     }
-    bad[6] = 5;
+    long[6] = 5;
     let tail = plane.tail();
-    assert_eq!(
-        plane.process(&s, &bad, |_| panic!("partial delivery")),
-        Err(Fault::Packet.into())
-    );
-    assert!(!plane.active());
-    assert_eq!(plane.tail(), tail);
+    let mut came = 0;
+    let result = plane.process(&s, &long, |report| {
+        assert!(matches!(report, Report::Received(_)));
+        came += 1;
+    });
+    assert_eq!((result, came), (Ok(5), 5));
+    assert!(plane.active());
+    assert_eq!(plane.tail(), tail + 5);
     assert_clean(&s);
 }
 

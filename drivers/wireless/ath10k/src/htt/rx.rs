@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Fault, Invalid, Profile, Result,
     ce::check,
-    error::{MEMORY, STATE},
+    error::{Flaw, MEMORY, STATE},
 };
 use hw::{Barrier, BusAddr, ByteSource, ConstShift, DescRing, DmaBuffer, DmaBytes, Fence, Segment};
 
@@ -110,7 +110,7 @@ impl<D: DmaBuffer> Received<'_, D> {
     #[inline]
     pub fn copy<'b>(&self, output: &'b mut [u8]) -> Result<&'b [u8]> {
         if self.info.attention.failed() {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Damaged(self.info.attention.0)).into());
         }
         let dst = output
             .get_mut(..usize::from(self.info.len))
@@ -124,6 +124,16 @@ impl<D: DmaBuffer> Received<'_, D> {
         }
         Ok(dst)
     }
+}
+
+/// An A-MSDU of an ordered list that was not delivered. Its buffers are in
+/// the ring again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    /// The first check that failed.
+    pub flaw: Flaw,
+    /// How many MSDUs it had in the list.
+    pub msdus: u16,
 }
 
 /// Device-write ring with a private producer index. The target reads
@@ -298,21 +308,17 @@ impl<D: DmaBuffer> Rx<D> {
         let mut parts = [Segment::default(); PARTS];
         let count = 1 + usize::from(info.chained);
         if count > PARTS || count > usize::from(self.layout.fill) {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Parts(count)).into());
         }
         let mut current = slot;
         if info.attention.failed() {
             info.len = 0;
         }
         let mut remaining = usize::from(info.len);
-        let mut skip = if info.offloaded {
-            7
-        } else {
-            self.profile.payload_offset()
-        };
+        let mut skip = self.skip(info);
         for part in &mut parts[..count] {
             if remaining == 0 && !info.attention.failed() {
-                return Err(Fault::Packet.into());
+                return Err(Fault::Packet(Flaw::Unused(info.len, count)).into());
             }
             let take = remaining.min(self.profile.slot_bytes() - skip);
             let addr = self.ring.buffer().bus_addr_at(self.off(current) + skip);
@@ -322,7 +328,7 @@ impl<D: DmaBuffer> Rx<D> {
             skip = 0;
         }
         if remaining != 0 {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Overlong(remaining)).into());
         }
         Ok(Received {
             info,
@@ -340,22 +346,33 @@ impl<D: DmaBuffer> Rx<D> {
     /// Consume an in-order address list. Check every address and reject
     /// duplicates before the first callback. An ownership failure blocks
     /// the ring until [`Self::after_reset`].
+    ///
+    /// An A-MSDU with a [`Flaw`] is not delivered: its buffers go back to
+    /// the ring, `deliver` gets the reason once, and the list goes on.
+    /// The profile's `max_msdus` asks firmware for shorter lists. Nothing
+    /// here depends on it, so a longer one is not refused.
+    ///
+    /// linux: `ath10k_htt_rx_in_ord_ind`, `ath10k_htt_rx_extract_amsdu`.
+    /// Linux has no limit but the message, passes empty MSDUs on, and stops
+    /// the ring at an A-MSDU without an end.
     #[inline]
     pub fn ordered(
         &mut self,
         h: &(impl Barrier + ?Sized),
         ind: Ordered<'_>,
-        mut deliver: impl FnMut(Received<'_, D>),
+        mut deliver: impl FnMut(Result<Received<'_, D>, Dropped>),
     ) -> Result<usize> {
         if !self.armed || self.confused {
             return Err(STATE);
         }
         self.confused = true;
-        if self.layout.reorder != Reorder::Firmware
-            || ind.records().len() > usize::from(self.layout.fill)
-            || matches!(self.profile, Profile::Adrastea { max_msdus, .. } if ind.records().len() > usize::from(max_msdus))
-        {
-            return Err(Fault::Packet.into());
+        if self.layout.reorder != Reorder::Firmware {
+            return Err(Fault::Packet(Flaw::Ordered).into());
+        }
+        let mut group = ind.records();
+        let count = group.len();
+        if count > usize::from(self.layout.fill) {
+            return Err(Fault::Packet(Flaw::Crowded(count, self.layout.fill)).into());
         }
         let mut seen = [0u64; 32];
         for record in ind.records() {
@@ -367,40 +384,82 @@ impl<D: DmaBuffer> Rx<D> {
             }
             *word |= bit;
         }
-        let mut group = ind.records();
-        let mut count = 0;
         while group.len() != 0 {
-            let mut status = Attention::NONE;
-            let mut size = 0;
-            for entry in group.clone() {
-                let info = self.info(h, ind, entry)?;
-                if info.first != (size == 0) {
-                    return Err(Fault::Packet.into());
-                }
-                size += 1;
-                status |= info.attention;
-                if info.last {
-                    break;
-                }
-                if size == group.len() {
-                    return Err(Fault::Packet.into());
-                }
+            let (size, status, flaw) = self.aggregate(h, ind, group.clone())?;
+            if let Some(flaw) = flaw {
+                deliver(Err(Dropped { flaw, msdus: size }));
             }
-            for entry in group.by_ref().take(size) {
+            for entry in group.by_ref().take(usize::from(size)) {
                 let slot = self.slot(entry.addr)?;
-                let mut info = self.info(h, ind, entry)?;
-                if status.failed() {
-                    info.attention |= status;
-                    info.checksum = false;
+                if flaw.is_none() {
+                    let mut info = self.info(h, ind, entry)?;
+                    if status.failed() {
+                        info.attention |= status;
+                        info.checksum = false;
+                    }
+                    deliver(Ok(self.packet(slot, info)?));
                 }
-                deliver(self.packet(slot, info)?);
                 self.recycle(slot)?;
-                count += 1;
             }
         }
         self.publish(h);
         self.confused = false;
         Ok(count)
+    }
+    /// The A-MSDU that the records begin with: how many of them it has, the
+    /// flags of all its MSDUs, and why it cannot be delivered.
+    #[inline]
+    fn aggregate(
+        &self,
+        h: &(impl Barrier + ?Sized),
+        ind: Ordered<'_>,
+        records: impl Iterator<Item = Address>,
+    ) -> Result<(u16, Attention, Option<Flaw>)> {
+        let mut status = Attention::NONE;
+        let mut flaw = None;
+        let mut size = 0;
+        for entry in records {
+            let info = self.info(h, ind, entry)?;
+            if info.first && size != 0 {
+                return Ok((size, status, flaw.or(Some(Flaw::Reopened(size)))));
+            }
+            if !info.first && size == 0 {
+                flaw = Some(Flaw::Headless(info.attention.0));
+            }
+            flaw = flaw.or_else(|| self.flaw(info));
+            status |= info.attention;
+            size += 1;
+            if info.last {
+                return Ok((size, status, flaw));
+            }
+        }
+        Ok((size, status, flaw.or(Some(Flaw::Unended(size)))))
+    }
+    /// What is wrong with an ordered MSDU by itself. The length of one with
+    /// an error does not matter, as [`Self::packet`] hides its payload.
+    #[inline]
+    fn flaw(&self, info: Info) -> Option<Flaw> {
+        let room = self.profile.slot_bytes() - self.skip(info);
+        if info.chained != 0 {
+            Some(Flaw::Chained(info.chained))
+        } else if info.attention.failed() {
+            None
+        } else if info.len == 0 {
+            Some(Flaw::Empty(info.attention.0))
+        } else if usize::from(info.len) > room {
+            Some(Flaw::Long(info.len, room as u16))
+        } else {
+            None
+        }
+    }
+    /// Where the payload starts in the first slot.
+    #[inline]
+    const fn skip(&self, info: Info) -> usize {
+        if info.offloaded {
+            7
+        } else {
+            self.profile.payload_offset()
+        }
     }
 
     #[inline]
@@ -408,12 +467,6 @@ impl<D: DmaBuffer> Rx<D> {
         let slot = self.slot(record.addr)?;
         let mut info = self.acquire(h, slot, ind.offload)?;
         if !ind.offload {
-            if info.chained != 0
-                || usize::from(record.len)
-                    > self.profile.slot_bytes() - self.profile.payload_offset()
-            {
-                return Err(Fault::Packet.into());
-            }
             info.len = record.len;
             info.firmware = record.flags;
             info.peer = ind.peer;
@@ -441,7 +494,7 @@ impl<D: DmaBuffer> Rx<D> {
         }
         self.confused = true;
         if self.layout.reorder != Reorder::Host {
-            return Err(Fault::Packet.into());
+            return Err(Fault::Packet(Flaw::Sequential).into());
         }
         let mut remaining = usize::from(self.layout.fill);
         let mut count = 0;
@@ -452,17 +505,17 @@ impl<D: DmaBuffer> Rx<D> {
             let mut slots = 0;
             loop {
                 if slots >= remaining {
-                    return Err(Fault::Packet.into());
+                    return Err(Fault::Packet(Flaw::Endless(slots)).into());
                 }
                 let info = self.acquire(h, slot, false)?;
                 if info.first != (frames == 0) {
-                    return Err(Fault::Packet.into());
+                    return Err(Fault::Packet(Flaw::Misplaced(frames)).into());
                 }
                 status |= info.attention;
                 frames += 1;
                 slots += 1 + usize::from(info.chained);
                 if slots > remaining {
-                    return Err(Fault::Packet.into());
+                    return Err(Fault::Packet(Flaw::Exhausted(slots, remaining)).into());
                 }
                 if info.last {
                     break;
@@ -476,7 +529,7 @@ impl<D: DmaBuffer> Rx<D> {
                 let mut info = self.acquire(h, self.sequential, false)?;
                 let n = 1 + usize::from(info.chained);
                 if n > slots {
-                    return Err(Fault::Packet.into());
+                    return Err(Fault::Packet(Flaw::Grown(n, slots)).into());
                 }
                 slots -= n;
                 info.peer = ind.peer;
@@ -501,7 +554,7 @@ impl<D: DmaBuffer> Rx<D> {
                 count += 1;
             }
             if slots != 0 {
-                return Err(Fault::Packet.into());
+                return Err(Fault::Packet(Flaw::Leftover(slots)).into());
             }
         }
         self.publish(h);

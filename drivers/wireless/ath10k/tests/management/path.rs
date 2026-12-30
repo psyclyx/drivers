@@ -158,7 +158,7 @@ fn named_service_to_ethernet_and_explicit_release() {
                         assert_eq!(frame.copy(&mut [0; 64]).unwrap(), packet);
                         reports.1 = true;
                     }
-                    Report::Notice(_) => panic!(),
+                    Report::Dropped(_) | Report::Notice(_) => panic!(),
                 })
                 .unwrap();
         }

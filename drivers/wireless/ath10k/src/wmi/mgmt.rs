@@ -101,7 +101,7 @@ impl<'a> Received<'a> {
     /// key-cache status, and a complete management header.
     pub fn frame(self) -> Result<Frame<'a>> {
         if self.status & 0x39 != 0 {
-            return Err(crate::Fault::Packet.into());
+            return Err(crate::Fault::Packet(crate::Flaw::Management(self.status)).into());
         }
         let f = Frame::parse(self.bytes).map_err(|_| PROTOCOL)?;
         if f.control().kind() != 0 {
