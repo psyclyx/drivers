@@ -595,3 +595,58 @@ proptest! {
         }
     }
 }
+#[test]
+fn parameters_stay_in_shared_memory() {
+    use audioreach::remote::{Order, Parameters, Place, Remote, libraries};
+    let place = Place {
+        address: 0x1001_2000_3008,
+        map: Handle::new(7).unwrap(),
+        bytes: 40,
+    };
+    let order = Order::Open;
+    let (e, b) = encode(&Remote { order, place }).unwrap();
+    assert_eq!(
+        (e.destination, e.opcode, e.reply),
+        (1, 0x0100_1000, Reply::Basic)
+    );
+    assert_eq!(words(&b), [0x2000_3008, 0x1001, 7, 40]);
+    let order = Order::Libraries;
+    let (e, _) = encode(&Remote { order, place }).unwrap();
+    assert_eq!((e.destination, e.opcode), (3, 0x0100_101e));
+    let place = Place {
+        address: 4,
+        ..place
+    };
+    assert_eq!(encode(&Remote { order, place }), Err(Error::Range));
+
+    let mut out = [0xaa; 48];
+    let mut all = Parameters::new(&mut out);
+    // The size is exact, and the next one starts on 8 bytes.
+    all.raw(0x4007, 0x0800_1030, &[1, 2]).unwrap();
+    all.set(&Setting::new(0x4007, Parameter::Enable(true)))
+        .unwrap();
+    assert_eq!(all.len(), 48);
+    assert_eq!(all.raw(1, 2, &[]), Err(Error::Space));
+    assert_eq!(all.raw(0, 2, &[]), Err(Error::Identifier));
+    let enable = Parameter::Enable(true).key();
+    let expected = [
+        0x4007,
+        0x0800_1030,
+        2,
+        0,
+        0x201,
+        0,
+        0x4007,
+        enable,
+        4,
+        0,
+        1,
+        0,
+    ];
+    assert_eq!(words(&out), expected);
+
+    let mut out = [0xaa; 24];
+    let rows = [&[1u8, 2, 3][..], &[4, 5, 6, 7]];
+    assert_eq!(libraries(&mut out, 2, 1, rows.into_iter()), Ok(20));
+    assert_eq!(words(&out), [2, 2, 1, 0x0003_0201, 0x0706_0504, 0]);
+}

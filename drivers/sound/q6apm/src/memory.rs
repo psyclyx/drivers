@@ -2,9 +2,12 @@
 //! __q6apm_unmap_memory_fixed_region.
 use crate::{
     Client, Controller, Error, Invalid, Result, State,
-    error::{BUSY, MEMORY, PEER, STATE},
+    error::{BUSY, MEMORY, PEER, RANGE, STATE},
 };
-use audioreach::apm::{Handle, Map, Region, Unmap};
+use audioreach::{
+    apm::{Handle, Map, Region, Unmap},
+    remote::Place,
+};
 use hw::{Barrier, DmaBuffer, Fence, Hal};
 use ipc::Packet;
 fn region(d: &impl DmaBuffer) -> Result<Region> {
@@ -118,6 +121,30 @@ impl<D: DmaBuffer> Mapping<D> {
         self.handle = Some(handle);
         self.generation = c.claim();
         Ok(handle)
+    }
+    /// Write parameters into the mapped region for a command of
+    /// [`audioreach::remote`]. The DSP must not read this range any more
+    /// for an earlier one.
+    pub fn place<B: Barrier + ?Sized>(
+        &mut self,
+        h: &B,
+        c: &Controller<'_>,
+        at: usize,
+        parameters: &[u8],
+    ) -> Result<Place> {
+        let map = self.current(c)?;
+        let end = at.checked_add(parameters.len()).ok_or(RANGE)?;
+        if parameters.is_empty() || !at.is_multiple_of(8) || end > self.buffer.len() {
+            return Err(RANGE);
+        }
+        self.buffer.write_bytes(at, parameters);
+        self.buffer.sync_for_device(at, parameters.len());
+        h.fence(Fence::DmaWrite);
+        Ok(Place {
+            address: self.region.address + at as u64,
+            map,
+            bytes: parameters.len() as u32,
+        })
     }
     /// Unregister the region after all uses have completed. The handle is
     /// retained on rejection for an explicit retry.

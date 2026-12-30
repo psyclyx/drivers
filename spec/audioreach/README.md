@@ -16,6 +16,7 @@ The caller owns tokens, ordering, memory and handles.
 | `param` | Media formats, endpoint interfaces, gain, volume, speaker protection, ring buffers, raw calibration |
 | `media` | PCM, AAC, FLAC, MP3 and Opus formats with channel maps |
 | `data` | Buffer writes and reads, end of stream, completions, ring position record |
+| `remote` | Graphs, settings and libraries whose parameters stay in shared memory |
 | `prm` | Clocks, hardware core votes, sleep votes, ear amplifier registers |
 
 | Component | Tier | Evidence |
@@ -40,6 +41,6 @@ Choices where the references differ or are loose:
 - A setting starts on eight bytes. The size word of a scalar parameter
   excludes that padding, as in Linux.
 
-Known gaps: the reply to `APM_CMD_GET_CFG`, the module data base and the
-voice call manager have no layout in the sources. Graph shapes and
+Known gaps: the reply to `APM_CMD_GET_CFG`, loading a
+module ahead of its graph and the voice call manager have no message here. Graph shapes and
 calibration come from the caller (`param::Parameter::Raw`).

@@ -32,6 +32,11 @@ periods and `SharedStream` for a ring that the DSP drains on its clock.
 The order is that of `q6apm_dai_prepare`: open, map, set the formats and
 the interface, prepare, start. After the end: drain, stop, close, unmap.
 
+`Graph::stored` runs a graph as the audio data base of the phone describes
+it (`halos-acdb`). Write its properties with `Mapping::place`, open it with
+`Graph::open_stored` and send its calibration as `audioreach::remote`
+commands. Register the libraries of the data base before the first graph.
+
 ## Ownership
 
 - One control command is outstanding. A command that gets no answer
@@ -56,7 +61,7 @@ the interface, prepare, start. After the end: drain, stop, close, unmap.
 
 | Component | Tier | Evidence |
 | --- | --- | --- |
-| Graph, periods, faults | T1, T2 | 13 model tests, 1 property test |
+| Graph, periods, faults | T1, T2 | 14 model tests, 1 property test |
 | Rings | T1, T2 | 2 model tests, 1 property test |
 | Votes, clock manager | T2 | 5 model tests |
 | Relay | T1 | 3 vector tests, 1 property test |
@@ -65,11 +70,11 @@ the interface, prepare, start. After the end: drain, stop, close, unmap.
 
 ## Known gaps
 
-- Graph descriptions and calibration come from the audio data base of the
-  device and stay with the caller.
+- The caller reads graph descriptions and calibration from the audio data
+  base of the device.
 - The caller resolves buffer handles and maps memory for SMMU stream
   `0x1001`. A user packet may also carry a physical address. The caller
   must decide whether to admit it.
-- `APM_CMD_GET_CFG`, module loading, voice calls and the satellite DSP
+- `APM_CMD_GET_CFG`, voice calls and the satellite DSP
   have no typed client. `Client::command` accepts any message.
 - The module events other than the watermark report only their first word.

@@ -128,7 +128,7 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
     fn command(&mut self) -> Reply<()> {
-        // No out-of-band payload.
+        // `fetch` has resolved an out-of-band payload.
         if (self.word()?, self.word()?, self.word()?) != (0, 0, 0) {
             return Err(PARAMETER);
         }
@@ -227,13 +227,19 @@ impl Model {
                 self.instances.clear();
                 Ok(Response::Done)
             }
-            apm::APM_CMD_GRAPH_OPEN => self.open(b),
+            apm::APM_CMD_GRAPH_OPEN => {
+                let b = self.fetch(cx, b)?;
+                self.open(&b)
+            }
             apm::APM_CMD_GRAPH_PREPARE
             | apm::APM_CMD_GRAPH_START
             | apm::APM_CMD_GRAPH_STOP
             | apm::APM_CMD_GRAPH_CLOSE
             | apm::APM_CMD_GRAPH_FLUSH => self.manage(cx, h.opcode, b, late),
-            apm::APM_CMD_SET_CFG => self.configure(b),
+            apm::APM_CMD_SET_CFG => {
+                let b = self.fetch(cx, b)?;
+                self.configure(&b)
+            }
             apm::APM_CMD_SHARED_MEM_MAP_REGIONS => self.map(b),
             apm::APM_CMD_SHARED_MEM_UNMAP_REGIONS => {
                 let map = Reader(b).word()?;
@@ -269,6 +275,20 @@ impl Model {
             }
             _ => Err(UNSUPPORTED),
         }
+    }
+    /// Parameters of a command as if they had come with it.
+    fn fetch(&self, cx: &mut Ctx, b: &[u8]) -> Reply<Vec<u8>> {
+        let mut r = Reader(b);
+        let (address, map, len) = (r.wide()?, r.word()?, r.word()?);
+        if map == 0 {
+            return Ok(b.to_vec());
+        }
+        if !r.0.is_empty() || !address.is_multiple_of(8) {
+            return Err(PARAMETER);
+        }
+        let mut data = vec![0; len as usize];
+        cx.read(self.mapped(map, address, len)?, &mut data);
+        Ok([bytes(&[0, 0, 0, len]), data].concat())
     }
     fn endpoint(&mut self, instance: u32, module: u32) -> Reply<&mut Instance> {
         self.instances

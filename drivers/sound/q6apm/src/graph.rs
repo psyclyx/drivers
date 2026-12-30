@@ -6,12 +6,14 @@ use crate::{
     error::{BUSY, ENDPOINT, PEER, STATE},
 };
 use audioreach::{
+    Command,
     apm::{Configure, Manage, Operation, Watermarks},
     data::Reformat,
     graph::Open,
     media::Format,
     module,
     param::Setting,
+    remote::{Order, Place, Remote},
 };
 use hw::{Diag, Sleep, lifecycle};
 use ipc::Packet;
@@ -41,12 +43,19 @@ hw::staged! {
         Closed => Stopped,
     }
 }
+/// Where its description is.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Typed(Open<'a>),
+    /// The instances of one that an audio data base describes.
+    Stored(&'a [u32]),
+}
 /// One use case of `N` sub-graphs that change state together. The caller
 /// owns the description: modules, instances and calibration come from the
 /// machine's audio data base.
 #[must_use]
 pub struct Graph<'a, const N: usize> {
-    open: Open<'a>,
+    source: Source<'a>,
     ids: [u32; N],
     state: GraphState,
     generation: u64,
@@ -59,8 +68,21 @@ impl<'a, const N: usize> Graph<'a, N> {
             return Err(Error::Invalid(Invalid::Graph));
         }
         Ok(Self {
-            open,
+            source: Source::Typed(open),
             ids: core::array::from_fn(|i| open.sub_graphs[i].id),
+            state: GraphState::Idle,
+            generation: 0,
+        })
+    }
+    /// Sub-graphs from an audio data base with all their module instances.
+    /// Open them with [`Self::open_stored`].
+    pub fn stored(ids: [u32; N], instances: &'a [u32]) -> Result<Self> {
+        if N == 0 || ids.contains(&0) || instances.is_empty() || instances.contains(&0) {
+            return Err(Error::Invalid(Invalid::Graph));
+        }
+        Ok(Self {
+            source: Source::Stored(instances),
+            ids,
             state: GraphState::Idle,
             generation: 0,
         })
@@ -69,9 +91,12 @@ impl<'a, const N: usize> Graph<'a, N> {
     pub const fn state(&self) -> GraphState {
         self.state
     }
-    /// The checked description.
-    pub const fn description(&self) -> &Open<'a> {
-        &self.open
+    /// The checked description, unless a data base has it.
+    pub const fn description(&self) -> Option<&Open<'a>> {
+        match &self.source {
+            Source::Typed(open) => Some(open),
+            Source::Stored(_) => None,
+        }
     }
     /// May modules of this graph still use memory?
     pub const fn active(&self) -> bool {
@@ -79,7 +104,10 @@ impl<'a, const N: usize> Graph<'a, N> {
     }
     /// Is this module instance part of the graph?
     pub fn owns(&self, instance: u32) -> bool {
-        self.open.modules().any(|m| m.instance == instance)
+        match &self.source {
+            Source::Typed(open) => open.modules().any(|m| m.instance == instance),
+            Source::Stored(all) => all.contains(&instance),
+        }
     }
     pub(crate) fn current(&self, c: &Controller<'_>) -> Result<()> {
         if self.generation != c.generation() {
@@ -140,14 +168,40 @@ impl<'a, const N: usize> Graph<'a, N> {
         h: &H,
         c: &mut Client<'_, '_, P>,
     ) -> Result<()> {
+        let Source::Typed(open) = self.source else {
+            return Err(Error::Invalid(Invalid::Graph));
+        };
+        self.create(h, c, &open).await
+    }
+    /// The same for one from [`Self::stored`]. The place holds the properties
+    /// of all its sub-graphs and their connections.
+    /// linux: gsl_graph_open_sgids_and_connections of the vendor.
+    pub async fn open_stored<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        c: &mut Client<'_, '_, P>,
+        place: Place,
+    ) -> Result<()> {
+        let Source::Stored(_) = self.source else {
+            return Err(Error::Invalid(Invalid::Graph));
+        };
+        let order = Order::Open;
+        self.create(h, c, &Remote { order, place }).await
+    }
+    async fn create<P: Packet + ?Sized, H: Sleep + Diag + ?Sized>(
+        &mut self,
+        h: &H,
+        c: &mut Client<'_, '_, P>,
+        open: &impl Command,
+    ) -> Result<()> {
         if self.active() {
             return Err(BUSY);
         }
         c.checked(h)?;
         c.available()?;
-        c.validate(&self.open)?;
+        c.validate(open)?;
         self.generation = c.generation();
-        if let Err(e) = c.command(h, &self.open).await {
+        if let Err(e) = c.command(h, open).await {
             if c.channel().state() == State::Running {
                 self.generation = 0;
             }

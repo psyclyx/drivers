@@ -23,6 +23,7 @@ pub mod param;
 pub mod prm;
 #[cfg(kani)]
 mod proofs;
+pub mod remote;
 mod wire;
 
 /// Static module instances on the DSP, used as destination ports.

@@ -519,3 +519,53 @@ proptest! {
         s.with_device(|m, _| assert_eq!(m.output, sent));
     }
 }
+#[test]
+fn a_stored_graph_opens_from_shared_memory() {
+    use audioreach::{
+        param::{Parameter, Setting},
+        remote::{Order, Parameters, Remote},
+    };
+    let s = sim();
+    let mut mem = Memory::default();
+    let mut c = mem.start(&s);
+    let mut port = Port(&s);
+    let mut c = c.bind(&mut port);
+    let mut area = q6apm::Mapping::new(s.alloc(4096, 4096), 0).unwrap();
+    let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let mut out = [0; 256];
+    let mut all = Parameters::new(&mut out);
+    all.raw(1, 0x0800_1001, &words(&[1, 0x4001, 0])).unwrap();
+    let modules = [1, 0x4001, 0x5001, 1, param_id(), WRITE];
+    all.raw(1, 0x0800_1002, &words(&modules)).unwrap();
+    let len = all.len();
+    assert!(area.place(&s, c.channel(), 0, &out[..len]).is_err());
+    s.run(area.map(&s, &mut c)).unwrap();
+    let place = area.place(&s, c.channel(), 8, &out[..len]).unwrap();
+    assert!(area.place(&s, c.channel(), 4040, &out[..len]).is_err());
+    let mut graph = Graph::stored([0x4001], &[WRITE]).unwrap();
+    assert!(graph.description().is_none());
+    assert_eq!(
+        s.run(graph.open(&s, &mut c)),
+        Err(Error::Invalid(Invalid::Graph))
+    );
+    s.run(graph.open_stored(&s, &mut c, place)).unwrap();
+    let mut all = Parameters::new(&mut out);
+    let on = Setting::new(WRITE, Parameter::Enable(true));
+    all.set(&on).unwrap();
+    let len = all.len();
+    let place = area.place(&s, c.channel(), 0, &out[..len]).unwrap();
+    let order = Order::Set;
+    s.run(c.command(&s, &Remote { order, place })).unwrap();
+    s.with_device(|m, _| {
+        let value = m.parameter(WRITE, key::MODULE_ENABLE).unwrap();
+        assert_eq!(value, [1, 0, 0, 0]);
+    });
+    s.run(graph.prepare(&s, &mut c)).unwrap();
+    s.run(graph.start(&s, &mut c)).unwrap();
+    s.run(graph.stop(&s, &mut c)).unwrap();
+    s.run(graph.close(&s, &mut c)).unwrap();
+    s.run(area.unmap(&s, &mut c)).unwrap();
+}
+const fn param_id() -> u32 {
+    audioreach::param::id::WR_SHARED_MEM_EP
+}
