@@ -103,7 +103,8 @@ impl<M: Mmio> Hardware<M> {
                     m.write(TAYCAN_TEST_CTL.at(i, 4), word);
                 }
                 update(&m, mode, OUTCTRL, 0)?;
-                check(&m, EVO_L_VAL, u32::MAX, l)?;
+                // SM8850 does not keep PROCESS_CAL, the top byte.
+                check(&m, EVO_L_VAL, u32::MAX >> 8, l)?;
                 check(&m, TAYCAN_ALPHA_VAL, 0xffff, t.alpha)
             }
             // linux: clk_rivian_evo_pll_configure(). A running PLL keeps
