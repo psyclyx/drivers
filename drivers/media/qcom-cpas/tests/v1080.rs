@@ -126,6 +126,8 @@ fn errors_are_captured_once_per_start() {
     let s = world(ModelConfig::default());
     let mut c = started(&s);
     let (rt, nrt) = (c.irq_handle(Noc::RealTime), c.irq_handle(Noc::Offline));
+    // Inputs that nobody armed are no error.
+    assert!(rt.take_irq().unwrap().is_empty());
     s.with_device(|m, _| {
         m.inject(Injection::Slave(
             Noc::RealTime,

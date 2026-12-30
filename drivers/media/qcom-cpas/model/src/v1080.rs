@@ -144,8 +144,10 @@ impl Cpas1080Model {
         }
     }
     /// Inputs of sources that are enabled and have a status.
+    /// SM8850 also shows three inputs up that nobody arms.
     fn inputs(&self, noc: Noc) -> u32 {
-        noc.sources().iter().fold(0, |bits, s| {
+        let idle = if noc == Noc::RealTime { 0x1110 } else { 0 };
+        noc.sources().iter().fold(idle, |bits, s| {
             let row = s.row();
             let on = self.word(noc, row.enable) != 0 && self.word(noc, row.status) != 0;
             bits | if on { row.input } else { 0 }

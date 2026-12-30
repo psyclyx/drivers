@@ -383,7 +383,7 @@ fn program(m: &impl Mmio, p: Port, q: Qos) {
 pub struct Irq {
     /// Interrupt line.
     pub noc: Noc,
-    /// Sideband status.
+    /// Sideband status, of the armed inputs only.
     pub status: u32,
     /// Slave error logger, sideband input 0.
     pub slave: Option<SlaveFault>,
@@ -426,7 +426,8 @@ impl<N: Mmio> IrqHandle<N> {
 fn take(m: &impl Mmio, noc: Noc) -> Result<Irq> {
     let mut irq = Irq {
         noc,
-        status: read(m, r::SBM_STATUS)?,
+        // Other inputs are up in normal operation and raise nothing.
+        status: read(m, r::SBM_STATUS)? & noc.sideband(),
         slave: None,
         codes: [0; 6],
     };
