@@ -397,5 +397,7 @@ fn a_statistics_event_says_which_table_does_not_fit() {
     assert_eq!(event(&[1, 0, 0, 1, 0, 0, 0], 5), Ok(()));
     assert_eq!(event(&[1, 0, 0, 2, 0, 0, 0], 5), table(2, 40, 20));
     assert_eq!(event(&[4, 1, 0, 1, 0, 0, 0], 48), table(2, 200, 192));
-    assert_eq!(event(&[4, 1, 0, 0, 0, 0, 0], 46), table(9, 180, 184));
+    assert_eq!(event(&[4, 1, 0, 0, 0, 0, 0], 44), table(0, 180, 176));
+    // As a WCN3990 sent it: 60 bytes after what the counts name.
+    assert_eq!(event(&[4, 1, 0, 0, 0, 0, 0], 60), Ok(()));
 }

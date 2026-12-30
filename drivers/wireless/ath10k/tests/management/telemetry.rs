@@ -128,8 +128,8 @@ fn event(id: u32, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
 }
 
 #[test]
-fn missing_and_excess_bytes_are_never_submitted_to_callers() {
-    for count in [0, 2, u32::MAX, 1 << 30] {
+fn missing_bytes_are_never_submitted_to_callers() {
+    for count in [2, u32::MAX, 1 << 30] {
         let frame = event(0x1d004, |w| {
             w.words(70, &[1, 0, 0, count, 0, 0, 0]).unwrap();
             w.words(17, &[0; 5]).unwrap();
@@ -146,6 +146,16 @@ fn missing_and_excess_bytes_are_never_submitted_to_callers() {
     assert_eq!(s.radio_id(), None);
     assert_eq!(s.last(), None);
     assert_eq!(s.peers().count(), 1);
+    // What comes after the records of the counts is not one of them.
+    let longer = event(0x1d004, |w| {
+        w.words(70, &[1, 0, 0, 1, 0, 0, 0]).unwrap();
+        w.words(17, &[1, 2, 3, 4, 5, 6, 7]).unwrap();
+    });
+    let Event::Statistics(s) = Event::parse(&longer).unwrap() else {
+        panic!()
+    };
+    assert_eq!(s.peers().map(|p| p.rx).collect::<Vec<_>>(), [5]);
+    assert_eq!(s.extended().count(), 0);
     for (records, tag, words, n) in [
         (1, 603, 26, 0),
         (0, 603, 26, 0),

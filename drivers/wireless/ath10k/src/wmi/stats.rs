@@ -213,8 +213,12 @@ pub struct Extended {
     /// Received multicast and broadcast frames.
     pub multicast: u32,
 }
-/// One WMI_UPDATE_STATS_EVENTID. All counts, strides and the exact end
-/// of the packed array were validated on receipt.
+/// One WMI_UPDATE_STATS_EVENTID. All counts and strides were validated on
+/// receipt: the packed array holds every record that the counts name.
+///
+/// Newer firmware appends tables with counts that this header does not
+/// know. They are left out.
+/// linux: `ath10k_wmi_tlv_op_pull_fw_stats` ignores what follows too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Statistics<'a> {
     head: &'a [u8],
@@ -256,9 +260,6 @@ impl<'a> Statistics<'a> {
             if end > s.data.len() {
                 return Err(Fault::Table(i as u8, end, s.data.len()).into());
             }
-        }
-        if end != s.data.len() {
-            return Err(Fault::Table(WORDS.len() as u8, end, s.data.len()).into());
         }
         Ok(s)
     }
