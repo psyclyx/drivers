@@ -433,6 +433,46 @@ impl<M: Mmio> Controller<M> {
         }
         Ok(())
     }
+    /// Free what an earlier owner of this execution environment has left:
+    /// firmware that nobody can stop keeps channels and events when their
+    /// driver dies. Call it after [`Self::handoff`] and before the first group.
+    /// The old rings and buffers must stay out of reach of others, behind an
+    /// IOMMU or unused, until this returns. It can be called again after an
+    /// error. Returns how many contexts there were.
+    pub async fn reclaim(&mut self, h: &impl Hal) -> Result<usize> {
+        let caps = self.detected().ok_or(Invalid::State)?;
+        if self.channels != 0 || self.events != 0 {
+            return Err(Invalid::Busy.into());
+        }
+        if self.active.is_some() {
+            self.finish_local(h).await?;
+        }
+        let mut found = 0;
+        for id in 0..caps.channels.min(32) {
+            let target = Target::Channel(id);
+            if target.state(&self.m, self.row)? == 0 {
+                continue;
+            }
+            found += 1;
+            self.stop_one(h, id, false).await?;
+            if target.state(&self.m, self.row)? != 1 {
+                self.local(h, target, Op::Reset).await?;
+            }
+            self.local(h, target, Op::Free).await?;
+        }
+        // No channel writes to them any more.
+        for id in 0..caps.events.min(32) {
+            let target = Target::Event(id);
+            if target.state(&self.m, self.row)? == 0 {
+                continue;
+            }
+            found += 1;
+            self.local(h, target, Op::Reset).await?;
+            self.local(h, target, Op::Free).await?;
+        }
+        h.fence(Fence::DmaRead);
+        Ok(found)
+    }
     /// Allocate a group and program the event ring before any transfer
     /// channels. Retry to resume, or release to undo partial allocation.
     pub async fn setup<X: Mmio, D: DmaBuffer, const N: usize>(

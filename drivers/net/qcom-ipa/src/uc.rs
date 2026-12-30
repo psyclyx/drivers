@@ -201,12 +201,16 @@ impl<M: Mmio, S: Mmio> Controller<'_, M, S> {
         self.control.ready
     }
     /// Adopt an already initialized and idle interface after the previous
-    /// owner explicitly relinquishes the interrupt and command slots.
+    /// owner explicitly relinquishes the interrupt and command slots. With an
+    /// unknown interface version this fails, but [`Self::uc_loaded`] tells
+    /// whether firmware runs, which its last response shows.
     pub fn adopt_uc(&mut self) -> Result<()> {
         if self.control.pending() {
             return Err(Invalid::Busy.into());
         }
-        if self.health()?.version != VERSION {
+        let health = self.health()?;
+        if health.version != VERSION {
+            self.control.loaded |= matches!(health.response, 1 | 2);
             return Err(Unsupported::Firmware.into());
         }
         self.control.loaded = true;

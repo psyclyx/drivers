@@ -374,3 +374,38 @@ fn register_widths_and_injection() {
     assert_eq!(io.read64(base), u64::MAX);
     s.with_device(|m, _| assert_eq!(m.get(regs::GSI_PERIPH_BASE_ADDR_LSB), 0x4321_55ee));
 }
+#[test]
+fn a_new_owner_frees_what_a_dead_one_has_left() {
+    let s = Sim::new(Model::default(), DMA_BASE);
+    let mut c = boot(&s);
+    let mut slots = [Slot::new(); 8];
+    let q = open(&s, &mut c, ChannelKind::Command, &mut slots);
+    assert_eq!(s.run(c.reclaim(&s)), Err(Invalid::Busy.into()));
+    // Its driver ends without a word, and the firmware goes on.
+    drop((q, c));
+    let mut c = boot(&s);
+    let mut slots = [Slot::new(); 8];
+    let buffers = Buffers {
+        channels: [ring(&s, 3, ChannelKind::Command, &mut slots)],
+        events: s.alloc(128, 128),
+        update: None,
+    };
+    let mut q = Queues::new(s.mmio(), EventRing::new(5), buffers).unwrap();
+    assert_eq!(s.run(c.setup(&s, &mut q)), Err(Invalid::Busy.into()));
+    s.with_device(|m, _| m.stop_busy = 2);
+    once(c.reclaim(&s));
+    assert!(s.run(c.reclaim(&s)).unwrap() >= 1);
+    assert_eq!(s.run(c.reclaim(&s)), Ok(0));
+    s.run(c.setup(&s, &mut q)).unwrap();
+    s.run(c.start(&s, &mut q)).unwrap();
+    q.submit(&s, 0, &[Part::Nop], 67, true).unwrap();
+    assert_eq!(
+        s.run(q.wait(&s, config().timeouts.command))
+            .unwrap()
+            .transaction
+            .tag,
+        67
+    );
+    s.run(c.release(&s, &mut q)).unwrap();
+    c.shutdown(&s).unwrap();
+}
