@@ -2,8 +2,10 @@
 //! qcom_glink_receive_version_ack, qcom_glink_tx and qcom_glink_send.
 use crate::{
     Channel, ChannelState, Error, Fault, Invalid, Name, Port, Result, Signals, Unsupported, Wait,
+    channel,
     error::smem,
     fifo::{self, Frame, Message, Pipe},
+    kept::{self, Kept},
     memory::{Mapping, Memory, Rpm},
     wire::{Command, Header, INTENT_REUSE, NAME_SIZE, VERSION},
 };
@@ -14,7 +16,7 @@ use hw::{
     wait,
 };
 use qcom_ipcc::Doorbell;
-use qcom_smem::{Controller as Smem, Target};
+use qcom_smem::{Controller as Smem, Item, Target};
 const BAD: Error = Error::Invalid(Invalid::State);
 const INDEX: Error = Error::Invalid(Invalid::Channel);
 const UNKNOWN: Error = Error::Device(Fault::Channel);
@@ -115,6 +117,7 @@ pub struct Controller<'a, M, const REMOTE: usize = 16> {
     next: usize,
     /// Somebody before us had this edge. What was for them can still come.
     resumed: bool,
+    kept: Option<Kept>,
 }
 /// Separate TX state so a channel can borrow its receive and staging
 /// storage while determining which packet to send.
@@ -181,6 +184,7 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
             blocked: false,
             next: 0,
             resumed: false,
+            kept: None,
         })
     }
     /// Current edge state.
@@ -241,6 +245,9 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.blocked = false;
         self.next = 0;
         self.resumed = false;
+        if let Some(kept) = &mut self.kept {
+            kept.clear(m);
+        }
         map.reset(m);
         self.map = Some(map);
         self.reply = Some(Header::new(Command::Version, VERSION, self.features));
@@ -259,6 +266,117 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
         self.inactive()?;
         let map = Mapping::shared(h, memory, target, self.cfg.fifo).await?;
         self.begin(h, memory.memory().map_err(smem)?, map)
+    }
+    /// Words of one copy of what is kept.
+    const fn words(channels: usize) -> usize {
+        kept::FRONT + channels * (channel::WORDS + 2 * R)
+    }
+    /// Bytes of the item for [`Self::keep_in`].
+    pub const fn kept_size(channels: usize) -> usize {
+        kept::size(Self::words(channels))
+    }
+    /// Keep there what both sides agree on, from now on after each frame, so that
+    /// [`Self::resume_smem`] can go on with a peer that is still running. The item is only ours.
+    pub fn keep_in(&mut self, item: Item) -> Result<()> {
+        self.inactive()?;
+        let words = Self::words(self.channels.len());
+        if item.len() < kept::size(words)
+            || !item.offset().is_multiple_of(4)
+            || !self.channels.iter().all(Channel::fits)
+        {
+            return Err(Error::Invalid(Invalid::Memory));
+        }
+        self.kept = Some(Kept {
+            at: item.offset(),
+            words,
+            number: 0,
+        });
+        Ok(())
+    }
+    /// Before a frame of the peer is given back, with where the next one begins, or after one of
+    /// ours. If nothing can be kept now, what is kept stays right for the frames since then.
+    fn save(&mut self, m: &mut impl Memory, map: Mapping, tail: Option<usize>) -> Result<()> {
+        let (Some(mut kept), Some(rx)) = (self.kept, map.rx) else {
+            return Ok(());
+        };
+        let settled = self.state == State::Ready
+            && self.reply.is_none()
+            && self.channels.iter().all(Channel::settled);
+        if !settled {
+            return Ok(());
+        }
+        let head = map.tx.indices(m)?.0 as u32;
+        let tail = match tail {
+            Some(tail) => tail,
+            None => rx.indices(m)?.1,
+        } as u32;
+        let (features, channels) = (self.features, &*self.channels);
+        kept.save(m, |i| match i {
+            2 => u32::from(VERSION),
+            3 => head,
+            4 => tail,
+            5 => features,
+            _ => {
+                let (i, each) = (i - kept::FRONT, channel::WORDS + 2 * R);
+                channels[i / each].word(i % each)
+            }
+        });
+        self.kept = Some(kept);
+        Ok(())
+    }
+    /// Go on with a peer that has run all the time since an earlier controller here had this edge,
+    /// with the same channels and slots. It hears nothing of that. Needs [`Self::keep_in`] first,
+    /// and fails if nothing is kept: only a reset of the peer helps then.
+    pub async fn resume_smem<L: Mmio, B: DmaBuffer>(
+        &mut self,
+        h: &(impl Hal + ?Sized),
+        memory: &mut Smem<L, B>,
+        target: Target,
+    ) -> Result<()> {
+        self.inactive()?;
+        let mut map = Mapping::shared(h, memory, target, self.cfg.fifo).await?;
+        if !map.discover(h, memory).await? {
+            return Err(BAD);
+        }
+        let m = memory.memory().map_err(smem)?;
+        let mut kept = self.kept.ok_or(BAD)?;
+        let at = kept.newest(m).ok_or(BAD)?;
+        let word = |i: usize| m.word(at + i * 4);
+        let (sent, tail) = (word(3) as usize, word(4));
+        if word(2) != u32::from(VERSION) {
+            return Err(BAD);
+        }
+        for (n, c) in self.channels.iter_mut().enumerate() {
+            let first = kept::FRONT + n * (channel::WORDS + 2 * R);
+            c.restore(|i| word(first + i))?;
+        }
+        let features = word(5);
+        // What went out after that.
+        let (head, _, _) = map.tx.indices(m)?;
+        let mut at = sent;
+        while at != head {
+            let used = fifo::available(map.tx.len, head, at).ok_or(Error::Device(Fault::Cursor))?;
+            let frame = map.tx.frame(m, h, at, used)?;
+            let frame = frame.ok_or(Error::Device(Fault::Frame))?;
+            if frame.header.command != Command::ReadNotify {
+                let index = self.local(frame.header.id)?;
+                self.channels[index].sent(m, frame)?;
+            }
+            at = frame.end();
+        }
+        let rx = map.rx.ok_or(BAD)?;
+        m.put(rx.tail, tail);
+        rx.indices(m)?;
+        self.kept = Some(kept);
+        self.generation = self.generation.checked_add(1).ok_or(BAD)?;
+        self.features = features;
+        self.blocked = false;
+        self.next = 0;
+        self.reply = None;
+        self.resumed = false;
+        self.map = Some(map);
+        enter(h, &mut self.state, State::Ready);
+        self.save(m, map, None)
     }
     /// Before a peer starts again. It begins with an empty FIFO, and would
     /// take whatever is between that and our old write cursor for messages.
@@ -660,6 +778,7 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
             }
             event = result?;
             if event != Event::Blocked {
+                self.save(m, map, Some(frame.end()))?;
                 frame.consume(m, h);
                 if frame.header.command == Command::ReadNotify {
                     self.bell.notify(h);
@@ -667,6 +786,9 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
             }
         }
         let output = self.service(h, m)?;
+        if output == Event::Progress {
+            self.save(m, map, None)?;
+        }
         if event == Event::Idle {
             Ok(output)
         } else {
@@ -737,7 +859,13 @@ impl<'a, M: Mmio, const R: usize> Controller<'a, M, R> {
             h,
             blocked: &mut self.blocked,
         };
-        self.channels[index].send(bytes, map.smem.is_none(), max, |msg| sender.send(msg))
+        let sent =
+            self.channels[index].send(bytes, map.smem.is_none(), max, |msg| sender.send(msg));
+        // It may have asked for a buffer instead.
+        if sent.is_ok() {
+            self.save(m, map, None)?;
+        }
+        sent
     }
     pub(crate) fn recv(
         &mut self,

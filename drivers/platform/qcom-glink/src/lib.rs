@@ -47,6 +47,7 @@ pub mod channel;
 pub mod ctrl;
 pub mod error;
 pub mod fifo;
+mod kept;
 pub mod memory;
 pub mod port;
 #[cfg(kani)]

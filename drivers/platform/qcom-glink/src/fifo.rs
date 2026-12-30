@@ -58,7 +58,7 @@ impl Pipe {
         }
         Ok(Self { tail, data, len })
     }
-    fn indices(&self, m: &impl Memory) -> Result<(usize, usize, usize)> {
+    pub(crate) fn indices(&self, m: &impl Memory) -> Result<(usize, usize, usize)> {
         let tail = m.word(self.tail);
         let head = m.word(self.tail + 4);
         if tail == u32::MAX || head == u32::MAX {
@@ -91,6 +91,16 @@ impl Pipe {
         h: &(impl Barrier + ?Sized),
     ) -> Result<Option<Frame>> {
         let (_, tail, used) = self.indices(m)?;
+        self.frame(m, h, tail, used)
+    }
+    /// The frame that begins at `tail`, if all of it is in the `used` bytes from there.
+    pub(crate) fn frame(
+        &self,
+        m: &impl Memory,
+        h: &(impl Barrier + ?Sized),
+        tail: usize,
+        used: usize,
+    ) -> Result<Option<Frame>> {
         if used < wire::HEADER {
             return Ok(None);
         }
@@ -248,6 +258,10 @@ impl Frame {
             &mut pair,
         );
         wire::split(pair)
+    }
+    /// Where the next one begins.
+    pub(crate) const fn end(&self) -> usize {
+        advance(self.pipe.len, self.tail, self.size)
     }
     pub(crate) fn consume(self, m: &mut impl Memory, h: &(impl Barrier + ?Sized)) {
         h.fence(Fence::Full);

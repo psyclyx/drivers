@@ -36,6 +36,13 @@ the mailbox, then dispatch in owner context. Stop traffic and invalidate
 old channel state on remote restart. The host provides coherent mappings
 and handles external processor boot.
 
+A peer takes one VERSION per boot. An owner that may be replaced while the
+peer runs on, such as a service that is started again, gives the controller
+an SMEM item of its own with `keep_in`. Both sides' agreement is then
+written there after each settled frame, in two copies of which the newer
+good one counts, and the next owner continues with `resume_smem`. A message
+that the last owner had taken and not read is lost, and its buffer goes back.
+
 Each new edge negotiation advances the controller's `generation`.
 Channel ports expose the same value through `ipc::Packet`. A channel
 close or service withdrawal within a boot still requires explicit
@@ -62,6 +69,7 @@ a test fixture needs to support both one and two boots.
 | Flow control | Single-use and reusable intents, requests, denial, partial publication, read notification and close |
 | RPM | TOC bounds, word accesses, odd packet lengths, stalled reader |
 | Secure processor | The model finds the FIFOs from the registers and the sizes in the item, traffic around both, item of another size, rewind |
+| Kept edge | Forty owners in a row over one peer, an owner that ends between a frame and its record, either copy damaged at each word |
 | Removal | MMIO sweep at each of 54 SMEM, 31 SPSS and 110 RPM accesses |
 
 The x86-64 debug sendability fixture reports 592 bytes for `start_smem`,

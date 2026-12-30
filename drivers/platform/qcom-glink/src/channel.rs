@@ -640,3 +640,140 @@ impl<'a, const R: usize> Channel<'a, R> {
         Ok(false)
     }
 }
+
+/// Words of a channel in what is kept, next to two for each intent.
+pub(crate) const WORDS: usize = 4;
+const OPEN: u32 = 1 << 31;
+const NAMED: u32 = 1 << 30;
+const BUSY: u32 = 1 << 31;
+/// Two bits for each.
+pub(crate) const SLOTS: usize = 16;
+const OFFERED: u32 = 1;
+const OWED: u32 = 2;
+
+impl<const R: usize> Channel<'_, R> {
+    /// Between two steps of a handshake or in the middle of a message there is nothing to keep. What
+    /// is kept is then from before that, and so are the frames.
+    pub(crate) fn settled(&self) -> bool {
+        let state = match self.state {
+            ChannelState::Ready => self.remote.is_some(),
+            ChannelState::Closed | ChannelState::Offered => true,
+            ChannelState::Opening | ChannelState::Closing => false,
+        };
+        let part = |s: &Slot<'_>| matches!(s.state, Rx::Receiving { .. });
+        state && self.fragment.is_none() && !self.slots.iter().any(part)
+    }
+    pub(crate) fn fits(&self) -> bool {
+        self.slots.len() <= SLOTS && self.slots.iter().all(|s| s.bytes.len() < BUSY as usize)
+    }
+    pub(crate) fn word(&self, i: usize) -> u32 {
+        match i {
+            0 => {
+                let open = if self.state == ChannelState::Ready {
+                    OPEN
+                } else {
+                    0
+                };
+                open | self.remote.map_or(0, |id| NAMED | u32::from(id))
+            }
+            1 => match self.request {
+                Requested::Pending(size) => size as u32,
+                _ => 0,
+            },
+            2 => match self.grant {
+                Grant::None => 0,
+                Grant::Ack(yes) => 1 + u32::from(yes),
+                Grant::Advertise(index) => 3 + index as u32,
+            },
+            3 => self.slots.iter().enumerate().fold(0, |all, (n, s)| {
+                let state = match s.state {
+                    Rx::Free => 0,
+                    Rx::Offered => OFFERED,
+                    Rx::Receiving { .. } | Rx::Ready { .. } | Rx::Release => OWED,
+                };
+                all | state << (2 * n)
+            }),
+            _ => {
+                let intent = self.intents[(i - WORDS) / 2];
+                match (i - WORDS) % 2 {
+                    0 => intent.id,
+                    _ => intent.len | if intent.busy { BUSY } else { 0 },
+                }
+            }
+        }
+    }
+    /// The other way. A message that nobody has read is lost, and its buffer goes back.
+    pub(crate) fn restore(&mut self, word: impl Fn(usize) -> u32) -> Result<()> {
+        self.clear();
+        let first = word(0);
+        self.remote = (first & NAMED != 0).then_some(first as u16);
+        if first & OPEN == 0 {
+            if self.remote.is_some() {
+                self.state = ChannelState::Offered;
+            }
+            return Ok(());
+        }
+        (self.opened, self.acked, self.confirmed) = (true, true, true);
+        self.state = ChannelState::Ready;
+        self.request = match word(1) {
+            0 => Requested::None,
+            size => Requested::Pending(size as usize),
+        };
+        self.grant = match word(2) {
+            0 => Grant::None,
+            n @ 1..=2 => Grant::Ack(n == 2),
+            n if ((n - 3) as usize) < self.slots.len() => Grant::Advertise((n - 3) as usize),
+            _ => return Err(BAD),
+        };
+        let slots = word(3);
+        for (n, s) in self.slots.iter_mut().enumerate() {
+            s.state = match slots >> (2 * n) & 3 {
+                0 => Rx::Free,
+                OFFERED => Rx::Offered,
+                OWED => Rx::Release,
+                _ => return Err(BAD),
+            };
+        }
+        for (n, intent) in self.intents.iter_mut().enumerate() {
+            let len = word(WORDS + 2 * n + 1);
+            *intent = Intent {
+                id: word(WORDS + 2 * n),
+                len: len & !BUSY,
+                busy: len & BUSY != 0,
+            };
+        }
+        Ok(())
+    }
+    /// What this frame of ours has changed, after what was kept.
+    pub(crate) fn sent(&mut self, m: &impl Memory, f: Frame) -> Result<()> {
+        if self.state != ChannelState::Ready {
+            return Err(BAD);
+        }
+        match f.header.command {
+            Command::Data if f.left == 0 => {
+                let mine = |i: &&mut Intent| i.len != 0 && i.id == f.header.arg;
+                self.intents.iter_mut().find(mine).ok_or(INTENT)?.busy = true;
+                self.request = Requested::None;
+            }
+            Command::Intent => {
+                for i in 0..f.len / 8 {
+                    *self.slot(f.intent(m, i).1)? = Rx::Offered;
+                }
+                if matches!(self.grant, Grant::Advertise(_)) {
+                    self.grant = Grant::Ack(true);
+                }
+            }
+            Command::RxDoneReuse => *self.slot(f.header.arg)? = Rx::Offered,
+            Command::RxDone => *self.slot(f.header.arg)? = Rx::Free,
+            Command::IntentRequest => self.request = Requested::Pending(f.header.arg as usize),
+            Command::IntentRequestAck => self.grant = Grant::None,
+            Command::Signals => {}
+            _ => return Err(BAD),
+        }
+        Ok(())
+    }
+    fn slot(&mut self, id: u32) -> Result<&mut Rx> {
+        let i = id.checked_sub(1).ok_or(INTENT)? as usize;
+        self.slots.get_mut(i).map(|s| &mut s.state).ok_or(INTENT)
+    }
+}
