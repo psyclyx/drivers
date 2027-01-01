@@ -1,0 +1,20 @@
+[package]
+name = "halos-acpi"
+description = "Pure, no_std reader of the static ACPI tables that describe a PC: RSDP, XSDT and RSDT, MADT, MCFG, HPET, FADT and TPM2, without AML"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "acpi"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

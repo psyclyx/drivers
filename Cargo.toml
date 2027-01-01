@@ -16,6 +16,7 @@ members = [
   "spec/fb",
   "spec/hid",
   "spec/eth",
+  "spec/acpi",
   "spec/rtc",
   "spec/spi-nor",
   "spec/spi-nor/model",
@@ -899,6 +900,7 @@ scsi-model = { package = "halos-scsi-model", path = "spec/scsi/model" }
 fb = { package = "halos-fb", path = "spec/fb" }
 hid = { package = "halos-hid", path = "spec/hid" }
 eth = { package = "halos-eth", path = "spec/eth" }
+acpi = { package = "halos-acpi", path = "spec/acpi" }
 rtc = { package = "halos-rtc", path = "spec/rtc" }
 spi-nor = { package = "halos-spi-nor", path = "spec/spi-nor" }
 spi-nor-model = { package = "halos-spi-nor-model", path = "spec/spi-nor/model" }

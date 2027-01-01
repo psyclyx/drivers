@@ -30,6 +30,8 @@ pub mod pure {
     pub mod drivers {
         #[cfg(feature = "acdb")]
         pub use ::acdb;
+        #[cfg(feature = "acpi")]
+        pub use ::acpi;
         #[cfg(feature = "adc")]
         pub use ::adc;
         #[cfg(feature = "adreno")]

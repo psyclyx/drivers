@@ -206,6 +206,7 @@ name = "halos"
 version = "0.1.0"
 dependencies = [
  "halos-acdb",
+ "halos-acpi",
  "halos-adc",
  "halos-adreno",
  "halos-adreno-gen8",
@@ -668,6 +669,13 @@ dependencies = [
 
 [[package]]
 name = "halos-acdb"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "halos-acpi"
 version = "0.1.0"
 dependencies = [
  "proptest",

@@ -521,6 +521,7 @@ Each row links to a driver or family crate and its model where available.
 | [`halos-rpmb`](spec/rpmb/) | Legacy JEDEC replay protected memory block frames, routing and response validation + [`halos-rpmb-model`](spec/rpmb/model/) |
 | [`halos-rpmh-stats`](spec/rpmh-stats/) | Qualcomm RPMh subsystem sleep statistics records |
 | [`halos-cmd-db`](spec/cmd-db/) | Qualcomm RPMh command database |
+| [`halos-acpi`](spec/acpi/) | Static ACPI tables of a PC, without AML: RSDP, XSDT, MADT, MCFG, HPET, FADT, TPM2 |
 | [`halos-rtc`](spec/rtc/) | Real-time-clock vocabulary: `RtcTime`, seconds ↔ date over the proleptic Gregorian calendar, leap years, weekday, BCD (`drivers/rtc/lib.c`, `include/linux/bcd.h`) |
 | [`halos-s10b`](spec/s10b/) | Samsung split 8+2 ten-bit image storage and plane arithmetic |
 | [`halos-sbwc`](spec/sbwc/) | Samsung block compression pitch, planes and allocation geometry |
