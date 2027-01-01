@@ -104,6 +104,9 @@ pub struct Responder {
     /// their largest digest size).
     pub max_random: usize,
     rng: u64,
+    /// The one policy session there can be: whether it is for trial, and
+    /// its digest so far.
+    session: Option<(bool, [u8; 32])>,
 }
 
 impl Default for Responder {
@@ -124,6 +127,7 @@ impl Responder {
             self_tests: Vec::new(),
             max_random: 48,
             rng: seed | 1,
+            session: None,
         }
     }
     /// A responder that firmware already started (`TPM2_Startup` done).
@@ -245,6 +249,12 @@ impl Responder {
                     Err(rc) => return self.error(st::NO_SESSIONS, rc),
                 }
             }
+            cc::START_AUTH_SESS | cc::POLICY_PCR | cc::POLICY_GET_DIGEST | cc::FLUSH_CONTEXT => {
+                match self.policy(h.code, &mut r) {
+                    Ok(b) => b,
+                    Err(rc) => return self.error(st::NO_SESSIONS, rc),
+                }
+            }
             _ => return self.error(st::NO_SESSIONS, Rc::COMMAND_CODE),
         };
         self.wrap(st::NO_SESSIONS, Rc::SUCCESS, &body)
@@ -331,6 +341,76 @@ impl Responder {
                 Ok(body)
             }
             _ => Err(Rc(0x01c4)), // RC_VALUE parameter 1
+        }
+    }
+
+    /// Policy sessions over SHA-256 (Part 3 §11.1, §23.7, §23.18, §28.4).
+    fn policy(&mut self, code: u32, r: &mut RespReader<'_>) -> Result<Vec<u8>, Rc> {
+        const SESSION: u32 = 0x0300_0000;
+        const TRIAL: u8 = 3;
+        let bad = Rc(0x0000_0115);
+        if code == cc::START_AUTH_SESS {
+            let _unbound = (r.u32().map_err(|_| bad)?, r.u32().map_err(|_| bad)?);
+            for _nonce_and_salt in 0..2 {
+                let n = r.u16().map_err(|_| bad)?;
+                r.bytes(n.into()).map_err(|_| bad)?;
+            }
+            if self.session.is_some() {
+                return Err(Rc(0x0903)); // RC_SESSION_MEMORY
+            }
+            self.session = Some((r.u8().map_err(|_| bad)? == TRIAL, [0; 32]));
+            let mut body = SESSION.to_be_bytes().to_vec();
+            body.extend_from_slice(&[0, 0]); // no nonce
+            return Ok(body);
+        }
+        let handle = r.u32().map_err(|_| bad)?;
+        let Some((trial, old)) = self.session.filter(|_| handle == SESSION) else {
+            return Err(Rc(0x018b)); // RC_HANDLE handle 1
+        };
+        match code {
+            cc::FLUSH_CONTEXT => {
+                self.session = None;
+                Ok(Vec::new())
+            }
+            cc::POLICY_GET_DIGEST => {
+                let mut body = 32u16.to_be_bytes().to_vec();
+                body.extend_from_slice(&old);
+                Ok(body)
+            }
+            _ => {
+                let n = r.u16().map_err(|_| bad)?;
+                let said = r.bytes(n.into()).map_err(|_| bad)?.to_vec();
+                let selection = r.bytes(r.remaining()).map_err(|_| bad)?.to_vec();
+                // One bank with three bytes of PCRs is all that is sent.
+                let [0, 0, 0, 1, a, b, 3, bits @ ..] = &selection[..] else {
+                    return Err(bad);
+                };
+                let bank = self.banks.iter();
+                let bank = bank
+                    .clone()
+                    .find(|x| x.alg.0 == u16::from_be_bytes([*a, *b]))
+                    .ok_or(Rc(0x0183))?;
+                let chosen = (0..PCR_COUNT).filter(|i| bits[i / 8] >> (i % 8) & 1 != 0);
+                let now = sha256(
+                    &chosen
+                        .flat_map(|i| bank.pcrs[i].clone())
+                        .collect::<Vec<_>>(),
+                );
+                // In a trial what the caller says is taken as it is, also
+                // if that is nothing (ST's do, libtpms puts `now` there).
+                let digest = match (trial, said.is_empty()) {
+                    (true, _) => said,
+                    (false, true) => now.to_vec(),
+                    (false, false) if said == now => said,
+                    (false, false) => return Err(Rc(0x01c4)), // RC_VALUE parameter 1
+                };
+                let mut all = old.to_vec();
+                all.extend_from_slice(&code.to_be_bytes());
+                all.extend_from_slice(&selection);
+                all.extend_from_slice(&digest);
+                self.session = Some((trial, sha256(&all)));
+                Ok(Vec::new())
+            }
         }
     }
 

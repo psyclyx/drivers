@@ -114,7 +114,12 @@ impl<X: Interface> Controller<X> {
     }
 
     /// The policy that the PCRs in `pcrs` stay as they are, or are what
-    /// `digest` is the hash of. By a trial session of the TPM.
+    /// `digest` is the hash of.
+    ///
+    /// Without `digest` this asks a real policy session, which has to put
+    /// the PCRs in itself. In a trial session some TPMs do, and others take
+    /// the empty digest as it is (ST's in a ThinkPad T480s), which no PCRs
+    /// ever match.
     pub async fn pcr_policy<H: Hal>(
         &mut self,
         hal: &H,
@@ -123,7 +128,11 @@ impl<X: Interface> Controller<X> {
         bank: Alg,
         pcrs: u32,
     ) -> Result<[u8; POLICY_SIZE]> {
-        let session = self.start_session(hal, buf, SessionType::Trial).await?;
+        let kind = match digest {
+            Some(_) => SessionType::Trial,
+            None => SessionType::Policy,
+        };
+        let session = self.start_session(hal, buf, kind).await?;
         let r = match self.policy_pcr(hal, buf, session, digest, bank, pcrs).await {
             Ok(()) => self.policy_digest(hal, buf, session).await,
             Err(e) => Err(e),
