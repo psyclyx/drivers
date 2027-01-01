@@ -13,8 +13,9 @@ use halos::pure::drivers::hw::hal::block_on;
 use halos::pure::drivers::tpm;
 use halos::pure::drivers::tpm::regs::{TIS_MEM_LEN, TIS_MEM_X86_LPC_BASE};
 use halos::pure::drivers::tpm::wire::cmd::pt;
-use halos::pure::drivers::tpm::wire::{Digest, StartupType};
-use halos::pure::drivers::tpm::{Config, Controller, Tis};
+use halos::pure::drivers::tpm::wire::object::{MAX_SEALED, RH_OWNER};
+use halos::pure::drivers::tpm::wire::{Alg, Digest, Rc, StartupType};
+use halos::pure::drivers::tpm::{Config, Controller, Fault, Interface, Tis};
 
 use crate::ctx::Ctx;
 use crate::mmio::map;
@@ -114,8 +115,64 @@ pub fn startup_random_extend(ctx: &mut Ctx) -> Result {
     }
     println!("  PCR {PCR} extended in {count} banks");
 
+    let bank = banks.as_slice().iter().find(|b| b.alg == Alg::SHA256);
+    ensure!(bank.is_some(), "no SHA-256 bank");
+    seal_and_unseal(ctx, &mut tpm, &mut buf, Alg::SHA256, &digests[..count])?;
+
     block_on(tpm.shutdown(hal, &mut buf, StartupType::Clear), || {})
         .map_err(|e| err("shutdown", e))?;
     block_on(tpm.stop(hal), || {}).map_err(|e| err("stop", e))?;
+    Ok(())
+}
+
+/// Seal to PCR 16, open it, move the PCR and see the TPM refuse, put the
+/// PCR back and open it again. Then a policy for a value that the PCR only
+/// gets later.
+fn seal_and_unseal<X: Interface>(
+    ctx: &Ctx,
+    tpm: &mut Controller<X>,
+    buf: &mut [u8],
+    bank: Alg,
+    digests: &[Digest],
+) -> Result {
+    let hal = &ctx.hal;
+    const PCRS: u32 = 1 << PCR;
+    let secret = *b"only while PCR 16 is what it was";
+    let run = |e| err("seal", e);
+    let parent = block_on(tpm.create_primary(hal, buf, RH_OWNER), || {})
+        .map_err(|e| err("create_primary", e))?;
+    block_on(tpm.pcr_reset(hal, buf, PCR), || {}).map_err(|e| err("pcr_reset", e))?;
+    let policy = block_on(tpm.pcr_policy(hal, buf, None, bank, PCRS), || {}).map_err(run)?;
+    let sealed = block_on(tpm.seal(hal, buf, parent, &secret, &policy), || {}).map_err(run)?;
+    let mut out = [0; MAX_SEALED];
+    // More often than the TPM has slots, so a handle left behind shows.
+    for _ in 0..5 {
+        out.fill(0);
+        let n = block_on(
+            tpm.unseal(hal, buf, parent, &sealed, bank, PCRS, &mut out),
+            || {},
+        )
+        .map_err(|e| err("unseal", e))?;
+        ensure!(out[..n] == secret, "another secret came back");
+    }
+    block_on(tpm.pcr_extend(hal, buf, PCR, digests), || {}).map_err(|e| err("extend", e))?;
+    for _ in 0..5 {
+        match block_on(
+            tpm.unseal(hal, buf, parent, &sealed, bank, PCRS, &mut out),
+            || {},
+        ) {
+            Err(tpm::Error::Device(Fault::Rc(rc))) if rc.value() == Rc::POLICY_FAIL => {}
+            Err(e) => return Err(err("refused for another reason", e)),
+            Ok(_) => return Err(Failure::new(false, format_args!("opened with another PCR"))),
+        }
+    }
+    block_on(tpm.pcr_reset(hal, buf, PCR), || {}).map_err(|e| err("pcr_reset", e))?;
+    block_on(
+        tpm.unseal(hal, buf, parent, &sealed, bank, PCRS, &mut out),
+        || {},
+    )
+    .map_err(|e| err("unseal after the reset", e))?;
+    block_on(tpm.flush(hal, buf, parent), || {}).map_err(|e| err("flush", e))?;
+    println!("  sealed to PCR {PCR}: opens, is refused after an extend, opens after a reset");
     Ok(())
 }

@@ -1,3 +1,4 @@
+//! | [`object`] | what sealing a secret takes: `CreatePrimary`, `Create`, `Load`, `Unseal`, `StartAuthSession`, `PolicyPCR`, `PolicyGetDigest`, `FlushContext`, `PCR_Reset`, and the decoders of their responses |
 //! On-the-wire data: the TPM 2.0 command and response framing, as pure
 //! encode/decode over caller-owned byte buffers (TPM 2.0 Library Part 2
 //! "Structures" and Part 3 "Commands"; Linux `include/linux/tpm_command.h`,
@@ -22,6 +23,7 @@ pub mod buf;
 pub mod cmd;
 pub mod duration;
 pub mod header;
+pub mod object;
 pub mod rc;
 pub mod resp;
 

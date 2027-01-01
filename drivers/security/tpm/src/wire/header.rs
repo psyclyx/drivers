@@ -37,6 +37,8 @@ pub mod cc {
     pub const CREATE_PRIMARY: u32 = 0x0131;
     /// `TPM2_CC_SEQUENCE_COMPLETE`.
     pub const SEQUENCE_COMPLETE: u32 = 0x013E;
+    /// `TPM2_CC_PCR_Reset`.
+    pub const PCR_RESET: u32 = 0x013D;
     /// `TPM2_CC_SELF_TEST`.
     pub const SELF_TEST: u32 = 0x0143;
     /// `TPM2_CC_STARTUP`.
@@ -71,12 +73,16 @@ pub mod cc {
     pub const GET_RANDOM: u32 = 0x017B;
     /// `TPM2_CC_PCR_READ`.
     pub const PCR_READ: u32 = 0x017E;
+    /// `TPM2_CC_PolicyPCR`.
+    pub const POLICY_PCR: u32 = 0x017F;
     /// `TPM2_CC_PCR_EXTEND`.
     pub const PCR_EXTEND: u32 = 0x0182;
     /// `TPM2_CC_EVENT_SEQUENCE_COMPLETE`.
     pub const EVENT_SEQUENCE_COMPLETE: u32 = 0x0185;
     /// `TPM2_CC_HASH_SEQUENCE_START`.
     pub const HASH_SEQUENCE_START: u32 = 0x0186;
+    /// `TPM2_CC_PolicyGetDigest`.
+    pub const POLICY_GET_DIGEST: u32 = 0x0189;
     /// `TPM2_CC_CREATE_LOADED`.
     pub const CREATE_LOADED: u32 = 0x0191;
     /// `TPM2_CC_LAST` (spec 1.36).

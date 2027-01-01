@@ -8,6 +8,7 @@ use tpm::wire::alg::{Alg, Digest, MAX_DIGEST_SIZE};
 use tpm::wire::buf::BufError;
 use tpm::wire::cmd::{self, EMPTY_AUTH_SIZE, RS_PW, StartupType, cap};
 use tpm::wire::header::{HEADER_SIZE, Header, cc, st};
+use tpm::wire::object::{self, SessionType};
 use tpm::wire::resp::{self, AllocationError, MAX_PCR_BANKS};
 
 /// A command as the model builds it: header then `body`.
@@ -256,5 +257,129 @@ proptest! {
         prop_assert!(d.bytes[n..].iter().all(|b| *b == 0));
         let want = model_digest_size(a).map_or(MAX_DIGEST_SIZE, usize::from);
         prop_assert_eq!(d.as_slice().len(), want);
+    }
+}
+
+/// `TPMS_AUTH_COMMAND` of a session without nonce and hmac, with its size.
+fn model_auth(session: u32) -> Vec<u8> {
+    let mut v = 9u32.to_be_bytes().to_vec();
+    v.extend(session.to_be_bytes());
+    v.extend([0; 5]);
+    v
+}
+/// A `TPM2B`.
+fn model_2b(bytes: &[u8]) -> Vec<u8> {
+    let mut v = (bytes.len() as u16).to_be_bytes().to_vec();
+    v.extend(bytes);
+    v
+}
+fn words(all: &[u16]) -> Vec<u8> {
+    all.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
+
+proptest! {
+    #[test]
+    fn create_primary_encodes(hierarchy: u32, cap in 0usize..200) {
+        let mut public = words(&[0x23, 0x0b, 0x0003, 0x0472, 0, 6, 128, 0x43, 0x10, 3, 0x10]);
+        public.extend(model_2b(&[0; 32]));
+        public.extend(model_2b(&[0; 32]));
+        let mut body = hierarchy.to_be_bytes().to_vec();
+        body.extend(model_auth(RS_PW));
+        body.extend(model_2b(&[0; 4]));
+        body.extend(model_2b(&public));
+        body.extend([0; 6]);
+        check_encoder(&model_cmd(st::SESSIONS, cc::CREATE_PRIMARY, &body), cap, |b| object::create_primary(b, hierarchy))?;
+    }
+
+    #[test]
+    fn seal_encodes(
+        parent: u32,
+        secret in prop::collection::vec(any::<u8>(), 0..129),
+        policy: [u8; 32],
+        cap in 0usize..300,
+    ) {
+        let mut sensitive = vec![0, 0];
+        sensitive.extend(model_2b(&secret));
+        let mut public = words(&[8, 0x0b, 0, 0x0412]);
+        public.extend(model_2b(&policy));
+        public.extend(words(&[0x10, 0]));
+        let mut body = parent.to_be_bytes().to_vec();
+        body.extend(model_auth(RS_PW));
+        body.extend(model_2b(&sensitive));
+        body.extend(model_2b(&public));
+        body.extend([0; 6]);
+        check_encoder(&model_cmd(st::SESSIONS, cc::CREATE, &body), cap, |b| object::seal(b, parent, &secret, &policy))?;
+    }
+
+    #[test]
+    fn load_and_unseal_encode(
+        parent: u32,
+        session: u32,
+        private in prop::collection::vec(any::<u8>(), 0..200),
+        public in prop::collection::vec(any::<u8>(), 0..100),
+        cap in 0usize..350,
+    ) {
+        let mut body = parent.to_be_bytes().to_vec();
+        body.extend(model_auth(RS_PW));
+        body.extend(model_2b(&private));
+        body.extend(model_2b(&public));
+        check_encoder(&model_cmd(st::SESSIONS, cc::LOAD, &body), cap, |b| object::load(b, parent, &private, &public))?;
+        let mut body = parent.to_be_bytes().to_vec();
+        body.extend(model_auth(session));
+        check_encoder(&model_cmd(st::SESSIONS, cc::UNSEAL, &body), cap, |b| object::unseal(b, parent, session))?;
+    }
+
+    #[test]
+    fn sessions_encode(
+        session: u32,
+        nonce: [u8; 16],
+        digest in prop::option::of(any::<[u8; 32]>()),
+        bank in alg(),
+        pcrs in 0u32..1 << 24,
+        cap in 0usize..80,
+    ) {
+        let mut body = [0x4000_0007u32.to_be_bytes(); 2].concat();
+        body.extend(model_2b(&nonce));
+        body.extend([0, 0, 1, 0, 0x10, 0, 0x0b]);
+        check_encoder(&model_cmd(st::NO_SESSIONS, cc::START_AUTH_SESS, &body), cap, |b| {
+            object::start_session(b, SessionType::Policy, &nonce)
+        })?;
+        let mut body = session.to_be_bytes().to_vec();
+        body.extend(model_2b(digest.as_ref().map_or(&[], |d| &d[..])));
+        body.extend(1u32.to_be_bytes());
+        body.extend(bank.0.to_be_bytes());
+        body.extend([3, pcrs as u8, (pcrs >> 8) as u8, (pcrs >> 16) as u8]);
+        check_encoder(&model_cmd(st::NO_SESSIONS, cc::POLICY_PCR, &body), cap, |b| {
+            object::policy_pcr(b, session, digest.as_ref(), bank, pcrs)
+        })?;
+        let handle = session.to_be_bytes();
+        check_encoder(&model_cmd(st::NO_SESSIONS, cc::POLICY_GET_DIGEST, &handle), cap, |b| object::policy_digest(b, session))?;
+        check_encoder(&model_cmd(st::NO_SESSIONS, cc::FLUSH_CONTEXT, &handle), cap, |b| object::flush(b, session))?;
+        let mut body = 16u32.to_be_bytes().to_vec();
+        body.extend(model_auth(RS_PW));
+        check_encoder(&model_cmd(st::SESSIONS, cc::PCR_RESET, &body), cap, |b| object::pcr_reset(b, 16))?;
+    }
+
+    #[test]
+    fn object_answers_decode(
+        value: u32,
+        a in prop::collection::vec(any::<u8>(), 0..200),
+        b in prop::collection::vec(any::<u8>(), 0..100),
+        digest: [u8; 32],
+        cut in 0usize..320,
+    ) {
+        prop_assert_eq!(object::handle(&model_resp(&value.to_be_bytes())), Ok(value));
+        // parameterSize, then the parameters.
+        let mut body = value.to_be_bytes().to_vec();
+        body.extend(model_2b(&a));
+        let secret = model_resp(&body);
+        prop_assert_eq!(object::unsealed(&secret), Ok(&a[..]));
+        body.extend(model_2b(&b));
+        let whole = model_resp(&body);
+        prop_assert_eq!(object::sealed(&whole), Ok((&a[..], &b[..])));
+        let cut = HEADER_SIZE + cut.min(body.len() - 1);
+        prop_assert!(object::sealed(&whole[..cut]).is_err(), "unexpected result");
+        prop_assert_eq!(object::digest(&model_resp(&model_2b(&digest))), Ok(digest));
+        prop_assert!(object::digest(&model_resp(&model_2b(&digest[1..]))).is_err(), "unexpected result");
     }
 }

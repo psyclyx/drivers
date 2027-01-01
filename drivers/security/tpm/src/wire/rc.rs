@@ -20,6 +20,8 @@ impl Rc {
     pub const HASH: Self = Self(0x0083);
     /// `TPM2_RC_HANDLE` (format one).
     pub const HANDLE: Self = Self(0x008B);
+    /// `TPM2_RC_POLICY_FAIL` (format one): a policy does not hold.
+    pub const POLICY_FAIL: Self = Self(0x009D);
     /// `TPM2_RC_INTEGRITY` (format one).
     pub const INTEGRITY: Self = Self(0x009F);
     /// `TPM2_RC_INITIALIZE`: the TPM has not run `TPM2_Startup`.
@@ -117,6 +119,7 @@ impl core::fmt::Display for Rc {
             Self::SUCCESS => "SUCCESS",
             Self::HASH => "HASH",
             Self::HANDLE => "HANDLE",
+            Self::POLICY_FAIL => "POLICY_FAIL",
             Self::INTEGRITY => "INTEGRITY",
             Self::INITIALIZE => "INITIALIZE",
             Self::FAILURE => "FAILURE",

@@ -1,10 +1,12 @@
+//! | [`seal`] | a secret that only comes back while the PCRs are what its policy says: [`Controller::seal`], [`Controller::unseal`] and their steps |
+//! | [`eventlog`] | what the firmware says it measured, and the PCRs that follow from it; pure, usable alone |
 //! # halos-tpm
 //!
 //! A pure, verified, `no_std` TPM 2.0 driver: the hardware knowledge of
 //! Linux `drivers/char/tpm/` (`tpm_tis_core.c`, `tpm_tis.c`, `tpm_crb.c`,
 //! `tpm2-cmd.c`, `tpm-interface.c`, `tpm-buf.c`) without the kernel: no
 //! character device, no resource manager (`tpm2-space.c`), no HMAC
-//! sessions, no event log, no PPI, no hwrng registration, no interrupts.
+//! sessions, no PPI, no hwrng registration, no interrupts.
 //! Every register sequence, timeout and retry policy is Linux's and is
 //! cited where it is used.
 //!
@@ -119,8 +121,10 @@ extern crate std;
 pub mod crb;
 pub mod ctrl;
 pub mod error;
+pub mod eventlog;
 pub mod quirks;
 pub mod regs;
+pub mod seal;
 pub mod tis;
 pub mod wire;
 
@@ -131,5 +135,6 @@ pub use crb::{Crb, CrbLayout, CrbRegion, StartMethod};
 pub use ctrl::{BUFSIZE, Config, Controller, Interface, Kind, Retries, Startup, Timeouts};
 pub use error::{BadResponse, Error, Fault, Invalid, Io, Result, Unsupported, Wait};
 pub use quirks::{DidVid, TisFlags};
+pub use seal::Sealed;
 pub use tis::{Tis, TisInfo};
 pub use wire::{Alg, Banks, Digest, Header, Rc, StartupType};

@@ -60,6 +60,8 @@ hw::errors! {
         Bank(Alg) => "bank {:?} not allocated",
         /// A random request of zero or more than `TPM_MAX_RNG_DATA` bytes.
         RandomLength(usize) => "random request of {} bytes",
+        /// A secret to seal of zero or more than `MAX_SYM_DATA` bytes.
+        SecretLength(usize) => "secret of {} bytes",
         /// A command sent without the locality held (`tpm_try_get_ops` not
         /// called; Linux logs "invalid TPM_STS.x").
         NotStarted => "locality not held (call start first)",

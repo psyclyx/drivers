@@ -182,14 +182,14 @@ logging and events). Then:
 The caller owns: the register mapping (uncached), the command buffer, any
 interrupt (the driver polls; Linux's interrupt path only shortens the same
 polls), ACPI `_DSM`/SMC/FF-A start calls for those CRB start methods, the
-event log and PPI.
+PPI.
 
 ## Known gaps
 
 * TPM 1.2 (`tpm1-cmd.c`) is detected and refused; no 1.2 command set.
 * No HMAC/encrypted sessions (`tpm2-sessions.c`): `GetRandom` and
   `PCR_Extend` run unsalted, as Linux with `disable_pcr_integrity`.
-* No resource manager (`tpm2-space.c`), character device, event log,
+* No resource manager (`tpm2-space.c`), character device,
   PPI, `hwrng` registration, sysfs, or suspend/resume (`tpm_pm_suspend`).
 * Interrupts: poll-only, so there is no `IrqHandle`. `TPM_INT_ENABLE` is
   left with global enable clear and the supported sources recorded; there
