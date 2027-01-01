@@ -55,6 +55,16 @@ pub const USB_KBD_KEYCODE: [u8; 256] = [
     150, 158, 159, 128, 136, 177, 178, 176, 142, 152, 173, 140, 0, 0, 0, 0, //
 ];
 
+/// The HID usage (keyboard page) of a Linux input keycode, the other way
+/// round through [`USB_KBD_KEYCODE`]: for a keyboard that is not at HID and
+/// whose driver says keycodes (`halos-i8042`). Where several usages have the
+/// same keycode it is the lowest. `None` for a keycode that no usage has.
+#[must_use]
+pub fn usage_of_keycode(keycode: u16) -> Option<u8> {
+    let keycode = u8::try_from(keycode).ok().filter(|k| *k != 0)?;
+    (0..=u8::MAX).find(|u| USB_KBD_KEYCODE[usize::from(*u)] == keycode)
+}
+
 /// The 8-byte boot keyboard input report: modifier bits, a reserved byte,
 /// six key usages (HID 1.11 B.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -251,6 +261,28 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn keycodes_go_back_to_usages() {
+        // KEY_A, KEY_ENTER, KEY_BACKSLASH (also 0x32), KEY_LEFTCTRL, KEY_RIGHTALT, KEY_UP, KEY_102ND.
+        let some = [
+            (30, 4),
+            (28, 0x28),
+            (43, 0x31),
+            (29, 224),
+            (100, 230),
+            (103, 0x52),
+            (86, 0x64),
+        ];
+        for (keycode, usage) in some {
+            assert_eq!(usage_of_keycode(keycode), Some(usage));
+        }
+        for keycode in 1..=u16::from(u8::MAX) {
+            if let Some(u) = usage_of_keycode(keycode) {
+                assert_eq!(u16::from(USB_KBD_KEYCODE[usize::from(u)]), keycode);
+            }
+        }
+        assert_eq!((usage_of_keycode(0), usage_of_keycode(0x11e)), (None, None));
+    }
     #[test]
     fn keyboard_diff_like_usb_kbd_irq() {
         let none = KeyboardReport::default();
