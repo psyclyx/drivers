@@ -241,7 +241,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
     /// ([`mem_type::CALDB`](crate::wire::qmi::mem_type::CALDB)) and goes
     /// off. [`power_down`](Self::power_down) comes next; the bring-up after
     /// that says that it is done, and has to give the firmware the same
-    /// [`FwMem`](crate::fwmem::FwMem), untouched.
+    /// [`FwMem`], untouched.
     pub async fn qmi_calibrate<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &H,
