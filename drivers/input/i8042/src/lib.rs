@@ -20,6 +20,8 @@
 //! | [`ps2`] | the PS/2 exchange state machine (`Ps2Dev`, `Ps2State`), `command`/`sendbyte`/`drain`, the `Ps2Port` and `Ps2Protocol` traits |
 //! | [`atkbd`] | the keyboard: probe, scancode set selection, LEDs, repeat rate, activation, the set-2/set-3 decoder with translation and the `xl_bit` disambiguation |
 //! | [`psmouse`] | the mouse: reset, probe, IntelliMouse/Explorer detection, rate/resolution/scale, activation, the packet decoder with sync-loss accounting |
+//! | [`synaptics`] | Synaptics touchpads: the queries, and whether the pad can be reached over an SMBus instead |
+//! | [`trackpoint`] | pointing sticks: how one is recognised |
 //! | [`quirks`] | `SERIO_QUIRK_*` as `hw::flags!`, the reset mode, the DMI table's shape |
 //! | [`error`] | the error type |
 //!
@@ -133,6 +135,8 @@ pub mod ps2;
 pub mod psmouse;
 pub mod quirks;
 pub mod regs;
+pub mod synaptics;
+pub mod trackpoint;
 pub mod wire;
 
 #[cfg(kani)]

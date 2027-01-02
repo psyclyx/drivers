@@ -293,6 +293,12 @@ impl Mouse {
         }
     }
 
+    /// For commands of more than one part: both halves that an exchange
+    /// needs.
+    pub(crate) fn exchange(&mut self) -> (&mut Ps2Dev, &mut MouseDecoder) {
+        (&mut self.ps2, &mut self.dec)
+    }
+
     /// `ps2_command` on this mouse.
     pub async fn command<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,

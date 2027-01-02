@@ -23,6 +23,8 @@ same code drives the model under `wasmtime`
 | PS/2 protocol: `ps2_do_sendbyte` (NAK retry), `__ps2_command` (ACK, `ps2_adjust_timeout`, `ps2_sendbyte`, `ps2_drain`, `ps2_handle_ack`/`ps2_handle_response` as `Ps2Dev`, with Linux's `PS2_FLAG_*` word as typed state: `Ps2State` (`Idle`, `Ack { then }`, `Response { first }`), `AckMode` (`WAITID`, `PASS_NOACK`), a resend flag and a `Reply` | `ps2.rs` |
 | Keyboard: `atkbd_probe` (GETID, the "ABBA" SETLEDS fallback), `atkbd_select_set`, `atkbd_reset_state`, `atkbd_set_leds`, `atkbd_set_repeat_rate`, `atkbd_activate`/`deactivate`, `atkbd_receive_byte` with translation, `xl_bit` disambiguation, `0xe0`/`0xe1` prefixes, scroll keys, BAT detection | `atkbd.rs` |
 | Mouse: `psmouse_reset`, `psmouse_probe`, `intellimouse_detect`/`im_explorer_detect`, `psmouse_set_rate`/`set_resolution`/`set_scale`, `psmouse_initialize`, `psmouse_activate`/`deactivate`, `psmouse_poll`, `psmouse_receive_byte` (sync loss count, `psmouse_resetafter`, `0xaa 0x00` reconnect) | `psmouse.rs` |
+| Synaptics touchpads: `synaptics_detect`, `synaptics_query_hardware` but for resolution and limits (which only the PS/2 mode with absolute positions needs), the bits that say whether the pad has an SMBus, is a clickpad, and has the pointing stick's buttons | `synaptics.rs` |
+| Pointing sticks: `trackpoint_start_protocol` | `trackpoint.rs` |
 | `SERIO_QUIRK_*` / `i8042.*` parameters as `hw::flags!` with Linux's bit numbers, `I8042_RESET_*` mode, a sample of the DMI table and its substring lookup | `quirks.rs` |
 
 ### Linux files covered
@@ -32,6 +34,10 @@ same code drives the model under `wasmtime`
 * `drivers/input/serio/libps2.c`, `include/linux/libps2.h`.
 * `drivers/input/keyboard/atkbd.c`.
 * `drivers/input/mouse/psmouse-base.c`, `psmouse.h` (generic protocols only).
+* `drivers/input/mouse/synaptics.c`, `psmouse-smbus.c`: recognition and the
+  way over to the SMBus. Linux goes there only for the ACPI names in its lists;
+  here the capability bit decides, and the caller needs a way back.
+* `drivers/input/mouse/trackpoint.c`: recognition only.
 
 ## Layout and ownership
 
@@ -43,6 +49,7 @@ src/ctrl.rs     Config, Timeouts::LINUX, Retries::LINUX, Detected, IrqHandle/Irq
 src/ps2.rs      Ps2Dev + Ps2State exchange state, command/sendbyte/drain, Ps2Port + Ps2Protocol traits
 src/atkbd.rs    Keyboard (control) + KbdDecoder (data path)
 src/psmouse.rs  Mouse (control) + MouseDecoder (data path)
+src/synaptics.rs, src/trackpoint.rs  what a touchpad and a pointing stick are known by
 src/quirks.rs   Quirks (flags!), ResetMode, DMI table shape
 src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), Step labels for hw::ignore
 src/proofs.rs   Kani harnesses (cfg(kani))
@@ -81,6 +88,7 @@ benches/        criterion data-path benchmark over ArrayMmio
 | `Ps2Dev::receive` | T3 | Kani `ps2_receive_total`: every `Ps2State` × `AckMode` × NAK flag × outstanding count ≤ 8 × byte × disposition: in bounds, the count never grows, bytes reach the protocol only from `Idle` or a `PASS_NOACK` ACK wait, an ACK wait ends only on an answer Linux accepts |
 | `KbdDecoder`, `MouseDecoder`, `Ps2Dev` | T1 | Unit tests (set-2 raw, translated with `xl_bit`, Pause, scroll keys, sync loss, reconnect, ACK/NAK/response flow, `ps2_adjust_timeout`); proptest `disabled_decoder_drops` |
 | `Controller` bring-up, keyboard, mouse | T2 | 14 scenario tests: attach touches nothing, flush + self test, `controller_init` register order, BIOS direct mode (raw id `0xab83`), full probe with AUX loopback/toggle/IRQ test and refused MUX handshake, `RESET_ALWAYS`/`NOMUX`/`NOLOOP`/`NOAUX`/`NOKBD`, MUX detection with per-port enables and packets routed as `Port::Mux(0)`, keyboard identify/configure/decode (translated and raw), the no-GETID "ABBA" keyboard, mouse reset/probe/IntelliMouse/Explorer detection and packets, poll routing of both devices and CTR restore, custom register offsets |
+| `synaptics`, `trackpoint` | T2 | 6 scenarios (`tests/synaptics.rs`): a pad with an SMBus recognised and silenced, a mouse again after a reset, other mice, old firmware, the board whose SMBus is broken, a pointing stick |
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean over the controller probe, keyboard and Explorer-mouse bring-up and polling; surprise removal (`probe::fault::GoneAfter`) after every one of the accesses of that bring-up: `Gone` or the intact result. Findings fixed, each with a regression test in `tests/faults.rs`: the PS/2 ACK and response waits read an all-ones status as "no byte" and ended as `Timeout { Ack }` after the whole bound (`Ps2Port::read` now returns `Result`, the controller ports report `Gone` through `Controller::try_poll`); a controller gone during `intellimouse_detect` / `im_explorer_detect` (whose results Linux ignores) became `NoDevice` (now `Gone`, through `ignore_unless_gone`) |
 | Fault handling | T2 | 15 fault tests: self test wrong answer (gives up after 6 attempts, 300 ms) vs. never answering (`Timeout`), `IBF` stuck (bounded by `ctl`), `OBF` stuck (no controller), vanished controller (`Gone`, not `Timeout`), the controller leaving mid device command (`Gone` at once) and mid mouse detection (`Gone`, not `NoDevice`), AT controller without AUX (stale loopback byte read by AUX_TEST → `Fault::NoDevice`, as Linux), inverted loopback (broken loop, IRQ test skipped), `NOLOOP` path, keyboard NAK and silence, mouse error reply and silence, out-of-sync mouse reconnect, no keyboard / no mouse plugged in |
 | Model | T2 | 5 model unit tests (self test/CTR, keyboard id and translation, mouse detection sequence, faults and vanish, MUX handshake) |

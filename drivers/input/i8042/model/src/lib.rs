@@ -46,6 +46,7 @@ use std::time::Duration;
 
 use hw::Instant;
 use i8042::regs::{Ctr, I8042_COMMAND, I8042_DATA, I8042_RET_CTL_TEST, Status};
+use i8042::synaptics::query;
 use i8042::wire::mouse::{MouseEvent, MouseProtocol, encode_packet};
 use i8042::wire::set2::xlate;
 use sim::{Ctx, Device, Presence, Width};
@@ -83,6 +84,10 @@ pub struct MouseDesc {
     pub intellimouse: bool,
     /// Answers the Explorer rate sequence with id 4 (implies IntelliMouse).
     pub explorer: bool,
+    /// It is a Synaptics touchpad that answers these queries.
+    pub synaptics: Option<SynapticsDesc>,
+    /// It is a pointing stick: the two bytes that `0xe1` is answered with.
+    pub trackpoint: Option<[u8; 2]>,
     /// Time from `0xff` to the `0xaa 0x00` announcement.
     pub reset_delay: Duration,
 }
@@ -92,7 +97,38 @@ impl Default for MouseDesc {
         Self {
             intellimouse: true,
             explorer: true,
+            synaptics: None,
+            trackpoint: None,
             reset_delay: Duration::from_micros(500),
+        }
+    }
+}
+
+/// A Synaptics touchpad: a query is four resolutions of two bits each, and
+/// the status request after them gets its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynapticsDesc {
+    /// The answers by query. Others get the status of a mouse.
+    pub answers: Vec<(u8, [u8; 3])>,
+}
+
+impl SynapticsDesc {
+    /// A clickpad with a pointing stick behind it, whose buttons are wired
+    /// to the pad, and with an SMBus.
+    #[must_use]
+    pub fn intertouch() -> Self {
+        Self {
+            answers: vec![
+                (query::IDENTIFY, [0x01, 0x47, 0x08]),
+                (query::MODEL, [0x01, 0xe2, 0xb1]),
+                (query::FIRMWARE_ID, [0x12, 0x34, 0x56]),
+                // Board 3157, and there is a query 0x10.
+                (query::MODES, [0x32, 0x55, 0x00]),
+                (query::CAPABILITIES, [0xf0, 0x00, 0xa3]),
+                (query::EXT_CAPAB, [0x94, 0x33, 0x00]),
+                (query::EXT_CAPAB_0C, [0x12, 0x6e, 0x00]),
+                (query::MEXT_CAPAB_10, [0x01, 0x00, 0x00]),
+            ],
         }
     }
 }
@@ -381,6 +417,8 @@ pub struct MouseModel {
     /// Remote (polled) mode rather than stream mode.
     pub remote: bool,
     rates: [u8; 3],
+    /// The last four resolutions, and how many came without anything else.
+    slices: (u8, u8),
     pending_cmd: Option<u8>,
     out: VecDeque<(u8, Instant)>,
     /// Last injected motion, for `0xeb` poll answers.
@@ -400,6 +438,7 @@ impl MouseModel {
             reporting: false,
             remote: false,
             rates: [0; 3],
+            slices: (0, 0),
             pending_cmd: None,
             out: VecDeque::new(),
             last: MouseEvent::default(),
@@ -445,6 +484,13 @@ impl MouseModel {
         }
     }
 
+    /// What a touchpad answers to a status request now.
+    fn synaptics_answer(&self) -> Option<[u8; 3]> {
+        let (query, 4) = self.slices else { return None };
+        let all = &self.desc.synaptics.as_ref()?.answers;
+        all.iter().find(|a| a.0 == query).map(|a| a.1)
+    }
+
     /// A byte from the host (`ps2_write_mouse`).
     fn write(&mut self, now: Instant, latency: Duration, byte: u8) {
         if self.silent {
@@ -468,11 +514,16 @@ impl MouseModel {
                 }
                 0xe8 => {
                     self.resolution = byte & 3;
+                    let (all, n) = self.slices;
+                    self.slices = (all << 2 | byte & 3, (n + 1).min(4));
                     self.queue(at, &[ACK]);
                 }
                 _ => self.queue(at, &[NAK]),
             }
             return;
+        }
+        if !matches!(byte, 0xe8 | 0xe9) {
+            self.slices.1 = 0;
         }
         match byte {
             0xff => {
@@ -521,13 +572,20 @@ impl MouseModel {
                 self.queue(at, &[ACK]);
             }
             0xec => self.queue(at, &[ACK]),
+            0xe1 if self.desc.trackpoint.is_some() => {
+                let id = self.desc.trackpoint.unwrap_or_default();
+                self.queue(at, &[ACK]);
+                self.queue(at, &id);
+            }
             0xe9 => {
                 let status = (u8::from(self.remote) << 6)
                     | (u8::from(self.reporting) << 5)
                     | (u8::from(self.scale21) << 4)
                     | (self.last.buttons & 7);
-                let (res, rate) = (self.resolution, self.rate);
-                self.queue(at, &[ACK, status, res, rate]);
+                let plain = [status, self.resolution, self.rate];
+                let answer = self.synaptics_answer().unwrap_or(plain);
+                self.queue(at, &[ACK]);
+                self.queue(at, &answer);
             }
             0xeb => {
                 let p = encode_packet(self.protocol(), self.last);
