@@ -40,6 +40,11 @@ hw::errors! {
         FwChunk { section: u8 } => "the FH to load firmware section {section}",
         /// The TX DMA channels to go idle (`iwl_pcie_tx_stop_fh()`, 5 ms).
         TxDmaIdle => "TX DMA to go idle",
+        /// The initialization firmware to calibrate the radio
+        /// (`MVM_UCODE_CALIB_TIMEOUT`, 2 s).
+        Calibration => "the radio's calibration",
+        /// Flushed TX queues to drain (`IWL_FLUSH_WAIT_MS`, 2 s).
+        TxEmpty => "the TX queues to drain",
     }
 
     /// Arguments the driver rejected.
@@ -79,6 +84,8 @@ hw::errors! {
         Paging { size: u32 } => "paging image does not fill {size} bytes",
         /// A hardware TX queue number not available for data.
         TxQueue(u16) => "TX queue {} not available",
+        /// A scan of more channels or longer elements than a request holds.
+        Scan => "scan request too large",
     }
 
     /// What this transport does not drive.
@@ -91,6 +98,10 @@ hw::errors! {
         Alive(BadAlive) => "{}",
         /// A TX queue allocation command version Linux refuses.
         QueueAllocVersion(u8) => "TX queue allocation command version {}",
+        /// Firmware whose commands are laid out in a way the op mode does
+        /// not write: an API (else a capability) bit that is missing or
+        /// unknown.
+        Layout { api: bool, bit: u32 } => "firmware with other commands (api {api}, bit {bit})",
     }
 
     /// What the NIC or its firmware reported.
@@ -117,6 +128,14 @@ hw::errors! {
         ResponseTooLong { len: u32, have: usize } => "response of {len} bytes, buffer holds {have}",
         /// The chip got too hot (`CT_KILL`).
         CtKill => "critical temperature: the NIC stopped itself",
+        /// The device's memory has no such part, or could not be read.
+        Nvm(&'static str) => "device memory: {}",
+        /// A calibration result the op mode could not keep.
+        Calibration => "unexpected calibration result",
+        /// A command was answered with a bad status.
+        Status { opcode: u8, status: u32 } => "command {opcode:#04x} answered with status {status:#x}",
+        /// The firmware does not take a command (`REPLY_ERROR`).
+        Refused { opcode: u8 } => "command {opcode:#04x} refused",
     }
 }
 

@@ -13,9 +13,10 @@
 //! multi-queue RX rings, gen1 TX queues on the host-driven scheduler and
 //! gen2 TX queues the firmware allocates, interrupt cause decoding (MSI-X
 //! and ICT), firmware error tables and Linux's restart escalation are
-//! here, cited where used; the 802.11 MAC
-//! (`mvm`/`mld`: station, scan, rate and key management, NVM parsing) is
-//! the caller's, and frames are opaque bytes and [`hw::Segment`]s.
+//! here, cited where used. To the transport frames are opaque bytes
+//! and [`hw::Segment`]s; the op mode above it (`mvm/`: NVM, scan, station,
+//! keys, rates) is here for a station on the 8000 family ([`mvm`]), and
+//! the caller's for the others.
 //!
 //! ## Layers
 //!
@@ -29,6 +30,7 @@
 //! | [`irq`] | [`Irq`] decode, the ICT table, [`IrqHandle`] |
 //! | [`recovery`] | the restart escalation ladder as a pure decision |
 //! | [`ctrl`] | the async control path and the command channel: [`Controller`] (the gen1 load, scheduler and queue enable in `ctrl/gen1.rs`) |
+//! | [`mvm`] | the op mode of the 8000 family: [`Mvm`](mvm::op::Mvm) owns a [`Controller`] and its TX queues |
 //! | [`error`] | the error type |
 //!
 //! ## Who owns what
@@ -146,6 +148,7 @@ pub mod ctrl;
 pub mod error;
 pub mod family;
 pub mod irq;
+pub mod mvm;
 pub mod queue;
 pub mod quirks;
 pub mod recovery;

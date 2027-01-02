@@ -430,3 +430,35 @@ fn scd_bug_and_gen1_doorbell() {
     let v = TfdFormat::Gen1.doorbell(q, wp);
     assert!(v >> 8 == u32::from(q) && v & 0xff == wp);
 }
+
+/// Every frame control gives a header that [`crate::mvm::rx::open`] can
+/// index: 16 bytes at least, 36 at most.
+#[kani::proof]
+fn header_lengths_are_bounded() {
+    let n = crate::mvm::rx::header_len(kani::any());
+    assert!((16..=36).contains(&n) && n % 2 == 0);
+}
+
+/// No two traffic ids share a hardware queue, and none takes the command,
+/// scan or management queue.
+#[kani::proof]
+fn traffic_ids_have_their_own_queues() {
+    use crate::mvm::op::{AUX_QUEUE, MANAGEMENT_QUEUE, data_queue};
+    let (a, b): (u8, u8) = (kani::any(), kani::any());
+    kani::assume(a < 8 && b < 8 && a != b);
+    let q = data_queue(a);
+    assert!(q != data_queue(b) && q < 31);
+    assert!(q != 0 && q != AUX_QUEUE && q != MANAGEMENT_QUEUE);
+}
+
+/// Any packet of 24 bytes opens into a frame inside it, or not at all.
+#[kani::proof]
+#[kani::unwind(30)]
+fn short_packets_open_in_bounds() {
+    let mut b: [u8; 30] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= b.len());
+    if let Ok(f) = crate::mvm::rx::open(&mut b[..n], crate::mvm::rx::Phy::default()) {
+        assert!(f.header <= f.bytes.len() && f.bytes.len() + 8 <= n);
+    }
+}

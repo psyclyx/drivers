@@ -1,6 +1,7 @@
 # halos-iwlwifi
 
-A pure, verified, `no_std` host-side PCIe transport for Intel Wi-Fi NICs:
+A pure, verified, `no_std` host-side PCIe transport for Intel Wi-Fi NICs,
+and for the 8000 family (8260, 8265) the op mode above it:
 the hardware knowledge of Linux `drivers/net/wireless/intel/iwlwifi`
 (`pcie/`, `iwl-trans.*`, `iwl-drv.c`, `fw/file.h`, `fw/api/*`, `fw/dump.c`)
 as plain values, with every effect behind a trait the caller implements. No
@@ -11,8 +12,16 @@ through: it identifies the NIC, takes it from the ME, powers it up, hands
 the firmware image to the ROM (section by section through the FH service
 channel on 7000, 8000 and 9000; as a context-info DRAM map from 22000 on),
 waits for the firmware to report alive, and then carries host commands,
-notifications and frames between the caller and the firmware. What the commands mean (NVM, PHY, scan, stations, keys,
-rates) is the op mode's; frames are opaque bytes and `hw::Segment`s.
+notifications and frames between the caller and the firmware. To it
+frames are opaque bytes and `hw::Segment`s.
+
+What the commands mean (NVM, PHY, scan, stations, keys, rates) is the op
+mode's. `mvm/` is `iwlmvm`'s for a station on the 8000 family: `Mvm` owns
+the controller and its queues, runs both firmware images, scans, joins an
+access point, installs CCMP and BIP keys, scales rates, and carries
+Ethernet frames out and deciphered 802.11 frames in. Authentication,
+association and the key exchange stay the caller's. For other families the
+whole op mode is the caller's.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`;
 the same code drives the NIC model under `wasmtime`
@@ -145,12 +154,14 @@ through `Controller::poll` as `Inbound` values lending the RB's bytes
 | `family`, `quirks`, `regs` | T1 | the family ladders against Linux's comparisons, command-queue sizes, LTR rows; 300 PCI rows resolve as Linux's first-match does, no duplicates; field positions against `iwl-csr.h`; `FH_MEM_CBBC_QUEUE`, the service-channel rows and the scheduler's per-queue addresses against `iwl-fh.h` / `iwl-scd.h` |
 | `queue::{cmdq, rxq, txq}` | T1 | unit tests: TFD contents of short, long and no-copy commands, full queue, response reclaim (and skipped commands), gen1 TFDs at the pointer with narrow/wide headers and the 36-bit reach; restock, multi- and single-packet RBs, invalid RB ids, the single queue's posted-RB record, geometry checks for each format; transmit/reclaim, byte-count units per family, gen1 byte counts with mirror and invalidation, the scratch pointer and pad flag, the 3-slot reserve, state restore |
 | `ctrl::Controller` against the model | T2 | `tests/bringup.rs` (7: AX210/AX200/Bz to alive with their register sequences, stop + restart with the reset handshake, RF-kill, `init_pci`, events), `tests/gen1.rs` (13: 7260/8260/9260 to alive: the section chunks, `CSR_RESET` release, the `FH_UCODE_LOAD_STATUS` sequence, a 140 000-byte section in two chunks, the RX DMA stocked before the load, paging blocks the model verifies; echo with narrow and wide headers across the 256-entry pointer wrap; hardware queues enabled with `SCD_QUEUE_CFG`, 70 frames each echoed and reclaimed with the model checking byte counts and scratch pointers; the `scd_bug` start; `enable_txq` refusals; stop + restart; MSI with the ICT; a ROM refusing a different image; `start_fw` without byte-count tables; assert → dump → escalation → restart; the pre-9000 NMI), `tests/commands.rs` (7: echo on each generation, command-queue wrap-around, the sync primitives without an executor, notifications, TX queue allocation v0 and v3/v4 with frames echoed and reclaimed, transmit before allocation), `tests/faults.rs` (13: firmware assert → interrupt → error dump → escalation → software reset on each generation, forced NMI, DMA hardware error, unanswered command, a firmware error ending a command wait, a bad RB id, a bad alive status, no alive, a ROM rejecting the image, the ME holding the NIC (waited out, and too long), RF-kill toggle, MSI with the ICT table, removal mid-run), `tests/prop.rs` (echo of random payloads at random queue positions; random frames and reclaims; on all six generations); the model's own tests (5) drive it with a host that breaks Linux's order (a section before `RELEASE_CPU_RESET`, a channel enabled without a pause or without access, an extended-address section without `LMPM_CHICK`, status bits out of order or incomplete, a 7000 released with a section missing, an RX index before the RX DMA) and check it refuses |
+| `mvm::{cmd, nvm, phy_db, scan, rate, tx, rx, reorder}` | T1 | unit tests of every layout against `fw/api/*.h`'s sizes and fields, the command in front of a frame, CCMP removal, the climb and fall of the rate scaling on links of a given quality; proptests: the device's memory read in any pieces, no scan request, packet or answer panics, any answers leave a rate table the antennas can send, shuffled frames come out of the reorder buffer in order, each once |
+| `mvm::op` against the model | T2 | `tests/mvm.rs` (13: both images and the calibration results between them, scans and their abort, joining with and without a beacon, management frames, enciphered frames both ways with packet numbers the model checks, duplicates and unknown keys dropped, block-ack sessions, leaving and joining again, restart after a dead firmware, RF-kill, a device without its memory); the model refuses commands of another size or order |
 | audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` clean over bring-up, an echo, TX queue allocation, a frame sent, echoed and reclaimed, and stop, on AX200, AX210 and Bz with MSI-X, AX210 with MSI + ICT, 7260 and 8260 with MSI, 9260 with MSI-X and with MSI (gen1: a hardware queue enabled, the frame's byte count invalidated at reclaim); surprise removal at every one of the register accesses of attach + `start_hw` + `start_fw` + an echo (on all six generations) ends `Gone` (or `Ok` having lost no reads), never a panic or hang |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `ZeroMmio` + `HostDma` + `NopHal` |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; the demo runs under wasmtime; Miri clean on the unit, bring-up, command, fault and gen1 tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p halos-iwlwifi --lib --test bringup --test commands --test faults --test gen1`) |
 
-Counts: 69 unit tests (26 of them proptests), 51 scenario/property/audit
-tests, 5 model unit tests, 19 Kani harnesses (`scripts/kani.sh -p iwlwifi`:
+Counts: 99 unit tests (33 of them proptests), 64 scenario/property/audit
+tests, 5 model unit tests, 22 Kani harnesses (`scripts/kani.sh -p iwlwifi`:
 all verified).
 
 The audit found one ordering gap while the crate was written: RX
@@ -241,13 +252,17 @@ MAC layer exists.
 
 * Before 22000: aggregation queues (`iwl_trans_pcie_txq_enable()` with a
   scheduler configuration: the RA/TID map, `SCD_AGGR_SEL`, chain
-  building), queue disable (`SCD_CFG_DISABLE_QUEUE`,
-  `iwl_trans_pcie_txq_disable()`), shared-queue mode, the
+  building), shared-queue mode, the
   `iwl_pcie_txq_check_wrptrs()` / `STATUS_TPOWER_PMI` wake for NICs
   without shadow registers (every 7000-9000 row has them), firmware debug
-  destinations (`iwl_pcie_apply_destination()`), the op mode's
-  `iwl_op_mode_nic_config()` radio bits, and the D3 resume flow
+  destinations (`iwl_pcie_apply_destination()`), and the D3 resume flow
   (`iwl_trans_pcie_d3_resume()`'s `iwl_pcie_tx_reset()`).
+* The op mode has not run on a device yet, only against the model. It
+  sends no aggregates (it receives them), uses 20 MHz and HT rates only
+  (no VHT), and has no SAR or other BIOS power tables, no reduced power
+  for Bluetooth, no U-APSD, no wake-on-WLAN, one interface and no access
+  point, P2P, TDLS or monitor mode. `mvm/mod.rs` has the list. It refuses
+  firmware whose commands look different (`Caps::of`).
 * The second-stage device table (`iwl_dev_info_table`: RF configuration,
   firmware file names, marketing names, `num_rbds` by RF) and
   `map_crf_id()` are the op mode's; `Config::rx_queue_size` defaults to

@@ -42,6 +42,10 @@
 //!   (`SCD_QUEUE_CFG`, `SCD_QUEUE_CONFIG_CMD`), and for every frame on a
 //!   TX queue sends a TX response (with the SCD SSN after the status) and
 //!   echoes the frame back as `REPLY_RX_MPDU_CMD`;
+//! * with [`OpMode`] ([`ModelConfig::ac8265`], in `mvm.rs`), the op mode's
+//!   half of the firmware instead of the echo: two images, the device's
+//!   memory, scans over made-up networks, contexts, stations, keys, and
+//!   TX responses;
 //! * faults ([`Fault`], [`IwlModel::inject`]): a firmware assert (error
 //!   tables in SRAM, `SW_ERR`), a DMA hardware error, unanswered commands,
 //!   a bad RB id, a bad alive status, no alive; the reset handshake and NMI
@@ -78,7 +82,9 @@ use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
 
 mod gen1;
+mod mvm;
 pub use gen1::firmware_for;
+pub use mvm::{Network, OpMode};
 
 /// The NIC generation the model behaves as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +197,8 @@ pub struct ModelConfig {
     pub first_txq: u16,
     /// The write pointer a new TX queue starts at.
     pub txq_start: u16,
+    /// The firmware has an op mode's half; without, frames are echoed.
+    pub op_mode: Option<OpMode>,
 }
 
 impl ModelConfig {
@@ -213,6 +221,7 @@ impl ModelConfig {
             rfkill: false,
             first_txq: 4,
             txq_start: 0,
+            op_mode: None,
         }
     }
     /// An AX210 ("Ty").
@@ -250,6 +259,20 @@ impl ModelConfig {
             hw_rev: 0x0201,
             hw_rf_id: 0,
             ..Self::ax200()
+        }
+    }
+    /// An 8265 (8000 family) whose firmware has an op mode's half, with
+    /// `networks` in the air.
+    #[must_use]
+    pub fn ac8265(networks: Vec<Network>) -> Self {
+        Self {
+            device_id: 0x24FD,
+            hw_rev: 0x0230,
+            op_mode: Some(OpMode {
+                networks,
+                ..OpMode::new([2, 0, 0, 0, 0, 1])
+            }),
+            ..Self::ac8260()
         }
     }
     /// A 9260 (9000 family): MSI-X, multi-queue RX, paging.
@@ -413,6 +436,7 @@ pub struct IwlModel {
     ld: gen1::Loader,
     mem_waddr: u32,
     wrptrs: HashMap<u16, u32>,
+    brain: mvm::Brain,
 }
 
 /// `CSR_HW_IF_CONFIG_REG_PCI_OWN_SET`.
@@ -471,6 +495,7 @@ impl IwlModel {
             ld: gen1::Loader::default(),
             mem_waddr: 0,
             wrptrs: HashMap::new(),
+            brain: mvm::Brain::default(),
         }
     }
 
@@ -593,6 +618,8 @@ impl IwlModel {
         self.plain.retain(|o, _| !(0x1000..0x2000).contains(o));
         self.ld = gen1::Loader::default();
         self.wrptrs.clear();
+        self.brain = mvm::Brain::default();
+        self.stats.scd_queues.clear();
     }
 
     fn assert(&mut self, cx: &mut Ctx, lmac: u32, umac: u32) {
@@ -967,6 +994,10 @@ impl IwlModel {
             self.stats
                 .frames
                 .push((qid, cmd[4..].to_vec(), payload.clone()));
+            if self.cfg.op_mode.is_some() {
+                self.op_sent(cx, qid, seq, &cmd, q.read);
+                continue;
+            }
             // struct iwl_tx_resp: frame_count 1, byte_cnt, tx_queue, one
             // agg_tx_status, then the SCD SSN.
             let mut r = vec![0u8; 48];
@@ -1339,6 +1370,8 @@ pub struct SyntheticFw {
     pub sections: Vec<(Part, u32, Vec<u8>)>,
     /// The image loader.
     pub iml: Vec<u8>,
+    /// The sections of the initialization image, if it has one.
+    pub init: Vec<(Part, u32, Vec<u8>)>,
 }
 
 /// Build a [`SyntheticFw`].
@@ -1390,6 +1423,7 @@ pub fn synthetic_firmware(v8: bool) -> SyntheticFw {
             (Part::Paging, 0xAA00_0000, paging),
         ],
         iml,
+        init: Vec::new(),
     }
 }
 
@@ -1399,6 +1433,9 @@ impl ModelConfig {
     pub fn expecting(mut self, fw: &SyntheticFw) -> Self {
         self.sections.clone_from(&fw.sections);
         self.iml.clone_from(&fw.iml);
+        if let Some(m) = &mut self.op_mode {
+            m.init.clone_from(&fw.init);
+        }
         self
     }
 }

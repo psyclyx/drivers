@@ -195,9 +195,18 @@ impl IwlModel {
         self.ict_write(cx, 1 << 27);
     }
 
+    /// The image being loaded: the op mode's initialization image where it
+    /// is that one.
+    fn image(&self) -> &[(Part, u32, Vec<u8>)] {
+        match &self.cfg.op_mode {
+            Some(m) if self.brain.init => &m.init,
+            _ => &self.cfg.sections,
+        }
+    }
+
     /// Are `part`'s sections all in device memory, intact?
     fn check_loaded(&self, part: Part) -> Result<(), &'static str> {
-        for (_, off, body) in self.cfg.sections.iter().filter(|s| s.0 == part) {
+        for (_, off, body) in self.image().iter().filter(|s| s.0 == part) {
             let mut got = vec![0u8; body.len()];
             let mut covered = 0;
             for (dst, data) in &self.ld.chunks {
@@ -218,7 +227,7 @@ impl IwlModel {
     }
 
     fn count(&self, part: Part) -> u32 {
-        self.cfg.sections.iter().filter(|s| s.0 == part).count() as u32
+        self.image().iter().filter(|s| s.0 == part).count() as u32
     }
 
     /// `FH_UCODE_LOAD_STATUS` (8000, 9000): one more bit per section, then
@@ -239,6 +248,9 @@ impl IwlModel {
         let old = self.ld.status;
         let mask = |n: u32| (1u32 << n) - 1;
         if v == 0xFFFF && !self.ld.cpu1_done {
+            self.brain.init = self.cfg.op_mode.is_some();
+            self.brain.init &=
+                old == mask(self.count(Part::Lmac)) && self.check_loaded(Part::Lmac).is_ok();
             if old != mask(self.count(Part::Lmac)) {
                 self.refuse("CPU1 done with the wrong sections reported");
                 return;
@@ -398,7 +410,8 @@ impl IwlModel {
         if id.group == group::LONG && id.opcode == 0x4f {
             self.paging(cx, payload);
         }
-        vec![0; 4]
+        self.op_command(cx, id, payload)
+            .unwrap_or_else(|| vec![0; 4])
     }
 
     /// `SCD_QUEUE_CFG` (`struct iwl_scd_txq_cfg_cmd`): the scheduler takes
@@ -442,6 +455,9 @@ impl IwlModel {
                 );
                 self.stats.scd_queues.push(q);
             }
+        } else {
+            self.txqs.remove(&q);
+            self.stats.scd_queues.retain(|k| *k != q);
         }
         vec![0, sta, tid, q as u8]
     }
@@ -558,6 +574,7 @@ pub fn firmware_for(cfg: &ModelConfig) -> SyntheticFw {
             .collect()
     };
     let dual = g != Gen::G7000;
+    let paged = g == Gen::G9000 || cfg.op_mode.is_some();
     let mut sections: Vec<(Part, u32, Vec<u8>)> = vec![
         (
             Part::Lmac,
@@ -570,7 +587,7 @@ pub fn firmware_for(cfg: &ModelConfig) -> SyntheticFw {
     if dual {
         sections.push((Part::Umac, 0x0040_0000, pattern(4, 5000)));
     }
-    if g == Gen::G9000 {
+    if paged {
         sections.push((Part::Paging, 0xAA00_0000, pattern(5, 256)));
         sections.push((Part::Paging, 0xAA00_1000, pattern(6, 9 * 4096)));
     }
@@ -579,27 +596,47 @@ pub fn firmware_for(cfg: &ModelConfig) -> SyntheticFw {
         v.extend_from_slice(body);
         v
     };
-    let mut secs = Vec::new();
-    let mut last = Part::Lmac;
-    for (p, off, body) in &sections {
-        if *p != last {
-            let s = if *p == Part::Umac {
-                CPU1_CPU2_SEPARATOR_SECTION
-            } else {
-                PAGING_SEPARATOR_SECTION
-            };
-            secs.push(sec(s, &[]));
-            last = *p;
+    let image = |sections: &[(Part, u32, Vec<u8>)]| {
+        let mut secs = Vec::new();
+        let mut last = Part::Lmac;
+        for (p, off, body) in sections {
+            if *p != last {
+                let s = if *p == Part::Umac {
+                    CPU1_CPU2_SEPARATOR_SECTION
+                } else {
+                    PAGING_SEPARATOR_SECTION
+                };
+                secs.push(sec(s, &[]));
+                last = *p;
+            }
+            secs.push(sec(*off, body));
         }
-        secs.push(sec(*off, body));
-    }
+        secs
+    };
+    let secs = image(&sections);
     let mut tlvs: Vec<(u32, &[u8])> = secs.iter().map(|s| (ty::SEC_RT, s.as_slice())).collect();
+    let init = if cfg.op_mode.is_some() {
+        vec![
+            (Part::Lmac, 0, pattern(7, 4000)),
+            (Part::Lmac, 0x0004_1000, pattern(9, 500)),
+            (Part::Lmac, 0x0080_0000, pattern(10, 60)),
+            (Part::Umac, 0x0040_0000, pattern(8, 900)),
+        ]
+    } else {
+        Vec::new()
+    };
+    let init_secs = image(&init);
+    tlvs.extend(init_secs.iter().map(|s| (ty::SEC_INIT, s.as_slice())));
+    let words = op_mode_words();
+    if cfg.op_mode.is_some() {
+        tlvs.extend(words.iter().map(|(t, b)| (*t, b.as_slice())));
+    }
     let cpus = [2u8, 0, 0, 0];
     if dual {
         tlvs.push((ty::NUM_OF_CPU, &cpus));
     }
     let paging_size = (9u32 * 4096).to_le_bytes();
-    if g == Gen::G9000 {
+    if paged {
         tlvs.push((ty::PAGING, &paging_size));
     }
     let mut file = vec![0u8; 512 * 1024];
@@ -609,7 +646,43 @@ pub fn firmware_for(cfg: &ModelConfig) -> SyntheticFw {
         file,
         sections,
         iml: Vec::new(),
+        init,
     }
+}
+
+/// What the file of an 8265 says of its firmware beyond the images: the
+/// radio's configuration, the calibrations, and the bits Intel's own
+/// `iwlwifi-8265-36.ucode` has set among those the op mode looks at.
+fn op_mode_words() -> Vec<(u32, Vec<u8>)> {
+    use iwlwifi::wire::tlv::ty;
+    let bits = |ty: u32, list: &[u32]| {
+        (0..3u32)
+            .map(|w| {
+                let v = list
+                    .iter()
+                    .filter(|b| **b / 32 == w)
+                    .fold(0u32, |m, b| m | 1 << (b % 32));
+                (ty, [w.to_le_bytes(), v.to_le_bytes()].concat())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut v = vec![
+        (ty::PHY_SKU, 0x0033_0018u32.to_le_bytes().to_vec()),
+        (ty::N_SCAN_CHANNELS, vec![52, 0, 0, 0]),
+        (ty::FLAGS, (1u32 << 25).to_le_bytes().to_vec()),
+    ];
+    for (image, flow, event) in [(0u32, 0x088e_10dbu32, 0x0b02_909bu32), (1, 0x1b8e_00db, 0)] {
+        v.push((
+            ty::DEF_CALIB,
+            [image, flow, event]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        ));
+    }
+    v.extend(bits(ty::API_CHANGES_SET, &[9, 30, 32, 35, 38]));
+    v.extend(bits(ty::ENABLED_CAPABILITIES, &[1, 2, 8, 12, 67, 75, 76]));
+    v
 }
 
 #[cfg(test)]
