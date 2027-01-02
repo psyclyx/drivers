@@ -392,6 +392,7 @@ ramoops = { workspace = true, optional = true }
 raw-ip = { workspace = true, optional = true }
 realtek = { workspace = true, optional = true }
 regulator = { workspace = true, optional = true }
+rmi4 = { workspace = true, optional = true }
 rmnet = { workspace = true, optional = true }
 rpm = { workspace = true, optional = true }
 rpmb = { workspace = true, optional = true }
@@ -857,6 +858,7 @@ full = [
   "raw-ip",
   "realtek",
   "regulator",
+  "rmi4",
   "rmnet",
   "rpm",
   "rpmb",
@@ -1330,6 +1332,7 @@ ramoops = ["dep:ramoops"]
 raw-ip = ["dep:raw-ip"]
 realtek = ["dep:realtek"]
 regulator = ["dep:regulator"]
+rmi4 = ["dep:rmi4"]
 rmnet = ["dep:rmnet"]
 rpm = ["dep:rpm"]
 rpmb = ["dep:rpmb"]

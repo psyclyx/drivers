@@ -215,6 +215,8 @@ members = [
   "drivers/input/i8042/model",
   "drivers/input/i2c-hid",
   "drivers/input/i2c-hid/model",
+  "drivers/input/rmi4",
+  "drivers/input/rmi4/model",
   "drivers/input/qcom-hv-haptics",
   "drivers/input/qcom-hv-haptics/model",
   "drivers/serial/uart8250",
@@ -1099,6 +1101,8 @@ i8042 = { package = "halos-i8042", path = "drivers/input/i8042" }
 i8042-model = { package = "halos-i8042-model", path = "drivers/input/i8042/model" }
 i2c-hid = { package = "halos-i2c-hid", path = "drivers/input/i2c-hid" }
 i2c-hid-model = { package = "halos-i2c-hid-model", path = "drivers/input/i2c-hid/model" }
+rmi4 = { package = "halos-rmi4", path = "drivers/input/rmi4" }
+rmi4-model = { package = "halos-rmi4-model", path = "drivers/input/rmi4/model" }
 uart8250 = { package = "halos-uart8250", path = "drivers/serial/uart8250" }
 uart8250-model = { package = "halos-uart8250-model", path = "drivers/serial/uart8250/model" }
 pl011 = { package = "halos-pl011", path = "drivers/serial/pl011" }

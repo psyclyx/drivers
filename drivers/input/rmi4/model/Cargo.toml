@@ -1,0 +1,22 @@
+[package]
+name = "halos-rmi4-model"
+description = "Simulated Synaptics RMI4 touchpad on an SMBus (an i2c_model::Target with the mapping table, register pages, F01/F03/F11/F12/F30/F3A, attention and fault injection) for testing halos-rmi4"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rmi4_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "halos-rmi4"
+
+[dependencies]
+i2c-model.workspace = true
+rmi4.workspace = true
+
+[lints]
+workspace = true

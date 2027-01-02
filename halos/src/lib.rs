@@ -787,6 +787,8 @@ pub mod pure {
         pub use ::realtek;
         #[cfg(feature = "regulator")]
         pub use ::regulator;
+        #[cfg(feature = "rmi4")]
+        pub use ::rmi4;
         #[cfg(feature = "rmnet")]
         pub use ::rmnet;
         #[cfg(feature = "rpm")]

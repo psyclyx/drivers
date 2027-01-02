@@ -585,6 +585,7 @@ dependencies = [
  "halos-raw-ip",
  "halos-realtek",
  "halos-regulator",
+ "halos-rmi4",
  "halos-rmnet",
  "halos-rpm",
  "halos-rpmb",
@@ -10231,6 +10232,30 @@ dependencies = [
  "halos-hw",
  "halos-sim",
  "proptest",
+]
+
+[[package]]
+name = "halos-rmi4"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "halos-hw",
+ "halos-i2c",
+ "halos-i2c-i801",
+ "halos-i2c-i801-model",
+ "halos-i2c-model",
+ "halos-probe",
+ "halos-rmi4-model",
+ "halos-sim",
+ "proptest",
+]
+
+[[package]]
+name = "halos-rmi4-model"
+version = "0.1.0"
+dependencies = [
+ "halos-i2c-model",
+ "halos-rmi4",
 ]
 
 [[package]]

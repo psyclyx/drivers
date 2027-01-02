@@ -1,0 +1,35 @@
+[package]
+name = "halos-rmi4"
+description = "Pure, verified, no_std driver for Synaptics RMI4 touchpads over SMBus: the page description table, F01, F03, F11, F12, F30 and F3A of Linux drivers/input/rmi4 over any halos-i2c SMBus adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rmi4"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+probe.workspace = true
+i2c-model.workspace = true
+rmi4-model.workspace = true
+i2c-i801.workspace = true
+i2c-i801-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
