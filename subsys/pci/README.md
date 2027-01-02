@@ -71,6 +71,7 @@ quirks"), `msi/msi.c`,
 | `assign` | pure planning (`size_bridges`, `assign`, `assign_below`, `release`) and `program` |
 | `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` (`hw::Bound`s, the three doubling `hw::wait::Backoff`s Linux uses for RRS, reset readiness and pending transactions, and fixed delays) |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | per-function, per-link and per-slot services |
+| `intx` | the route of the pins of an Intel chipset's device 31: `chipset` (by the bridge at 0:31.0), `Chipset::route` (where the register is), `input` (which input of the I/O APIC) |
 | `quirks` | `Quirks` (`hw::flags!`, `u64`: Linux's `PCI_DEV_FLAGS_*` bits, then the `pci_dev`/bus fields), the id table `PCI_QUIRKS`/`pci_quirks(PciId)`, the class table `CLASS_QUIRKS` (vendor, device, class), `quirks_for(PciKey)`, `function_quirks(&impl PciConfig)` (adds the register-, revision- and port-type-keyed fixups), `header_fixups` (configuration rewrites before the header is read), `class_override`, `topology_quirks` (MSI below a bridge / everywhere, the SB700 erratum), `dma_alias`; resolved once at enumeration, never changed after |
 | `error` | the `hw::errors!` vocabulary: `Wait` (what a timeout was for, including `Ready(Reset)` for `pci_dev_wait()`), `Invalid`, `Unsupported`, `Fault` (link down, power fault, latch open, refused power state, BAR mismatch, inconsistent SR-IOV capability); `Error = hw::Error<Vocab>` |
 
