@@ -685,6 +685,8 @@ pub mod prph {
     pub const APMG_CLK_DIS_REG: u32 = 0x3008;
     /// `APMG_PS_CTRL_REG` (7000).
     pub const APMG_PS_CTRL_REG: u32 = 0x300c;
+    /// `APMG_PS_CTRL_EARLY_PWR_OFF_RESET_DIS`.
+    pub const APMG_PS_CTRL_EARLY_PWR_OFF_RESET_DIS: u32 = 0x0040_0000;
     /// `APMG_PS_CTRL_MSK_PWR_SRC`.
     pub const APMG_PS_CTRL_MSK_PWR_SRC: u32 = 0x0300_0000;
     /// `APMG_PS_CTRL_VAL_PWR_SRC_VMAIN`.

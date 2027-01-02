@@ -12,6 +12,8 @@
 //! | `load_section` / `load_chunk` | `iwl_pcie_load_section()`, `iwl_pcie_load_firmware_chunk()`, `iwl_pcie_load_firmware_chunk_fh()` |
 //! | `tx_start` | `iwl_pcie_tx_start()`, `iwl_trans_ac_txq_enable()` for the command queue |
 //! | `init_paging` | `iwl_init_paging()`: `iwl_save_fw_paging()`, `iwl_send_paging_cmd()` |
+//! | `nic_config` | the op mode's `iwl_mvm_nic_config()` |
+//! | [`Controller::disable_txq`] | `iwl_mvm_disable_txq()`'s `SCD_QUEUE_CFG`, `iwl_trans_pcie_txq_disable()` |
 //! | [`Controller::enable_txq`] | `iwl_trans_pcie_txq_enable()` (`cfg == NULL`, DQA) + `iwl_mvm_enable_txq()`'s `SCD_QUEUE_CFG` |
 //! | `tx_stop` | `iwl_pcie_tx_stop()`, `iwl_pcie_tx_stop_fh()` |
 //!
@@ -30,28 +32,30 @@ use hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Reg, Sleep, wait};
 
 use super::{Controller, Inbound, State};
 use crate::error::{Error, Fault, Invalid, Result, Wait};
-use crate::family::{Boot, CfgFlags, RxFormat};
+use crate::family::{Boot, CfgFlags, Family, RxFormat};
 use crate::irq::{IntMode, Irq};
 use crate::queue::txq::{TxQueue, scd_bc_offset, scd_bc_tables_bytes};
 use crate::regs::{
-    self, CSR_FH_INT_STATUS, CSR_FH_INT_TX_MASK, CSR_INT, CSR_INT_COALESCING, CSR_INT_MASK,
-    CSR_MAC_SHADOW_REG_CTRL, CSR_MSIX_FH_INT_CAUSES_AD, CSR_MSIX_FH_INT_MASK_AD,
-    CSR_MSIX_HW_INT_CAUSES_AD, CSR_MSIX_HW_INT_MASK_AD, CSR_RESET, CSR_UCODE_DRV_GP1_CLR, CsrInt,
-    CsrReset, FH_KW_MEM_ADDR_REG, FH_MEM_RCSR_CHNL0_CONFIG_REG, FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ,
-    FH_MEM_RCSR_CHNL0_RBDCB_WPTR, FH_MEM_RSSR_RX_STATUS_REG, FH_MEM_TB_MAX_LENGTH,
-    FH_RSCSR_CHNL0_RBDCB_BASE_REG, FH_RSCSR_CHNL0_RDPTR, FH_RSCSR_CHNL0_STTS_WPTR_REG,
-    FH_RSCSR_CHNL0_WPTR, FH_SRVC_CHNL, FH_SRVC_CHNL_SRAM_ADDR_REG, FH_TCSR_CHNL_NUM,
-    FH_TCSR_CHNL_TX_BUF_STS_REG, FH_TCSR_CHNL_TX_CONFIG_REG, FH_TFDIB_CTRL0_REG,
+    self, CSR_FH_INT_STATUS, CSR_FH_INT_TX_MASK, CSR_HW_IF_CONFIG_REG, CSR_HW_REV, CSR_INT,
+    CSR_INT_COALESCING, CSR_INT_MASK, CSR_MAC_SHADOW_REG_CTRL, CSR_MSIX_FH_INT_CAUSES_AD,
+    CSR_MSIX_FH_INT_MASK_AD, CSR_MSIX_HW_INT_CAUSES_AD, CSR_MSIX_HW_INT_MASK_AD, CSR_RESET,
+    CSR_UCODE_DRV_GP1_CLR, CsrInt, CsrReset, FH_KW_MEM_ADDR_REG, FH_MEM_RCSR_CHNL0_CONFIG_REG,
+    FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ, FH_MEM_RCSR_CHNL0_RBDCB_WPTR, FH_MEM_RSSR_RX_STATUS_REG,
+    FH_MEM_TB_MAX_LENGTH, FH_RSCSR_CHNL0_RBDCB_BASE_REG, FH_RSCSR_CHNL0_RDPTR,
+    FH_RSCSR_CHNL0_STTS_WPTR_REG, FH_RSCSR_CHNL0_WPTR, FH_SRVC_CHNL, FH_SRVC_CHNL_SRAM_ADDR_REG,
+    FH_TCSR_CHNL_NUM, FH_TCSR_CHNL_TX_BUF_STS_REG, FH_TCSR_CHNL_TX_CONFIG_REG, FH_TFDIB_CTRL0_REG,
     FH_TFDIB_CTRL1_REG, FH_TSSR_TX_STATUS_REG, FH_TX_CHICKEN_BITS_REG, FH_UCODE_LOAD_STATUS,
-    HBUS_TARG_MEM_WADDR, HBUS_TARG_MEM_WDAT, HBUS_TARG_WRPTR, MsixFh, MsixHw, fh_mem_cbbc_queue,
-    prph,
+    HBUS_TARG_MEM_WADDR, HBUS_TARG_MEM_WDAT, HBUS_TARG_WRPTR, HwIfConfig, MsixFh, MsixHw,
+    fh_mem_cbbc_queue, prph,
 };
 use crate::wire::alive::Alive;
 use crate::wire::paging::{PAGING_BLOCK_SIZE, PagingLayout};
 use crate::wire::rx::{legacy_rx_config, rfh_dma_config, rfh_gen_config};
 use crate::wire::tfd::{TfdFormat, fits_36_bits};
 use crate::wire::tlv::{FW_PAGING_SIZE, FwFile, Part, Section, UcodeType, align_up};
-use crate::wire::txq::{IWL_FRAME_LIMIT, SCD_CFG_ENABLE_QUEUE, ScdTxqCfg, scd_bug_ssn};
+use crate::wire::txq::{
+    IWL_FRAME_LIMIT, SCD_CFG_DISABLE_QUEUE, SCD_CFG_ENABLE_QUEUE, ScdTxqCfg, scd_bug_ssn,
+};
 
 /// `IWL_KW_SIZE`: the keep-warm buffer (the first 4 KiB of the boot
 /// buffer before 22000).
@@ -75,7 +79,11 @@ pub(super) struct DramLayout {
 /// The layout for image `ty` of `fw`; `None` on a paging size Linux's
 /// parser would have refused, or overflow.
 pub(super) fn dram_layout(fw: &FwFile<'_>, ty: UcodeType) -> Option<DramLayout> {
-    let size = fw.info.paging_mem_size;
+    // iwl_store_ucode_sec(): only the runtime images page.
+    let size = match ty {
+        UcodeType::Regular | UcodeType::RegularUsniffer => fw.info.paging_mem_size,
+        UcodeType::Init | UcodeType::Wowlan => 0,
+    };
     let paging = if size == 0 {
         None
     } else {
@@ -317,7 +325,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.detected.scd_base = None;
         // The reset handshake is the gen2 stop's.
         self.detected.reset_handshake = false;
-        self.nic_init(hal).await?;
+        self.nic_init(hal, fw.info.phy_config).await?;
 
         // "we load the firmware and don't want to be interrupted, even by
         // the RF-Kill interrupt (hence mask all the interrupt besides the
@@ -373,7 +381,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// `iwl_pcie_nic_init()`.
-    async fn nic_init<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    async fn nic_init<H: Hal + ?Sized>(&mut self, hal: &H, phy_config: Option<u32>) -> Result<()> {
         self.apm_init(hal).await?;
         // iwl_pcie_set_pwr(trans, false): power from VMAIN.
         if !self.cfg.mac.has(CfgFlags::APMG_NOT_SUPPORTED) {
@@ -382,13 +390,51 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             })
             .await?;
         }
-        // iwl_op_mode_nic_config() (the radio configuration in
-        // CSR_HW_IF_CONFIG_REG) is the op mode's.
+        self.nic_config(hal, phy_config).await?;
         self.rx_init(hal).await?;
         self.tx_init(hal).await?;
         if self.cfg.mac.has(CfgFlags::SHADOW_REG) {
             // enable shadow regs in HW
             self.set_bits(CSR_MAC_SHADOW_REG_CTRL, regs::CSR_MAC_SHADOW_REG_CTRL_ALL);
+        }
+        Ok(())
+    }
+
+    /// `iwl_op_mode_nic_config()` (`iwl_mvm_nic_config()`): the MAC step and
+    /// the radio the firmware file was made for (`phy_config`), where the
+    /// firmware reads them, and on a 7000 the workaround for an early power
+    /// off. Linux's op mode does it from here too; a firmware file without
+    /// a `PHY_SKU` leaves the register alone.
+    async fn nic_config<H: Hal + ?Sized>(
+        &mut self,
+        hal: &H,
+        phy_config: Option<u32>,
+    ) -> Result<()> {
+        let Some(phy) = phy_config else {
+            return Ok(());
+        };
+        let hw_rev: u32 = self.regs.read32(CSR_HW_REV.offset);
+        let old: HwIfConfig = self.regs.read(CSR_HW_IF_CONFIG_REG);
+        if old.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        // "Bits 7-8 of CSR in 8000 HW family and higher set the ADC
+        // sampling, and shouldn't be set to any non-zero value."
+        let si = u32::from(self.cfg.mac.family < Family::F8000);
+        let new = old
+            .with(HwIfConfig::MAC_STEP_DASH, hw_rev & 0xf)
+            .with(HwIfConfig::PHY_TYPE, phy & 0x3)
+            .with(HwIfConfig::PHY_STEP, (phy >> 2) & 0x3)
+            .with(HwIfConfig::PHY_DASH, (phy >> 4) & 0x3)
+            .with(HwIfConfig::RADIO_SI, si)
+            .with(HwIfConfig::MAC_SI, 0);
+        self.regs.write(CSR_HW_IF_CONFIG_REG, new);
+        // "W/A : NIC is stuck in a reset state after Early PCIe power off"
+        if !self.cfg.mac.has(CfgFlags::APMG_NOT_SUPPORTED) {
+            self.modify_prph(hal, prph::APMG_PS_CTRL_REG, |v| {
+                v | prph::APMG_PS_CTRL_EARLY_PWR_OFF_RESET_DIS
+            })
+            .await?;
         }
         Ok(())
     }
@@ -889,6 +935,51 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.send_cmd(hal, ScdTxqCfg::id(), &cmd, &mut resp, deliver)
             .await?;
         Ok(ssn)
+    }
+
+    /// Before 22000: take hardware queue `txq` out of service
+    /// (`iwl_mvm_disable_txq()`: `iwl_trans_pcie_txq_disable()` without the
+    /// scheduler, which is the firmware's, then `SCD_QUEUE_CFG` with
+    /// `SCD_CFG_DISABLE_QUEUE`) for the station and TID it was enabled
+    /// with. Frames still in flight are forgotten: once this returns the
+    /// device reads the queue no more and their buffers are the caller's.
+    pub async fn disable_txq<H, M2, D2, F>(
+        &mut self,
+        hal: &H,
+        txq: &mut TxQueue<M2, D2>,
+        sta_id: u8,
+        tid: u8,
+        deliver: F,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        M2: Mmio,
+        D2: DmaBuffer,
+        F: FnMut(Inbound<'_, D>),
+    {
+        let Some(qid) = txq.qid() else {
+            return Ok(());
+        };
+        if self.state != State::Running || !self.info.boot.host_loads() {
+            return Err(Invalid::State.into());
+        }
+        let cmd = ScdTxqCfg {
+            sta_id,
+            tid,
+            scd_queue: qid as u8,
+            action: SCD_CFG_DISABLE_QUEUE,
+            aggregate: false,
+            tx_fifo: 0,
+            window: 0,
+            ssn: 0,
+        }
+        .encode();
+        let mut resp = [0u8; 16];
+        let r = self
+            .send_cmd(hal, ScdTxqCfg::id(), &cmd, &mut resp, deliver)
+            .await;
+        txq.reset();
+        r.map(|_| ())
     }
 
     // ------------------------------------------------------------------

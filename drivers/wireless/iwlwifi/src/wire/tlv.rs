@@ -370,6 +370,15 @@ impl fmt::Display for UcodeVersion {
     }
 }
 
+/// `struct iwl_tlv_calib_ctrl`: which calibrations an image runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Calib {
+    /// `flow_trigger`: run by the firmware's own flow.
+    pub flow_trigger: u32,
+    /// `event_trigger`: run on an event.
+    pub event_trigger: u32,
+}
+
 /// What the TLVs say, as Linux stores it in `struct iwl_fw`,
 /// `struct iwl_ucode_capabilities` and `trans->dbg` (only the members a
 /// transport or a firmware-error decoder reads). Slices of the file are
@@ -390,6 +399,9 @@ pub struct FwInfo {
     pub n_scan_channels: Option<u32>,
     /// `phy_config` (`IWL_UCODE_TLV_PHY_SKU`).
     pub phy_config: Option<u32>,
+    /// `default_calib` per [`UcodeType`] (`IWL_UCODE_TLV_DEF_CALIB`): the
+    /// calibrations each image runs by itself and on an event.
+    pub default_calib: [Calib; 4],
     /// `is_dual_cpus`: `NUM_OF_CPU` was 2.
     pub dual_cpus: bool,
     /// `paging_mem_size` of the regular (and usniffer) image.
@@ -442,6 +454,10 @@ impl FwInfo {
         phy_calibration_size: None,
         n_scan_channels: None,
         phy_config: None,
+        default_calib: [Calib {
+            flow_trigger: 0,
+            event_trigger: 0,
+        }; 4],
         dual_cpus: false,
         paging_mem_size: 0,
         fw_version: None,
@@ -808,6 +824,10 @@ fn apply(
                     value: image,
                 });
             }
+            info.default_calib[image as usize] = Calib {
+                flow_trigger: le32(t.data, 4),
+                event_trigger: le32(t.data, 8),
+            };
         }
         ty::PHY_SKU => info.phy_config = Some(need_u32(t)?),
         ty::NUM_OF_CPU => {

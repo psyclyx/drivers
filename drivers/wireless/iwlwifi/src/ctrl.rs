@@ -681,6 +681,23 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         Ok(())
     }
 
+    /// `iwl_trans_read_prph()`: one periphery register, with NIC access held
+    /// for the read (the op mode reads the MAC address fuses this way). A
+    /// device that left the bus is [`Error::Gone`].
+    pub async fn read_periphery<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        addr: u32,
+    ) -> Result<u32> {
+        self.grab_nic_access(hal).await?;
+        let v = self.prph_read(addr);
+        self.release_nic_access();
+        if v == !0 && self.regs.read::<HwRev>(CSR_HW_REV).is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(v)
+    }
+
     /// Is the hardware RF-kill switch on (`iwl_is_rfkill_set()`)?
     pub fn rfkill(&self) -> bool {
         let v: GpCntrl = self.regs.read(CSR_GP_CNTRL);
@@ -1626,13 +1643,36 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         id: CmdId,
         payload: &[u8],
         resp: &mut [u8],
+        deliver: F,
+    ) -> Result<Response>
+    where
+        H: Hal + ?Sized,
+        F: FnMut(Inbound<'_, D>),
+    {
+        self.send_cmd_with(hal, id, payload, &[], resp, deliver)
+            .await
+    }
+
+    /// [`send_cmd`](Self::send_cmd) of a command whose tail the device
+    /// reads from the caller's memory (`IWL_HCMD_DFL_NOCOPY`): `extra`
+    /// follows `payload`, which with the header must fill the first
+    /// transfer buffer
+    /// ([`IWL_FIRST_TB_SIZE`](crate::wire::cmd::IWL_FIRST_TB_SIZE)). The
+    /// memory is the device's until the call returns.
+    pub async fn send_cmd_with<H, F>(
+        &mut self,
+        hal: &H,
+        id: CmdId,
+        payload: &[u8],
+        extra: &[Segment],
+        resp: &mut [u8],
         mut deliver: F,
     ) -> Result<Response>
     where
         H: Hal + ?Sized,
         F: FnMut(Inbound<'_, D>),
     {
-        let seq = self.submit_cmd(hal, id, payload, &[])?;
+        let seq = self.submit_cmd(hal, id, payload, extra)?;
         let t = self.cfg.timeouts;
         let mut last_check = hal.now();
         let r = wait::until(
