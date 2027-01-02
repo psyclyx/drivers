@@ -126,6 +126,8 @@ pub(crate) struct Brain {
     calibration: Vec<Vec<u8>>,
     /// Frames are not acknowledged.
     deaf: bool,
+    /// Beacons that say nothing new stay in the firmware.
+    filters: bool,
 }
 
 fn word(p: &[u8], o: usize) -> u32 {
@@ -211,6 +213,12 @@ impl IwlModel {
     #[must_use]
     pub const fn protected(&self) -> bool {
         self.brain.event.is_some()
+    }
+
+    /// Beacons that say nothing new stay in the firmware.
+    #[must_use]
+    pub const fn filters(&self) -> bool {
+        self.brain.filters
     }
 
     /// The firmware counts us associated.
@@ -372,6 +380,11 @@ impl IwlModel {
                 vec![0; 4]
             }
             0x29 => self.time_event(cx, p),
+            0xd2 => {
+                // bf_enable_beacon_filter
+                self.brain.filters = word(p, 16) != 0;
+                vec![0; 4]
+            }
             _ => vec![0; 4],
         })
     }

@@ -441,6 +441,8 @@ struct Inner<M, D> {
     scanning: Option<u32>,
     last_ebs: bool,
     save: bool,
+    /// Every beacon is wanted.
+    every: bool,
     todo: u8,
     room: [u8; 4096],
 }
@@ -725,7 +727,7 @@ impl<M: Mmio, D: DmaBuffer> Inner<M, D> {
                     t.dtim_period,
                 ));
                 if first && l.associated {
-                    l.filtered = true;
+                    l.filtered = !self.every;
                     self.todo |= todo::BEACON;
                 }
             }
@@ -903,6 +905,7 @@ impl<M: Mmio, D: DmaBuffer> Mvm<M, D> {
                 scanning: None,
                 last_ebs: true,
                 save: false,
+                every: false,
                 todo: 0,
                 room: [0; 4096],
             },
@@ -1582,6 +1585,7 @@ impl<M: Mmio, D: DmaBuffer> Mvm<M, D> {
         on: bool,
         out: &mut impl FnMut(News<'_>),
     ) -> Result<()> {
+        let on = on && !self.inner.every;
         let (c, n) = cmd::beacon_filter(on, self.inner.power().sleep, self.inner.caps.filter_v4);
         self.tell(hal, op::REPLY_BEACON_FILTERING_CMD, &c[..n], out)
             .await?;
@@ -1589,6 +1593,34 @@ impl<M: Mmio, D: DmaBuffer> Mvm<M, D> {
             l.filtered = on;
         }
         Ok(())
+    }
+
+    /// Whether every beacon of the access point comes as [`News::Frame`],
+    /// or only those the firmware's filter lets through: the ones that
+    /// differ from the last, and one now and then. The latter is how Linux
+    /// has a station; an interface without `IEEE80211_VIF_BEACON_FILTER`
+    /// gets them all. It holds until the access point is left.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::State`] without an access point; else as
+    /// [`start`](Self::start).
+    pub async fn every_beacon<H: Hal + ?Sized>(
+        &mut self,
+        hal: &H,
+        every: bool,
+        out: &mut impl FnMut(News<'_>),
+    ) -> Result<()> {
+        let Some(l) = &self.inner.link else {
+            return Err(Invalid::State.into());
+        };
+        // Before the first one comes there is no filter, see up().
+        let filters = l.associated && l.time.is_some();
+        self.inner.every = every;
+        if !filters {
+            return Ok(());
+        }
+        self.filter(hal, true, out).await
     }
 
     /// Look for networks on `channels`: for each name in `ssids` (an empty
@@ -1696,6 +1728,7 @@ impl<M: Mmio, D: DmaBuffer> Mvm<M, D> {
         // "reset the last EBS": iwl_mvm_mac_mgd_prepare_tx()'s caller,
         // iwl_mvm_mac_sta_state() for a new station.
         i.last_ebs = true;
+        i.every = false;
         let peer = Peer {
             high_band: j.channel > 14,
             legacy: j.legacy,
@@ -2270,7 +2303,7 @@ impl<M: Mmio, D: DmaBuffer> Mvm<M, D> {
                     self.queue(b, op::REPLY_SF_CFG_CMD, &c)?
                 }
                 (todo::FILTER, Some(_)) => {
-                    let (c, n) = cmd::beacon_filter(true, i.power().sleep, i.caps.filter_v4);
+                    let (c, n) = cmd::beacon_filter(!i.every, i.power().sleep, i.caps.filter_v4);
                     self.queue(b, op::REPLY_BEACON_FILTERING_CMD, &c[..n])?
                 }
                 (todo::POWER, Some(_)) => {

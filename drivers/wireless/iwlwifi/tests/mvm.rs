@@ -442,6 +442,26 @@ fn a_deaf_access_point_brings_the_rate_down() {
 }
 
 #[test]
+fn every_beacon_comes_when_all_are_wanted() {
+    let mut r = Rig::linked(air());
+    let filters = |r: &Rig| r.sim.with_device(|d, _| d.filters());
+    // Wanted before the first one came, and that one does not change it.
+    run!(r, every_beacon(true)).unwrap();
+    r.air(&beacon(), false);
+    r.poll();
+    r.poll();
+    assert!(!filters(&r));
+    run!(r, power_save(true)).unwrap();
+    assert!(!filters(&r));
+    run!(r, every_beacon(false)).unwrap();
+    assert!(filters(&r));
+    run!(r, leave()).unwrap();
+    assert!(!filters(&r));
+    assert!(run!(r, every_beacon(true)).is_err());
+    r.clean();
+}
+
+#[test]
 fn a_block_ack_session_is_told_and_ended() {
     let mut r = Rig::linked(air());
     let start = Ba::Start {
